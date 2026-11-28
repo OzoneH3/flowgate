@@ -195,6 +195,11 @@ func EvaluateSessionObserved(rules []Rule, f identity.Flow, a identity.Attributi
 
 // EvaluateSessionTraced reports process-binding checks performed by this evaluation.
 func EvaluateSessionTraced(rules []Rule, f identity.Flow, a identity.Attribution, now time.Time, session string, loopback func(identity.Flow) bool, trace func(Rule, string)) (string, string, []string) {
+	return EvaluateSessionWithTargets(rules, f, a, now, session, loopback, nil, trace)
+}
+
+// EvaluateSessionWithTargets uses the daemon's single process-handle observation.
+func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attribution, now time.Time, session string, loopback func(identity.Flow) bool, targets map[string]string, trace func(Rule, string)) (string, string, []string) {
 	if action, id, ids := EvaluateNetworkEndpoint(rules, f, now); id != "" {
 		if trace != nil {
 			for _, r := range rules {
@@ -244,18 +249,35 @@ func EvaluateSessionTraced(rules []Rule, f identity.Flow, a identity.Attribution
 		// Keep old rules inspectable, but do not revive either bundle rules or
 		// native shared-runtime rules. Explicit AllPrograms scopes retain their
 		// normal UID, direction, network and protocol checks below.
-		if !x.AllPrograms && identity.RuntimeRuleBlocked(a.Application) != "" && (x.Process.IsZero() || !identity.NativeProcessAuthority(a)) {
+		if !x.AllPrograms && identity.RuntimeRuleBlocked(a.Application) != "" && (x.Process.IsZero() || (!identity.NativeProcessAuthority(a) && r.Action != "block")) {
 			if trace != nil && !x.Process.IsZero() {
 				trace(r, "runtime_authority_unavailable")
 			}
 			continue
 		}
+		indeterminate := false
 		if !x.Process.IsZero() {
 			reason := ProcessBindingReason(x.Process, session, a)
-			if trace != nil {
-				trace(r, reason)
+			state := targets[r.ID]
+			if state == "retired" || reason == "session_mismatch" {
+				if trace != nil {
+					trace(r, "binding_retired")
+				}
+				continue
 			}
-			if reason != "process_binding_matches" {
+			if reason == "process_binding_matches" && state != "unavailable" {
+				// Normal exact instance match.
+			} else if reason == "owner_instance_mismatch" && verifiedOtherInstance(x.Process, session, a) {
+				if trace != nil {
+					trace(r, "owner_instance_mismatch")
+				}
+				continue
+			} else if r.Action == "block" {
+				indeterminate = true
+			} else {
+				if trace != nil {
+					trace(r, reason)
+				}
 				continue
 			}
 		}
@@ -334,7 +356,11 @@ func EvaluateSessionTraced(rules []Rule, f identity.Flow, a identity.Attribution
 			}
 		}
 		if trace != nil && !x.Process.IsZero() {
-			trace(r, "matched")
+			if indeterminate {
+				trace(r, "ownership_indeterminate")
+			} else {
+				trace(r, "matched")
+			}
 		}
 		matches = append(matches, r)
 	}
@@ -374,6 +400,23 @@ func EvaluateSessionTraced(rules []Rule, f identity.Flow, a identity.Attribution
 		return "ask", "default-ask", ids
 	}
 	return matches[0].Action, matches[0].ID, ids
+}
+
+// A complete, verified single-owner observation can disprove ownership by the
+// bound generation; missing or merely conflicting metadata cannot.
+func verifiedOtherInstance(bound identity.Instance, session string, a identity.Attribution) bool {
+	if !a.VisibilityComplete || len(a.Owners) != 1 || len(a.Sockets) != 1 {
+		return false
+	}
+	p := a.Owners[0]
+	if a.Application == nil || p.Application.Key != a.Application.Key || p.Application.Revision != a.Application.Revision {
+		return false
+	}
+	if p.PID == bound.PID && p.Start == bound.Start {
+		return false
+	}
+	_, err := identity.BindInstance(session, p)
+	return err == nil
 }
 
 // ProcessBindingReason is the exact process-binding predicate used by evaluation.

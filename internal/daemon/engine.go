@@ -489,6 +489,9 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	case "block":
 		v.State = "blocked"
 		v.Reason = "blocked by rule or unresolved ownership"
+		if processEvaluation != nil && processEvaluation.Outcome == "ownership_indeterminate" {
+			v.Reason = "blocked because ownership could not exclude the process rule target"
+		}
 	default:
 		v.State = "awaiting-decision"
 		v.Deadline = now.Add(e.decisionTimeoutLocked())

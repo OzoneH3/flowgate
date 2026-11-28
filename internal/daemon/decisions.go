@@ -178,6 +178,9 @@ func (e *Engine) settlePendingLocked(reason string) {
 		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
 		v.Rule, v.Conflicts, v.decided = rule, matches, e.ruleLocked(rule)
 		v.Reason = "re-evaluated after policy change (" + reason + ")"
+		if diagnostic != nil && diagnostic.Outcome == "ownership_indeterminate" {
+			v.Reason += "; blocked because ownership could not exclude the process rule target"
+		}
 		source, scope := "rule", ""
 		if lease != nil {
 			v.Reason += "; " + lease.reason()

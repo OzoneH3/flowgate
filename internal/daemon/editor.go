@@ -274,8 +274,11 @@ func (e *Engine) applyRuleLocked(candidate policy.Rule, index int, now time.Time
 			v.processEvaluation = diagnostic
 			v.Rule = effective
 			v.Reason = "decided by committed rule edit; FlowGate permission is not proof of delivery"
+			if diagnostic != nil && diagnostic.Outcome == "ownership_indeterminate" {
+				v.Reason = "blocked because ownership could not exclude the process rule target"
+			}
 			v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
-			e.recordFinal(v, action, "rule_edit", "", "pending request decided by a committed rule edit", e.ruleLocked(effective), nil, "deferred", "")
+			e.recordFinal(v, action, "rule_edit", "", v.Reason, e.ruleLocked(effective), nil, "deferred", "")
 		}
 	}
 	return candidate, sentence, nil

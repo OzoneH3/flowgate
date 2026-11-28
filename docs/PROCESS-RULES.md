@@ -19,10 +19,27 @@ use an exclusive process permission. No namespace traversal is added.
 
 Matching **process tier precedes application tier**, regardless of their relative
 priorities. Within a tier, priority, network zone, action, user or preset origin, and rule ID
-break ties in that order. If no live process rule matches, the evaluator considers
-matching lower-tier rules. [Rule precedence](RULES.md) Scope still includes explicit direction, TCP or
-UDP (or explicit TCP+UDP with `observed-rule-any-protocol-v1`), remote address/CIDR,
-local/remote ports. See the capability contract in [OBSERVED-RULES.md](OBSERVED-RULES.md#tcpudp-observed-creation-extension). There is no new filter/action model.
+break ties in that order. An enabled, unexpired process Block whose application,
+user, direction and network filters apply is evaluated as follows, subject to
+higher-precedence exceptions:
+
+- A verified socket owner matching the bound instance is blocked.
+- A verified distinct instance is evaluated under its own applicable rules; an
+  application Allow can apply to that sibling.
+- A confirmed retired binding is excluded and remaining rules apply.
+- If the bound instance could own the socket but the evidence is incomplete,
+  the admission is blocked with `ownership_indeterminate` in the decision log.
+  The next admission is evaluated from its own evidence.
+
+A process Allow still requires exclusive verified ownership. Disabled, expired
+and out-of-scope process rules do not trigger this conservative Block. Process
+inspection failures are unavailable evidence, not proof of retirement; they are
+retried. A pidfd-confirmed exit, a verified identity change, or a previous daemon
+session establishes retirement. If application or principal evidence is unavailable, existing unsafe
+attribution handling remains in force. [Rule precedence](RULES.md) Scope still
+includes explicit direction, TCP or UDP (or explicit TCP+UDP with
+`observed-rule-any-protocol-v1`), remote address/CIDR and local/remote ports.
+See [OBSERVED-RULES.md](OBSERVED-RULES.md#tcpudp-observed-creation-extension).
 Direction is connection initiation, independent of upload/download.
 
 Normal threads belong to the live thread-group leader. A fork child is a distinct
@@ -32,8 +49,8 @@ change or executable/revision change permanently retires a binding. **An exec of
 the same executable retaining PID/start/UID/namespaces/revision is the same native
 identity in this model.** Unobserved exec-away-and-back between checks cannot be
 reconstructed; there is no exec-epoch tracing claim. A fresh preview may pin a
-new binding, but cannot revive the old one. pidfd/inspection failure is explicit
-unavailable/inactive, with no application-wide substitution.
+new binding, but cannot revive the old one. A temporary pidfd or inspection failure is unavailable evidence, not proof that
+the binding retired; an applicable Block remains conservative during that failure.
 
 Rules are session-lifetime: zero/year-1 expiry means until process identity ends
 or this daemon session ends, **not permanent permission**. A nonzero absolute

@@ -7,6 +7,7 @@ import (
 	"flowgate/internal/policy"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,13 +55,13 @@ func TestProcessDiagnosticDecisionLogAPI(t *testing.T) {
 	}{
 		{"matching", "matched", "blocked", func(a *identity.Attribution) {}},
 		{"different", "owner_instance_mismatch", "allowed", func(a *identity.Attribution) { a.Owners[0].Start += "1" }},
-		{"unavailable", "visibility_incomplete", "allowed", func(a *identity.Attribution) {
+		{"unavailable", "ownership_indeterminate", "blocked", func(a *identity.Attribution) {
 			a.VisibilityComplete = false
 			a.Owners[0].Start = ""
 			a.Sockets[0].Cookie = ""
 			a.Sockets[0].Inode = 0
 		}},
-		{"inactive", "inactive_process_handle", "allowed", func(a *identity.Attribution) { h.Close() }},
+		{"inactive", "ownership_indeterminate", "blocked", func(a *identity.Attribution) { h.Close() }},
 	}
 	ids := map[string]string{}
 	for _, tc := range cases {
@@ -112,11 +113,14 @@ func TestProcessDiagnosticDecisionLogAPI(t *testing.T) {
 		for _, tc := range cases {
 			if record.RequestID == ids[tc.name] {
 				d := record.ProcessEvaluation
-				if d == nil || len(d.Rules) != 1 || d.Rules[0].Reason != tc.reason || d.Rules[0].Version != "7" || d.Rules[0].HandleState != map[bool]string{true: "inactive", false: "active"}[tc.name == "inactive"] {
+				if d == nil || len(d.Rules) != 1 || d.Rules[0].Reason != tc.reason || d.Rules[0].Version != "7" || d.Rules[0].HandleState != map[bool]string{true: "unavailable", false: "active"}[tc.name == "inactive"] {
 					t.Fatalf("%s: %+v", tc.name, d)
 				}
 				if record.Decision.Action != map[string]string{"blocked": "block", "allowed": "allow"}[tc.state] {
 					t.Fatal(record.Decision)
+				}
+				if tc.reason == "ownership_indeterminate" && (d.Outcome != "ownership_indeterminate" || !strings.Contains(record.Decision.Reason, "ownership")) {
+					t.Fatalf("indeterminate decision not explained: %+v %+v", record.Decision, d)
 				}
 				if tc.name == "unavailable" {
 					if d.SocketCookie != nil || d.SocketInode != nil || d.OwnerStartTicks != nil {

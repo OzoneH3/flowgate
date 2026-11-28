@@ -100,6 +100,7 @@ type Aggregation struct {
 // ProcessEvaluation is captured at evaluation time, never reconstructed from /proc.
 type ProcessEvaluation struct {
 	Basis              string                  `json:"basis"`
+	Outcome            string                  `json:"outcome,omitempty"`
 	VisibilityComplete bool                    `json:"visibility_complete"`
 	SocketCount        int                     `json:"socket_count"`
 	OwnerCount         int                     `json:"owner_count"`

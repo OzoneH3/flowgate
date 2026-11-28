@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"os"
@@ -80,6 +81,11 @@ func instanceIdentity(p Process) bool {
 	}
 	return p.Application.Kind == "electron" || contentRevision(p.Application) || p.ExecutableRevision == p.Application.Revision
 }
+
+var errProcessIdentityRetired = errors.New("process identity retired")
+
+// Check only confirms a change when the relevant observations were readable.
+// Missing /proc fields remain an inspection failure, not proof of retirement.
 func (i Instance) Check() error {
 	base := fmt.Sprintf("/proc/%d", i.PID)
 	start, _, err := processStat(base)
@@ -91,14 +97,22 @@ func (i Instance) Check() error {
 		return err
 	}
 	status := string(readBound(base+"/status", 8192))
-	if strings.Contains(status, "State:\tZ") || threadGroup(base) != i.PID {
-		return fmt.Errorf("process leader exited or thread-group identity changed")
+	group := threadGroup(base)
+	netns, mountns, pidns := link(base+"/ns/net"), link(base+"/ns/mnt"), link(base+"/ns/pid")
+	executable, revision, boot := link(base+"/exe"), stamp(base+"/exe"), BootID()
+	last, _, err := processStat(base)
+	if err != nil {
+		return fmt.Errorf("process changed or became inaccessible during inspection")
 	}
-	if start != i.Start || i.BootID != BootID() || st.Sys().(*syscall.Stat_t).Uid != i.UID || link(base+"/ns/net") != i.NetNS || link(base+"/ns/mnt") != i.MountNS || link(base+"/ns/pid") != i.PIDNS || link(base+"/exe") != i.Executable || stamp(base+"/exe") != i.fileRevision() {
-		return fmt.Errorf("process generation, executable, credentials or namespace changed")
+	if start != last || start != i.Start || (boot != "" && boot != i.BootID) || st.Sys().(*syscall.Stat_t).Uid != i.UID ||
+		(status != "" && strings.Contains(status, "State:\tZ")) || (group != 0 && group != i.PID) ||
+		(netns != "" && netns != i.NetNS) || (mountns != "" && mountns != i.MountNS) ||
+		(pidns != "" && pidns != i.PIDNS) || (executable != "" && executable != i.Executable) ||
+		(revision != "" && revision != i.fileRevision()) {
+		return fmt.Errorf("%w: process generation, executable, credentials or namespace changed", errProcessIdentityRetired)
 	}
-	if last, _, err := processStat(base); err != nil || last != i.Start {
-		return fmt.Errorf("process changed during inspection")
+	if status == "" || group == 0 || boot == "" || netns == "" || mountns == "" || pidns == "" || executable == "" || revision == "" {
+		return fmt.Errorf("process identity inspection incomplete")
 	}
 	return nil
 }
@@ -122,31 +136,51 @@ func PinInstance(i Instance) (*ProcessHandle, error) {
 	}
 	return h, nil
 }
-func (h *ProcessHandle) Check() error {
+
+// CheckState distinguishes pidfd-confirmed retirement from temporary inspection
+// failures. Only confirmed retirement is cached; unavailable evidence is retried.
+func (h *ProcessHandle) CheckState() (string, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.reason != "" {
-		return fmt.Errorf("%s", h.reason)
+		return "retired", fmt.Errorf("%s", h.reason)
 	}
 	if h.fd < 0 {
-		return fmt.Errorf("process target handle closed")
+		return "unavailable", fmt.Errorf("process target handle closed")
 	}
 	fds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
-	_, err := unix.Poll(fds, 0)
-	if err != nil {
-		h.reason = "process liveness unavailable"
-	} else if fds[0].Revents != 0 {
+	if _, err := unix.Poll(fds, 0); err != nil {
+		return "unavailable", fmt.Errorf("process liveness unavailable: %w", err)
+	}
+	if fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0 {
 		h.reason = "process exited; this binding cannot be reused"
-	} else if err = h.Target.Check(); err != nil {
-		h.reason = err.Error()
-	} else if _, err = unix.Poll(fds, 0); err != nil || fds[0].Revents != 0 {
+		return "retired", fmt.Errorf("%s", h.reason)
+	}
+	if fds[0].Revents != 0 {
+		return "unavailable", fmt.Errorf("process liveness poll failed")
+	}
+	inspectErr := h.Target.Check()
+	fds[0].Revents = 0
+	if _, err := unix.Poll(fds, 0); err != nil {
+		return "unavailable", fmt.Errorf("process liveness unavailable: %w", err)
+	}
+	if fds[0].Revents&(unix.POLLIN|unix.POLLHUP) != 0 {
 		h.reason = "process exited during identity inspection"
+		return "retired", fmt.Errorf("%s", h.reason)
 	}
-	if h.reason != "" {
-		return fmt.Errorf("%s", h.reason)
+	if fds[0].Revents != 0 {
+		return "unavailable", fmt.Errorf("process liveness poll failed")
 	}
-	return nil
+	if inspectErr != nil {
+		if errors.Is(inspectErr, errProcessIdentityRetired) {
+			h.reason = inspectErr.Error()
+			return "retired", inspectErr
+		}
+		return "unavailable", inspectErr
+	}
+	return "active", nil
 }
+func (h *ProcessHandle) Check() error { _, err := h.CheckState(); return err }
 func (h *ProcessHandle) Close() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -154,9 +188,7 @@ func (h *ProcessHandle) Close() {
 		unix.Close(h.fd)
 		h.fd = -1
 	}
-	if h.reason == "" {
-		h.reason = "process handle closed"
-	}
+
 }
 
 // NativeProcessAuthority verifies the executable identity of one native process.

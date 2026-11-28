@@ -51,17 +51,25 @@ func (e *Engine) targetStateLocked(r policy.Rule) RuleTargetState {
 		}
 		return RuleTargetState{"application", "active", "Application/revision/UID rule, all process instances; enabled and expiry are separate"}
 	}
+	state, reason := e.processTargetStateLocked(b)
+	if state != "active" {
+		return RuleTargetState{"process", "inactive", reason}
+	}
+	return RuleTargetState{"process", "active", reason}
+}
+func (e *Engine) processTargetStateLocked(b identity.Instance) (string, string) {
 	if b.Session != e.Generation {
-		return RuleTargetState{"process", "inactive", "Daemon session ended; process rules never rebind after restart"}
+		return "retired", "Daemon session ended; process rules never rebind after restart"
 	}
 	h := e.processHandles[b]
 	if h == nil {
-		return RuleTargetState{"process", "inactive", "No pinned process lifetime in this daemon session"}
+		return "unavailable", "No pinned process lifetime available in this daemon session"
 	}
-	if err := h.Check(); err != nil {
-		return RuleTargetState{"process", "inactive", err.Error()}
+	state, err := h.CheckState()
+	if err != nil {
+		return state, err.Error()
 	}
-	return RuleTargetState{"process", "active", "Pinned live native process instance; process tier before application fallback"}
+	return "active", "Pinned live native process instance; process tier before application fallback"
 }
 func (e *Engine) RuleStates(uid uint32, admin bool) map[string]RuleTargetState {
 	e.mu.Lock()
@@ -79,20 +87,25 @@ func (e *Engine) activeRulesLocked(rules []policy.Rule) []policy.Rule {
 }
 
 func (e *Engine) activeRulesWithLinksLocked(rules []policy.Rule, lookup func() ([]net.Interface, error)) []policy.Rule {
-	return e.activeRulesWithLinksTraceLocked(rules, lookup, nil)
+	return e.activeRulesWithLinksTraceLocked(rules, lookup, nil, nil)
 }
 
-func (e *Engine) activeRulesWithLinksTraceLocked(rules []policy.Rule, lookup func() ([]net.Interface, error), trace map[string]*decisionlog.ProcessRuleEvaluation) []policy.Rule {
+func (e *Engine) activeRulesWithLinksTraceLocked(rules []policy.Rule, lookup func() ([]net.Interface, error), trace map[string]*decisionlog.ProcessRuleEvaluation, targets map[string]string) []policy.Rule {
 	out := append([]policy.Rule{}, rules...)
 	for i := range out {
-		if out[i].Preset != nil || !out[i].Filter.Process.IsZero() {
-			state := e.targetStateLocked(out[i])
-			if t := trace[out[i].ID]; t != nil {
-				t.HandleState, t.HandleReason = state.State, clip(state.Reason, 256)
+		if !out[i].Filter.Process.IsZero() {
+			state, reason := e.processTargetStateLocked(out[i].Filter.Process)
+			if targets != nil {
+				targets[out[i].ID] = state
 			}
-			if state.State != "active" {
+			if t := trace[out[i].ID]; t != nil {
+				t.HandleState, t.HandleReason = state, clip(reason, 256)
+			}
+			if state == "retired" || (state == "unavailable" && (targets == nil || out[i].Action != "block")) {
 				out[i].Disabled = true
 			}
+		} else if out[i].Preset != nil && e.targetStateLocked(out[i]).State != "active" {
+			out[i].Disabled = true
 		}
 	}
 	resolveRuleInterfaces(out, lookup)
@@ -172,6 +185,7 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 			t.Reason = "not_evaluated"
 		}
 	}
+	targets := map[string]string{}
 	var links []net.Interface
 	linksOK := false
 	active := e.activeRulesWithLinksTraceLocked(rules, func() ([]net.Interface, error) {
@@ -179,7 +193,7 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 		links, err = identity.InterfacesForFlow(f)
 		linksOK = err == nil
 		return links, err
-	}, trace)
+	}, trace, targets)
 	for i, r := range active {
 		if r.Filter.PeerService != (policy.PeerService{}) && policy.ProtocolMatches(r.Filter.Protocol, f.Protocol) && f.Direction == r.Filter.Direction && f.Remote.Port() == r.Filter.RemotePort && f.Remote.Addr().String() == r.Filter.RemoteAddress && !e.peerServiceMatches(f, r.Filter.PeerService) {
 			active[i].Disabled = true
@@ -188,8 +202,9 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 			active[i].Disabled = true
 		}
 	}
+	processReasons := map[string]string{}
 	nonLoopback := false
-	action, rule, conflicts := policy.EvaluateSessionTraced(active, f, a, now, e.Generation, func(f identity.Flow) bool {
+	action, rule, conflicts := policy.EvaluateSessionWithTargets(active, f, a, now, e.Generation, func(f identity.Flow) bool {
 		var device, known bool
 		if linksOK {
 			device, known = identity.LoopbackDeviceOnInterfaces(f, links)
@@ -200,7 +215,8 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 		}
 		nonLoopback = known && !device
 		return identity.IsLoopbackFlowOnDevice(f, device)
-	}, func(r policy.Rule, reason string) {
+	}, targets, func(r policy.Rule, reason string) {
+		processReasons[r.ID] = reason
 		if t := trace[r.ID]; t != nil {
 			t.Reason = reason
 		}
@@ -221,6 +237,9 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 				t.Reason = "excluded_by_root_fallback"
 			}
 		}
+	}
+	if diagnostic != nil && action == "block" && processReasons[rule] == "ownership_indeterminate" {
+		diagnostic.Outcome = "ownership_indeterminate"
 	}
 	return action, rule, conflicts, nonLoopback
 }

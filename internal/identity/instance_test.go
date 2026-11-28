@@ -92,3 +92,30 @@ func TestPinnedDifferentExec(t *testing.T) {
 	}
 	t.Fatal("exec did not invalidate", os.Getpid())
 }
+
+// A failed inspection does not permanently retire a live pinned process.
+func TestProcessHandleRetriesUnavailableInspection(t *testing.T) {
+	p, err := Inspect(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := BindInstance("session", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := PinInstance(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	h.Target.PID = -1
+	state, err := h.CheckState()
+	if state != "unavailable" || err == nil {
+		t.Fatalf("inspection: %s %v", state, err)
+	}
+	h.Target = binding
+	state, err = h.CheckState()
+	if state != "active" || err != nil {
+		t.Fatalf("retry: %s %v", state, err)
+	}
+}
