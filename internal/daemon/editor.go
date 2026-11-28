@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"fmt"
@@ -260,9 +261,17 @@ func (e *Engine) applyRuleLocked(candidate policy.Rule, index int, now time.Time
 			delete(e.events, key)
 			continue
 		}
-		action, effective, conflicts := e.evaluateLocked(e.rules, v.Flow, a, e.Now())
+		flow := v.Flow
+		flow.NetworkScope = e.Zones.ClassifyFlow(flow)
+		var diagnostic *decisionlog.ProcessEvaluation
+		if e.Decisions != nil {
+			diagnostic = newProcessEvaluation(a)
+			diagnostic.Basis = "policy_reevaluation"
+		}
+		action, effective, conflicts, _ := e.evaluateClassifiedLinkTraceLocked(e.rules, flow, a, e.Now(), nil, diagnostic)
 		v.Conflicts = conflicts
 		if action == "allow" || action == "block" {
+			v.processEvaluation = diagnostic
 			v.Rule = effective
 			v.Reason = "decided by committed rule edit; FlowGate permission is not proof of delivery"
 			v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]

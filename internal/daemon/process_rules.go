@@ -1,12 +1,14 @@
 package daemon
 
 import (
+	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
 	"net"
 	"reflect"
+	"strconv"
 	"time"
 )
 
@@ -77,10 +79,20 @@ func (e *Engine) activeRulesLocked(rules []policy.Rule) []policy.Rule {
 }
 
 func (e *Engine) activeRulesWithLinksLocked(rules []policy.Rule, lookup func() ([]net.Interface, error)) []policy.Rule {
+	return e.activeRulesWithLinksTraceLocked(rules, lookup, nil)
+}
+
+func (e *Engine) activeRulesWithLinksTraceLocked(rules []policy.Rule, lookup func() ([]net.Interface, error), trace map[string]*decisionlog.ProcessRuleEvaluation) []policy.Rule {
 	out := append([]policy.Rule{}, rules...)
 	for i := range out {
-		if (out[i].Preset != nil || !out[i].Filter.Process.IsZero()) && e.targetStateLocked(out[i]).State != "active" {
-			out[i].Disabled = true
+		if out[i].Preset != nil || !out[i].Filter.Process.IsZero() {
+			state := e.targetStateLocked(out[i])
+			if t := trace[out[i].ID]; t != nil {
+				t.HandleState, t.HandleReason = state.State, clip(state.Reason, 256)
+			}
+			if state.State != "active" {
+				out[i].Disabled = true
+			}
 		}
 	}
 	resolveRuleInterfaces(out, lookup)
@@ -132,19 +144,42 @@ func (e *Engine) evaluateClassifiedLocked(rules []policy.Rule, f identity.Flow, 
 type packetLinkObservation struct{ loopback, known bool }
 
 func (e *Engine) evaluateClassifiedLinkLocked(rules []policy.Rule, f identity.Flow, a identity.Attribution, now time.Time, link *packetLinkObservation) (string, string, []string, bool) {
+	return e.evaluateClassifiedLinkTraceLocked(rules, f, a, now, link, nil)
+}
+func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identity.Flow, a identity.Attribution, now time.Time, link *packetLinkObservation, diagnostic *decisionlog.ProcessEvaluation) (string, string, []string, bool) {
+	trace := map[string]*decisionlog.ProcessRuleEvaluation{}
+	if diagnostic != nil && a.Application != nil && a.Principal() != nil {
+		for _, r := range rules {
+			if !r.Filter.Process.IsZero() && r.Filter.Application == a.Application.Key && r.Filter.UID == a.Principal().UID {
+				if len(diagnostic.Rules) >= 16 {
+					diagnostic.RulesOmitted++
+					continue
+				}
+				diagnostic.Rules = append(diagnostic.Rules, decisionlog.ProcessRuleEvaluation{ID: r.ID, Version: strconv.FormatUint(r.Version, 10), Reason: "not_evaluated_flow_filter", HandleState: "not_checked", HandleReason: "not_checked"})
+			}
+		}
+		for i := range diagnostic.Rules {
+			trace[diagnostic.Rules[i].ID] = &diagnostic.Rules[i]
+		}
+	}
 	defer diagnostics.Begin(diagnostics.PolicyEvaluate).End()
 	// Do not validate process/preset targets and resolve interfaces for scopes
 	// which cannot match this packet. Equal program scopes share these fields,
 	// so newest-setting/disabled-setting precedence is preserved.
 	rules = policy.FlowCandidates(rules, f)
+	for _, r := range rules {
+		if t := trace[r.ID]; t != nil {
+			t.Reason = "not_evaluated"
+		}
+	}
 	var links []net.Interface
 	linksOK := false
-	active := e.activeRulesWithLinksLocked(rules, func() ([]net.Interface, error) {
+	active := e.activeRulesWithLinksTraceLocked(rules, func() ([]net.Interface, error) {
 		var err error
 		links, err = identity.InterfacesForFlow(f)
 		linksOK = err == nil
 		return links, err
-	})
+	}, trace)
 	for i, r := range active {
 		if r.Filter.PeerService != (policy.PeerService{}) && policy.ProtocolMatches(r.Filter.Protocol, f.Protocol) && f.Direction == r.Filter.Direction && f.Remote.Port() == r.Filter.RemotePort && f.Remote.Addr().String() == r.Filter.RemoteAddress && !e.peerServiceMatches(f, r.Filter.PeerService) {
 			active[i].Disabled = true
@@ -154,7 +189,7 @@ func (e *Engine) evaluateClassifiedLinkLocked(rules []policy.Rule, f identity.Fl
 		}
 	}
 	nonLoopback := false
-	action, rule, conflicts := policy.EvaluateSessionObserved(active, f, a, now, e.Generation, func(f identity.Flow) bool {
+	action, rule, conflicts := policy.EvaluateSessionTraced(active, f, a, now, e.Generation, func(f identity.Flow) bool {
 		var device, known bool
 		if linksOK {
 			device, known = identity.LoopbackDeviceOnInterfaces(f, links)
@@ -165,7 +200,28 @@ func (e *Engine) evaluateClassifiedLinkLocked(rules []policy.Rule, f identity.Fl
 		}
 		nonLoopback = known && !device
 		return identity.IsLoopbackFlowOnDevice(f, device)
+	}, func(r policy.Rule, reason string) {
+		if t := trace[r.ID]; t != nil {
+			t.Reason = reason
+		}
 	})
+	for _, t := range trace {
+		if t.Reason == "disabled" && t.HandleState == "inactive" {
+			t.Reason = "inactive_process_handle"
+		}
+		if t.Reason == "matched" {
+			found := false
+			for _, id := range conflicts {
+				if id == t.ID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Reason = "excluded_by_root_fallback"
+			}
+		}
+	}
 	return action, rule, conflicts, nonLoopback
 }
 
@@ -288,4 +344,27 @@ func (e *Engine) verifyProcessEdit(b identity.Instance) error {
 		}
 	}
 	return mutationError("unsupported_process", "No current exclusive native socket ownership for this process")
+}
+
+func newProcessEvaluation(a identity.Attribution) *decisionlog.ProcessEvaluation {
+	d := &decisionlog.ProcessEvaluation{Basis: "initial_policy_evaluation", VisibilityComplete: a.VisibilityComplete, SocketCount: len(a.Sockets), OwnerCount: len(a.Owners), Rules: []decisionlog.ProcessRuleEvaluation{}}
+	if len(a.Sockets) == 1 {
+		s := a.Sockets[0]
+		if s.Cookie != "" {
+			d.SocketCookie = &s.Cookie
+		}
+		if s.Inode != 0 {
+			d.SocketInode = &s.Inode
+		}
+	}
+	if len(a.Owners) == 1 {
+		p := a.Owners[0]
+		if p.PID > 0 {
+			d.OwnerPID = &p.PID
+		}
+		if p.Start != "" {
+			d.OwnerStartTicks = &p.Start
+		}
+	}
+	return d
 }

@@ -61,6 +61,7 @@ type Event struct {
 	// Decision-log bookkeeping (never serialized): the rule exactly as evaluated,
 	// whether this result was a capacity refusal, and record-once flags so packet
 	// retransmissions and repeated handling never produce duplicate records.
+	processEvaluation    *decisionlog.ProcessEvaluation
 	decided              *policy.Rule
 	capacity             bool
 	historyOnly          bool // immediate policy outcome; no held decision or Once lease depends on it
@@ -399,7 +400,11 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	e.expire(now)
 	e.pruneLeasesLocked(now, false)
 	key := f.Key() + "|" + token
-	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkLocked(e.rules, f, a, now, link)
+	var processEvaluation *decisionlog.ProcessEvaluation
+	if e.Decisions != nil {
+		processEvaluation = newProcessEvaluation(a)
+	}
+	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
 	action, rule, lease := e.leaseOverlayLocked(base, rule, f, a, now)
 	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && a.Application != nil {
 		valid := old.Rule == rule && ((old.State == "allowed" && action == "allow") || (old.State == "blocked" && action == "block") || (old.State == "awaiting-decision" && action == "ask"))
@@ -415,6 +420,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	}
 
 	v := Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a, FirstSeen: now, Deadline: now.Add(e.Timeout), Rule: rule, Conflicts: conflicts, Token: token, Permission: "once: this TCP connection or UDP tuple for 30 seconds; exact application and remote endpoint"}
+	v.processEvaluation = processEvaluation
 	v.logAttemptID, v.logDeadline = v.ID, v.Deadline
 	// Unsafe ownership is deliberately re-evaluated for every packet. Preserve
 	// only its logging identity within a fixed lease, never its verdict authority.

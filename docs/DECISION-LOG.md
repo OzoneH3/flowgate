@@ -246,3 +246,31 @@ The existing host monitor generation `4e18ec0723edb676c156a6b0ae4e9db9` and acti
 UDP collector generation `8936d03cf0ff1e320ffba001c59b159b` were unchanged before/
 after. Enforcement remains stopped. No host executable, database, collector,
 networking or firewall was upgraded or modified in this task.
+
+### Decision-time process-rule evidence
+
+New records can contain `process_evaluation` with the socket and owner observed
+by the policy evaluation, and process-rule results for the same verified
+application and principal. `basis` distinguishes the initial evaluation from a
+policy re-evaluation that settled a pending request. A subsequent user or
+lifecycle decision can retain the initial evaluation as context; it is not a
+claim that a new policy evaluation occurred. Older records omit this field.
+
+LAB should correlate the sender's socket using **`process_evaluation.socket_cookie`**,
+together with the host/network namespace and observation time. The cookie is a
+string in the existing socket-observation format, not an inode or port. Cookie,
+inode, PID and start ticks are `null` when unavailable or not uniquely observed;
+counts and `visibility_complete` explain the observation's shape. An inode of
+zero is unavailable. None of these values is reconstructed from a later `/proc`
+lookup. A socket cookie correlates a socket, not receiver delivery.
+
+Each `rules` entry gives the ID, decimal version, actual evaluation reason, and
+the pinned handle state and reason captured during the same evaluation.
+`matched` means the rule entered the matching set; precedence can still select
+another matching rule. Exclusion codes identify the first evaluator check that
+failed; `not_evaluated*` indicates a prior gate. The handle can be inactive even
+when an earlier process predicate is the reported exclusion. The list is bounded
+at 16 entries and `rules_omitted` counts the remainder. Rules are listed only
+when the observed application and principal identify their scope. Existing
+record-level machine/self visibility applies unchanged. This diagnostic does
+not establish why an earlier RC16 record excluded a rule or prove delivery.

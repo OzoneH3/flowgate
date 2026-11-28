@@ -190,17 +190,48 @@ func EvaluateSession(rules []Rule, f identity.Flow, a identity.Attribution, now 
 // EvaluateSessionObserved uses the caller's fresh kernel loopback observation
 // for this evaluation. It must never be a cached verdict or link observation.
 func EvaluateSessionObserved(rules []Rule, f identity.Flow, a identity.Attribution, now time.Time, session string, loopback func(identity.Flow) bool) (string, string, []string) {
+	return EvaluateSessionTraced(rules, f, a, now, session, loopback, nil)
+}
+
+// EvaluateSessionTraced reports process-binding checks performed by this evaluation.
+func EvaluateSessionTraced(rules []Rule, f identity.Flow, a identity.Attribution, now time.Time, session string, loopback func(identity.Flow) bool, trace func(Rule, string)) (string, string, []string) {
 	if action, id, ids := EvaluateNetworkEndpoint(rules, f, now); id != "" {
+		if trace != nil {
+			for _, r := range rules {
+				if !r.Filter.Process.IsZero() {
+					trace(r, "not_evaluated_network_endpoint")
+				}
+			}
+		}
 		return action, id, ids
 	}
 	localhost := loopback(f)
 	if localhost {
+		previous := rules
 		rules = LoopbackRules(rules, f, now)
+		if trace != nil {
+			present := map[string]bool{}
+			for _, r := range rules {
+				present[r.ID] = true
+			}
+			for _, r := range previous {
+				if !r.Filter.Process.IsZero() && !present[r.ID] {
+					trace(r, "not_evaluated_loopback_filter")
+				}
+			}
+		}
 		if len(rules) == 0 {
 			return "allow", DefaultLoopback, nil
 		}
 	}
 	if a.Application == nil || a.Application.Key == "" || a.Application.Revision == "" || a.Principal() == nil {
+		if trace != nil {
+			for _, r := range rules {
+				if !r.Filter.Process.IsZero() {
+					trace(r, "not_evaluated_unsafe_attribution")
+				}
+			}
+		}
 		return "block", "unsafe-attribution", nil
 	}
 	var matches []Rule
@@ -214,54 +245,96 @@ func EvaluateSessionObserved(rules []Rule, f identity.Flow, a identity.Attributi
 		// native shared-runtime rules. Explicit AllPrograms scopes retain their
 		// normal UID, direction, network and protocol checks below.
 		if !x.AllPrograms && identity.RuntimeRuleBlocked(a.Application) != "" && (x.Process.IsZero() || !identity.NativeProcessAuthority(a)) {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "runtime_authority_unavailable")
+			}
 			continue
 		}
-		if !x.Process.IsZero() && (session == "" || x.Process.Session != session || !a.VisibilityComplete || len(a.Owners) != 1 || len(a.Sockets) != 1 || !x.Process.Matches(a.Owners[0])) {
-			continue
+		if !x.Process.IsZero() {
+			reason := ProcessBindingReason(x.Process, session, a)
+			if trace != nil {
+				trace(r, reason)
+			}
+			if reason != "process_binding_matches" {
+				continue
+			}
 		}
 		if r.Disabled {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "disabled")
+			}
 			continue
 		}
 		if !r.Expires.IsZero() && !now.Before(r.Expires) {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "expired")
+			}
 			continue
 		}
 		if (!x.AllPrograms && !r.MatchesApplication(a.Application.Key, a.Application.Revision, a.Principal().UID, *a.Application)) || (x.AllPrograms && !x.AllUIDs && x.UID != a.Principal().UID) || x.Direction != f.Direction || !ProtocolMatches(x.Protocol, f.Protocol) {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "application_principal_or_flow_mismatch")
+			}
 			continue
 		}
 		if x.NetworkZone != "" {
 			scope := f.NetworkScope
 			if x.ZoneModel == identity.AutomaticZoneModel {
 				if scope.Source != identity.AutomaticZoneModel {
+					if trace != nil && !x.Process.IsZero() {
+						trace(r, "zone_model_mismatch")
+					}
 					continue
 				}
 			} else if scope.Source == identity.AutomaticZoneModel {
 				scope.State, scope.Zone = scope.LegacyState, scope.LegacyZone
 			}
 			if scope.State != "known" || scope.Zone != x.NetworkZone {
+				if trace != nil && !x.Process.IsZero() {
+					trace(r, "zone_unknown_or_mismatch")
+				}
 				continue
 			}
 		}
 		if x.Remote != "" && x.Remote != f.Remote.String() {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "remote_endpoint_mismatch")
+			}
 			continue
 		}
 		if x.LocalPort != 0 && x.LocalPort != f.Local.Port() {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "local_port_mismatch")
+			}
 			continue
 		}
 		if x.RemotePort != 0 && x.RemotePort != f.Remote.Port() {
+			if trace != nil && !x.Process.IsZero() {
+				trace(r, "remote_port_mismatch")
+			}
 			continue
 		}
 		if x.RemoteAddress != "" && x.RemoteAddress != "*" {
 			prefix, err := netip.ParsePrefix(x.RemoteAddress)
 			if err == nil {
 				if !prefix.Contains(f.Remote.Addr()) {
+					if trace != nil && !x.Process.IsZero() {
+						trace(r, "remote_address_mismatch")
+					}
 					continue
 				}
 			} else {
 				addr, err := netip.ParseAddr(x.RemoteAddress)
 				if err != nil || addr != f.Remote.Addr() {
+					if trace != nil && !x.Process.IsZero() {
+						trace(r, "remote_address_mismatch")
+					}
 					continue
 				}
 			}
+		}
+		if trace != nil && !x.Process.IsZero() {
+			trace(r, "matched")
 		}
 		matches = append(matches, r)
 	}
@@ -301,6 +374,26 @@ func EvaluateSessionObserved(rules []Rule, f identity.Flow, a identity.Attributi
 		return "ask", "default-ask", ids
 	}
 	return matches[0].Action, matches[0].ID, ids
+}
+
+// ProcessBindingReason is the exact process-binding predicate used by evaluation.
+func ProcessBindingReason(p identity.Instance, session string, a identity.Attribution) string {
+	switch {
+	case session == "":
+		return "session_unavailable"
+	case p.Session != session:
+		return "session_mismatch"
+	case !a.VisibilityComplete:
+		return "visibility_incomplete"
+	case len(a.Owners) != 1:
+		return "owner_count_not_one"
+	case len(a.Sockets) != 1:
+		return "socket_count_not_one"
+	case !p.Matches(a.Owners[0]):
+		return "owner_instance_mismatch"
+	default:
+		return "process_binding_matches"
+	}
 }
 
 func actionRank(a string) int {

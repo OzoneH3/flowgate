@@ -46,6 +46,7 @@ func clip(s string, n int) string {
 // decision time. Unknown values stay absent; direction comes only from the hook.
 func (e *Engine) baseRecord(v *Event, kind string) decisionlog.Record {
 	r := decisionlog.Record{Revalidation: v.Revalidation, ID: decisionlog.NewRecordID(), Time: e.Now(), Generation: e.Generation, Mode: e.Mode, Kind: kind, RequestID: v.ID, Delivery: "not_observed"}
+	r.ProcessEvaluation = v.processEvaluation
 	if e.Evaluation != nil {
 		r.Mode = "host-enforcement"
 		r.EvaluationID = e.Evaluation.Status().ID
@@ -161,10 +162,19 @@ func (e *Engine) settlePendingLocked(reason string) {
 			e.noteSettledLocked(v)
 			continue
 		}
-		action, rule, matches, lease := e.policyLocked(v.Flow, a, now)
+		flow := v.Flow
+		flow.NetworkScope = e.Zones.ClassifyFlow(flow)
+		var diagnostic *decisionlog.ProcessEvaluation
+		if e.Decisions != nil {
+			diagnostic = newProcessEvaluation(a)
+			diagnostic.Basis = "policy_reevaluation"
+		}
+		action, rule, matches, _ := e.evaluateClassifiedLinkTraceLocked(e.rules, flow, a, now, nil, diagnostic)
+		action, rule, lease := e.leaseOverlayLocked(action, rule, flow, a, now)
 		if action != "allow" && action != "block" {
 			continue
 		}
+		v.processEvaluation = diagnostic
 		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
 		v.Rule, v.Conflicts, v.decided = rule, matches, e.ruleLocked(rule)
 		v.Reason = "re-evaluated after policy change (" + reason + ")"

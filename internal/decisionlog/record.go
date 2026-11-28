@@ -96,22 +96,45 @@ type Aggregation struct {
 	Last         time.Time `json:"last_seen"`
 	WindowMS     int       `json:"window_ms"`
 }
+
+// ProcessEvaluation is captured at evaluation time, never reconstructed from /proc.
+type ProcessEvaluation struct {
+	Basis              string                  `json:"basis"`
+	VisibilityComplete bool                    `json:"visibility_complete"`
+	SocketCount        int                     `json:"socket_count"`
+	OwnerCount         int                     `json:"owner_count"`
+	SocketCookie       *string                 `json:"socket_cookie"`
+	SocketInode        *uint32                 `json:"socket_inode"`
+	OwnerPID           *int                    `json:"owner_pid"`
+	OwnerStartTicks    *string                 `json:"owner_start_ticks"`
+	Rules              []ProcessRuleEvaluation `json:"rules"`
+	RulesOmitted       int                     `json:"rules_omitted"`
+}
+type ProcessRuleEvaluation struct {
+	ID           string `json:"id"`
+	Version      string `json:"version"`
+	Reason       string `json:"reason"`
+	HandleState  string `json:"handle_state"`
+	HandleReason string `json:"handle_reason"`
+}
+
 type Record struct {
-	EvaluationID string       `json:"evaluation_id,omitempty"`
-	Aggregation  *Aggregation `json:"aggregation,omitempty"`
-	ID           string       `json:"id"`
-	Sequence     string       `json:"sequence"`
-	Time         time.Time    `json:"time"`
-	Generation   string       `json:"generation"`
-	Mode         string       `json:"mode"`
-	Kind         string       `json:"kind"`
-	RequestID    string       `json:"request_id,omitempty"`
-	Flow         *Flow        `json:"flow,omitempty"`
-	Application  *Application `json:"application"`
-	PrincipalUID *uint32      `json:"principal_uid"`
-	Attribution  *Attribution `json:"attribution,omitempty"`
-	Decision     *Decision    `json:"decision,omitempty"`
-	Verdict      *Verdict     `json:"verdict,omitempty"`
+	ProcessEvaluation *ProcessEvaluation `json:"process_evaluation,omitempty"`
+	EvaluationID      string             `json:"evaluation_id,omitempty"`
+	Aggregation       *Aggregation       `json:"aggregation,omitempty"`
+	ID                string             `json:"id"`
+	Sequence          string             `json:"sequence"`
+	Time              time.Time          `json:"time"`
+	Generation        string             `json:"generation"`
+	Mode              string             `json:"mode"`
+	Kind              string             `json:"kind"`
+	RequestID         string             `json:"request_id,omitempty"`
+	Flow              *Flow              `json:"flow,omitempty"`
+	Application       *Application       `json:"application"`
+	PrincipalUID      *uint32            `json:"principal_uid"`
+	Attribution       *Attribution       `json:"attribution,omitempty"`
+	Decision          *Decision          `json:"decision,omitempty"`
+	Verdict           *Verdict           `json:"verdict,omitempty"`
 	// Delivery is always not_observed: FlowGate never observes receiver delivery.
 	Delivery string `json:"delivery,omitempty"`
 	Gap      *Gap   `json:"gap,omitempty"`
