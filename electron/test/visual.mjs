@@ -1,4 +1,5 @@
 // Actual Wayland UI captures + narrow presentation smoke. Real TCP observer and isolated UDP controller.
+import fixtureMetadata from './installed-icon-fixture.cjs';
 import { _electron } from 'playwright-core';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -77,6 +78,7 @@ try {
   assert((await command('start', { job })).ok);
   const fixturePath = path.join(run, 'flowgate-visual-traffic');
   fs.copyFileSync(path.join(root, '.workspace/electron-traffic-fixture'), fixturePath);
+  const { share } = fixtureMetadata.installIconFixture(run, fixturePath);
   const fixture = start(fixturePath);
   await wait(() => fixture.output().includes('pid'));
   start(path.join(root, '.workspace/electron-observer'), [
@@ -98,7 +100,8 @@ try {
     cwd: root,
     env: {
       ...process.env,
-      WAYLAND_DISPLAY: 'wayland-0',
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || 'wayland-0',
+      XDG_DATA_HOME: share,
       XDG_CACHE_HOME: path.join(run, 'cache'),
       TMPDIR: path.join(root, '.workspace/tmp'),
     },
@@ -111,7 +114,7 @@ try {
   await wait(async () => (await snap()).control.connected && (await snap()).observation.connected);
   burst = setInterval(() => fixture.stdin.write('t\n'), 400);
   await sleep(2500);
-  await page.locator('#rows tr').filter({ hasText: 'flowgate-visual-traffic' }).first().click();
+  await page.locator('#rows tr').filter({ hasText: /flowgate-visual-traffic|Fixture Browser/ }).first().click();
   await sleep(3500);
   await page.screenshot({ path: path.join(evidence, 'main.png') });
   const metrics = await page.evaluate(() =>
@@ -148,9 +151,9 @@ try {
     };
   });
   if (stage.startsWith('target')) {
-    const firefox = page.locator('#rows tr').filter({ hasText: 'firefox' }).first();
-    await wait(() => firefox.locator('img').count());
-    await firefox.click();
+    const browser = page.locator('#rows tr').filter({ hasText: 'Fixture Browser' }).first();
+    await wait(() => browser.locator('img').count());
+    await browser.click();
     await wait(() => page.locator('#selectedName img').count());
     await page.screenshot({ path: path.join(evidence, 'installed-icons.png') });
     const invalid = await page.evaluate(() => window.flowgate.applicationIcons(['/etc/passwd']));
@@ -281,7 +284,7 @@ try {
       cwd: root,
       env: {
         ...process.env,
-        WAYLAND_DISPLAY: 'wayland-0',
+        WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || 'wayland-0',
         XDG_CACHE_HOME: path.join(run, 'cache'),
         TMPDIR: path.join(root, '.workspace/tmp'),
       },

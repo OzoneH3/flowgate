@@ -1,5 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { installIconFixture } = require('./installed-icon-fixture.cjs');
 const { ruleStatus, ruleState } = require('../dist/test/rule-status.cjs');
 const {
   desktopEntry,
@@ -97,9 +100,15 @@ test('icon serving only accepts bounded static image formats', () => {
   ])
     assert.equal(safeIcon(Buffer.from(text), '.svg'), false);
 });
-test('actual installed Firefox desktop entry resolves; arbitrary identities do not', async () => {
-  const icons = new ApplicationIcons();
-  const app = { key: 'observed', revision: 'rev', executable: '/usr/lib/firefox/firefox' };
+function iconFixture(t) {
+  const root = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/presentation-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const { executable, share } = installIconFixture(root);
+  return { executable, icons: new ApplicationIcons(root, [share], [], [], []) };
+}
+test('installed desktop entry resolves; arbitrary identities do not', async (t) => {
+  const { icons, executable } = iconFixture(t);
+  const app = { key: 'observed', revision: 'rev', executable };
   const s = state([]);
   s.observation.activity.processes = { p: { application: app } };
   icons.observe(s);
@@ -142,13 +151,13 @@ test('configured labels separate broad constraints, scoped, mixed and absent wit
   assert.equal(configuredPolicy([rule('one'), rule('two')], 10000), 'Scoped · 2');
 });
 
-test('deleted Firefox keeps authoritative identity while resolving installed display metadata', async () => {
-  const icons = new ApplicationIcons();
+test('deleted image keeps authoritative identity while resolving installed display metadata', async (t) => {
+  const { icons, executable } = iconFixture(t);
   const app = {
     key: 'old-inode-key',
     revision: 'old-revision',
-    name: 'firefox (deleted)',
-    executable: '/usr/lib/firefox/firefox (deleted)',
+    name: 'fixture-browser (deleted)',
+    executable: executable + ' (deleted)',
   };
   const s = state([]);
   s.observation.activity.processes = { p: { application: app } };
@@ -156,10 +165,10 @@ test('deleted Firefox keeps authoritative identity while resolving installed dis
   const key = iconKey(app),
     metadata = await icons.metadata([key, 'unobserved']);
   assert.match(metadata[key].icon, /^flowgate:\/\/app\/icons\/.*\.(png|svg)$/);
-  assert.equal(metadata[key].name, 'Firefox');
+  assert.equal(metadata[key].name, 'Fixture Browser');
   assert.equal(metadata[key].source, 'desktop-metadata');
   assert.equal(metadata.unobserved.icon, null);
   assert.equal(app.key, 'old-inode-key');
   assert.equal(app.revision, 'old-revision');
-  assert.equal(app.executable, '/usr/lib/firefox/firefox (deleted)');
+  assert.equal(app.executable, executable + ' (deleted)');
 });

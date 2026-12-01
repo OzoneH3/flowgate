@@ -3,6 +3,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import fixtureMetadata from './installed-icon-fixture.cjs';
 import { _electron } from 'playwright-core';
 const root = path.resolve(import.meta.dirname, '../..');
 const stage = process.env.STAGE || 'before';
@@ -12,7 +13,9 @@ const evidence = path.join(
 );
 fs.mkdirSync(evidence, { recursive: true });
 const run = fs.mkdtempSync(path.join(root, '.workspace/av-'));
+const { executable: browserExecutable, share } = fixtureMetadata.installIconFixture(run);
 const pref = path.join(root, 'build/desktop-session/electron-preferences.json');
+fs.mkdirSync(path.dirname(pref), { recursive: true });
 const old = fs.existsSync(pref) ? fs.readFileSync(pref) : undefined;
 let sequence = 1,
   empty = false,
@@ -20,7 +23,7 @@ let sequence = 1,
   app,
   collected = new Date().toISOString();
 const names = [
-  'Firefox',
+  'Fixture Browser',
   'Desktop file manager',
   'Terminal',
   'Document viewer',
@@ -41,7 +44,7 @@ const rows = names.map((name, i) => {
   const id = `${10000 + i}:fixture`;
   const executable =
     i === 0
-      ? '/usr/lib/firefox/firefox'
+      ? browserExecutable
       : `/synthetic/application/${i}/long/path/to/${name.replaceAll(' ', '-')}`;
   processes[id] = {
     id,
@@ -257,7 +260,8 @@ try {
     cwd: root,
     env: {
       ...process.env,
-      WAYLAND_DISPLAY: 'wayland-0',
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || 'wayland-0',
+      XDG_DATA_HOME: share,
       XDG_CACHE_HOME: path.join(run, 'cache'),
       TMPDIR: path.join(root, '.workspace/tmp'),
     },
@@ -271,7 +275,7 @@ try {
   assert.equal(await page.locator('#graphSource').inputValue(), 'udp');
   assert.match(await page.locator('#rows tr').first().innerText(), /—/);
   await page.selectOption('#activitySource', 'tcp');
-  await page.locator('#rows tr').filter({ hasText: 'Firefox' }).first().locator('.name').click();
+  await page.locator('#rows tr').filter({ hasText: 'Fixture Browser' }).first().locator('.name').click();
   await sleep(1200);
   await page.evaluate(
     () =>
@@ -311,12 +315,9 @@ try {
   );
   metrics.dpr = await page.evaluate(() => devicePixelRatio);
   assert.equal(await page.locator('#rows tr').filter({ hasText: 'Unidentified' }).count(), 1);
-  if (fs.existsSync('/usr/lib/firefox/firefox'))
-    assert(
-      await page.locator('#rows tr').filter({ hasText: 'Firefox' }).first().locator('img').count(),
-    );
+  await page.locator('#rows tr').filter({ hasText: 'Fixture Browser' }).first().locator('img').waitFor();
   assert.match(await page.locator('#graphSource').textContent(), /UDP API/);
-  assert.equal(await page.locator('#selectedExecutable').innerText(), '/usr/lib/firefox/firefox');
+  assert.equal(await page.locator('#selectedExecutable').innerText(), browserExecutable);
   await page.screenshot({ path: path.join(evidence, 'activity-normal.png') });
   for (const key of ['upload_bps', 'download_bps']) {
     await page.click('.col-' + key + ' button');
@@ -324,10 +325,10 @@ try {
     await page.click('.col-' + key + ' button');
     assert.equal(await page.locator('.col-' + key).getAttribute('aria-sort'), 'ascending');
   }
-  await page.locator('#rows tr').filter({ hasText: 'Firefox' }).first().locator('.name').click();
+  await page.locator('#rows tr').filter({ hasText: 'Fixture Browser' }).first().locator('.name').click();
   await page
     .locator('#rows tr')
-    .filter({ hasText: 'Firefox' })
+    .filter({ hasText: 'Fixture Browser' })
     .first()
     .locator('.policy-cell')
     .first()
@@ -336,7 +337,7 @@ try {
   await page.waitForSelector('.activity-quick');
   await page.screenshot({ path: path.join(evidence, 'policy-normal.png') });
   await page.keyboard.press('Escape');
-  await page.locator('#rows tr').filter({ hasText: 'Firefox' }).first().locator('.name').click();
+  await page.locator('#rows tr').filter({ hasText: 'Fixture Browser' }).first().locator('.name').click();
   const selected = await page.locator('#rows tr[aria-selected=true]').getAttribute('data-id');
   await page.keyboard.press('ArrowDown');
   assert.notEqual(

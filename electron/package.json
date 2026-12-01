@@ -7,6 +7,7 @@
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
     "start": "electron .",
+    "pretest": "mkdir -p ../.workspace",
     "test": "node --test test/*.test.cjs"
   },
   "devDependencies": {
