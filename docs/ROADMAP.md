@@ -45,6 +45,21 @@ remains compositor-controlled. The qualification steps below originated in
 the November audit and apply again when new numbered bytes are built.
 [December desktop results](COMPATIBILITY.md#development-build-2cd1d6a2--1-december-2026)
 
+RC20 closed the Fedora GNOME and Pop!_OS COSMIC investigation. Neither
+stock compositor automatically placed the interactive review in the bottom
+right or kept it above a refocused editor. Per-window compositor controls
+did both on each desktop. Notification arrival preserved typing, and the
+installed launcher provided a keyboard route to Pending. A separate
+COSMIC layer-shell experiment positioned a noninteractive copy.
+[Placement and operator routes](COMPATIBILITY.md)
+
+Hold the numbered RC20 archive. Source changes after RC20 correct a
+duplicate X11 instance across equivalent display names and a disappearing
+KWin review when terminal request metadata arrives late. The next numbered
+archive must include and qualify those changes. The per-state report
+records the original matrix and same-byte repeats.
+[RC20 desktop qualification](RC20-DESKTOP-QUALIFICATION.md)
+
 ### P0 · Qualify the next release
 
 1. **Patch Electron and select one candidate.** Update the lockfile to a patched

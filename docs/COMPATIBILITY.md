@@ -3,6 +3,73 @@
 The standalone package targets x86-64 Linux with systemd. Results below are
 specific to the recorded package, guest and test. [Standalone verification record](STANDALONE-RELEASE.md#verification-record)
 
+## RC20 desktop qualification · 1 December 2026
+
+RC20 is `0.1.0-rc.20-f36d20b74b7c`. RC19 original matrix
+`1796161243575133682` remains the comparison point, with 230 API passes and
+1,020 GUI passes, 3 failures, 21 blockers and 27 inapplicable states. The
+numbered archive SHA-256 is
+`61aa8d462f512005d18582ea9804028c790398e3f2773e7efd7d84485c08e1c4`.
+[RC20 results and individual dispositions](RC20-DESKTOP-QUALIFICATION.md)
+
+**Quit review.** On COSMIC, Cinnamon and Xfce, both button labels were visible
+in the composited guest framebuffer on first presentation. VM Tab reached
+**Quit FlowGate UI**, Shift+Tab returned to **Keep running**, and Enter
+retained the process and both pending requests. No decision was submitted.
+The pointer runs used the installed GUI and two seeded requests. Guests
+`5bd389d06ba7`, `a3f659f5479a` and `159bce1c832f`, respectively.
+
+**Keyboard launcher.** The installed application entry raises FlowGate and gives
+access to **Pending requests** (Ctrl+2) and **File → Quit FlowGate UI**. From
+the stock keyboards, the tested application searches were Super on Cinnamon,
+Super+A on COSMIC, Super+Space on Hyprland and Alt+F3 on Xfce. In each guest
+the search result raised the tray process, both pending IDs remained after
+Keep running, and the fixture received zero writes. Guests `9fede6cc0ffe`,
+`3750a0b00183`, `bd34cac6d3b3` and `78442802b596`, respectively. On
+Fedora without a tray host, GNOME search opened a fresh foreground process
+after Alt+F4 exited the original. The keyboard then reached both Pending
+rows and both Quit choices. Guest `48d57d357a75`.
+
+Stock Xfce login and Appfinder both used `:0.0` and raised the original
+process in guest `ab885d846c79`. When the first process used `:0` and
+Appfinder used the equivalent `:0.0`, RC20 started a second UI.
+Source follow-up `25c1810b` raised the original window across these names
+in guest `dae988a1c9cd`. The numbered RC20 archive predates that fix.
+
+**Expiry.** On stock Fedora GNOME, guest `11038a7ff495` showed **Request
+expired** in the open prompt and after reopening Details 7.785 seconds after
+expiry. Both Once buttons were disabled. Each Always button's tooltip
+described its future-only effect. Details also displayed that scope. Explicit
+Allow always sent one future-rule save to the fixture and zero decisions on
+the ended request.
+
+On CachyOS Plasma an open review could disappear between local expiry and
+the daemon reporting its future-rule eligibility. KWin minimized the
+window and set its opacity to zero in `93a73ef27b97`. Source correction
+`b40eca84` kept the window visible through delayed metadata in
+`2b2b61d252bf`, with both Once actions disabled. This correction also
+postdates the RC20 archive.
+
+**Permission-window placement.** At 1920×1080 with a maximized editor, a
+notification click opened the 745×590 review at (588,261) on GNOME and
+(588,155) on COSMIC. Clicking the editor then covered the review on both.
+The editor kept typing throughout notification arrival, and the activated
+request showed both endpoints with zero decisions. The installed BrowserWindow
+requested bottom-right x/y bounds and `alwaysOnTop`. Each compositor chose
+the actual position and allowed the editor to cover it on refocus.
+[Electron window documentation](https://www.electronjs.org/docs/latest/api/base-window#winsetalwaysontopflag-level-relativelevel)
+
+| Stock operator action | Observed on the installed window |
+| --- | --- |
+| Fedora GNOME · Alt+Space → Always on Top, then Super-drag | The window finished 10 px from the right and bottom edges and remained visible while the editor received input. Guest `b897c45ddc37`. |
+| Pop!_OS COSMIC · right-click the review header → Sticky window, then Super-drag | The window finished 9 px from each edge. Refocusing and typing in the editor left the review visible in this guest. Guest `b7e36c099381`. |
+
+COSMIC also exposed layer-shell v5. A separately created, noninteractive layer
+surface displayed a copy of the review 10 px from each edge, above the
+refocused editor. The actual permission window stayed at its original
+position. This experiment is outside the shipped package. Guest
+`f69436601159`. Stock Fedora advertised no layer-shell interface.
+
 ## Development build 2cd1d6a2 · 1 December 2026
 
 The archive for `0.1.0-rc.17.dev-2cd1d6a2a7ec` has SHA-256
@@ -59,7 +126,8 @@ Ubuntu opened the menu but its verifier compared two different menu item
 IDs at activation. The remaining blocked state was Hyprland’s pending
 Quit confirmation. A focused repeat on `e4500fee89df` passed that confirmation
 on RC17. Each graphical profile excluded three checkout-only states.
-GNOME and COSMIC popup corner placement and stacking remain open.
+GNOME and COSMIC popup corner placement and stacking were open at RC17.
+The RC20 tests above measured each property and verified manual window controls.
 
 Focused RC17 runs supplemented those results. On Ubuntu GNOME the driver
 read the focused action’s current exported menu ID immediately before
