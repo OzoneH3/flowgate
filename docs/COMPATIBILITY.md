@@ -3,6 +3,28 @@
 The standalone package targets x86-64 Linux with systemd. Results below are
 specific to the recorded package, guest and test. [Standalone verification record](STANDALONE-RELEASE.md#verification-record)
 
+## Development build 2cd1d6a2 · 1 December 2026
+
+The archive for `0.1.0-rc.17.dev-2cd1d6a2a7ec` has SHA-256
+`3002b936f53bf199e5d6faa8b3cb2a1f04d39f20b384d344209934e3f0df4b07`.
+The following focused runs used that archive.
+
+| Desktop | Observation | Guest |
+| --- | --- | --- |
+| Fedora GNOME, Pop!_OS COSMIC, CachyOS Hyprland | A background request produced a stock notification. The editor kept every keystroke. Clicking the banner opened the intended request, showed both endpoints and all four enabled decision buttons, and submitted zero decisions. | `10a6d3c2a90c`, `cc5bfe1346f3`, `be457f135775` |
+| Fedora GNOME, Kubuntu Plasma | On GNOME's smallest available mode (800×600), all six reviewed controls fit and accepted a hit at their centers. On Kubuntu the KWin placement hook presented the permission window while the editor retained focus. Both runs used fixture requests. | `cca09d2bab4a`, `85e2bd8d3450` |
+| Xubuntu Xfce | At 848×480 the main window exposed the full Allow button. Selecting one live request, allowing it once and opening its recorded outcome matched both endpoints. A separate stock-launcher run exercised keyboard review. Each target received one delivery, each competitor stayed pending at zero, and saved rules were unchanged. | `e41093ff956d`, `6d14c0001bd6` |
+| Fedora GNOME, Pop!_OS COSMIC | Input through the installed renderer selected a live Pending request and opened its recorded outcome. Both endpoints and the user/once decision matched. Only the target received a payload. | `e0e580583e36`, `e1e57102395b` |
+| Short Wayland displays | On GNOME at 800×600 and COSMIC, Plasma and Hyprland at 640×480, each operator opened the selected live request, focused Allow once and used the VM keyboard to submit. Each linked decision matched both endpoints. The target received one delivery, the competitor stayed pending at zero, and saved rules were unchanged. | GNOME `0d13f1845a66`, COSMIC `cb0cd9e81755`, Plasma `1da5fc668d85`, Hyprland `91b85d1c62a5` |
+
+When notifications are unavailable, open **Pending requests** from the main
+window. The compositor controls the position of an explicitly opened window.
+On short Plasma the operator clicked the permission window's title before
+using Tab and Enter. The Hyprland guest cleared its first-login setup at
+1280×800 and restored 640×480 before the test connections began.
+On Fedora without a tray host, the installed application launcher opens FlowGate.
+[Desktop controls](../electron/README.md)
+
 ## RC17 matrix · 28 November 2026
 
 Run `1795898713721642962` installed `0.1.0-rc.17-ce6c54c23595`.

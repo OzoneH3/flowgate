@@ -34,12 +34,16 @@ exclusions and recovery. [Backend measurements](RC17-BACKEND-CHECKS.md)
 
 ## Roadmap
 
-### TODO · Permission popup placement
+### Permission review on Wayland
 
-- [ ] Investigate supported GNOME Wayland integration for bottom-right placement
-  and above-window stacking. Verify both on stock Fedora without focus theft.
-- [ ] On COSMIC, reproduce the popup opening at the top center. Verify
-  bottom-right placement and above-window stacking without stealing focus.
+Automatic RC17 permission windows interrupted typing on stock Fedora GNOME,
+Pop!_OS COSMIC and CachyOS Hyprland. Development build `2cd1d6a2` uses a
+desktop notification on native Wayland without the KWin placement hook.
+In native checks on all three desktops, typing continued in the editor and a
+deliberate notification click opened the exact request. Window placement
+remains compositor-controlled. The qualification steps below originated in
+the November audit and apply again when new numbered bytes are built.
+[December desktop results](COMPATIBILITY.md#development-build-2cd1d6a2--1-december-2026)
 
 ### P0 · Qualify the next release
 

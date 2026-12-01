@@ -38,7 +38,7 @@ These GUI results cover installed Electron with fixture requests. The API
 suite includes separate receiver measurements. [Profile results and focused reruns](docs/COMPATIBILITY.md)
 
 - **Permissions** require verified ownership. The Wine owner-census adapter supports documented Wine 10.0 and 11.x capabilities. Some direct-client lookups require an exact tested broker build. A launcher or shared prefix cannot grant another executable permission. [Runtime coverage](docs/WINE.md)
-- **Tray and popups** depend on the desktop. On stock Fedora GNOME, use the installed application launcher, the Pending requests tab, and File → Quit FlowGate UI. Placement and stacking vary by compositor. [Desktop coverage](docs/COMPATIBILITY.md)
+- **Tray and popups** depend on the desktop. On stock Fedora GNOME, use the installed application launcher, the Pending requests tab, and File → Quit FlowGate UI. On development build `2cd1d6a2`, native Wayland sessions without the KWin placement hook show a notification for a request that arrives in the background. Click it to review, or open Pending requests. The compositor places the permission window. [Desktop coverage](docs/COMPATIBILITY.md)
 - **Traffic limits** are experimental. Download limiting covers eligible established TCP flows. Wine shaping requires a verified live outgoing TCP socket. Unknown zone membership cannot select a zone-specific cap. [Download limiter](docs/DOWNLOAD-LIMITER.txt) · [Zone shaping](docs/ZONE-SHAPING.txt)
 
 ## Desktop screenshots

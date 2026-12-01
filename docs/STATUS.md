@@ -7,6 +7,13 @@ refusal passed a focused rerun on identical bytes. The GUI matrix recorded
 the published download. Fresh installations start in Monitoring. The operator
 chooses a protection direction and starts it explicitly. [Detailed compatibility record](COMPATIBILITY.md) · [Installation](STANDALONE-RELEASE.md)
 
+The separately tested development build `2cd1d6a2` adds notification-first
+review on native Wayland without the KWin placement hook and fits the main
+window to short displays. Focused guest runs covered notification activation,
+receiver-backed review, Xubuntu preview diagnostics, and Debian upgrade and
+rollback. The ten-profile matrix above belongs to numbered RC17.
+[Development build results](COMPATIBILITY.md#development-build-2cd1d6a2--1-december-2026)
+
 ## Earlier Wine UDP speedup release
 
 This release excludes the unfinished shared-observation work and retains
