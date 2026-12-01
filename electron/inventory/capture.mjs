@@ -245,11 +245,18 @@ async function verifyX11Tooltip(page, pid, fixtureCalls) {
     return { id, pid: Number(data.match(/_NET_WM_PID[^=]*= (\d+)/)?.[1]),
       title: data.match(/_NET_WM_NAME[^=]*= "(.*)"/)?.[1] };
   }
-  const clientIds = measure('xprop', ['-root', '_NET_CLIENT_LIST']).match(/0x[0-9a-f]+/ig) ?? [];
-  const windows = clientIds.map(properties).filter(w => w.pid === pid);
-  const permission = windows.filter(w => /^FlowGate — connection permission · \d+$/.test(w.title));
-  const main = windows.filter(w => w.title === 'FlowGate');
-  if (permission.length !== 1 || main.length !== 1) throw Error('Expected one PID-owned main and permission window');
+  const {permission, otherWindow} = await until(() => {
+    const ids = measure('xprop', ['-root', '_NET_CLIENT_LIST']).match(/0x[0-9a-f]+/ig) ?? [];
+    const clients = ids.map(properties);
+    const windows = clients.filter(w => w.pid === pid);
+    const target = windows.filter(w => /^FlowGate — connection permission · \d+$/.test(w.title));
+    if (target.length !== 1) return null;
+    const active = measure('xprop', ['-root', '_NET_ACTIVE_WINDOW']).match(/0x[0-9a-f]+/i)?.[0];
+    const otherWindow = windows.find(w => w.title === 'FlowGate') ??
+      clients.find(w => w.id === active && w.pid !== pid && w.title && w.title !== 'Desktop' && w.pid) ??
+      clients.find(w => w.pid !== pid && w.title && w.title !== 'Desktop' && w.pid);
+    return otherWindow && {permission:target[0], otherWindow};
+  }, 'Could not identify mapped native permission and focus-loss windows', 8000);
   const activate = async target => {
     measure('/usr/bin/python3', ['-B', '-c', [
       'import gi, sys',
@@ -257,7 +264,8 @@ async function verifyX11Tooltip(page, pid, fixtureCalls) {
       'from gi.repository import Gdk, GdkX11',
       'display = Gdk.Display.get_default()',
       'window = GdkX11.X11Window.foreign_new_for_display(display, int(sys.argv[1], 16))',
-      'window.focus(GdkX11.x11_get_server_time(window))',
+      'window.show()',
+      'window.focus(Gdk.CURRENT_TIME)',
       'display.sync()',
     ].join('\n'), target.id]);
     return until(() => {
@@ -278,16 +286,16 @@ async function verifyX11Tooltip(page, pid, fixtureCalls) {
       state.text === 'Allow this connection only.' && state;
   };
   const states = [];
-  const initial = await activate(permission[0]);
+  const initial = await activate(permission);
   await page.tabTo(button);
   states.push({phase:'focused', native:initial, renderer:await until(visible, 'Missing Allow once tooltip')});
-  const other = await activate(main[0]);
+  const other = await activate(otherWindow);
   const blurred = await until(async () => {
     const state = await observe();
     return !state.focused && !state.visible && state;
   }, 'Tooltip stayed visible on focus loss');
   states.push({phase:'blurred', native:other, renderer:blurred});
-  const restored = await activate(permission[0]);
+  const restored = await activate(permission);
   await until(() => page.run(() => document.hasFocus()), 'Permission renderer did not regain seat focus');
   // Give the control a new keyboard focus transition even if X11 restored its old activeElement.
   await page.key('Tab');
