@@ -83,6 +83,7 @@ def pack(identity, output):
         (gui / 'electron').mkdir(parents=True)
         files = {
             'flowgate': BUILD / 'flowgate',
+            'GO-NOTICES.txt': BUILD / 'GO-NOTICES.txt',
             'holder-iterator': BUILD / 'holder-iterator',
             'tcp-initiation': BUILD / 'tcp-initiation-collector',
             'udp-collector': BUILD / 'udp-collector',
