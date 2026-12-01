@@ -162,14 +162,15 @@ export class AutomaticPrompts {
     const c = state.control;
     if (c.generation !== ref.generation) return;
     const current = c.events.find((e) => e.id === ref.id);
-    // Keep an already presented card through expiry when it still has an
-    // application-rule target. The clock can reach zero before the next
-    // daemon list publishes the terminal state and enables the reviewed action.
-    if (canManageRules(c) && current && (current.state === 'awaiting-decision' || current.state === 'expired') &&
-        (requestRuleAvailable(current, c.capabilities) ||
-          (current.state === 'awaiting-decision' && current.remainingMs <= 0 &&
-            current.request_rule?.available && c.capabilities?.includes(REQUEST_RULE_CAPABILITY))))
-      return ref;
+    // The local deadline can precede the terminal list. The daemon may first
+    // advertise a reusable rule target in that list. Keep the current card
+    // mapped across the gap; the clock and the rule preview gate its actions.
+    if (canManageRules(c) && current && c.capabilities?.includes(REQUEST_RULE_CAPABILITY)) {
+      if (current.state === 'awaiting-decision' && current.remainingMs <= 0 && !reviewFailureOf(current))
+        return ref;
+      if ((current.state === 'awaiting-decision' || current.state === 'expired') &&
+          requestRuleAvailable(current, c.capabilities)) return ref;
+    }
     const next = this.follow(state, ref, reviewingRemember);
     if (next?.id === ref.id) return next;
     if (next && state.control.events.some((e) => e.id === next.id && e.remainingMs > minimumRemainingMs))

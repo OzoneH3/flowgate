@@ -320,6 +320,22 @@ test('a visible prompt advances through a burst of distinct eligible requests in
   assert.equal(q.continueVisible(s, ref, false, 1000), undefined);
 });
 
+test('a clock-expired open card waits for the terminal inventory to establish its rule target', () => {
+  const q = new AutomaticPrompts(), s = state(['old', 'retry']);
+  const ref = q.next(s, false);
+  const [old, retry] = s.control.events;
+  s.control.capabilities = ['request-application-rule-v1'];
+  retry.remainingMs = 30_000;
+  old.remainingMs = 0;
+  assert.equal(q.continueVisible(s, ref, false, 1000), ref);
+  assert.equal(q.next(s, false, 1000).id, 'retry', 'a hidden card cannot reopen on its clock');
+  old.state = 'expired';
+  old.reviewFailure = { code: 'stale_decision', terminal: true };
+  assert.equal(q.continueVisible(s, ref, false, 1000).id, 'retry', 'a terminal list with no rule target releases the card');
+  old.request_rule = { available: true };
+  assert.equal(q.continueVisible(s, ref, false, 1000), ref);
+});
+
 test('an open card keeps its verified app rule action after the connection expires', () => {
   const q = new AutomaticPrompts(), s = state(['old', 'retry']);
   const ref = q.next(s, false);
