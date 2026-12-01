@@ -370,6 +370,18 @@ class ReleaseChecks(unittest.TestCase):
         self.assertEqual(args[0][0], str(base / 'gui/new/runtime/electron'))
         self.assertTrue(kwargs['start_new_session'])
 
+    def test_installed_application_entry_requests_visible_window_and_login_stays_background(self):
+        source = Path(__file__).resolve().parents[2] / 'deployment/standalone/flowgate.desktop'
+        command = b'Exec=/usr/local/bin/flowgate-ui'
+        self.assertIn(command + b' --show', source.read_bytes().splitlines())
+        scope = ui['configure_login'].__globals__
+        options = types.SimpleNamespace(remove_autostart=False, restore_autostart=False,
+                                        import_preferences=None, check_autostart=False, enable_autostart=True)
+        with patch.dict(scope, DESKTOP=source):
+            ui['configure_login'](options, self.root)
+        login = self.root / 'autostart/flowgate.desktop'
+        self.assertEqual(ui['managed_login'](login)[1], command)
+
     def test_reload_reports_gui_startup_failure(self):
         base, env = self.reload_environment()
         scope = ui['launch'].__globals__

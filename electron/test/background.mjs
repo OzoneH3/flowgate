@@ -300,10 +300,11 @@ try {
   console.log('PASS synthetic tray-host loss restores a visible recovery window');
   const deadline = (await call(path.join(run, 'api/control.sock'), { operation: 'list' }))
     .enforcement.stops_at;
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
-  }); // Confirmation response simulated; actual Quit handler runs.
+  const confirmation = app.waitForEvent('window');
   menuClick('Quit FlowGate UI');
+  await (await confirmation).getByRole('button', { name: 'Quit FlowGate UI' }).click().catch(error => {
+    if (!/closed|destroyed/i.test(String(error))) throw error;
+  });
   await wait(() => electronProcess.exitCode !== null);
   assert.equal(fs.existsSync(`/proc/${ownedObserverPID}`), false);
   assert.equal(
@@ -311,7 +312,7 @@ try {
     deadline,
   );
   console.log(
-    'PASS explicit tray Quit exits Electron and its owned observer; independent controller retains original deadline (confirmation response simulated)',
+    'PASS explicit tray Quit exits Electron and its owned observer; independent controller retains original deadline',
   );
   fs.writeFileSync(
     path.join(run, 'desktop-notifications.json'),

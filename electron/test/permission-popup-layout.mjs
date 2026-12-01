@@ -953,6 +953,8 @@ async function verifyPolish(app, requestWindow) {
   await prompt.waitForFunction(() => document.querySelector('#requestStatusLine')?.textContent.includes('running process'));
   assert.match(await status.innerText(), /ended.*Allow always.*future connections/);
   assert.doesNotMatch(await status.innerText(), /Remember/);
+  assert.equal(await prompt.locator('#promptCountdown').innerText(), 'Request expired');
+  assert.match(await prompt.locator('#allow').getAttribute('title'), /future connections only/);
   await captureCard('expired-running.png');
   second.request_rule.process_state = 'ended';
   second.request_rule.process_lease_available = false;

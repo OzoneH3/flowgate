@@ -90,7 +90,7 @@ def configure_login(options, config):
                 atomic_user_file(backup, data)
             atomic_user_file(login, data.replace(command, LOGIN_EXEC, 1))
     elif options.enable_autostart:
-        atomic_user_file(login, DESKTOP.read_bytes())
+        atomic_user_file(login, DESKTOP.read_bytes().replace(LOGIN_EXEC + b' --show\n', LOGIN_EXEC + b'\n', 1))
 
 
 def stop_installed():
@@ -131,7 +131,7 @@ def stop_installed():
             os.close(fd)
 
 
-def launch(reload=False):
+def launch(reload=False, show=False):
     if reload and not (os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')):
         print('FlowGate update complete. Launch flowgate-ui from your desktop session.')
         return
@@ -163,6 +163,8 @@ def launch(reload=False):
         '--observer', '/run/flowgate-api/daemon.sock.monitor',
         '--control', '/run/flowgate-api/daemon.sock',
     ]
+    if show:
+        argv.append('--show')
     if reload:
         stop_installed()
         child = subprocess.Popen(
@@ -188,6 +190,7 @@ def main():
     group.add_argument('--remove-autostart', action='store_true')
     group.add_argument('--restore-autostart', action='store_true')
     group.add_argument('--stop-installed', action='store_true')
+    group.add_argument('--show', action='store_true', help='Open the main window of the running desktop UI')
     group.add_argument('--reload-installed', action='store_true')
     parser.add_argument('--import-preferences', type=Path)
     options = parser.parse_args()
@@ -195,12 +198,15 @@ def main():
         parser.error('Run as the desktop user')
     if options.stop_installed:
         stop_installed()
+    elif options.show:
+        launch(show=True)
     elif options.reload_installed:
         launch(reload=True)
     elif any(vars(options).values()):
         configure_login(options, user_dir('XDG_CONFIG_HOME', Path.home() / '.config'))
     else:
-        launch()
+        # Unflagged desktop login entries start in the tray. A terminal launch is explicit.
+        launch(show=os.isatty(0))
 
 
 if __name__ == '__main__':

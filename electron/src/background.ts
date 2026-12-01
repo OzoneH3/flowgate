@@ -1,5 +1,5 @@
 import { PROTECTION_CAPABILITY, protectionActive, stateProtection } from './protection-model';
-import { Tray, Menu, Notification, nativeImage, BrowserWindow, dialog } from 'electron';
+import { Tray, Menu, Notification, nativeImage, BrowserWindow } from 'electron';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import type { ClientState } from './protocol';
@@ -12,7 +12,8 @@ export class Background {
   private timer: NodeJS.Timeout;
   private menuSignature = '';
   private notifications: RequestNotifications;
-  private quittingDialog = false;
+  private quitDialog?: BrowserWindow;
+  get reviewingQuit() { return !!this.quitDialog; }
   // Blue shield while protection is active, red otherwise (nothing is being blocked).
   private icons = {
     tray: { on: nativeImage.createFromPath(path.join(__dirname, 'flowgate-tray.png')), off: nativeImage.createFromPath(path.join(__dirname, 'flowgate-tray-off.png')) },
@@ -28,6 +29,7 @@ export class Background {
     private quit: () => void,
     private openFromTray: () => void,
     notifyForAutomaticPrompt: () => boolean,
+    private suspendPrompt: () => void,
   ) {
     const icon = nativeImage.createFromPath(path.join(__dirname, 'flowgate-tray.png'));
     try {
@@ -132,7 +134,10 @@ export class Background {
     );
   }
   async requestQuit(fromFileMenu = false) {
-    if (this.quittingDialog) return;
+    if (this.quitDialog) {
+      this.quitDialog.focus();
+      return;
+    }
     const state = this.state();
     // A verified continuous daemon is independent; a normal UI Quit needs no extra confirmation.
     if (
@@ -144,24 +149,42 @@ export class Background {
       this.quit();
       return;
     }
-    this.quittingDialog = true;
+    const dialog = new BrowserWindow({
+      parent: this.main, modal: true, show: false, title: 'Quit FlowGate UI',
+      width: 480, height: 245, autoHideMenuBar: true,
+      icon: this.icons.window[this.shieldOn ? 'on' : 'off'],
+      webPreferences: {
+        preload: path.join(__dirname, 'quit-preload.cjs'),
+        sandbox: true, contextIsolation: true, nodeIntegration: false, spellcheck: false,
+      },
+    });
+    this.quitDialog = dialog;
+    this.suspendPrompt();
     if (!fromFileMenu || !this.main.isVisible() || this.main.isMinimized() || !this.main.isFocused())
       this.show();
+    dialog.setMenu(null);
+    dialog.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    dialog.webContents.on('will-navigate', event => event.preventDefault());
+    const closed = new Promise<void>(resolve => dialog.once('closed', () => {
+      this.quitDialog = undefined;
+      resolve();
+    }));
+    dialog.webContents.ipc.on('quit:choose', (event, choice) => {
+      if (event.senderFrame !== dialog.webContents.mainFrame ||
+          event.senderFrame.url !== 'flowgate://app/quit.html') return;
+      if (choice === 'quit') this.quit();
+      else if (choice === 'keep') dialog.close();
+    });
     try {
-      const result = await dialog.showMessageBox(this.main, {
-        type: 'question',
-        title: 'Quit FlowGate UI',
-        message: 'Quit the UI and stop request notifications?',
-        detail:
-          'Only this interface and its owned read-only observer exit. Independent daemon protection and UDP collection are not stopped. Their state may be active or unknown; bounded evaluation keeps its original deadline. Without the interface, unanswered requests can time out and be denied. You will no longer receive request notifications.',
-        buttons: ['Keep running', 'Quit FlowGate UI'],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-      });
-      if (result.response === 1) this.quit();
-    } finally {
-      this.quittingDialog = false;
+      await dialog.loadURL('flowgate://app/quit.html');
+      if (!dialog.isDestroyed()) {
+        dialog.show();
+        dialog.focus();
+      }
+      await closed;
+    } catch (error) {
+      if (!dialog.isDestroyed()) dialog.destroy();
+      console.error('FlowGate: Quit review could not open', error);
     }
   }
   close() {

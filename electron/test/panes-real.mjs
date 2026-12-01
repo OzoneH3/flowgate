@@ -201,12 +201,13 @@ try {
   assert.equal(((await call({ operation: 'list' })).rules || []).length, 0);
   result.restoredZeroRules = true;
   assert.deepEqual(result.errors, []);
-  // Test-owned response to the ordinary Quit confirmation; exercises normal frontend cleanup.
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
-  });
+  // Use the ordinary Quit confirmation to exercise frontend cleanup.
+  const confirmation = app.waitForEvent('window');
   await main.evaluate(() => {
     void window.flowgate.quit();
+  });
+  await (await confirmation).getByRole('button', { name: 'Quit FlowGate UI' }).click().catch(error => {
+    if (!/closed|destroyed/i.test(String(error))) throw error;
   });
   await app.close();
   app = undefined;

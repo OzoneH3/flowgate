@@ -108,10 +108,11 @@ await build({
   outdir: 'dist/test',
   outExtension: { '.js': '.cjs' },
 });
+await build({entryPoints:['src/quit-preload.ts'],bundle:true,platform:'node',format:'cjs',external:['electron'],outfile:'dist/quit-preload.cjs'});
 await build({entryPoints:['src/pane-preload.ts'],bundle:true,platform:'node',format:'cjs',external:['electron'],outfile:'dist/pane-preload.cjs'});
 await build({entryPoints:['src/pane-renderer.ts'],bundle:true,platform:'browser',format:'iife',outfile:'dist/pane.js'});
 for (const file of [
-  'index.html', 'pane.html', 'prompt.html',
+  'index.html', 'pane.html', 'prompt.html', 'quit.html', 'quit.css',
   'style.css', 'tooltip.css', 'desktop-layout.css', 'pane.css', 'permission-popup.css',
 ]) await copyFile(`src/${file}`, `dist/${file}`);
 

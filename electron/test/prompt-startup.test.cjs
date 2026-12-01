@@ -60,6 +60,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   }
   const context = vm.createContext({
     BrowserWindow: Window,
+    background: undefined,
     ipcMain: { handle: (_name, handler) => { context.layout = handler; } },
     trusted() {},
     URL,
@@ -209,7 +210,7 @@ test('automatic Wayland presentation waits for a verified passive reveal', () =>
   const opened = [];
   const ref = { generation: 'g', id: 'target' };
   const ctx = vm.createContext({
-    quitting: false, main: {}, prompt: undefined, transitionUntil: 0,
+    background: { reviewingQuit: false }, quitting: false, main: {}, prompt: undefined, transitionUntil: 0,
     backend: { view: () => ({ control: { events: [ref] } }) },
     automaticPrompts: { next: () => ref }, promptInputSettled: () => true,
     nextRemember: undefined, MIN_PROMPT_TIME_MS: 1000,
@@ -223,6 +224,8 @@ test('automatic Wayland presentation waits for a verified passive reveal', () =>
   ctx.automaticDecision();
   ctx.promptKDEReady = false;
   ctx.nativeWayland = false;
+  ctx.automaticDecision();
+  ctx.background.reviewingQuit = true;
   ctx.automaticDecision();
   assert.deepEqual(opened, ['target', 'target']);
 });

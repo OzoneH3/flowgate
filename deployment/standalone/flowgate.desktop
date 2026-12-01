@@ -2,7 +2,7 @@
 Type=Application
 Name=FlowGate
 Comment=Review network activity and connection requests
-Exec=/usr/local/bin/flowgate-ui
+Exec=/usr/local/bin/flowgate-ui --show
 Icon=flowgate
 Terminal=false
 Categories=System;Network;

@@ -28,6 +28,7 @@ import {
   type IpcMainInvokeEvent,
 } from 'electron';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import {
   PaneModel,
@@ -100,6 +101,24 @@ const userConfig = path.join(
 const config = installed ? userConfig : sessionDirectory;
 for (const dir of new Set([sessionDirectory, config]))
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+let launchRequested = process.argv.includes('--show');
+if (installed) {
+  // A desktop launch should reach the running UI in this user's graphical session.
+  // Leave Chromium caches, cookies and crash files in a fresh per-process profile.
+  const display = nativeWayland
+    ? path.resolve(runtime!, process.env.WAYLAND_DISPLAY || 'wayland-0')
+    : process.env.DISPLAY || '';
+  const sessionKey = createHash('sha256').update(display).digest('hex').slice(0, 20);
+  const instanceDirectory = path.join(sessionDirectory, 'desktop-' + sessionKey);
+  fs.mkdirSync(instanceDirectory, { mode: 0o700, recursive: true });
+  app.setPath('userData', instanceDirectory);
+  if (!app.requestSingleInstanceLock({ show: launchRequested })) process.exit(0);
+  app.on('second-instance', (_event, _args, _cwd, data) => {
+    if (!data || typeof data !== 'object' || !('show' in data) || data.show !== true) return;
+    launchRequested = true;
+    if (main && !main.isDestroyed()) openFromTray();
+  });
+}
 const profile = fs.mkdtempSync(path.join(sessionDirectory, 'electron-profile-'));
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
@@ -231,7 +250,7 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
     promptPlacement.get(w.webContents.id) ||
     Promise.resolve()
   ).then(async () => {
-    if (w.isDestroyed() || promptIdle || promptRefs.get(w.webContents.id) !== ref) return;
+    if (w.isDestroyed() || promptIdle || background?.reviewingQuit || promptRefs.get(w.webContents.id) !== ref) return;
     // On KDE the measured layout reveals the warm window at the verified size.
     if (promptKDEReady) return;
     const current = backend.view().control;
@@ -319,6 +338,7 @@ function trackResult<T>(
 // Closed by FlowGate because its request group is settled: not a user dismissal.
 let promptAutoClosing = false;
 function openDecision(ref: RequestRef, remember?: QueuedRememberSelection) {
+  if (background?.reviewingQuit) return;
   // A hidden window (answered or dismissed) always presents a fresh card.
   const hidden = promptIdle;
   nextRemember = undefined;
@@ -341,7 +361,7 @@ const promptInputSettled = () =>
     pointerDown: promptPointerDown,
   });
 function automaticDecision() {
-  if (quitting || !backend || !main) return;
+  if (quitting || background?.reviewingQuit || !backend || !main) return;
   const view = backend.view();
   if (prompt && !prompt.isDestroyed() && !promptIdle) {
     const ref = promptRefs.get(prompt.webContents.id);
@@ -678,7 +698,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
           notifyForAutomaticPrompt = nativeWayland && !installed;
           if (installed) {
             w.minimize(); // Initial minimized map prevents KWin automatic activation.
-          } else if (!promptIdle) {
+          } else if (!promptIdle && !background?.reviewingQuit) {
             if (nativeWayland) w.show();
             else w.showInactive();
           }
@@ -689,7 +709,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
       console.info('FlowGate: prompt placement unavailable', String(error));
       if (w.isDestroyed() || prompt !== w) return;
       notifyForAutomaticPrompt = nativeWayland;
-      if (!promptIdle) {
+      if (!promptIdle && !background?.reviewingQuit) {
         if (nativeWayland) w.show();
         else w.showInactive();
       }
@@ -1389,7 +1409,7 @@ app.whenReady().then(async () => {
       // Without compositor placement, Wayland can grow the window in place
       // while ignoring the requested move. Keep the opening size and let the
       // body scroll so the fixed footer stays inside the original frame.
-      if (!promptIdle && contentChanged && (!nativeWayland || promptKDEReady)) {
+      if (!promptIdle && !background?.reviewingQuit && contentChanged && (!nativeWayland || promptKDEReady)) {
         // KWin owns the combined move and resize. An Electron resize first
         // would grow the popup at its old origin, temporarily below the edge.
         if (promptKDEReady)
@@ -1418,7 +1438,7 @@ app.whenReady().then(async () => {
   });
   main = windowFor();
   // A hidden Wayland window may not produce the first paint needed for ready-to-show.
-  if (process.argv.includes('--show')) main.webContents.once('did-finish-load', () => showMain());
+  main.webContents.once('did-finish-load', () => { if (launchRequested) showMain(); });
   // Warm the native shell during application startup; subsequent automatic
   // requests only reveal it and never map or activate another toplevel.
   promptIdle = true;
@@ -1458,6 +1478,17 @@ app.whenReady().then(async () => {
     () => app.quit(),
     openFromTray,
     () => notifyForAutomaticPrompt,
+    () => {
+      // Return the interactive request to Pending while the user reviews Quit.
+      // No request is dismissed or decided. Passive presentation can resume on cancel.
+      if (prompt && !prompt.isDestroyed() && !promptIdle) {
+        promptIdle = true;
+        promptPointerDown = false;
+        pressedPromptKeys.clear();
+        rendererPromptKeys.clear();
+        hidePrompt(prompt);
+      }
+    },
   );
   main.on('hide', () => {
     for (const w of detached.values()) if (!w.isDestroyed()) w.hide();

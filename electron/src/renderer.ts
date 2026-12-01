@@ -2841,7 +2841,7 @@ function updateDecisions() {
         !canManageRules(state.control) ||
         (rememberFields.process && instanceEnded) ||
         (pinned ? pinned.action !== id : !endedFlow.fresh(ruleChoice(e!, id), now));
-      if (promptID) b.title = ruleHint;
+      if (promptID) b.title = `Save a rule to ${id === 'allow' ? 'allow' : 'deny'} future connections only.`;
       else if (!keepPresentation)
         b.title = !remembering ? ENDED_NEEDS_REMEMBER : unverifiable ? unverifiableHint
           : `${id === 'allow' ? 'Allow' : 'Deny'} future connections. This request has ended.`;
@@ -3120,12 +3120,17 @@ function updateDecisions() {
             : needsDecisionReview() && reviewFor === reviewKey() && decisionReviews.allow
               ? `Application + peer/service · ${decisionZone === 'any' ? 'Any network' : zoneLabel(decisionZone)} · ${decisionReviews.allow.rule.expires.startsWith('0001-') ? 'persistent' : 'until ' + new Date(decisionReviews.allow.rule.expires).toLocaleTimeString()}`
               : permissionTarget(chosenScope, e?.flow.protocol || '', needsDecisionReview() ? decisionZone : 'any');
-  // An expired popup keeps its last presentation. Outcome and review status
-  // still update in Details, and all actions use the current backend state.
   const countdown = $('promptCountdown');
-  if (countdown && e && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0) {
-    countdown.textContent = `Respond in ${Math.ceil(e.remainingMs / 1000)} s`;
-    countdown.hidden = false;
+  if (countdown) {
+    let text = '';
+    if (e) {
+      if (e.state === 'expired' || (e.state === 'awaiting-decision' && e.remainingMs <= 0))
+        text = 'Request expired';
+      else if (ended || e.state !== 'awaiting-decision') text = 'Request ended';
+      else text = `Respond in ${Math.ceil(e.remainingMs / 1000)} s`;
+    }
+    countdown.textContent = text;
+    countdown.hidden = !text;
   }
   const expiry = document.querySelector<HTMLElement>('.expiry');
   if (expiry && (!keepPresentation || promptID)) {

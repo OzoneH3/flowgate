@@ -246,15 +246,16 @@ try {
     app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).isVisible(), winID),
   );
   let deadline = (await snap()).control.enforcement.stops_at;
-  await app.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
-  });
+  const confirmation = app.waitForEvent('window');
   click('Quit FlowGate UI');
+  await (await confirmation).getByRole('button', { name: 'Quit FlowGate UI' }).click().catch(error => {
+    if (!/closed|destroyed/i.test(String(error))) throw error;
+  });
   await wait(() => ep.exitCode !== null);
   await wait(() => !fs.existsSync(`/proc/${observerPID}`));
   assert.equal((await command('status')).state, 'active');
   console.log(
-    'PASS real KDE tray hide/reopen/Quit; owned observer exits, independent controller remains active (Quit confirmation simulated)',
+    'PASS real KDE tray hide/reopen/Quit; owned observer exits, independent controller remains active',
   );
   console.log('EVIDENCE', run);
 } catch (e) {

@@ -314,6 +314,8 @@ scrollable, and endpoint columns scroll horizontally at narrow widths.
 
 ## Tray, background requests and attribution increment
 
+Open **FlowGate** from the installed application menu to raise its existing window, including after closing it to the tray. From a terminal, run `flowgate-ui --show`. In the window, use Tab to reach **Pending requests** or **File → Quit FlowGate UI**. Login autostart keeps the existing tray preference.
+
 Enable **Keep running in the tray when the window closes** in the **Options** menu of the
 main window. It is off by default. Closing then hides the existing window and
 preserves selection, layout and unfinished rule input. The tray offers Open,

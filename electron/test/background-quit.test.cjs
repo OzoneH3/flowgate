@@ -29,19 +29,29 @@ test('only File → Quit from a visible, focused, unminimized main window skips 
         isFocused: () => windowState.focused ?? true,
       };
       const module = { exports: {} };
-      const electron = {
-        nativeImage: { createFromPath: () => ({}) },
-        dialog: {
-          showMessageBox: async (parent, options) => {
-            assert.equal(parent, main);
-            assert.equal(options.title, 'Quit FlowGate UI');
-            assert.equal(options.buttons[options.defaultId], 'Keep running');
-            assert.equal(options.cancelId, options.defaultId);
-            events.push('confirmation');
-            return { response: options.defaultId };
-          },
-        },
-      };
+      let confirmation, announceFocus;
+      const focused = new Promise(resolve => { announceFocus = resolve; });
+      class Modal {
+        constructor(options) {
+          confirmation = this;
+          assert.equal(options.parent, main);
+          assert.equal(options.modal, true);
+          assert.equal(options.title, 'Quit FlowGate UI');
+          this.webContents = {
+            mainFrame: { url: 'flowgate://app/quit.html' },
+            setWindowOpenHandler() {}, on() {},
+            ipc: { on: (name, choose) => { this.choose = choose; } },
+          };
+        }
+        once(name, fn) { if (name === 'closed') this.closed = fn; }
+        isDestroyed() { return false; }
+        setMenu() {}
+        async loadURL(url) { assert.equal(url, this.webContents.mainFrame.url); }
+        show() { events.push('confirmation'); }
+        focus() { events.push('focus'); announceFocus(); }
+        close() { this.closed(); }
+      }
+      const electron = { nativeImage: { createFromPath: () => ({}) }, BrowserWindow: Modal };
       vm.runInNewContext(background, {
         module, __dirname: path.dirname(__dirname),
         require: name => {
@@ -53,10 +63,19 @@ test('only File → Quit from a visible, focused, unminimized main window skips 
       });
       const instance = new module.exports.Background(main, new Set(), () => ({
         control: { connected: true, events: [{ state: 'awaiting-decision', remainingMs: 1000 }] },
-      }), () => events.push('show'), () => {}, () => events.push('quit'), () => {});
+      }), () => events.push('show'), () => {}, () => events.push('quit'), () => {}, () => false, () => events.push('suspend'));
       try {
-        await instance.requestQuit(fromFileMenu);
-        assert.deepEqual(events, shouldShow ? ['show', 'confirmation'] : ['confirmation']);
+        const choice = instance.requestQuit(fromFileMenu);
+        await focused;
+        assert.deepEqual(events, ['suspend', ...(shouldShow ? ['show'] : []), 'confirmation', 'focus']);
+        assert(instance.reviewingQuit);
+        confirmation.choose({senderFrame: {}}, 'quit');
+        await instance.requestQuit();
+        assert.equal(events.at(-1), 'focus');
+        confirmation.choose({senderFrame: confirmation.webContents.mainFrame}, 'keep');
+        await choice;
+        assert.equal(instance.reviewingQuit, false);
+        assert.equal(events.includes('quit'), false);
       } finally {
         instance.close();
       }

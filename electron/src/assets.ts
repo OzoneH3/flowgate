@@ -4,6 +4,8 @@ import path from 'node:path';
 // This is a fixed asset table, not a filesystem read API. Unknown paths never reach readFile.
 const assets: Record<string, string> = {
   'index.html': 'text/html',
+  'quit.html': 'text/html',
+  'quit.css': 'text/css',
   'prompt.html': 'text/html',
   'permission-popup.css': 'text/css',
   'theme.css': 'text/css',
