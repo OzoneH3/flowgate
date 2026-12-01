@@ -45,7 +45,7 @@ scripts/build.sh holder-iterator tcp-initiation udp wine-table
 experimental/upload-shaper/build.sh "$stage/shaping"
 python3 -B scripts/build-matched-daemon.py --revision "$revision" --version "$version" \
   --loader build/holder-iterator --udp-helper build/udp-collector --tags socketprototype --output "$stage/flowgate"
-python3 -B deployment/standalone/go-notices.py "$stage/flowgate" "$stage/GO-NOTICES.txt"
+python3 -B deployment/standalone/go-notices.py "$stage/GO-NOTICES.txt" "$stage/flowgate" "$stage/shaping/probe"
 mv build/holder-iterator build/tcp-initiation-collector build/udp-collector build/windows/table-probe.exe "$stage/"
 cd "$root"
 test "$identity" = "$(python3 -B deployment/standalone/identity.py --require-clean)" || {

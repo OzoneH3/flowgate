@@ -1,0 +1,52 @@
+FlowGate standalone package component notices
+
+The source revision for this package is recorded in release.json. Source
+paths below refer to that revision. These notices identify terms for
+individual components. The project-wide license is a maintainer decision.
+
+Linux collectors and socket gates
+--------------------------------
+The holder iterator, TCP initiation and UDP collector executables embed BPF
+programs from collectors/holder-iterator/fds.bpf.c (GPL-2.0-only),
+collectors/tcp-initiation/initiation.bpf.c (GPL-2.0) and
+collectors/udp/udp.bpf.c (GPL-2.0). Their userspace sources loader.c,
+collector.c and collector.c in the respective directories carry MIT tags.
+The daemon embeds experiments/socket-auth/gate.bpf.c and
+internal/socketgrant/bpf/route_gate.bpf.c, both GPL-2.0-only.
+See GPL-2.0-only.txt and MIT.txt. The shipped shaping classifier's kernel
+license section declares GPL (experimental/upload-shaper/shaping.bpf.c).
+
+The BPF programs and userspace loaders use libbpf headers and bpftool
+skeletons marked LGPL-2.1 OR BSD-2-Clause. See LICENSE.BSD-2-Clause.
+Header notices include the following copyright statements:
+Copyright (C) 2013-2015 Alexei Starovoitov <ast@kernel.org>
+Copyright (C) 2015 Wang Nan <wangnan0@huawei.com>
+Copyright (C) 2015 Huawei Inc.
+Copyright (c) 2019 Facebook
+Copyright (C) 2021 Facebook
+
+The standalone host supplies the dynamically linked libbpf, libnftnl,
+libmnl and libc libraries. The Go runtime and linked Go modules in the
+daemon and the shaping probe are covered in GO-NOTICES.txt.
+
+Wine owner observer
+-------------------
+The build uses Wine headers and import libraries to compile
+experiments/wine-table/probe.c without a C runtime library. The executable
+imports iphlpapi.dll, kernel32.dll and ws2_32.dll from the installed
+runtime. The Wine headers declare LGPL-2.1-or-later. See LGPL-2.1-only.txt
+for the version 2.1 text. Header notices include:
+Copyright (C) the Wine project
+Copyright (C) 1998 Patrick Spinler
+Copyright (C) 1999 Ove Kaaven
+Copyright (C) 2001 Francois Gouget
+Copyright (C) 2003 Juan Lang
+
+Desktop and artwork
+-------------------
+gui/runtime/LICENSE and gui/runtime/LICENSES.chromium.html accompany the
+Electron runtime, including Chromium, FFmpeg, SwiftShader, Vulkan and ICU
+credits. The Selawik fonts ship with gui/electron/dist/fonts/LICENSE-Selawik-OFL.txt.
+FlowGate application and tray images come from electron/assets in the
+matching project source. Icons obtained from the operator's installed
+applications are looked up at runtime.
