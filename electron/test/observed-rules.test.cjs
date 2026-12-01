@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic contract faults. Real native creation is exercised separately on Wayland.
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
@@ -6,7 +7,7 @@ const { test } = require('node:test'),
   path = require('node:path');
 const { ObservedRules } = require('../dist/test/observed-rules.cjs');
 async function fixture(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/observed-contract-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's');
   let now = Date.now(),
     generation = 'g',

@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Permission-window decisions: For a while (decision-for-a-while-v1), Remember on
 // an ended request (request-application-rule-v1) and the compact card. Synthetic
 // sockets and a minimal synthetic DOM only; no daemon, no window.
@@ -115,7 +116,7 @@ test('decision shapes: plain = Once, For a while = exact for-a-while request, ca
 });
 
 async function backendFixture(t, { caps = CAPS, decide } = {}) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/for-a-while-test-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's'),
     sent = [];
   let e = awaitingEvent(),

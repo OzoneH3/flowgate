@@ -30,6 +30,8 @@ func newDeleteAPI(t *testing.T, setup ...func(*Engine, *store.Store)) *deleteAPI
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keep the socket path relative so deeply nested checkouts fit sockaddr_un.
+	path := filepath.Join(dir, "s")
 	dir, _ = filepath.Abs(dir)
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	e, f, a, now := fixture()
@@ -49,7 +51,6 @@ func newDeleteAPI(t *testing.T, setup ...func(*Engine, *store.Store)) *deleteAPI
 	for _, configure := range setup {
 		configure(e, s)
 	}
-	path := filepath.Join(dir, "s")
 	l, err := Serve(path, e, false)
 	if err != nil {
 		t.Fatal(err)

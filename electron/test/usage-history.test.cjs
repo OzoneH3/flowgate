@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const { test } = require('node:test'),
   assert = require('node:assert/strict');
 const {
@@ -75,7 +76,7 @@ const fs = require('node:fs'),
   net = require('node:net'),
   path = require('node:path');
 async function harness(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/history-ui-'));
+  const dir = socketDirectory();
   const socket = dir + '/s';
   const calls = [],
     sockets = new Set();

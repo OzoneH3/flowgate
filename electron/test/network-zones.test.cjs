@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
   net = require('node:net'),
@@ -19,7 +20,7 @@ test('zone definitions are bounded configuration, never inferred public-address 
 });
 async function fixture(t, automatic = false) {
   const definition = automatic ? {...config, model: "automatic-peer-v1"} : config;
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/zone-contract-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's');
   let mode = 'ack',
     stored = [],

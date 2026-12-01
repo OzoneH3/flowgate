@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic transport faults only. Real enforcement evidence is acceptance.mjs.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -6,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { Backend } = require('../dist/test/backend.cjs');
 async function fixture(t, handler) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/ipc-'));
+  const dir = socketDirectory();
   const endpoint = path.join(dir, 'api');
   const server = net.createServer((s) => s.once('data', (data) => handler(s, JSON.parse(data))));
   await new Promise((r) => server.listen(endpoint, r));

@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic API failure cases supplement real namespace receiver verification.
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
@@ -6,7 +7,7 @@ const { test } = require('node:test'),
   path = require('node:path');
 const { Rules } = require('../dist/test/rules.cjs');
 test('expired rule preserves immutable identity/absolute expiry; ambiguous save cannot replay receipt', async () => {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/ru-')),
+  const dir = socketDirectory(),
     socket = path.join(dir, 's');
   const rule = {
     id: 'saved',
@@ -99,7 +100,7 @@ test('expired rule preserves immutable identity/absolute expiry; ambiguous save 
   }
 });
 test('stored Ask rule is read-only without stored-ask-v1: never re-saved as Allow/Deny; editable as Ask with it', async () => {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/ru-')),
+  const dir = socketDirectory(),
     socket = path.join(dir, 's');
   const rule = {
     id: 'ask-rule',
@@ -186,7 +187,7 @@ test('stored Ask rule is read-only without stored-ask-v1: never re-saved as Allo
 });
 
 test('closed application: create Internet Deny from saved identity, preserve LAN rule, reject stale classification', async () => {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/offline-rule-'));
+  const dir = socketDirectory();
   const socket = path.join(dir, 'api');
   const basis = {id:'basis', version:3, schema:2, created:'2026-01-01T00:00:00Z', expires:'0001-01-01T00:00:00Z', executable:'/prefix-a/Alpha.exe', action:'allow', disabled:false, priority:100,
     filter:{application:'alpha-prefix-a',revision:'rev-a',uid:1000,direction:'outgoing',protocol:'*',remote_address:'*'}};

@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Queue reconciliation (queue-reconcile-v1), For a while from an ended request
 // whose process is alive (request-for-a-while-v1) and For a while durations
 // (decision-for-a-while-durations-v1). Synthetic sockets and a minimal DOM; no
@@ -62,7 +63,7 @@ const endedLive = (over = {}) =>
 // every response's events are produced from `world` at RESPONSE time unless
 // the list was held, in which case they are the snapshot at request time.
 async function fixture(t, { caps = CAPS, handle } = {}) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/qr-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's'),
     sent = [],
     world = { events: [], leases: [], hold: false, held: [], serverTime: () => new Date().toISOString() };

@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path'),net=require('node:net');
@@ -24,7 +25,7 @@ test('candidate targets require native verified identity, never runtime/shared d
  assert.equal(uploadSummary({supported:true,snapshot:snap({applied_version:0})},cap),'Pending');
 });
 async function harness(t){
- const dir=fs.mkdtempSync(path.resolve(__dirname,'../../.workspace/ul-')),sock=path.join(dir,'s');let current=snap(),drop=false;const calls=[];
+ const dir=socketDirectory(),sock=path.join(dir,'s');let current=snap(),drop=false;const calls=[];
  const server=net.createServer(s=>s.once('data',data=>{const r=JSON.parse(data);calls.push(r);if(r.operation==='upload-configure'){current=snap({version:current.version+1,applied_version:current.version,status:'Applying',enabled:r.upload_config.enabled,configured_caps:r.upload_config.caps});if(drop){s.end();return;}}
  s.end(JSON.stringify({version:1,generation:'g1',read_only:false,server_time:new Date().toISOString(),upload_shaping:current})+'\n');}));
  await new Promise(r=>server.listen(sock,r));t.after(()=>new Promise(r=>server.close(()=>{fs.rmSync(dir,{recursive:true,force:true});r();})));

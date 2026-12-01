@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const {test}=require('node:test'),assert=require('node:assert/strict'),net=require('node:net'),fs=require('node:fs'),path=require('node:path');
 const {EndpointRules}=require('../dist/test/endpoint-rules.cjs');
 const {parseRule,parseReply}=require('../dist/test/protocol.cjs');
@@ -8,7 +9,7 @@ const now=Date.now(),draft={action:'allow',remote_address:'192.0.2.40',remote_po
 function rule(d=draft){return {schema:7,network_endpoint:true,id:'endpoint:reserved',version:1,created:new Date(now).toISOString(),priority:100,disabled:false,action:d.action,expires:d.expires,filter:{application:'',revision:'',uid:0,all_programs:true,all_uids:true,direction:'outgoing',protocol:'tcp',remote_address:d.remote_address,remote_port:d.remote_port}};}
 function response(extra={}){return {version:1,generation:'g',read_only:false,mode:'host-enforcement',server_time:new Date(now).toISOString(),...extra};}
 async function fixture(t){
- const dir=fs.mkdtempSync(path.resolve(__dirname,'../../.workspace/endpoint-client-')),socket=path.join(dir,'s');
+ const dir=socketDirectory(),socket=path.join(dir,'s');
  let mode='ack',stored=[],requests=[],saved,hook=()=>{};
  const state={control:{connected:true,readOnly:false,generation:'g',permissions:{can_manage_rules:true,can_manage_machine_rules:true},capabilities:['network-endpoint-policy-v1','conditional-rule-delete-v1'],rules:[]}};
  const server=net.createServer(s=>s.once('data',buf=>{

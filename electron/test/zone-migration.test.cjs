@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
   net = require('node:net'),
@@ -68,7 +69,7 @@ const preview = (r) => ({
   rule: candidate(r),
 });
 async function fixture(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/zm-')),
+  const dir = socketDirectory(),
     socket = path.join(dir, 's');
   const original = base(),
     c = {
@@ -245,7 +246,7 @@ test('external deletion after lost ACK is not disguised as success or retried', 
 test('ordinary edit of legacy4 or automatic6 preserves original model and absolute expiry', async (t) => {
   const { Rules } = require('../dist/test/rules.cjs');
   for (const automatic of [false, true]) {
-    const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/ze-')),
+    const dir = socketDirectory(),
       socket = path.join(dir, 's'),
       original = automatic ? candidate(base()) : base();
     let request;

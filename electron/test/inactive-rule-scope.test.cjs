@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Not-running rules popup: an action/enabled change keeps the stored rule's complete scope.
 // Real Rules draft → preview → save over a synthetic Unix-socket daemon; no host daemon.
 const { test } = require('node:test');
@@ -6,7 +7,6 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { Rules } = require('../dist/test/rules.cjs');
-const workspace = path.resolve(__dirname, '../../.workspace');
 const { matchesStoredRuleEdit, storedRuleEdit } = require('../dist/test/stored-rule-edit.cjs');
 
 async function changeStoredRule(rule, action, disabled) {
@@ -28,7 +28,7 @@ const stored = (filter, extra = {}) => ({
 
 // One synthetic daemon per test. `review` may alter the rule the daemon reports for a preview.
 async function harness(rules, review = (r) => r) {
-  const dir = fs.mkdtempSync(path.join(workspace, 'inactive-rule-scope-test-'));
+  const dir = socketDirectory();
   const socket = path.join(dir, 's');
   const sent = [];
   const control = { connected: true, readOnly: false, generation: 'g1', rules, events: [], capabilities: [] };

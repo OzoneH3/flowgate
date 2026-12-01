@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // SYNTHETIC Unix replies: lifecycle/IPC model evidence, not firewall acceptance.
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
@@ -12,7 +13,7 @@ const {
   evaluationTokens,
 } = require('../dist/test/evaluation-model.cjs');
 async function fixture(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/eval-model-'));
+  const dir = socketDirectory();
   const f = {
     generation: 'g1',
     permit: true,

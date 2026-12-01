@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic API/receipt faults. Real receiver evidence belongs to isolated journey.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -38,7 +39,7 @@ async function setup(
     gate,
   } = {},
 ) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/remember-test-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's');
   const deadline = new Date(Date.now() + 60000).toISOString();
   let commits = 0,

@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -67,9 +68,7 @@ test('initial empty interval has no invented sample time', () => {
 });
 
 async function harness(t) {
-  const workspace = path.resolve(__dirname, '../../.workspace');
-  fs.mkdirSync(workspace, { recursive: true });
-  const dir = fs.mkdtempSync(path.join(workspace, 'usage-'));
+  const dir = socketDirectory();
   const socket = path.join(dir, 's');
   const calls = [];
   let responder = () => ({ observed_usage: snapshot() });

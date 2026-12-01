@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Labelled synthetic policy contract/transport edge cases; not enforcement evidence.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -149,7 +150,7 @@ async function until(fn) {
   throw Error('timeout');
 }
 test('batch transport rejects old generation and sequence, clears disconnect, never per-row polls', async (t) => {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/policy-contract-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's');
   let generation = 'g',
     seq = '2',

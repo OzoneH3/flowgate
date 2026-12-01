@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic transport/protocol cases; real Electron/controller evidence is delete.mjs.
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
@@ -7,7 +8,7 @@ const { test } = require('node:test'),
 const { Rules } = require('../dist/test/rules.cjs');
 const { call } = require('../dist/test/backend.cjs');
 test('conditional delete: exact zero tokens, capabilities, errors, acknowledgements, response loss and uint64 refusal', async () => {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/delete-unit-')),
+  const dir = socketDirectory(),
     socket = path.join(dir, 's');
   let mode = 'success',
     sent = [],

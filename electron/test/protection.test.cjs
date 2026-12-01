@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Controlled Unix replies: frontend lifecycle/fault evidence, not kernel acceptance.
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
@@ -26,7 +27,7 @@ const status = () => ({
   gui_required: false,
 });
 async function fixture(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/protect-')),
+  const dir = socketDirectory(),
     endpoint = dir + '/api';
   const f = {
     generation: 'one',

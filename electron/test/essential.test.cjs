@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
   net = require('node:net'),
@@ -45,7 +46,7 @@ const rule = () => ({
   },
 });
 async function fixture(t, store) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/essential-')),
+  const dir = socketDirectory(),
     endpoint = dir + '/api';
   const f = {
     generation: 'one',

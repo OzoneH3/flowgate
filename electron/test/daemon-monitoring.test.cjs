@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic Unix lifecycle replies; not BPF/kernel evidence. No privileged process invoked.
 const { test } = require('node:test'),
   assert = require('node:assert/strict'),
@@ -8,7 +9,7 @@ const { Backend } = require('../dist/test/backend.cjs');
 const { DaemonMonitoring } = require('../dist/test/daemon-monitoring.cjs');
 const { ExtendedMonitoring } = require('../dist/test/extended.cjs');
 async function fixture(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/daemon-monitor-test-'));
+  const dir = socketDirectory();
   const f = {
     generation: 'daemon1',
     monitor: {

@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Controlled response gates reproduce Save/list/policy ordering; no sleeps or optimistic rules.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -12,7 +13,7 @@ const deferred = () => {
   return { promise, resolve };
 };
 async function fixture(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/coherence-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's');
   let rules = [],
     generation = 'g',

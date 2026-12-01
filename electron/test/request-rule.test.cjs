@@ -1,3 +1,4 @@
+const { socketDirectory } = require('./socket-directory.cjs');
 // Synthetic API/receipt faults for request-application-rule-v1. Real receiver
 // evidence belongs to the isolated journey.
 const { test } = require('node:test');
@@ -16,7 +17,7 @@ const {
 const { DEFAULT_REMEMBER } = require('../dist/test/decision-remember.cjs');
 
 async function setup(t) {
-  const dir = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/request-rule-test-')),
+  const dir = socketDirectory(),
     endpoint = path.join(dir, 's');
   const sent = [];
   let listed = true,
