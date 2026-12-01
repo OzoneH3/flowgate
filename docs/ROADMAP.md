@@ -2,10 +2,10 @@
 
 22 November 2026 · Source reviewed at `6df60ab3dab378899ce1323cf34103b2deb78071`
 
-RC16 follow-up (27 November 2026). The numbered package is published. The
-remaining firewall investigation is the openSUSE process Block that fell back
-to an application Allow. The audit and qualification plan below record the
-22 November baseline. [RC16 results by profile](COMPATIBILITY.md)
+RC17 follow-up (1 December 2026). Ten API profiles passed the process Block
+receiver case. Xubuntu’s unrelated zone Allow preview refusal and rerun are
+recorded separately. RC16 decision 204 remains historically unexplained.
+The table below describes the 22 November audit. [RC17 results](COMPATIBILITY.md)
 
 ## Audit findings
 

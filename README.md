@@ -10,16 +10,14 @@ FlowGate is a Linux application firewall and network monitor inspired by
 [Features](#features) · [Tested systems](#supported-systems-and-limitations) ·
 [Try the desktop](#try-the-desktop) · [Build, install or update](#install-flowgate)
 
-## Release candidate 16
+## Release candidates
 
-**Known firewall issue on openSUSE Tumbleweed:** one test connection delivered a
-36-byte payload while a process-specific TCP Block was enabled. The final
-decision matched the broader application Allow. The cause is unresolved. Treat
-process-specific Blocks over a broader Allow as unreliable on this candidate.
-
-RC16 adds permission-popup scaling, refreshes the Pending requests inspector,
-and checks the selected shaping interface at startup. The Linux x86-64 package
-and its checksum receipts are on the [RC16 prerelease page](https://github.com/OzoneH3/flowgate/releases/tag/flowgate-v0.1.0-rc.16).
+RC17 is the locally qualified candidate. All ten profiles passed its process
+Block test. One Internet Allow preview stopped on Xubuntu and passed in a
+focused rerun of the same package. The precise reason for the original
+refusal remains open. RC16 is the published download. Its openSUSE run
+delivered data despite an enabled process Block and a broader application Allow.
+[Candidate results](docs/COMPATIBILITY.md) · [Published RC16 package](https://github.com/OzoneH3/flowgate/releases/tag/flowgate-v0.1.0-rc.16)
 
 ## Features
 
@@ -34,27 +32,14 @@ and its checksum receipts are on the [RC16 prerelease page](https://github.com/O
 The standalone package targets **x86-64 Linux with systemd**. The daemon can
 run headless. The Electron desktop runs on X11 and Wayland.
 
-RC16 passed **229/230 API cases** on ten profiles and **220/243 desktop
-journeys** on nine graphical profiles. The API suite included real connections with
-receiver counts as well as configuration checks. Desktop journeys exercised the packaged GUI with fixture
-requests. These are the original results from run `1795817718246162010`.
+RC17 passed **229/230 API cases** across ten profiles. Nine graphical guests
+recorded **1,015 passed, 1 failed, 28 blocked and 27 inapplicable GUI states**.
+These GUI results cover installed Electron with fixture requests. The API
+suite includes separate receiver measurements. [Profile results and focused reruns](docs/COMPATIBILITY.md)
 
-| Tested system | Session | API passed | Desktop journeys passed |
-| --- | --- | ---: | ---: |
-| Debian 13 | Headless | 23/23 | — |
-| CachyOS Hyprland | Wayland | 23/23 | 24/27 |
-| CachyOS Plasma | Wayland | 23/23 | 25/27 |
-| Fedora 45 Workstation (GNOME) | Wayland | 23/23 | 25/27 |
-| Kubuntu 26.04.1 Plasma | Wayland | 23/23 | 23/27 |
-| Linux Mint 22.3 Cinnamon | X11 | 23/23 | 25/27 |
-| openSUSE Tumbleweed Plasma | Wayland | 22/23 | 25/27 |
-| Pop!_OS 24.04 COSMIC | Wayland | 23/23 | 24/27 |
-| Ubuntu 26.04.1 GNOME | Wayland | 23/23 | 24/27 |
-| Xubuntu 26.04.1 Xfce | X11 | 23/23 | 25/27 |
-
-- **Firewall enforcement:** openSUSE recorded the process Block failure described above. Application rules depend on verified socket ownership. Protection readiness depends on the host firewall and VPN configuration; WireGuard and XFRM devices remain unsupported. [Attribution](docs/ATTRIBUTION.md) · [Protection scope](docs/SEMANTICS.md)
-- **Tray and popups:** stock Fedora GNOME had no tray host. On the other eight desktops, the runner could not complete the keyboard tray journeys. Bottom-right, above-window permission prompts remain unverified on GNOME and COSMIC. [RC16 compatibility details and earlier runs](docs/COMPATIBILITY.md) · [Popup placement](docs/ROADMAP.md#todo--permission-popup-placement)
-- **Traffic limits:** download limiting covers eligible established TCP connections. Interface discovery and readiness checks determine where shaping can run. [Download limiter](docs/DOWNLOAD-LIMITER.txt)
+- **Permissions** require verified ownership. The Wine owner-census adapter supports documented Wine 10.0 and 11.x capabilities. Some direct-client lookups require an exact tested broker build. A launcher or shared prefix cannot grant another executable permission. [Runtime coverage](docs/WINE.md)
+- **Tray and popups** depend on the desktop. On stock Fedora GNOME, use the installed application launcher, the Pending requests tab, and File → Quit FlowGate UI. Placement and stacking vary by compositor. [Desktop coverage](docs/COMPATIBILITY.md)
+- **Traffic limits** are experimental. Download limiting covers eligible established TCP flows. Wine shaping requires a verified live outgoing TCP socket. Unknown zone membership cannot select a zone-specific cap. [Download limiter](docs/DOWNLOAD-LIMITER.txt) · [Zone shaping](docs/ZONE-SHAPING.txt)
 
 ## Desktop screenshots
 

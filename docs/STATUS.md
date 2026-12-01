@@ -1,9 +1,11 @@
 # FlowGate release status
 
-RC16 is published for x86-64 Linux. The original matrix passed 229 of 230 API cases
-and 220 of 243 desktop journeys. On openSUSE, a fresh TCP connection delivered
-data under an application Allow despite an enabled process Block. The cause
-remains open. [Results by profile](COMPATIBILITY.md) · [Installation](STANDALONE-RELEASE.md)
+RC17 (`ce6c54c23595`) passed the process Block and sibling Allow case on ten
+API profiles. The original matrix passed 229/230 API cases. Xubuntu’s only
+refusal passed a focused rerun on identical bytes. The GUI matrix recorded
+1,015 passed states, 1 failed, 28 blocked and 27 inapplicable. RC16 remains
+the published download. Fresh installations start in Monitoring. The operator
+chooses a protection direction and starts it explicitly. [Detailed compatibility record](COMPATIBILITY.md) · [Installation](STANDALONE-RELEASE.md)
 
 ## Earlier Wine UDP speedup release
 

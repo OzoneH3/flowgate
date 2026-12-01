@@ -3,6 +3,42 @@
 The standalone package targets x86-64 Linux with systemd. Results below are
 specific to the recorded package, guest and test. [Standalone verification record](STANDALONE-RELEASE.md#verification-record)
 
+## RC17 matrix · 28 November 2026
+
+Run `1795898713721642962` installed `0.1.0-rc.17-ce6c54c23595`.
+All ten API profiles began in Monitoring and restored their starting rule
+inventories. Under the process Block, A delivered zero payloads and its
+verified sibling B delivered one. The cause of RC16 decision 204 remains open.
+
+| Profile | Guest | API passed | GUI passed | Failed | Blocked | Inapplicable |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Debian 13 (headless) | `dc01e82f977a` | 23/23 | — | — | — | — |
+| CachyOS Hyprland | `e39e4dd34138` | 23/23 | 111 | 0 | 5 | 3 |
+| CachyOS Plasma | `379b7640bf44` | 23/23 | 116 | 0 | 0 | 3 |
+| Fedora 45 GNOME | `cf24a0831f5d` | 23/23 | 112 | 0 | 4 | 3 |
+| Kubuntu Plasma | `b832158d2508` | 23/23 | 116 | 0 | 0 | 3 |
+| Mint Cinnamon | `1b1ad093af67` | 23/23 | 112 | 0 | 4 | 3 |
+| openSUSE Plasma | `90fc4ba1635a` | 23/23 | 112 | 0 | 4 | 3 |
+| Pop!_OS COSMIC | `24d31c5e2fa5` | 23/23 | 111 | 1 | 4 | 3 |
+| Ubuntu GNOME | `cb777d862d78` | 23/23 | 113 | 0 | 3 | 3 |
+| Xubuntu Xfce | `e7d135a9985f` | 22/23 | 112 | 0 | 4 | 3 |
+
+Xubuntu refused the preview for a new Internet Allow in the zone precedence
+case. The original trace includes the prior row selection but lacks the
+daemon’s decision-time Activity snapshot. The same bytes passed the full
+case on `60412ecea680`. Pop!_OS recorded one submission across a clock-second
+boundary. A corrected verifier accepted the original uncertain-result capture.
+The table preserves both original outcomes.
+
+The tray accounted for 27 blocked states. Fedora had no stock tray host.
+Hyprland, Mint, COSMIC and Xfce stopped before the keyboard opened the
+menu. The openSUSE tray run stopped before completing the native route.
+Ubuntu opened the menu but its verifier compared two different menu item
+IDs at activation. The remaining blocked state was Hyprland’s pending
+Quit confirmation. A focused repeat on `e4500fee89df` passed that confirmation
+on RC17. Each graphical profile excluded three checkout-only states.
+GNOME and COSMIC popup corner placement and stacking remain open.
+
 ## RC16 matrix · 27 November 2026
 
 Run `1795817718246162010` installed `0.1.0-rc.16-a0a9faa929c5`.
