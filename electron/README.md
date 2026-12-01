@@ -615,7 +615,10 @@ measured dimensions, real versus seeded/synthetic evidence and focused checks.
 Focused checks with existing local dependencies:
 `cd electron && npm run build && node --test test/model.test.cjs test/presentation.test.cjs`.
 `node electron/test/presentation.mjs` from the worktree root exercises labelled
-synthetic UI edge states, without enforcement. `VISUAL_STAGE=target-final node
+synthetic UI edge states, without enforcement. On a Wayland display,
+`node electron/test/presentation.mjs --installed-icon` checks that Activity and
+the read-only Pending inspector decode the icon from a private desktop-entry
+fixture. `VISUAL_STAGE=target-final node
 electron/test/visual.mjs` uses the existing disposable controller for the actual
 inventory check, preserving independent host controllers and collectors.
 

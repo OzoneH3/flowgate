@@ -101,7 +101,9 @@ test('icon serving only accepts bounded static image formats', () => {
     assert.equal(safeIcon(Buffer.from(text), '.svg'), false);
 });
 function iconFixture(t) {
-  const root = fs.mkdtempSync(path.resolve(__dirname, '../../.workspace/presentation-'));
+  const workspace = path.resolve(__dirname, '../../.workspace');
+  fs.mkdirSync(workspace, { recursive: true });
+  const root = fs.mkdtempSync(path.join(workspace, 'presentation-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const { executable, share } = installIconFixture(root);
   return { executable, icons: new ApplicationIcons(root, [share], [], [], []) };

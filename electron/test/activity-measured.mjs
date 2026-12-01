@@ -271,10 +271,12 @@ try {
   await page.waitForSelector('#rows tr');
   await sleep(1800);
   assert.equal(await page.locator('#rows tr[aria-selected=true]').getAttribute('data-id'), 'overview');
+  await page.locator('#settingsMenu > summary').click();
   await page.selectOption('#activitySource', 'udp');
   assert.equal(await page.locator('#graphSource').inputValue(), 'udp');
   assert.match(await page.locator('#rows tr').first().innerText(), /—/);
   await page.selectOption('#activitySource', 'tcp');
+  await page.locator('#settingsMenu > summary').click();
   await page.locator('#rows tr').filter({ hasText: 'Fixture Browser' }).first().locator('.name').click();
   await sleep(1200);
   await page.evaluate(
