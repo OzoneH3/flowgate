@@ -9,10 +9,11 @@ INSTALL_FLAGS ?=
 RECOVER_FLAGS ?=
 UNINSTALL_FLAGS ?=
 
-.PHONY: help build check identity archive-path package update preflight install desktop recover uninstall clean
+.PHONY: help build check ci identity archive-path package update preflight install desktop recover uninstall clean
 help:
 	@printf '%s\n' 'make build        Build the standalone daemon, Electron desktop and helpers' \
 	  'make check        Run standalone package, lifecycle fixture and update-freshness checks' \
+	  'make ci           Run clean ordinary-user standalone, Go and Electron checks' \
 	  'make identity     Print the version, release ID and full source SHA' \
 	  'make archive-path Print the archive path for this build identity' \
 	  'make package      Build an archive, offline installer and SHA-256 receipts under build/dist/<release>/' \
@@ -38,6 +39,9 @@ check:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-release.py
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-freshness.py
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-identity.py
+
+ci:
+	scripts/check-ci.sh
 
 package: build check
 	python3 -B deployment/standalone/package.py

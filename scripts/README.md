@@ -180,3 +180,12 @@ processes or changing holders is a visibility result, not a portable unit-test f
 Release acceptance must run the gated cases and the ordinary-UID API cases explicitly;
 a skipped native case is not evidence that ownership or delivery worked. Use capped
 VM validation for kernel/native work in this development environment.
+
+Run `make ci` from a Linux checkout as an ordinary user. It requires GNU make,
+Bash, Git, Python 3, a C compiler, Go compatible with `go.mod`, Node compatible
+with `electron/package.json`, npm and access to their dependency registries.
+It runs the standalone package fixtures, focused Go policy, daemon, collector and
+firewall checks, and the locked Electron TypeScript build and unit suite.
+Toolchain versions and the npm registry advisory report are retained in
+`build/ci/`. Kernel, receiver, native desktop and VM coverage use the separate
+acceptance fixtures.
