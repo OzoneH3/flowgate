@@ -555,17 +555,21 @@ function presentationSender(e: IpcMainInvokeEvent) {
 }
 function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
   if (isPrompt) activePromptScale = configuredPromptScale();
+  const area = screen.getPrimaryDisplay().workArea;
+  // A desktop shorter than the usual main-window minimum needs room for its
+  // own panel and window decorations. Let the window manager fit that frame.
+  const shortMain = !isPrompt && area.height < 550;
   const initialBounds = isPrompt
-    ? compactPromptBounds(screen.getPrimaryDisplay().workArea, nativeWayland, activePromptScale)
-    : { width, height };
+    ? compactPromptBounds(area, nativeWayland, activePromptScale)
+    : { width: Math.min(width, area.width), height: Math.min(height, area.height) };
   const w = new BrowserWindow({
     title: isPrompt ? PROMPT_TITLE : MAIN_TITLE,
     icon: APP_ICON,
     frame: !isPrompt,
     alwaysOnTop: isPrompt,
     ...initialBounds,
-    minWidth: isPrompt ? Math.min(320, initialBounds.width) : 800,
-    minHeight: isPrompt ? Math.min(Math.round(PROMPT_MIN_HEIGHT * PROMPT_SCALES[0] / 100), initialBounds.height) : 550,
+    minWidth: isPrompt ? Math.min(320, initialBounds.width) : Math.min(800, area.width),
+    minHeight: isPrompt ? Math.min(Math.round(PROMPT_MIN_HEIGHT * PROMPT_SCALES[0] / 100), initialBounds.height) : shortMain ? 0 : 550,
     backgroundColor: '#222222',
     autoHideMenuBar: true,
     show: false,
@@ -584,6 +588,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
       spellcheck: false,
     },
   });
+  if (shortMain) w.once('show', () => w.maximize());
   windows.add(w);
   if (isPrompt) {
     // Dismiss into the already-mapped native shell. Mapping a new Wayland
