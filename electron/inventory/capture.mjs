@@ -237,6 +237,68 @@ async function nativeShowing(page, window, pid) {
   verification.push({ kind: 'native-showing', ...shown });
 }
 
+// The paired-card tooltip depends on seat focus as well as the renderer's
+// active element. Record both before sampling it on a stock X11 desktop.
+async function verifyX11Tooltip(page, pid, fixtureCalls) {
+  function properties(id) {
+    const data = measure('xprop', ['-id', id, '_NET_WM_PID', '_NET_WM_NAME']);
+    return { id, pid: Number(data.match(/_NET_WM_PID[^=]*= (\d+)/)?.[1]),
+      title: data.match(/_NET_WM_NAME[^=]*= "(.*)"/)?.[1] };
+  }
+  const clientIds = measure('xprop', ['-root', '_NET_CLIENT_LIST']).match(/0x[0-9a-f]+/ig) ?? [];
+  const windows = clientIds.map(properties).filter(w => w.pid === pid);
+  const permission = windows.filter(w => /^FlowGate — connection permission · \d+$/.test(w.title));
+  const main = windows.filter(w => w.title === 'FlowGate');
+  if (permission.length !== 1 || main.length !== 1) throw Error('Expected one PID-owned main and permission window');
+  const activate = async target => {
+    measure('/usr/bin/python3', ['-B', '-c', [
+      'import gi, sys',
+      'gi.require_version("Gdk", "3.0")',
+      'from gi.repository import Gdk, GdkX11',
+      'display = Gdk.Display.get_default()',
+      'window = GdkX11.X11Window.foreign_new_for_display(display, int(sys.argv[1], 16))',
+      'window.focus(GdkX11.x11_get_server_time(window))',
+      'display.sync()',
+    ].join('\n'), target.id]);
+    return until(() => {
+      const current = measure('xprop', ['-root', '_NET_ACTIVE_WINDOW']).match(/0x[0-9a-f]+/i)?.[0];
+      return current === target.id && properties(current);
+    }, 'Expected active native window ' + target.title);
+  };
+  const observe = () => page.run(() => {
+    const tip = document.querySelector('#flowgateTooltip');
+    return { focused: document.hasFocus(), active: document.activeElement?.id,
+      visible: Boolean(tip?.matches(':popover-open') && tip.checkVisibility()),
+      text: tip?.textContent?.trim(), request: new URL(location.href).searchParams.get('request') };
+  });
+  const button = {selector:'#allowForAWhile'};
+  const visible = async () => {
+    const state = await observe();
+    return state.focused && state.active === 'allowForAWhile' && state.visible &&
+      state.text === 'Allow this connection only.' && state;
+  };
+  const states = [];
+  const initial = await activate(permission[0]);
+  await page.tabTo(button);
+  states.push({phase:'focused', native:initial, renderer:await until(visible, 'Missing Allow once tooltip')});
+  const other = await activate(main[0]);
+  const blurred = await until(async () => {
+    const state = await observe();
+    return !state.focused && !state.visible && state;
+  }, 'Tooltip stayed visible on focus loss');
+  states.push({phase:'blurred', native:other, renderer:blurred});
+  const restored = await activate(permission[0]);
+  await until(() => page.run(() => document.hasFocus()), 'Permission renderer did not regain seat focus');
+  // Give the control a new keyboard focus transition even if X11 restored its old activeElement.
+  await page.key('Tab');
+  const route = await page.tabTo(button);
+  states.push({phase:'keyboard-refocused', native:restored, route,
+    renderer:await until(visible, 'Tooltip did not return on keyboard refocus')});
+  if (states.some(s => s.renderer.request !== 'inventory-request-atlas') ||
+      fixtureCalls.some(call => call.operation === 'decide')) throw Error('Selected request changed or a decision was submitted');
+  verification.push({kind:'native-tooltip-focus-cycle', states, decisionSubmissions:0});
+}
+
 async function captureState(endpoint, pid, state, fixtureCalls) {
   const window = plan.windows[state.window];
   const verifyStart = verification.length;
@@ -258,6 +320,10 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
       } catch (error) {
         await publish(state, 'electron', 'missing', [], [{ kind: 'missing', id: state.window, message: error.message }]);
         return;
+      }
+      if (process.env.FLOWGATE_INVENTORY_X11_TOOLTIP === '1' && state.id === 'paired-local-request') {
+        await until(() => page.verify({selector:'#allowForAWhile', enabled:true}), 'Allow once not ready');
+        await verifyX11Tooltip(page, pid, fixtureCalls);
       }
       if (state.tooltipAnchor) await page.watchTooltip(state.tooltipAnchor);
       await perform(page, state.steps);
