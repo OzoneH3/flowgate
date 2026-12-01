@@ -52,6 +52,12 @@ def assert_legacy_failure(collector):
                         collector["reason"]), collector
 
 
+def policy_fields(rule):
+    # The list API adds display capabilities when it projects a stored rule.
+    projection = {"follows_updates", "native_shaping_identity", "wine_shaping_candidate"}
+    return {key: value for key, value in rule.items() if key not in projection}
+
+
 def exercise(lab, sut, receiver, candidate, new_release, old_release, evidence):
     from scenarios import A, Scenario
 
@@ -111,7 +117,7 @@ def exercise(lab, sut, receiver, candidate, new_release, old_release, evidence):
         return collector
 
     def verify_block(case, saved, name):
-        assert case.rules().get(saved["id"]) == saved, "saved Block changed"
+        assert policy_fields(case.rules()[saved["id"]]) == policy_fields(saved), "saved Block changed"
         attempt = case.dial(A, name)
         try:
             case.denied(attempt, rule=saved["id"])
@@ -184,7 +190,8 @@ def exercise(lab, sut, receiver, candidate, new_release, old_release, evidence):
             udp_echo.verify(sut, api, record, udp_result, upgraded["generation"], collector["generation"])
             udp_result["mount"] = stock_run_mount(sut, "/run/flowgate-api")
             record("upgrade_udp_accounting", udp_result)
-            assert case.rules() == {saved["id"]: saved}, "UDP probe changed the saved rule inventory"
+            remaining = {key: policy_fields(rule) for key, rule in case.rules().items()}
+            assert remaining == {saved["id"]: policy_fields(saved)}, "UDP probe changed the saved rule inventory"
 
             phase = "rollback"
             guest_step("rollback_command", "sudo -n /usr/local/sbin/flowgate-recover --rollback")
@@ -192,7 +199,7 @@ def exercise(lab, sut, receiver, candidate, new_release, old_release, evidence):
             stages["rollback_running"] = rolled_back
             assert rolled_back["generation"] not in {upgraded["generation"], before["generation"]}
             assert_legacy_failure(collector_at(api, "rollback_collector"))
-            assert case.rules().get(saved["id"]) == saved, "rollback changed saved Block"
+            assert policy_fields(case.rules()[saved["id"]]) == policy_fields(saved), "rollback changed saved Block"
             lab.activate(api, old_release)
             stages["rollback_block"] = {
                 **snapshot(api, old_release, ("active", "both")),
