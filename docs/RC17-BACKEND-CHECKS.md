@@ -41,6 +41,19 @@ The new daemon had a new generation and restored both configurations. The blocke
 
 A second guest applied 40 Mbit/s budgets in each direction and swapped High and Low on the same live upload/download connections. High initially won for A at 34.272 / 34.357 Mbit/s against C at 3.769 / 3.772. After the swap, C received 34.067 / 34.236 against A at 3.814 / 3.901. The blocked probe delivered 0 of 8. After disable, the original root qdisc and pre-existing IFB `keep0` were present and FlowGate's IFB, egress filters, pins, ownership journal and workers were absent. This exercises the packaged daemon API with synthetic native TCP traffic inside the guest.
 
+## Allowed traffic outside a shaping rule's zone
+
+A third RC17 guest applied a single 4 Mbit/s upload and 6 Mbit/s download cap to one zone for one permitted native executable. That executable opened TCP connections to both fixture peers and transferred data in both directions concurrently. The fixture mapped the IPv4 peer to Local and the IPv6 peer to Internet. It then moved the cap to Local and opened fresh connections to the same peers. Each value range below spans two settled eight-second receiver windows.
+
+| Only zone with a cap | Capped upload (Mbit/s) | Capped download (Mbit/s) | Other zone upload (Gbit/s) | Other zone download (Gbit/s) |
+|---|---:|---:|---:|---:|
+| Internet | 3.629–3.630 | 5.556–5.561 | 42.761–43.916 | 23.712–24.083 |
+| Local | 3.287–3.623 | 5.402–5.620 | 5.251–5.328 | 5.282–5.340 |
+
+The cap followed the selected zone in both directions. The high out-of-scope rates are payload transferred across a netdevsim link entirely inside one guest. A separate denied executable delivered zero of eight probes in each configuration. The verified receipt includes the single configured cap and application key for each phase, both peers' receiver byte counts and elapsed times, and independent rate calculations.
+
 ## Evidence
 
 Local bundle under the shared project: `.workspace/round-dec01/evidence/fg-backend/rc16-17-backend-receipts.tar.gz`. SHA-256: `21217610a938b74a23074c540247c8454e215c8025e294b010b2ee9627fd506a`. It includes receiver records, send traces, queue snapshots, CPU measurements, package identities, guest console logs, rate numerators and denominators, and audit and staging scripts. The original UDP run directories are under `.workspace/rg01`.
+
+Scoped exclusion bundle under the shared project: `.workspace/round-dec01/evidence/fg-backend-scope/rc17-scoped-shaping.tar.gz`. SHA-256: `d64762c356b7dc3ead9981b0caad444d37ffa52b3c582b85b5b3fa451d14dc93`.
