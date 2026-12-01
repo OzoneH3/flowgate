@@ -25,8 +25,9 @@ Copyright (C) 2015 Huawei Inc.
 Copyright (c) 2019 Facebook
 Copyright (C) 2021 Facebook
 
-The standalone host supplies the dynamically linked libbpf, libnftnl,
-libmnl and libc libraries. The Go runtime and linked Go modules in the
+The standalone host supplies the dynamically linked libbpf, libnftnl and
+libmnl libraries, along with glibc's libc.so.6 and libresolv.so.2.
+The Go runtime and linked Go modules in the
 daemon and the shaping probe are covered in GO-NOTICES.txt.
 
 Wine owner observer
