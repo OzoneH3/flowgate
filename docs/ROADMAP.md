@@ -7,6 +7,21 @@ receiver case. Xubuntu’s unrelated zone Allow preview refusal and rerun are
 recorded separately. RC16 decision 204 remains historically unexplained.
 The table below describes the 22 November audit. [RC17 results](COMPATIBILITY.md)
 
+### December verification
+
+The numbered RC17 archive shipped Electron 44.11.5. On Debian 13.7 the
+RC8 → RC17 upgrade restored both protection directions and preserved the
+tested Block. The receiver counted zero matching TCP deliveries. The UDP
+fixture counted twelve requests and twelve replies with matching payload
+counters. Rollback restored RC8 in Monitoring. The separate reverse-mount
+test verified collector cleanup after SIGKILL and SIGTERM.
+
+The follow-up checkout provides `make ci` for the standalone, focused Go
+and Electron checks. It packages Go and collector notices. Project-wide
+licensing remains a maintainer decision. The measured native/Wine UDP and
+experimental shaping results include receiver counts, tail latency, CPU,
+exclusions and recovery. [Backend measurements](RC17-BACKEND-CHECKS.md)
+
 ## Audit findings
 
 | Area | Observed state | Work to close |

@@ -56,6 +56,22 @@ saved rules matched their starting state. Earlier attempts stopped before
 approval. Fedora’s previous driver failed to recognize GNOME Overview when
 OCR joined the month and day in the shell clock.
 
+On 848×480 Xfce, RC17 guest `92dac51085ff` retained editor focus when the
+permission appeared. The operator focused Allow once and pressed Enter.
+The original target received one delivery and the competitor stayed
+pending at zero. In main-window run `75e064fff29f` the operator opened the
+recorded outcome for the selected request. Only the upper ten pixels of
+the main-window Allow button were on screen. Development build `243bfd80`
+fitted the main window on that display and the entire action was visible
+in guest `970eb6fffc75`.
+
+Stock Fedora GNOME without a tray host closed and reopened via the shipped
+desktop entry in `145464db9d3b`. Native keyboard checks on Fedora GNOME
+(`353c7468b9b1`), COSMIC (`4aacfef9784b`) and Hyprland (`64f7b9245369`)
+showed that RC17 automatic prompts took focus from an editor. The first
+two compositors placed the window away from the bottom-right corner.
+Hyprland tiled it. These observations apply to the numbered RC17 package.
+
 ## RC16 matrix · 27 November 2026
 
 Run `1795817718246162010` installed `0.1.0-rc.16-a0a9faa929c5`.
