@@ -9,8 +9,14 @@ Linux collectors and socket gates
 The holder iterator, TCP initiation and UDP collector executables embed BPF
 programs from collectors/holder-iterator/fds.bpf.c (GPL-2.0-only),
 collectors/tcp-initiation/initiation.bpf.c (GPL-2.0) and
-collectors/udp/udp.bpf.c (GPL-2.0). Their userspace sources loader.c,
-collector.c and collector.c in the respective directories carry MIT tags.
+collectors/udp/udp.bpf.c (GPL-2.0).
+
+The following FlowGate userspace sources are licensed under the MIT License
+(MIT.txt), Copyright (c) 2026 Satori:
+  collectors/holder-iterator/loader.c
+  collectors/tcp-initiation/collector.c
+  collectors/udp/collector.c
+
 The daemon embeds experiments/socket-auth/gate.bpf.c and
 internal/socketgrant/bpf/route_gate.bpf.c, both GPL-2.0-only.
 See GPL-2.0-only.txt and MIT.txt. The shipped shaping classifier's kernel
