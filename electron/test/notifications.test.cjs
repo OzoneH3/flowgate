@@ -29,7 +29,7 @@ function setup(enabled = true) {
     },
     (r) => clicked.push(r),
     () => time,
-    enabled,
+    () => enabled,
   );
   return {
     manager,
@@ -56,7 +56,9 @@ test('generation identities deduplicate polls/reconnect; expiry and external res
   t.manager.update(state(['a'], 'new'), false);
   assert.equal(t.notices.length, 2);
   t.notices[0].emit('click');
-  assert.deepEqual(t.clicked[0], { generation: 'g', id: 'a', group: 'e:a' });
+  assert.deepEqual(t.clicked, [], 'Closed notification cannot open a replacement generation');
+  t.notices[1].emit('click');
+  assert.deepEqual(t.clicked[0], { generation: 'new', id: 'a', group: 'e:a' });
   t.manager.update(state([], 'new'), false);
   assert.equal(t.manager.counts().live, 0);
 });
@@ -89,7 +91,7 @@ test('suppression/failure keeps pending authoritative; metadata never carries ma
   assert.equal(t.notices.length, 0);
   assert.equal(pending(s).length, 1);
   assert.equal(t.manager.status(true), 'Desktop notifications unavailable. Use the tray pending list.');
-  assert.equal(t.manager.status(false), 'Desktop notifications unavailable. Permission requests use the popup.');
+  assert.equal(t.manager.status(false), 'Desktop notifications unavailable. Open Pending requests in FlowGate.');
   assert.equal(plain('<b>name</b>\n'), ' b name /b ');
   const u = setup();
   u.manager.update(s, false);

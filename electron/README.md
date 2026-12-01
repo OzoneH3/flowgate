@@ -37,9 +37,14 @@ XDG_CACHE_HOME="$PWD/build/cache" TMPDIR="$PWD/build/tmp" python3 electron/launc
 ```
 
 `--interval 1s` configures an owned observer; accepted backend range is 500ms–30s.
-No startup enables host enforcement or privileged UDP collection. With an authorized controller attached, an actionable pending request can open
-a permission popup automatically. Pending requests remain accessible from the
-main window. Closing the popup sends no verdict. Popup scale can be set to
+With an authorized controller attached, an actionable request can open a permission
+window automatically on X11 or through the KWin placement hook. On native Wayland
+without this hook, FlowGate asks the desktop to show a notification when Activity
+is in the background. Activate the notification to review the request. A summary
+opens the Pending requests list. If the desktop suppresses notifications, lacks a
+notification service, or offers no notification action, open **Pending requests**
+in Activity and choose **Open permission window**. A request still uses its
+original deadline. Closing the permission window sends no verdict. Popup scale can be set to
 75%, 85%, 100%, 115% or 125%. Placement depends on the desktop session.
 [Desktop compatibility](../docs/COMPATIBILITY.md)
 

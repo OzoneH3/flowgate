@@ -546,7 +546,7 @@ export interface Bridge {
   openFutureApplicationRule(value: { generation: string; id: string }): Promise<void>;
   onFutureApplicationRule(fn: (source: ObservedSource) => void): () => void;
   promptLayout(value: { height: number | null; pointerDown: boolean; keysDown: string[]; remember: boolean }): Promise<boolean>;
-  dismissPrompt(keyboardNext?: boolean): Promise<void>;
+  dismissPrompt(next?: boolean | 'pointer'): Promise<void>;
   decisionLog(): Promise<DecisionLogState>;
   onDecisionLogAccessReset(fn: (revision: number) => void): void;
   connectionChecks(options?:unknown):Promise<import('./connection-checks').CheckView>;

@@ -80,6 +80,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
     prompt: undefined,
     promptIdle: true,
     promptKDEReady: false,
+    notifyForAutomaticPrompt: false,
     promptDismissed: false,
     promptRemember: false,
     promptPointerDown: false,
@@ -198,4 +199,30 @@ test('a live permission card keeps receiving state and clock while Electron repo
   context.promptIdle = false;
   popup.isDestroyed = () => true;
   assert.equal(vm.runInContext('receivesBackendUpdates(prompt)', context), false);
+});
+
+test('automatic Wayland presentation waits for a verified passive reveal', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
+  const { code } = transformSync(source.slice(
+    source.indexOf('function automaticDecision('), source.indexOf('const windows ='),
+  ), { loader: 'ts' });
+  const opened = [];
+  const ref = { generation: 'g', id: 'target' };
+  const ctx = vm.createContext({
+    quitting: false, main: {}, prompt: undefined, transitionUntil: 0,
+    backend: { view: () => ({ control: { events: [ref] } }) },
+    automaticPrompts: { next: () => ref }, promptInputSettled: () => true,
+    nextRemember: undefined, MIN_PROMPT_TIME_MS: 1000,
+    openDecision: selected => opened.push(selected.id),
+    nativeWayland: true, promptKDEReady: false,
+  });
+  vm.runInContext(code, ctx);
+  ctx.automaticDecision();
+  assert.deepEqual(opened, []);
+  ctx.promptKDEReady = true;
+  ctx.automaticDecision();
+  ctx.promptKDEReady = false;
+  ctx.nativeWayland = false;
+  ctx.automaticDecision();
+  assert.deepEqual(opened, ['target', 'target']);
 });

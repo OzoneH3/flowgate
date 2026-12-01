@@ -27,6 +27,7 @@ export class Background {
     private review: (ref: RequestRef) => void,
     private quit: () => void,
     private openFromTray: () => void,
+    notifyForAutomaticPrompt: () => boolean,
   ) {
     const icon = nativeImage.createFromPath(path.join(__dirname, 'flowgate-tray.png'));
     try {
@@ -47,7 +48,7 @@ export class Background {
         }),
       (ref) => (ref ? this.review(ref) : this.show(true)),
       Date.now,
-      false, // Permission popups already alert the user; avoid duplicate desktop banners.
+      notifyForAutomaticPrompt,
     );
     void this.checkHost();
     this.timer = setInterval(() => void this.checkHost(), 10000);

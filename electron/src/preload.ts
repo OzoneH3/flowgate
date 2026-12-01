@@ -81,7 +81,7 @@ const api: Bridge = {
   requestForAWhile: (d) => ipcRenderer.invoke('request:for-a-while', d),
   openPrompt: (id: string) => ipcRenderer.invoke('prompt:open', id),
   promptLayout: (value) => ipcRenderer.invoke('prompt:layout', value),
-  dismissPrompt: (keyboardNext) => ipcRenderer.invoke('prompt:dismiss', keyboardNext),
+  dismissPrompt: (next) => ipcRenderer.invoke('prompt:dismiss', next),
   decisionLog: () => ipcRenderer.invoke('log:state'),
   onDecisionLogAccessReset: (fn) => ipcRenderer.on('log:access-reset', (_event, revision: number) => fn(revision)),
   observedUsage: () => ipcRenderer.invoke('usage:read'),

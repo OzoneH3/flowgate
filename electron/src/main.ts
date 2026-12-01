@@ -176,9 +176,13 @@ const pressedPromptKeys = new Set<string>();
 const rendererPromptKeys = new Set<string>();
 let promptPointerDown = false;
 let promptDismissed = false;
-let promptKeyboardNext = false;
+let promptAdvanceInPlace = false;
 let promptIdle = false;
 let promptKDEReady = false;
+// A mapped xdg_toplevel can take keyboard focus even through Electron's
+// showInactive(). Enable a shell notification once compositor preparation
+// has confirmed that this window cannot be revealed passively.
+let notifyForAutomaticPrompt = false;
 const measuredPrompts = new WeakSet<RequestRef>();
 const promptOutputRefresh = new WeakSet<RequestRef>();
 const promptPlacement = new Map<number, Promise<void>>();
@@ -250,7 +254,10 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
     if (!nativeWayland || scale !== previousScale ||
         currentBounds.width > compact.width || currentBounds.height > compact.height)
       w.setBounds(compact);
-    if (!w.isVisible()) w.showInactive();
+    if (!w.isVisible()) {
+      if (nativeWayland) w.show(); // Explicit review on the notification route.
+      else w.showInactive();
+    }
   });
   promptLayouts.set(w.webContents.id, reset);
   void w.loadURL(promptURL(ref, remember, focusHeading));
@@ -320,6 +327,7 @@ function openDecision(ref: RequestRef, remember?: QueuedRememberSelection) {
   ref = { ...ref, group: ref.group ?? groupOf(backend.view(), ref.id) };
   if (prompt && !prompt.isDestroyed()) {
     retarget(ref, hidden, hidden ? remember : undefined);
+    if (!hidden && notifyForAutomaticPrompt) prompt.focus();
     return;
   }
   prompt = windowFor(true, ref.id, ref.generation, ref.group);
@@ -357,11 +365,11 @@ function automaticDecision() {
     if (!transitionUntil) pacePrompt();
     if (!promptInputSettled()) return;
     transitionUntil = 0;
-    if (promptDismissed && promptKeyboardNext) {
-      promptKeyboardNext = false;
+    if (promptDismissed && promptAdvanceInPlace) {
+      promptAdvanceInPlace = false;
       const following = automaticPrompts.next(view, false, MIN_PROMPT_TIME_MS);
       if (following && prompt.isFocused()) {
-        // Keep the foreground window mapped for an intentional keyboard advance.
+        // Keep the foreground window mapped for an intentional Next action.
         promptDismissed = false;
         retarget(following, false, undefined, true);
         return;
@@ -376,6 +384,9 @@ function automaticDecision() {
     }
     return;
   }
+  // Wait for the placement handshake. Without a verified passive reveal the
+  // desktop alert or Pending list lets the user open the interactive window.
+  if (nativeWayland && !promptKDEReady) return;
   const next = automaticPrompts.next(view, false, MIN_PROMPT_TIME_MS);
   if (!promptInputSettled()) return;
   transitionUntil = 0;
@@ -517,12 +528,12 @@ async function review(ref: RequestRef) {
   await backend.pollControl();
   const view = backend.view(),
     c = view.control;
-  // A notified group whose representative settled shows its next representative.
+  // A notification belongs to the advertised request in this daemon generation.
   const next = c.connected
       ? automaticPrompts.follow(view, { ...ref, group: ref.group ?? groupOf(view, ref.id) })
       : undefined,
     e = next && c.events.find((e) => e.id === next.id);
-  if (!next || !e || e.state !== 'awaiting-decision' || e.remainingMs <= 0 || e.attempt) {
+  if (!next || next.id !== ref.id || !e || e.state !== 'awaiting-decision' || e.remainingMs <= 0 || e.attempt) {
     showMain(
       true,
       'Request no longer pending or controller unavailable. Review the current list; no decision was sent.',
@@ -664,17 +675,24 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
         (installed) => {
           if (w.isDestroyed() || prompt !== w) return;
           promptKDEReady = installed;
+          notifyForAutomaticPrompt = nativeWayland && !installed;
           if (installed) {
             w.minimize(); // Initial minimized map prevents KWin automatic activation.
           } else if (!promptIdle) {
-            w.showInactive();
+            if (nativeWayland) w.show();
+            else w.showInactive();
           }
         },
         false, // Reveal only after the renderer's first measured layout.
       );
     }).catch((error) => {
       console.info('FlowGate: prompt placement unavailable', String(error));
-      if (!w.isDestroyed() && prompt === w && !promptIdle) w.showInactive();
+      if (w.isDestroyed() || prompt !== w) return;
+      notifyForAutomaticPrompt = nativeWayland;
+      if (!promptIdle) {
+        if (nativeWayland) w.show();
+        else w.showInactive();
+      }
     });
     promptPlacement.set(w.webContents.id, placement);
   }
@@ -1387,12 +1405,13 @@ app.whenReady().then(async () => {
     measuredPrompts.add(currentRef);
     return true;
   });
-  ipcMain.handle('prompt:dismiss', (e, keyboardNext?: unknown) => {
+  ipcMain.handle('prompt:dismiss', (e, next?: unknown) => {
     trusted(e);
     if (prompt && !prompt.isDestroyed() && prompt.webContents === e.sender) {
       const ref = promptRefs.get(e.sender.id);
       if (ref) automaticPrompts.dismiss(ref);
-      promptKeyboardNext = keyboardNext === true && prompt.isFocused() && !promptIdle && !promptDismissed;
+      const advance = next === true || (next === 'pointer' && notifyForAutomaticPrompt);
+      promptAdvanceInPlace = advance && prompt.isFocused() && !promptIdle && !promptDismissed;
       promptDismissed = true;
       pacePrompt();
     }
@@ -1438,6 +1457,7 @@ app.whenReady().then(async () => {
     (ref) => void review(ref),
     () => app.quit(),
     openFromTray,
+    () => notifyForAutomaticPrompt,
   );
   main.on('hide', () => {
     for (const w of detached.values()) if (!w.isDestroyed()) w.hide();

@@ -40,20 +40,20 @@ export class RequestNotifications {
     private create: (content: NoticeContent) => Notice,
     private review: (ref?: RequestRef) => void,
     private now = () => Date.now(),
-    private enabled = true,
+    private enabled = () => true,
   ) {}
   status(trayAvailable: boolean) {
-    if (!this.enabled)
+    if (!this.enabled())
       return `System notifications off; permission requests use the popup${trayAvailable ? ' and tray' : ''}.`;
     if (!this.supported())
       return trayAvailable
         ? 'Desktop notifications unavailable. Use the tray pending list.'
-        : 'Desktop notifications unavailable. Permission requests use the popup.';
+        : 'Desktop notifications unavailable. Open Pending requests in FlowGate.';
     return this.deliveryStatus;
   }
   // One notice per request group: 51 identical attempts are one request.
   update(state: ClientState, active: boolean) {
-    if (!this.enabled) {
+    if (!this.enabled()) {
       this.close();
       return;
     }
@@ -109,8 +109,7 @@ export class RequestNotifications {
       const n = this.create(content);
       this.live.set(n, ref);
       n.on('click', () => {
-        this.live.delete(n);
-        this.review(ref);
+        if (this.live.delete(n)) this.review(ref);
       });
       n.on('close', () => this.live.delete(n));
       n.on('failed', () => {

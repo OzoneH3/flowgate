@@ -888,9 +888,10 @@ if (promptID) {
     );
   new ResizeObserver(measurePrompt).observe($('requestDetails'));
   document.addEventListener('toggle', measurePrompt, true);
-  $('dismiss').onclick = (event) => void window.flowgate.dismissPrompt(
-    event.detail === 0 && $('dismiss').dataset.nextRequest === 'true',
-  );
+  $('dismiss').onclick = (event) => {
+    const next = $('dismiss').dataset.nextRequest === 'true';
+    void window.flowgate.dismissPrompt(next && (event.detail === 0 ? true : 'pointer'));
+  };
   $('closePrompt').onclick = () => void window.flowgate.dismissPrompt();
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
