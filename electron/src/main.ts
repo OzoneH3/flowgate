@@ -29,6 +29,7 @@ import {
 } from 'electron';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { desktopDisplay } from './desktop-display';
 import os from 'node:os';
 import {
   PaneModel,
@@ -105,9 +106,7 @@ let launchRequested = process.argv.includes('--show');
 if (installed) {
   // A desktop launch should reach the running UI in this user's graphical session.
   // Leave Chromium caches, cookies and crash files in a fresh per-process profile.
-  const display = nativeWayland
-    ? path.resolve(runtime!, process.env.WAYLAND_DISPLAY || 'wayland-0')
-    : process.env.DISPLAY || '';
+  const display = desktopDisplay(nativeWayland, runtime!, process.env);
   const sessionKey = createHash('sha256').update(display).digest('hex').slice(0, 20);
   const instanceDirectory = path.join(sessionDirectory, 'desktop-' + sessionKey);
   fs.mkdirSync(instanceDirectory, { mode: 0o700, recursive: true });

@@ -26,6 +26,7 @@ await build({
 });
 await build({
   entryPoints: [
+    'src/desktop-display.ts',
     'src/model.ts',
     'src/connection-checks.ts',
     'src/accounts.ts',
