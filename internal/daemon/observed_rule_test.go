@@ -235,7 +235,11 @@ func TestObservedCreationAuthorizationAndPersistence(t *testing.T) {
 	v.UID = foreign
 	snap.Processes[v.ID] = v
 	live.UID = foreign
-	assertCode(t, callResponse(a.path, previewRequest(a, d)), "forbidden")
+	foreignResponse := callResponse(a.path, previewRequest(a, d))
+	assertCode(t, foreignResponse, "forbidden")
+	if foreignResponse.ObservedEligibility != nil {
+		t.Fatal("foreign target disclosed snapshot eligibility")
+	}
 	actor := uint32(os.Getuid())
 	// Ordinary peer stays UID scoped; administrator principal validation is covered
 	// separately without mutating immutable server configuration after Serve.
@@ -573,7 +577,7 @@ func TestObservedAdministratorServiceIdentity(t *testing.T) {
 	snap.Processes[v.ID] = v
 	live.UID = 0
 	d := observedDraft("incoming")
-	p, err := a.e.PreviewObservedRule(a.e.Generation, ObservedTarget{"cookie", "123:10"}, d, 1000, true, nil)
+	p, _, err := a.e.PreviewObservedRule(a.e.Generation, ObservedTarget{"cookie", "123:10"}, d, 1000, true, nil)
 	if err != nil || p.PrincipalUID != 0 {
 		t.Fatal(p, err)
 	}
@@ -601,4 +605,33 @@ func TestObservedExplicitScopesAndPrincipalBinding(t *testing.T) {
 			assertCode(t, callResponse(a.path, previewRequest(a, d)), "invalid_request")
 		})
 	}
+}
+
+func TestObservedPreviewSnapshotEligibility(t *testing.T) {
+	a, snapshot, live, _ := observedAPI(t)
+	request := previewRequest(a, observedDraft("outgoing"))
+	// Publish a new sequence on every read so a second diagnostic sample
+	// cannot accidentally pass as the one that decided the preview.
+	var sampled uint64
+	a.e.Activity = func() identity.ActivitySnapshot {
+		sampled++
+		s := *snapshot
+		s.Sequence = sampled
+		return s
+	}
+	check := func(reason, code string) {
+		t.Helper()
+		response := callResponse(a.path, request)
+		info := response.ObservedEligibility
+		if info == nil || info.Reason != reason || info.Sequence != sampled || !info.Collected.Equal(snapshot.Collected) || response.ErrorCode != code {
+			t.Fatalf("eligibility=%+v code=%s, sampled=%d", info, response.ErrorCode, sampled)
+		}
+	}
+	check("eligible", "")
+	live.Start = "changed"
+	check("eligible", "stale_target")
+	snapshot.Rows[0].Owners = append(snapshot.Rows[0].Owners, "other")
+	check("holder_count", "unsupported_target")
+	snapshot.Rows = nil
+	check("target_unavailable", "unsupported_target")
 }

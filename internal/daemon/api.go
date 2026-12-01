@@ -34,6 +34,7 @@ type Request struct {
 	MutationID            string                 `json:"mutation_id,omitempty"`
 	ApplicationRuleDelete *ApplicationRuleDelete `json:"application_rule_delete,omitempty"`
 
+	ObservedEligibility *ObservedEligibility       `json:"observed_eligibility,omitempty"`
 	ConnectionAnalysis  *ConnectionAnalysisQuery   `json:"connection_analysis,omitempty"`
 	DecisionTimeout     *DecisionTimeoutOptions    `json:"decision_timeout,omitempty"`
 	ConnectionChecks    *ConnectionCheckOptions    `json:"connection_checks,omitempty"`
@@ -116,6 +117,7 @@ type Response struct {
 	RequestRule      *RequestRulePreview         `json:"request_rule_preview,omitempty"`
 	Replayed         bool                        `json:"replayed,omitempty"`
 
+	ObservedEligibility *ObservedEligibility              `json:"observed_eligibility,omitempty"`
 	ConnectionAnalysis  *ConnectionAnalysis               `json:"connection_analysis,omitempty"`
 	PolicyView          *PolicyView                       `json:"policy_view,omitempty"`
 	PolicyExplanations  *PolicyExplanations               `json:"policy_explanations,omitempty"`
@@ -673,7 +675,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								var err error
 								if q.Operation == "observed-rule-preview" {
 									var v ObservedPreview
-									v, err = e.PreviewObservedRule(q.Generation, *q.ObservedTarget, *q.ObservedDraft, cred.Uid, admin, r.Enforcement)
+									v, r.ObservedEligibility, err = e.PreviewObservedRule(q.Generation, *q.ObservedTarget, *q.ObservedDraft, cred.Uid, admin, r.Enforcement)
 									if err == nil {
 										// Collection may take time: report freshly sampled health,
 										// separately from the verified executable's storage authority.

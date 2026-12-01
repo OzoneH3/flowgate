@@ -5,6 +5,7 @@ import (
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -151,19 +152,28 @@ func (e *Engine) pruneCreationReceiptsLocked(now time.Time) {
 		}
 	}
 }
-func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, draft ObservedDraft, uid uint32, admin bool, h *EnforcementStatus) (ObservedPreview, error) {
+
+// ObservedEligibility describes the Activity gate before live verification.
+type ObservedEligibility struct {
+	Sequence  uint64    `json:"sequence"`
+	Collected time.Time `json:"collected"`
+	Reason    string    `json:"reason"`
+}
+
+func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, draft ObservedDraft, uid uint32, admin bool, h *EnforcementStatus) (ObservedPreview, *ObservedEligibility, error) {
+	var eligibility *ObservedEligibility
 	if draft.ShareWithRoot && !admin {
-		return ObservedPreview{}, mutationError("forbidden", "Only the configured administrator may share rules with root")
+		return ObservedPreview{}, eligibility, mutationError("forbidden", "Only the configured administrator may share rules with root")
 	}
 	if err := e.zoneRevision(draft.NetworkZone, draft.ZoneRevision); err != nil {
-		return ObservedPreview{}, err
+		return ObservedPreview{}, eligibility, err
 	}
 	raw, err := draftBytes(draft)
 	if err != nil {
-		return ObservedPreview{}, err
+		return ObservedPreview{}, eligibility, err
 	}
 	if target.RowID == "" || len(target.RowID) > 1024 || target.ProcessID == "" || len(target.ProcessID) > 64 {
-		return ObservedPreview{}, mutationError("invalid_request", "Observed row_id/process_id required")
+		return ObservedPreview{}, eligibility, mutationError("invalid_request", "Observed row_id/process_id required")
 	}
 	e.creationMu.Lock()
 	defer e.creationMu.Unlock()
@@ -172,27 +182,43 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 	now := e.Now()
 	e.mu.Unlock()
 	if err != nil {
-		return ObservedPreview{}, err
+		return ObservedPreview{}, eligibility, err
 	}
 	if e.Activity == nil {
-		return ObservedPreview{}, mutationError("unavailable", "Activity unavailable")
+		return ObservedPreview{}, eligibility, mutationError("unavailable", "Activity unavailable")
 	}
 	s := e.Activity()
+	eligibility = &ObservedEligibility{Sequence: s.Sequence, Collected: s.Collected, Reason: "stale_snapshot"}
 	if s.Error != "" || s.Collected.IsZero() || now.Sub(s.Collected) > 45*time.Second || s.Collected.After(now.Add(5*time.Second)) {
-		return ObservedPreview{}, mutationError("stale_target", "Activity unavailable/stale; refresh")
+		return ObservedPreview{}, eligibility, mutationError("stale_target", "Activity unavailable/stale; refresh")
 	}
 	p, ok := s.Processes[target.ProcessID]
 	// Do not disclose foreign process details in either success or errors.
 	if ok && !admin && p.UID != uid {
-		return ObservedPreview{}, mutationError("forbidden", "Target outside authorized UID scope")
+		return ObservedPreview{}, nil, mutationError("forbidden", "Target outside authorized UID scope")
 	}
+	eligibility.Reason = "target_unavailable"
 	found := false
 	runtimeTarget := false
 	for _, row := range s.Rows {
 		if row.ID == target.RowID {
+			// Only disclose row details to its named holder or an administrator.
+			if ok && (admin || slices.Contains(row.Owners, target.ProcessID)) {
+				switch {
+				case row.RuntimeApplication != nil:
+					eligibility.Reason = "runtime_witness_unverified"
+				case len(row.Owners) != 1:
+					eligibility.Reason = "holder_count"
+				case row.Owners[0] != target.ProcessID:
+					eligibility.Reason = "holder_mismatch"
+				case row.OwnershipCategory != "visible-holder":
+					eligibility.Reason = "holder_not_verified"
+				}
+			}
 			if witness, valid := runtimeActivityOwner(s, row); valid && witness.ID == target.ProcessID {
 				if processScope(draft) == "process" {
-					return ObservedPreview{}, mutationError("unsupported_process", "Windows socket owner does not establish a Linux process rule target")
+					eligibility.Reason = "runtime_process_unsupported"
+					return ObservedPreview{}, eligibility, mutationError("unsupported_process", "Windows socket owner does not establish a Linux process rule target")
 				}
 				p, found, runtimeTarget = witness, true, true
 				break
@@ -208,19 +234,23 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 		}
 	}
 	if !ok || !found || p.ID != target.ProcessID || p.PID <= 0 || p.Start == "" || (!runtimeTarget && !identity.LiveRuleable(p.Application)) {
-		if why := identity.RuntimeRuleBlocked(&p.Application); ok && found && why != "" {
-			return ObservedPreview{}, mutationError(identity.CodeIdentityUnverifiable, why)
+		if ok && found {
+			eligibility.Reason = "process_identity_unverified"
 		}
-		return ObservedPreview{}, mutationError("unsupported_target", "Supported single-holder native Activity context required; unknown/shared/runtime/display-only targets cannot create rules")
+		if why := identity.RuntimeRuleBlocked(&p.Application); ok && found && why != "" {
+			return ObservedPreview{}, eligibility, mutationError(identity.CodeIdentityUnverifiable, why)
+		}
+		return ObservedPreview{}, eligibility, mutationError("unsupported_target", "Supported single-holder native Activity context required; unknown/shared/runtime/display-only targets cannot create rules")
 	}
+	eligibility.Reason = "eligible"
 	current, err := e.verifyCreation(target, p, uid, admin)
 	if err != nil {
-		return ObservedPreview{}, err
+		return ObservedPreview{}, eligibility, err
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err = e.checkCreationLocked(generation); err != nil {
-		return ObservedPreview{}, err
+		return ObservedPreview{}, eligibility, err
 	}
 	now = e.Now()
 	e.pruneCreationLocked(now)
@@ -235,26 +265,26 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 		}
 	}
 	if len(e.creationPreviews) >= 256 || own >= 16 {
-		return ObservedPreview{}, mutationError("limit_exceeded", "Outstanding preview/receipt capacity reached; wait for expiry")
+		return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Outstanding preview/receipt capacity reached; wait for expiry")
 	}
 	if len(e.rules) >= 256 {
-		return ObservedPreview{}, mutationError("limit_exceeded", "Rule capacity reached")
+		return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Rule capacity reached")
 	}
 	candidate := policy.Rule{ShareWithRoot: draft.ShareWithRoot, ID: "user:" + randomID(), Version: 1, Created: now, Executable: current.Application.KeyPath(), Invocation: ruleInvocation(current.Application, p.Provenance), Priority: 100, Action: draft.Action, Disabled: draft.Disabled, Expires: *draft.Expires, Filter: policy.Filter{NetworkZone: draft.NetworkZone, Application: current.Application.Key, Revision: current.Application.Revision, UID: current.UID, Direction: draft.Direction, Protocol: draft.Protocol, RemoteAddress: draft.RemoteAddress, LocalPort: *draft.LocalPort, RemotePort: *draft.RemotePort}}
 	if processScope(draft) == "process" {
 		if _, err = e.attachProcessTarget(current, &candidate); err != nil {
-			return ObservedPreview{}, err
+			return ObservedPreview{}, eligibility, err
 		}
 	}
 	if !candidate.Expires.IsZero() && !now.Before(candidate.Expires) {
-		return ObservedPreview{}, mutationError("invalid_request", "Expiry must be in future, or explicit zero for persistent")
+		return ObservedPreview{}, eligibility, mutationError("invalid_request", "Expiry must be in future, or explicit zero for persistent")
 	}
 	e.bindZoneModel(&candidate)
 	var replaces *RuleVersionRef
 	if draft.ApplicationPolicy {
 		if old := e.canonicalPolicyRuleLocked(candidate, current.Application); old != nil {
 			if old.Version == ^uint64(0) {
-				return ObservedPreview{}, mutationError("limit_exceeded", "Rule version exhausted")
+				return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Rule version exhausted")
 			}
 			candidate.ID, candidate.Created, candidate.Priority, candidate.Version = old.ID, old.Created, old.Priority, old.Version+1
 			replaces = &RuleVersionRef{old.ID, old.Version}
@@ -262,7 +292,7 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 	}
 	candidate, sentence, err := e.reviewRuleLocked(candidate, now, false)
 	if err != nil {
-		return ObservedPreview{}, mutationError("invalid_rule", err.Error())
+		return ObservedPreview{}, eligibility, mutationError("invalid_rule", err.Error())
 	}
 	c, _ := coverage(e.Mode, draft.Direction, h)
 	if replaces != nil {
@@ -273,7 +303,7 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 		View: v, Target: target, Process: p, Verified: current,
 		creationBinding: creationBinding{Draft: raw, UID: uid, Admin: admin},
 	}
-	return v, nil
+	return v, eligibility, nil
 }
 
 // ObservedSettled returns the requests settled by the save of this preview

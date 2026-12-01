@@ -174,7 +174,7 @@ func TestProcessPreviewBoundariesAndAtomicFailure(t *testing.T) {
 				assertCode(t, callResponse(a.path+"r", q), "read_only")
 				return
 			case "unauthorized":
-				_, err := a.e.PreviewObservedRule(a.e.Generation, ObservedTarget{"cookie", fmt.Sprintf("%d:%s", p.PID, p.Start)}, d, p.UID+1, false, nil)
+				_, _, err := a.e.PreviewObservedRule(a.e.Generation, ObservedTarget{"cookie", fmt.Sprintf("%d:%s", p.PID, p.Start)}, d, p.UID+1, false, nil)
 				if err == nil {
 					t.Fatal("foreign UID accepted")
 				}
