@@ -39,6 +39,23 @@ Quit confirmation. A focused repeat on `e4500fee89df` passed that confirmation
 on RC17. Each graphical profile excluded three checkout-only states.
 GNOME and COSMIC popup corner placement and stacking remain open.
 
+Focused RC17 runs supplemented those results. On Ubuntu GNOME the driver
+read the focused action’s current exported menu ID immediately before
+pressing Enter. Guest `e6139f51d2e1` passed Open FlowGate, Pending requests
+and Quit review by keyboard. On openSUSE the stock accessibility reader
+could not see the named panel control. The original follow-up stopped before
+it could identify the restarted Plasma shell. Guest `6db3c4d00f2f` waited
+for the shell and passed all four tray states in an accessibility-enabled
+session.
+
+At 1280×800 and 100% scale, Fedora GNOME (`c75d4e8cda95`) and COSMIC
+(`42a4e5c88fbd`) passed the live Allow once journey. Each guest held the
+selected connection at zero deliveries, then recorded one delivery after the
+click and a linked user decision. The competitor stayed pending at zero and
+saved rules matched their starting state. Earlier attempts stopped before
+approval. Fedora’s previous driver failed to recognize GNOME Overview when
+OCR joined the month and day in the shell clock.
+
 ## RC16 matrix · 27 November 2026
 
 Run `1795817718246162010` installed `0.1.0-rc.16-a0a9faa929c5`.
