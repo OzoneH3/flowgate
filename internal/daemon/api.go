@@ -34,7 +34,6 @@ type Request struct {
 	MutationID            string                 `json:"mutation_id,omitempty"`
 	ApplicationRuleDelete *ApplicationRuleDelete `json:"application_rule_delete,omitempty"`
 
-	ObservedEligibility *ObservedEligibility       `json:"observed_eligibility,omitempty"`
 	ConnectionAnalysis  *ConnectionAnalysisQuery   `json:"connection_analysis,omitempty"`
 	DecisionTimeout     *DecisionTimeoutOptions    `json:"decision_timeout,omitempty"`
 	ConnectionChecks    *ConnectionCheckOptions    `json:"connection_checks,omitempty"`

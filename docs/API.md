@@ -577,3 +577,18 @@ After an installation failure has stopped the daemon, run
 daemon, no FlowGate interception tables, and persisted monitoring intent before
 installation. The installer verifies monitoring first; the updater then restores
 the requested profile (Both by default). `--dry-run` remains read-only.
+
+### Activity rule preview eligibility
+
+When `observed-rule-preview` consults Activity, its response can include
+`observed_eligibility` with the snapshot's `sequence`, `collected` timestamp
+and a bounded `reason`. Compare this sequence with the selection's Activity
+sequence. An `eligible` row passed the snapshot check. The response can still
+refuse the preview during live ownership verification or rule validation.
+
+Reasons include `stale_snapshot`, `target_unavailable`, `holder_count`,
+`holder_mismatch`, `holder_not_verified`, `runtime_witness_unverified`,
+`runtime_process_unsupported` and `process_identity_unverified`. A missing
+or unassociated row can return `target_unavailable`. Foreign-UID refusals
+omit the diagnostic. The server continues to verify ownership independently
+at preview and save.
