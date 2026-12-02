@@ -919,6 +919,16 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
                     except (OSError, RuntimeError, ValueError) as error:
                         raise RuntimeError(f'{exc} Protection outcome could not be verified; use local recovery: {error}') from error
                     print(f'Upgrade refused; predecessor protection verified in {mode}.')
+                    if mode != selected:
+                        print(f'Protection mode before the upgrade was {selected}.')
+                        if mode == 'monitoring':
+                            print('FlowGate protection is now off. Monitoring continues. '
+                                  'Review the current settings. To re-enable protection, open FlowGate, '
+                                  'select the intended profile under Continuous protection, '
+                                  'choose Check readiness, then Start protection.')
+                        else:
+                            print(f'FlowGate protection is now active in {mode} mode. '
+                                  'Review the current profile under Continuous protection.')
                 clear_pending(pending)
             raise
 

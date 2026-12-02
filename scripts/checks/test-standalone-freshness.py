@@ -239,7 +239,12 @@ class StateFreshness(unittest.TestCase):
         def deliberate_stop():
             self.request('protection-stop', protection_id=self.state['protection']['id'])
         self.change_before_quiesce = deliberate_stop
-        self.assert_refused('Protection intent changed', protection_stopped=True)
+        with patch('builtins.print') as output:
+            self.assert_refused('Protection intent changed', protection_stopped=True)
+        text = '\n'.join(str(call.args[0]) for call in output.call_args_list if call.args)
+        self.assertIn('Protection mode before the upgrade was both.', text)
+        self.assertIn('FlowGate protection is now off. Monitoring continues.', text)
+        self.assertIn('Check readiness, then Start protection.', text)
         self.assertEqual(self.operations.count('protection-stop'), 2)
         self.assertNotIn('protection-start', self.operations)
         self.assertEqual(self.state['protection']['desired_mode'], 'monitoring')
