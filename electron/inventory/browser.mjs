@@ -219,10 +219,14 @@ class Page {
         });
       };
       const options = { capture: true, signal: probe.signal };
-      for (const kind of ['focusin', 'focusout'])
+      for (const kind of ['focusin', 'focusout', 'pointerover', 'pointerout', 'pointerdown', 'scroll'])
         document.addEventListener(kind, (event) => record(kind, {
           target: identify(event.target), related: identify(event.relatedTarget),
         }), options);
+      for (const kind of ['blur', 'resize'])
+        window.addEventListener(kind, (event) => {
+          if (event.target === window) record(kind);
+        }, { signal: probe.signal });
       document.addEventListener('keydown', event => record('keydown', {
         target: identify(event.target), key: event.key,
       }), options);
