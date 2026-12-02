@@ -26,7 +26,7 @@ for (const [recipe, expected, staleVisibility] of [
     XDG_RUNTIME_DIR: run,
     XDG_CONFIG_HOME: path.join(run, 'config'),
     XDG_CACHE_HOME: path.join(run, 'cache'),
-    TMPDIR: run,
+    TMPDIR: process.env.TMPDIR || run,
     ...(display ? { WAYLAND_DISPLAY: display } : {}),
   };
   const control = path.join(run, 'c'),
@@ -156,6 +156,7 @@ for (const [recipe, expected, staleVisibility] of [
       generation: 'inventory-generation',
       action: 'allow',
       scope: 'once',
+      duration_seconds: undefined,
     });
     assert.equal(evidence.ledger.result.text, expected);
     if (recipe === 'requestUnknown') {
@@ -174,6 +175,37 @@ for (const [recipe, expected, staleVisibility] of [
         ),
       ),
     );
+    if (recipe === 'requestUnknown') {
+      // Feed the normal state subscriber an authoritative correction to the same
+      // receipt. The transport fixture above still owns the original submission.
+      const summary = resultRow.locator('summary');
+      await summary.press('Tab');
+      await page.keyboard.press('Shift+Tab');
+      assert(await summary.evaluate(el => document.activeElement === el && el.matches(':focus-visible')));
+      await page.keyboard.press('Enter');
+      assert(await resultRow.locator('details').evaluate(details => details.open));
+      const next = await page.evaluate(() => window.flowgate.snapshot());
+      const outcome = next.control.permissionResults.find(r => r.id === evidence.ledger.result.id);
+      Object.assign(outcome, { severity: 'ok', text: 'Allowed once', detail: 'Backend confirmed allowed' });
+      next.publication++;
+      await app.evaluate(({ BrowserWindow }, frame) => {
+        const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === 'flowgate://app/index.html');
+        win.webContents.send('state', frame);
+      }, next);
+      await page.waitForFunction(({ eventId, text, detail }) => {
+        const row = [...document.querySelectorAll('#permissionResultRows li')].find(li => li.dataset.event === eventId);
+        return row?.classList.contains('result-ok') && !row.classList.contains('result-unknown') &&
+          row.querySelector('.result-text')?.textContent === text &&
+          row.querySelector('.result-detail')?.textContent === detail;
+      }, outcome, { timeout: 2500 });
+      evidence.reconciled = await resultRow.evaluate(row => ({
+        id: row.dataset.resultId, text: row.querySelector('.result-text').textContent,
+        detail: row.querySelector('.result-detail').textContent, severity: row.className,
+        expanded: row.querySelector('details').open, keyboardFocus: row.querySelector('summary').matches(':focus-visible'),
+      }));
+      assert(evidence.reconciled.expanded && evidence.reconciled.keyboardFocus);
+      assert.equal(await resultRow.count(), 1);
+    }
   } catch (error) {
     evidence.failure = error.message;
   } finally {

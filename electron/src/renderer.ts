@@ -3262,26 +3262,47 @@ function renderPermissionResults() {
     };
   }
   if (!$('requestsView').hidden && list[0]) resultsSeen = list[0].id;
-  const signature = JSON.stringify(list.map((r) => r.id));
+  const visible = list.slice(0, 20);
+  const signature = JSON.stringify(visible);
   if (signature === resultsSignature) return;
   resultsSignature = signature;
   const rows = $('permissionResultRows');
-  rows.replaceChildren();
-  for (const r of list.slice(0, 20)) {
-    const li = element('li', '', 'permission-result result-' + r.severity);
-    li.dataset.event = r.eventId;
-    const box = element('details');
-    const summary = element('summary');
-    summary.append(
-      element('span', new Date(r.at).toLocaleTimeString(), 'result-time'),
-      element('strong', r.application),
-      element('span', r.destination, 'result-destination'),
-      element('span', r.text, 'result-text'),
-    );
-    box.append(summary, element('p', r.detail || r.text, 'result-detail'));
-    li.append(box);
-    rows.append(li);
+  const existing = new Map(
+    Array.from(rows.querySelectorAll<HTMLLIElement>('li'), row => [row.dataset.resultId!, row]),
+  );
+  for (const [index, result] of visible.entries()) {
+    let row = existing.get(result.id);
+    if (!row) {
+      row = element('li');
+      row.dataset.resultId = result.id;
+      const details = element('details');
+      const summary = element('summary');
+      summary.append(
+        element('span', '', 'result-time'),
+        element('strong'),
+        element('span', '', 'result-destination'),
+        element('span', '', 'result-text'),
+      );
+      details.append(summary, element('p', '', 'result-detail'));
+      row.append(details);
+    }
+    existing.delete(result.id);
+    // Receipt reconciliation updates an existing outcome. Retain the disclosure
+    // and its summary so an expanded, keyboard-focused result stays in place.
+    row.dataset.event = result.eventId;
+    row.className = 'permission-result result-' + result.severity;
+    row.querySelector('.result-time')!.textContent = new Date(result.at).toLocaleTimeString();
+    row.querySelector('strong')!.textContent = result.application;
+    row.querySelector('.result-destination')!.textContent = result.destination;
+    row.querySelector('.result-text')!.textContent = result.text;
+    row.querySelector('.result-detail')!.textContent = result.detail || result.text;
+    const before = rows.children.item(index);
+    if (row !== before) {
+      if (row.parentElement === rows) rows.moveBefore(row, before);
+      else rows.insertBefore(row, before);
+    }
   }
+  for (const row of existing.values()) row.remove();
   $('permissionResultsView').hidden = list.length === 0;
 }
 function consumePresentation(frame: PaneFrame) {
