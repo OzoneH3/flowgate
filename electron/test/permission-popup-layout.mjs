@@ -884,12 +884,13 @@ async function verifyPolish(app, requestWindow) {
   assert.equal(await label('allowForAWhile'), 'Allow once');
   assert.equal(await label('blockForAWhile'), 'Deny once');
 
-  async function verifyDurations(peer) {
+  async function verifyDurations(flow) {
     await prompt.locator('#rememberPanel input[data-field=address]').check();
     await duration.selectOption('60');
     await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
     await prompt.locator('#promptBody').evaluate((body) => { body.scrollTop = 0; });
-    assert.equal(await prompt.locator('#promptPeerAddress').innerText(), peer);
+    assert.equal(await prompt.locator('#promptLocalAddress').innerText(), flow.local);
+    assert.equal(await prompt.locator('#promptPeerAddress').innerText(), flow.remote);
     assert.match(await prompt.locator('footer #promptCountdown').innerText(), /^Respond in \d+ s$/);
     assert(await prompt.locator('#requestStatusLine').isHidden());
     for (const [id, text] of [
@@ -897,7 +898,7 @@ async function verifyPolish(app, requestWindow) {
       ['allowForAWhile', 'Allow process · 1 min'], ['blockForAWhile', 'Deny process · 1 min'],
     ]) assert.equal(await label(id), text);
     const visible = await prompt.evaluate(() => Object.fromEntries([
-      'promptPeerAddress', 'promptCountdown', 'allow', 'block', 'allowForAWhile', 'blockForAWhile',
+      'promptLocalAddress', 'promptPeerAddress', 'promptCountdown', 'allow', 'block', 'allowForAWhile', 'blockForAWhile',
     ].map((id) => {
       const el = document.getElementById(id);
       const lines = Array.from(el.getClientRects());
@@ -908,7 +909,7 @@ async function verifyPolish(app, requestWindow) {
     })));
     assert(Object.values(visible).every(Boolean), JSON.stringify({ dims, visible }));
   }
-  await verifyDurations(first.flow.remote);
+  await verifyDurations(first.flow);
   await captureCard('action-durations.png');
 
   events.push(second);
@@ -932,7 +933,7 @@ async function verifyPolish(app, requestWindow) {
   assert.equal(decisions.length, 0);
   assert(events.some((event) => event.id === second.id && event.state === 'awaiting-decision'));
   await captureCard('keyboard-next.png');
-  await verifyDurations(second.flow.remote);
+  await verifyDurations(second.flow);
   const capture = await captureCard('long-ipv6-durations.png');
   if (polish === 'scaled') {
     assert(capture.readUInt32BE(16) <= dims.screen[0] && capture.readUInt32BE(20) <= dims.screen[1],

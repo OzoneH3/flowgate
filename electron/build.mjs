@@ -10,12 +10,13 @@ await build({
   outfile: 'dist/main.cjs',
 });
 await build({
-  entryPoints: ['src/preload.ts'],
+  entryPoints: ['src/preload.ts', 'src/prompt-preload.ts'],
   bundle: true,
   platform: 'node',
   format: 'cjs',
   external: ['electron'],
-  outfile: 'dist/preload.cjs',
+  outdir: 'dist',
+  outExtension: { '.js': '.cjs' },
 });
 await build({
   entryPoints: ['src/renderer.ts'],

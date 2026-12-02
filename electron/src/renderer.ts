@@ -2390,6 +2390,7 @@ function renderRequests() {
       }),
     );
     if (popupContext) {
+      $('promptLocalAddress').textContent = e.flow.local || 'Unavailable';
       $('promptPeerAddress').textContent = e.flow.remote || 'Unavailable';
       if (focusNextHeading) {
         focusNextHeading = false;

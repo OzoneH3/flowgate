@@ -561,7 +561,8 @@ async function review(ref: RequestRef) {
   }
   openDecision(next);
 }
-function trusted(e: IpcMainInvokeEvent, allowPane = false) {
+type AuxiliarySender = 'pane' | 'prompt' | 'both';
+function trusted(e: IpcMainInvokeEvent, allowed?: AuxiliarySender) {
   if (
     ![...windows].some((w) => !w.isDestroyed() && w.webContents === e.sender) ||
     e.senderFrame !== e.sender.mainFrame
@@ -574,12 +575,13 @@ function trusted(e: IpcMainInvokeEvent, allowPane = false) {
     u.protocol !== 'flowgate:' ||
     u.host !== 'app' ||
     u.pathname !== documentPath ||
-    (!allowPane && paneRoles.has(e.sender.id))
+    (documentPath === '/prompt.html' && allowed !== 'prompt' && allowed !== 'both') ||
+    (documentPath === '/pane.html' && allowed !== 'pane' && allowed !== 'both')
   )
     throw Error('Unexpected IPC origin');
 }
 function presentationSender(e: IpcMainInvokeEvent) {
-  trusted(e, true);
+  trusted(e, 'pane');
   if (e.sender !== main.webContents && !paneRoles.has(e.sender.id))
     throw Error('Presentation operation is unavailable from a prompt');
 }
@@ -604,7 +606,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
+      preload: path.join(__dirname, isPrompt ? 'prompt-preload.cjs' : 'preload.cjs'),
       focusOnNavigation: !isPrompt,
       // A compositor-revealed prompt needs to measure each card and renew its
       // decision previews even when Chromium considers its page backgrounded.
@@ -775,7 +777,7 @@ app.whenReady().then(async () => {
   );
   const history = new TrafficHistory();
   ipcMain.handle('graph', (e, value) => {
-    trusted(e, true);
+    trusted(e, 'pane');
     return history.view(value);
   });
   backend = new Backend(observer!, controller, (state, clockOnly) => {
@@ -803,15 +805,15 @@ app.whenReady().then(async () => {
     background?.update(state);
   });
   ipcMain.handle('application:metadata', (e, value) => {
-    trusted(e, true);
+    trusted(e, 'both');
     return icons.metadata(value);
   });
   ipcMain.handle('application:icons', (e, value) => {
-    trusted(e, true);
+    trusted(e, 'both');
     return icons.request(value);
   });
   ipcMain.handle('pane:snapshot', (e) => {
-    trusted(e, true);
+    trusted(e, 'pane');
     return paneFrame();
   });
   ipcMain.handle('pane:update', (e, v) => {
@@ -846,7 +848,7 @@ app.whenReady().then(async () => {
     publishPanes();
   });
   ipcMain.handle('pane:rule', (e, raw) => {
-    trusted(e, true);
+    trusted(e, 'pane');
     if (paneRoles.get(e.sender.id) !== 'info')
       throw Error('Rule entry is only available from Info View');
     const action = ruleAction(raw),
@@ -861,7 +863,7 @@ app.whenReady().then(async () => {
     main.webContents.send('pane:rule-open', action);
   });
   ipcMain.handle('rule:context', async (e) => {
-    trusted(e, true);
+    trusted(e, 'pane');
     return backend.refreshRuleContext();
   });
   const rules = new Rules(backend);
@@ -875,7 +877,7 @@ app.whenReady().then(async () => {
     { owner: number; selection: string; generation: string }
   >();
   ipcMain.handle('pane:rule-operation', async (e, op, value, context) => {
-    trusted(e, true);
+    trusted(e, 'pane');
     if (paneRoles.get(e.sender.id) !== 'info')
       throw Error('Only Info View can request a quick action');
     const p = paneModel.value,
@@ -1141,9 +1143,22 @@ app.whenReady().then(async () => {
     trusted(e);
     return background.requestQuit(e.sender === main.webContents);
   });
-  ipcMain.handle('account:name', (e, uid) => { trusted(e, true); return accountName(uid); });
+  ipcMain.handle('account:name', (e, uid) => { trusted(e, 'both'); return accountName(uid); });
+  ipcMain.handle('prompt:preferences', (e, value) => {
+    trusted(e, 'prompt');
+    if (!promptRefs.has(e.sender.id)) throw Error('Permission window required');
+    if (value !== undefined) {
+      if (!value || typeof value !== 'object' ||
+          Object.keys(value).length !== 1 || !Object.hasOwn(value, 'forAWhileSeconds') ||
+          !validForAWhileSeconds(value.forAWhileSeconds))
+        throw Error('Invalid permission duration preference');
+      saved.ui = { ...saved.ui, forAWhileSeconds: value.forAWhileSeconds };
+      persist();
+    }
+    return { forAWhileSeconds: saved.ui?.forAWhileSeconds };
+  });
   ipcMain.handle('preferences', (e, v) => {
-    trusted(e, v === undefined); // detached Info may read defaults, never change preferences
+    trusted(e, v === undefined ? 'pane' : undefined); // detached Info may read defaults, never change preferences
     if (v !== undefined) {
       if (
         !v ||
@@ -1216,15 +1231,15 @@ app.whenReady().then(async () => {
     return `${os.userInfo().username}@${os.hostname()}`;
   });
   ipcMain.handle('snapshot', (e) => {
-    trusted(e);
+    trusted(e, 'prompt');
     return backend.view();
   });
   ipcMain.handle('decision:preview', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     return backend.previewDecision(boundDecision(value, promptRefs.get(e.sender.id)));
   });
   ipcMain.handle('decision:reconcile', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     if (
       !value ||
       typeof value !== 'object' ||
@@ -1240,7 +1255,7 @@ app.whenReady().then(async () => {
     return backend.reconcileDecision(value);
   });
   ipcMain.handle('decide', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     const promptRef = promptRefs.get(e.sender.id);
     if (promptRef && promptTransitioning(promptRef))
       throw Error('Permission presentation is transitioning');
@@ -1268,7 +1283,7 @@ app.whenReady().then(async () => {
   });
   // local-pair-v1: a permission window may decide only the pair of its own request.
   ipcMain.handle('decide-pair', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     const choice = validatePairChoice(value),
       ref = promptRefs.get(e.sender.id);
     if (ref) {
@@ -1291,11 +1306,11 @@ app.whenReady().then(async () => {
     return choice;
   };
   ipcMain.handle('request-rule:preview', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     return backend.previewRequestRule(ownRequestRule(e, value, false));
   });
   ipcMain.handle('request-rule:save', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     const ref = promptRefs.get(e.sender.id);
     if (ref && promptTransitioning(ref))
       throw Error('Permission presentation is transitioning');
@@ -1315,7 +1330,7 @@ app.whenReady().then(async () => {
   // For a while from an ended request whose process still runs: creates the
   // process lease only; the ended request is never decided or delivered.
   ipcMain.handle('request:for-a-while', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     const choice = validateEndedLease(value), ref = promptRefs.get(e.sender.id);
     if (e.sender !== main.webContents && !ref) throw Error('Use For a while from a request view');
     if (ref && (ref.generation !== choice.generation || ref.id !== choice.id))
@@ -1327,7 +1342,7 @@ app.whenReady().then(async () => {
     return trackResult(choice.generation, choice.id, run, (r) => ({ severity: 'ok', text: endedLeaseResult(r.lease), detail: r.message }));
   });
   ipcMain.handle('request:future-application', (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     const ref = promptRefs.get(e.sender.id);
     if (e.sender !== main.webContents && !ref) throw Error('Open future rules from a request view');
     if (ref && (ref.generation !== value?.generation || ref.id !== value?.id))
@@ -1350,7 +1365,7 @@ app.whenReady().then(async () => {
     openDecision({ id, generation: backend.view().control.generation });
   });
   ipcMain.handle('prompt:layout', async (e, value) => {
-    trusted(e);
+    trusted(e, 'prompt');
     const w = BrowserWindow.fromWebContents(e.sender);
     if (!w || w !== prompt || !promptRefs.has(e.sender.id)) throw Error('Not a permission window');
     if (
@@ -1425,7 +1440,7 @@ app.whenReady().then(async () => {
     return true;
   });
   ipcMain.handle('prompt:dismiss', (e, next?: unknown) => {
-    trusted(e);
+    trusted(e, 'prompt');
     if (prompt && !prompt.isDestroyed() && prompt.webContents === e.sender) {
       const ref = promptRefs.get(e.sender.id);
       if (ref) automaticPrompts.dismiss(ref);

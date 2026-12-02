@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { Bridge, ClientState, Decision } from './protocol';
+import type { Bridge } from './protocol';
+import { requestBridge } from './request-bridge';
 const api: Bridge = {
-  accountName: (uid) => ipcRenderer.invoke('account:name', uid),
+  ...requestBridge,
   uploadStatus: () => ipcRenderer.invoke("upload:status"),
   uploadConfigure: (v) => ipcRenderer.invoke("upload:configure", v),
   hostIdentity: () => ipcRenderer.invoke('host:identity'),
@@ -26,15 +27,12 @@ const api: Bridge = {
     ipcRenderer.on('pane:rule-open', listener);
     return () => ipcRenderer.removeListener('pane:rule-open', listener);
   },
-  openFutureApplicationRule: (value) => ipcRenderer.invoke('request:future-application', value),
   onFutureApplicationRule: (fn) => {
     const listener = (_e: unknown, source: import('./protocol').ObservedSource) => fn(source);
     ipcRenderer.on('request:future-application-open', listener);
     return () => ipcRenderer.removeListener('request:future-application-open', listener);
   },
   ruleContext: () => ipcRenderer.invoke('rule:context'),
-  applicationMetadata: (keys: unknown) => ipcRenderer.invoke('application:metadata', keys),
-  applicationIcons: (keys) => ipcRenderer.invoke('application:icons', keys),
   graph: (value) => ipcRenderer.invoke('graph', value),
   backgroundStatus: () => ipcRenderer.invoke('background:status'),
   quit: () => ipcRenderer.invoke('app:quit'),
@@ -58,30 +56,7 @@ const api: Bridge = {
   protectionState: () => ipcRenderer.invoke('protection:state'),
   evaluationState: () => ipcRenderer.invoke('evaluation:state'),
   preferences: (v) => ipcRenderer.invoke('preferences', v),
-  snapshot: () => ipcRenderer.invoke('snapshot'),
-  subscribe: (fn) => {
-    const listener = (_event: unknown, state: ClientState) => fn(state);
-    ipcRenderer.on('state', listener);
-    return () => ipcRenderer.removeListener('state', listener);
-  },
-  onClock: (fn) => {
-    const listener = (
-      _e: unknown,
-      clock: { generation: string; serverNow: number; publication?: number },
-    ) => fn(clock);
-    ipcRenderer.on('state:clock', listener);
-    return () => ipcRenderer.removeListener('state:clock', listener);
-  },
-  decide: (d: Decision) => ipcRenderer.invoke('decide', d),
-  decidePair: (d) => ipcRenderer.invoke('decide-pair', d),
-  decisionPreview: (d) => ipcRenderer.invoke('decision:preview', d),
-  decisionReconcile: (d) => ipcRenderer.invoke('decision:reconcile', d),
-  requestRulePreview: (d) => ipcRenderer.invoke('request-rule:preview', d),
-  requestRuleSave: (d) => ipcRenderer.invoke('request-rule:save', d),
-  requestForAWhile: (d) => ipcRenderer.invoke('request:for-a-while', d),
   openPrompt: (id: string) => ipcRenderer.invoke('prompt:open', id),
-  promptLayout: (value) => ipcRenderer.invoke('prompt:layout', value),
-  dismissPrompt: (next) => ipcRenderer.invoke('prompt:dismiss', next),
   decisionLog: () => ipcRenderer.invoke('log:state'),
   onDecisionLogAccessReset: (fn) => ipcRenderer.on('log:access-reset', (_event, revision: number) => fn(revision)),
   observedUsage: () => ipcRenderer.invoke('usage:read'),
