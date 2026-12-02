@@ -60,6 +60,14 @@ archive must include and qualify those changes. The per-state report
 records the original matrix and same-byte repeats.
 [RC20 desktop qualification](RC20-DESKTOP-QUALIFICATION.md)
 
+The RC21 follow-up verified both stock and optional permission-window routes
+with live traffic. GNOME's opt-in Shell extension uses the existing Electron
+window. COSMIC's opt-in layer helper hosts the original review renderer in a
+second web engine. Both optional components require a separate maintenance
+and distribution decision. Stock notification review, Pending and the manual
+window controls remain available. RC21 also verified the two presentation
+fixes that kept RC20 on hold. [RC21 qualification](RC21-DESKTOP-QUALIFICATION.md)
+
 ### P0 · Qualify the next release
 
 1. **Patch Electron and select one candidate.** Update the lockfile to a patched

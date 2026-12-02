@@ -3,6 +3,25 @@
 The standalone package targets x86-64 Linux with systemd. Results below are
 specific to the recorded package, guest and test. [Standalone verification record](STANDALONE-RELEASE.md#verification-record)
 
+## RC21 desktop qualification · 2 December 2026
+
+RC21 `0.1.0-rc.21-139ce0a1d95f` qualified both required installed
+regressions. On Xfce, physical Appfinder activation raised the original PID
+and X11 window across `:0` and `:0.0`. On CachyOS Plasma, a delayed expiry
+update left the same review visible, with Once disabled and future rule
+actions enabled after the matching response.
+
+Stock Fedora GNOME and COSMIC kept editor input uninterrupted through a live
+notification. Deliberate activation opened the intended review. Both shells
+chose a non-corner position, and the refocused editor occluded the review.
+Each stock live Allow once delivered to the selected target once, kept the
+competitor at zero, and linked a Decision Log entry. GNOME's opt-in Shell
+extension and COSMIC's opt-in GTK Layer Shell and WebKitGTK helper each
+placed the interactive review in the bottom-right and kept it above the
+refocused editor. These optional components are available for a separate
+maintainer decision. Stock per-window controls remain the manual route.
+[RC21 installed results and native evidence](RC21-DESKTOP-QUALIFICATION.md)
+
 ## RC20 desktop qualification · 1 December 2026
 
 RC20 is `0.1.0-rc.20-f36d20b74b7c`. RC19 original matrix
