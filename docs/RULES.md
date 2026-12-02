@@ -50,6 +50,9 @@ set transactionally before live policy changes: storage failure leaves old polic
 Pending state remains ephemeral. Saving from a pending request rechecks identity;
 retained packet release still checks the original deadline and current fingerprint.
 Edits invalidate decided userspace caches and reevaluate current pending requests.
+If a matching edit settles an open request, a later Once answer to that
+request is refused. The request-linked final names the effective policy.
+
 Already admitted TCP connections continue: this editor does not disconnect them.
 
 SQLite tables/schema version are unchanged. JSON rule documents add optional

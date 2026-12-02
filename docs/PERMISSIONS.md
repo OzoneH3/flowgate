@@ -109,3 +109,15 @@ will be allowed" (documented).
 - Queue reconciliation / ended-request For a while / durations: `internal/daemon/queue_reconcile_test.go`;
   Electron `electron/test/queue-reconcile.test.cjs`; real receivers `scripts/acceptance/process-rules-isolated.py
   --queue-reconcile` → `scripts/acceptance/queue_reconcile_acceptance.py` (run `.workspace/q1`, all PASS).
+
+
+## Checking a Once acknowledgement
+
+When the service advertises `once-mutation-receipts-v1`, the desktop assigns
+each Once submission an identity bound to the request, action and daemon
+generation. After a delayed or lost acknowledgement the desktop queries the
+original receipt. A confirmed result reports the recorded decision. If the
+daemon has no matching receipt, the outcome stays unknown. A status check
+sends no second decision. Receipts cover the latest 256 successful Once
+submissions in the current daemon generation. The Decision Log and an
+independent receiver can provide additional evidence about the outcome.
