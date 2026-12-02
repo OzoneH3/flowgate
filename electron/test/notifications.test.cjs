@@ -156,3 +156,22 @@ test('popup-only delivery creates no desktop notifications while requests remain
   assert.equal(t.manager.status(true), 'System notifications off; permission requests use the popup and tray.');
   assert.equal(t.manager.status(false), 'System notifications off; permission requests use the popup.');
 });
+
+test('Wayland route preparation preserves the first pending request for notification after detection', () => {
+  let enabled;
+  const notices = [];
+  const manager = new RequestNotifications(() => true, () => {
+    const n = new EventEmitter();
+    n.show = () => notices.push(n);
+    n.close = () => {};
+    return n;
+  }, () => {}, () => 0, () => enabled);
+  assert.match(manager.status(false), /^Checking/);
+  manager.update(state(['first']), false);
+  assert.equal(notices.length, 0);
+  enabled = true;
+  manager.update(state(['first']), false);
+  manager.update(state(['first']), false);
+  assert.equal(notices.length, 1);
+  assert.match(manager.status(false), /^Notifications requested/);
+});

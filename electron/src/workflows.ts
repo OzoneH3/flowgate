@@ -1131,22 +1131,22 @@ async function setupSizing() {
     prefs.keepInTray = $<HTMLInputElement>('keepInTray').checked;
     save();
   };
-  let checking = false;
+  let statusRead = 0;
   const refresh = async () => {
-    if (checking || document.hidden) return;
-    checking = true;
-    try {
-      const s = await window.flowgate.backgroundStatus();
-      $('keepInTrayHelp').textContent = s.trayAvailable
-        ? 'When enabled, closing hides this window and requests stay monitored. Use File to quit the UI.'
-        : 'This preference takes effect only when a tray is available.';
-      $('backgroundStatus').textContent =
-        (s.trayAvailable ? 'Tray available. ' : 'Tray unavailable: closing will quit instead. ') +
-        s.notifications;
-    } finally {
-      checking = false;
-    }
+    if (document.hidden) return;
+    const read = ++statusRead;
+    const s = await window.flowgate.backgroundStatus();
+    if (read !== statusRead) return;
+    $('keepInTrayHelp').textContent = s.trayPending ? 'Checking desktop tray availability.' : s.trayAvailable
+      ? 'When enabled, closing hides this window and requests stay monitored. Use File to quit the UI.'
+      : 'This preference takes effect only when a tray is available.';
+    $('backgroundStatus').textContent =
+      (s.trayPending ? '' : s.trayAvailable ? 'Tray available. ' : 'Tray unavailable: closing will quit instead. ') +
+      s.notifications;
   };
+  window.flowgate.onBackgroundStatusChanged(refresh);
+  document.addEventListener('visibilitychange', refresh);
+  $('settingsMenu').addEventListener('toggle', () => { if ($<HTMLDetailsElement>('settingsMenu').open) void refresh(); });
   void refresh();
   setInterval(() => void refresh(), 3000);
   const applySidebarWidth = (width: number) => {

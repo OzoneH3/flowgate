@@ -202,7 +202,15 @@ let promptKDEReady = false;
 // A mapped xdg_toplevel can take keyboard focus even through Electron's
 // showInactive(). Enable a shell notification once compositor preparation
 // has confirmed that this window cannot be revealed passively.
-let notifyForAutomaticPrompt = false;
+let notifyForAutomaticPrompt: boolean | undefined = nativeWayland ? undefined : false;
+function preparedPromptRoute(kwin: boolean) {
+  promptKDEReady = kwin;
+  notifyForAutomaticPrompt = nativeWayland && !kwin;
+  if (background) {
+    background.update(backend.view());
+    if (!main.isDestroyed()) main.webContents.send('background:changed');
+  }
+}
 const measuredPrompts = new WeakSet<RequestRef>();
 const promptOutputRefresh = new WeakSet<RequestRef>();
 const promptPlacement = new Map<number, Promise<void>>();
@@ -707,8 +715,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
         () => !w.isDestroyed() && prompt === w,
         (installed) => {
           if (w.isDestroyed() || prompt !== w) return;
-          promptKDEReady = installed;
-          notifyForAutomaticPrompt = nativeWayland && !installed;
+          preparedPromptRoute(installed);
           if (installed) {
             w.minimize(); // Initial minimized map prevents KWin automatic activation.
           } else if (!promptIdle && !background?.reviewingQuit) {
@@ -721,7 +728,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
     }).catch((error) => {
       console.info('FlowGate: prompt placement unavailable', String(error));
       if (w.isDestroyed() || prompt !== w) return;
-      notifyForAutomaticPrompt = nativeWayland;
+      preparedPromptRoute(false);
       if (!promptIdle && !background?.reviewingQuit) {
         if (nativeWayland) w.show();
         else w.showInactive();
@@ -1467,7 +1474,7 @@ app.whenReady().then(async () => {
     if (prompt && !prompt.isDestroyed() && prompt.webContents === e.sender) {
       const ref = promptRefs.get(e.sender.id);
       if (ref) automaticPrompts.dismiss(ref);
-      const advance = next === true || (next === 'pointer' && notifyForAutomaticPrompt);
+      const advance = next === true || (next === 'pointer' && notifyForAutomaticPrompt === true);
       promptAdvanceInPlace = advance && prompt.isFocused() && !promptIdle && !promptDismissed;
       promptDismissed = true;
       pacePrompt();
@@ -1526,6 +1533,7 @@ app.whenReady().then(async () => {
         hidePrompt(prompt);
       }
     },
+    process.argv.includes('--background-login') && !launchRequested,
   );
   main.on('hide', () => {
     for (const w of detached.values()) if (!w.isDestroyed()) w.hide();

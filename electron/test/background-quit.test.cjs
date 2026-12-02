@@ -82,3 +82,32 @@ test('only File → Quit from a visible, focused, unminimized main window skips 
     });
   }
 });
+
+test('no-tray login keeps the main window unmapped, while ordinary no-tray startup stays reachable', async () => {
+  for (const login of [true, false]) {
+    const module = { exports: {} };
+    const electron = { nativeImage: { createFromPath: () => ({}) }, Notification: { isSupported: () => true } };
+    let finishProbe, maps = 0, changes = 0;
+    vm.runInNewContext(background, {
+      module, __dirname: path.dirname(__dirname), setInterval, clearInterval,
+      require: name => name === 'electron' ? electron : name === 'node:child_process'
+        ? { execFile: (_name, _args, _options, finish) => { finishProbe = finish; } } : require(name),
+    });
+    const main = {
+      isVisible: () => false, isDestroyed: () => false, showInactive: () => ++maps, setIcon: () => {},
+      webContents: { send: channel => { assert.equal(channel, 'background:changed'); ++changes; } },
+    };
+    const state = { control: { connected: false, events: [] }, observation: { connected: false } };
+    const instance = new module.exports.Background(main, new Set(), () => state, () => {}, () => {},
+      () => {}, () => {}, () => true, () => {}, login);
+    try {
+      assert.equal(instance.status().trayPending, true);
+      finishProbe(Error('no watcher'), '');
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(instance.status().trayAvailable, false);
+      assert.equal(instance.status().trayPending, false);
+      assert.equal(maps, login ? 0 : 1);
+      assert.equal(changes, 1);
+    } finally { instance.close(); }
+  }
+});

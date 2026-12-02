@@ -35,6 +35,11 @@ const api: Bridge = {
   ruleContext: () => ipcRenderer.invoke('rule:context'),
   graph: (value) => ipcRenderer.invoke('graph', value),
   backgroundStatus: () => ipcRenderer.invoke('background:status'),
+  onBackgroundStatusChanged: (fn) => {
+    const listener = () => fn();
+    ipcRenderer.on('background:changed', listener);
+    return () => ipcRenderer.removeListener('background:changed', listener);
+  },
   quit: () => ipcRenderer.invoke('app:quit'),
   onNavigate: (fn) => {
     const listener = (_e: unknown, value: { tab: 'requests'; message: string }) => fn(value);

@@ -12,6 +12,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   // the compositor startup operation open. There is no renderer paint event.
   const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
   const functions = [
+    source.slice(source.indexOf('function preparedPromptRoute('), source.indexOf('const measuredPrompts')),
     source.slice(source.indexOf('function retarget('), source.indexOf('// Temporary Allow/Deny')),
     source.slice(source.indexOf('function windowFor('), source.indexOf('app.whenReady()')),
     source.slice(source.indexOf("ipcMain.handle('prompt:layout'"), source.indexOf("ipcMain.handle('prompt:dismiss'")),

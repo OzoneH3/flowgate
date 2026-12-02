@@ -7,6 +7,7 @@ import { RequestNotifications, pending, type RequestRef } from './notifications'
 export class Background {
   private tray?: Tray;
   private host = false;
+  private hostChecked = false;
   private checking = false;
   private closed = false;
   private timer: NodeJS.Timeout;
@@ -28,8 +29,9 @@ export class Background {
     private review: (ref: RequestRef) => void,
     private quit: () => void,
     private openFromTray: () => void,
-    notifyForAutomaticPrompt: () => boolean,
+    notifyForAutomaticPrompt: () => boolean | undefined,
     private suspendPrompt: () => void,
+    private backgroundLogin = false,
   ) {
     const icon = nativeImage.createFromPath(path.join(__dirname, 'flowgate-tray.png'));
     try {
@@ -58,6 +60,7 @@ export class Background {
   private async checkHost() {
     if (this.checking) return;
     this.checking = true;
+    const previousHost = this.host;
     this.host = await new Promise<boolean>((resolve) =>
       execFile(
         'dbus-send',
@@ -76,16 +79,21 @@ export class Background {
     );
     this.checking = false;
     if (this.closed) return;
-    if (!this.available() && !this.main.isDestroyed() && !this.main.isVisible())
+    const hostChanged = !this.hostChecked || this.host !== previousHost;
+    this.hostChecked = true;
+    // A login listener stays unmapped. Even showInactive() can take the seat
+    // on Wayland when a no-tray main window acquires its first surface.
+    if (!this.backgroundLogin && !this.available() && !this.main.isDestroyed() && !this.main.isVisible())
       this.main.showInactive();
     this.update(this.state());
+    if (hostChanged && !this.main.isDestroyed()) this.main.webContents.send('background:changed');
   }
   available() {
     return this.host && !!this.tray && !this.tray.isDestroyed();
   }
   status() {
     const trayAvailable = this.available();
-    return { trayAvailable, notifications: this.notifications.status(trayAvailable) };
+    return { trayAvailable, trayPending: !this.hostChecked, notifications: this.notifications.status(trayAvailable) };
   }
   update(state: ClientState) {
     const active = [...this.windows].some(

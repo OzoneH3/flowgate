@@ -512,7 +512,8 @@ export interface Bridge {
   applicationIcons(keys: string[]): Promise<Record<string, string | null>>;
   graph(value: { id: string; seconds: number }): Promise<import('./history').GraphView>;
   snapshot(): Promise<ClientState>;
-  backgroundStatus(): Promise<{ trayAvailable: boolean; notifications: string }>;
+  onBackgroundStatusChanged(fn: () => void): () => void;
+  backgroundStatus(): Promise<{ trayAvailable: boolean; trayPending: boolean; notifications: string }>;
   quit(): Promise<void>;
   onNavigate(fn: (value: { tab: 'requests'; message: string }) => void): () => void;
   extended(action: 'enable' | 'stop'): Promise<void>;

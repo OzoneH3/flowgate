@@ -382,6 +382,20 @@ class ReleaseChecks(unittest.TestCase):
         login = self.root / 'autostart/flowgate.desktop'
         self.assertEqual(ui['managed_login'](login)[1], command)
 
+    def test_login_and_explicit_entry_reach_electron_with_distinct_intent(self):
+        base, env = self.reload_environment()
+        scope = ui['main'].__globals__
+        for args, terminal, expected in (([], False, '--background-login'),
+                                         ([], True, '--show'), (['--show'], False, '--show')):
+            with self.subTest(args=args, terminal=terminal), \
+                    patch.object(sys, 'argv', ['flowgate-ui', *args]), patch('os.isatty', return_value=terminal), \
+                    patch.dict(os.environ, env, clear=True), self.resolve_reload_directories(env), \
+                    patch.dict(scope, BASE=base), patch('os.execve') as execute, \
+                    patch('subprocess.run', return_value=types.SimpleNamespace(returncode=1)):
+                ui['main']()
+                invoked = execute.call_args.args[1]
+                self.assertEqual([arg for arg in invoked if arg in ('--show', '--background-login')], [expected])
+
     def test_reload_reports_gui_startup_failure(self):
         base, env = self.reload_environment()
         scope = ui['launch'].__globals__

@@ -40,10 +40,12 @@ export class RequestNotifications {
     private create: (content: NoticeContent) => Notice,
     private review: (ref?: RequestRef) => void,
     private now = () => Date.now(),
-    private enabled = () => true,
+    private enabled: () => boolean | undefined = () => true,
   ) {}
   status(trayAvailable: boolean) {
-    if (!this.enabled())
+    const enabled = this.enabled();
+    if (enabled === undefined) return 'Checking how this desktop presents permission requests.';
+    if (!enabled)
       return `System notifications off; permission requests use the popup${trayAvailable ? ' and tray' : ''}.`;
     if (!this.supported())
       return trayAvailable

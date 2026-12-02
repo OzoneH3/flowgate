@@ -131,7 +131,7 @@ def stop_installed():
             os.close(fd)
 
 
-def launch(reload=False, show=False):
+def launch(reload=False, show=False, background_login=False):
     if reload and not (os.environ.get('WAYLAND_DISPLAY') or os.environ.get('DISPLAY')):
         print('FlowGate update complete. Launch flowgate-ui from your desktop session.')
         return
@@ -165,6 +165,8 @@ def launch(reload=False, show=False):
     ]
     if show:
         argv.append('--show')
+    elif background_login:
+        argv.append('--background-login')
     if reload:
         stop_installed()
         child = subprocess.Popen(
@@ -205,8 +207,11 @@ def main():
     elif any(vars(options).values()):
         configure_login(options, user_dir('XDG_CONFIG_HOME', Path.home() / '.config'))
     else:
-        # Unflagged desktop login entries start in the tray. A terminal launch is explicit.
-        launch(show=os.isatty(0))
+        # Managed login entries, including those installed by previous releases,
+        # invoke this launcher without arguments or a terminal. Keep their Exec line
+        # compatible with rollback and carry that startup intent into Electron.
+        terminal = os.isatty(0)
+        launch(show=terminal, background_login=not terminal)
 
 
 if __name__ == '__main__':
