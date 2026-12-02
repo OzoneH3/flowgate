@@ -536,7 +536,7 @@ export interface Bridge {
   preferences(value?: Preferences): Promise<Preferences>;
   subscribe(fn: (state: ClientState) => void): () => void;
   onClock(
-    fn: (clock: { generation: string; serverNow: number; publication?: number }) => void,
+    fn: (clock: import('./state-clock').StateClock) => void,
   ): () => void;
   decide(value: Decision): Promise<Attempt>;
   // local-pair-v1: one decision for both sides of a verified local pair.

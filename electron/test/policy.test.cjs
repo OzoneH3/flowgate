@@ -135,7 +135,7 @@ test('summary uses only backend association and classification; shared/reused/ex
   s.observation.generation = 'other';
   assert.equal(authoritativePolicy(row, s).application, undefined);
   s.observation.generation = 'g';
-  v.snapshot.valid_until = new Date(Date.now() - 1).toISOString();
+  v.snapshot.valid_until = new Date(s.control.serverNow - 1).toISOString();
   assert.equal(authoritativePolicy(row, s).application, undefined);
   delete v.snapshot.valid_until;
   s.control.connected = false;

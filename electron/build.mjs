@@ -39,6 +39,7 @@ await build({
     'src/connection-presentation.ts',
     'src/fast-path.ts',
     'src/automatic-prompts.ts',
+    'src/prompt-state.ts',
     'src/decision-remember.ts',
     'src/request-rule.ts',
     'src/process-lease.ts',

@@ -241,12 +241,15 @@ let ruleChecking = false,
 // Ended requests whose sandboxed process left no reusable identity
 // (identity_unverifiable): permanent, so never re-reviewed; full text in Details.
 const ruleUnverifiable = new Map<string, string>();
+function requestZoneRevision() {
+  return state.prompt?.zoneRevision ?? state.control.networkZones?.revision;
+}
 function ruleChoice(e: ViewEvent, action: 'allow' | 'block') {
   return requestRuleChoice(
     { generation: state.control.generation, id: e.id, action },
     rememberFields,
     rememberDuration,
-    state.control.networkZones?.revision || '',
+    requestZoneRevision() || '',
   );
 }
 function ruleKey(e: ViewEvent | undefined) {
@@ -317,7 +320,7 @@ function reviewKey() {
     selectedRequest,
     chosenScope,
     decisionZone,
-    state.control.networkZones?.revision,
+    requestZoneRevision(),
     rememberMode() && rememberOn
       ? rememberKey({ fields: rememberFields, duration: rememberDuration })
       : '',
@@ -331,7 +334,7 @@ function errorText(error: unknown) {
 }
 function decisionFor(action: 'allow' | 'block', e: ViewEvent, preview?: DecisionPreview) {
   const base = { generation: state.control.generation, id: e.id, action };
-  const zoneRevision = preview?.zone_revision ?? (state.control.networkZones?.revision || '');
+  const zoneRevision = preview?.zone_revision ?? (requestZoneRevision() || '');
   if (rememberMode() && rememberOn)
     return {
       ...rememberDecision(
@@ -2491,7 +2494,7 @@ function renderRequests() {
       if (
         state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) &&
         e.flow.network_scope?.state === 'known' &&
-        e.flow.network_scope.revision === state.control.networkZones?.revision
+        e.flow.network_scope.revision === requestZoneRevision()
       )
         zone.append(new Option(zoneLabel(e.flow.network_scope.zone), e.flow.network_scope.zone));
       zone.value = decisionZone;
@@ -2579,7 +2582,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
   if (temporaryAction && scope === 'once' && !actionable(e, scope)) return;
   const plan = promptPlan(e, action, {
     generation: state.control.generation,
-    zoneRevision: state.control.networkZones?.revision || '',
+    zoneRevision: requestZoneRevision() || '',
     capabilities: state.control.capabilities,
     forAWhile: directLease || forAWhileOn,
     forAWhileSeconds,
@@ -2695,6 +2698,7 @@ const ruleBusy = new Set<string>();
 let detailsOpenFor = '';
 // The verified game's own Activity application (for its icon), never a target.
 function gameApplication(e: ViewEvent): Application | undefined {
+  if (state.prompt) return state.prompt.gameApplication;
   const p = verifiedLaunch(e.attribution.provenance);
   if (!p) return;
   const game = Object.values(state.observation.activity?.processes || {}).find(
@@ -2732,14 +2736,14 @@ function updateDecisions() {
     keepPresentation = keepPromptPresentation(e),
     now = state.control.serverNow || Date.now(),
     groups = state.control.connected ? requestGroups(state.control.events) : [],
-    group = e ? groups.find((g) => g.key === groupKey(e)) : undefined;
+    similar = state.prompt?.similar ?? (e ? groups.find((g) => g.key === groupKey(e))?.count ?? 0 : 0);
   // Remember needs a verified application, or an explicitly offered process scope.
   const runtimeUnverified = e?.attribution.permission_target?.kind === 'runtime-unverified';
   const processRemember = runtimeUnverified && !endedRequest(e) && !!e?.scope_previews['process-remember'];
   if (runtimeUnverified && !processRemember) rememberOn = false;
   syncRememberScope();
   if (promptID && $('dismiss')) {
-    const other = groups.filter(
+    const other = state.prompt?.nextGroups ?? groups.filter(
       (g) => !g.representative.attempt && (!e || g.key !== groupKey(e)),
     ).length;
     $('dismiss').dataset.nextRequest = String(other > 0);
@@ -2749,7 +2753,7 @@ function updateDecisions() {
     $('dismiss').title =
       'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
   }
-  if (!keepPresentation && $('promptPending')) $('promptPending').textContent = `Pending requests (${groups.length})`;
+  if (!keepPresentation && $('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingGroups ?? groups.length})`;
   if (!promptID) {
     const leases = activeLeases(state.control.processLeases, now);
     renderLeases($('leaseRows'), leases);
@@ -2758,9 +2762,9 @@ function updateDecisions() {
   renderLeases($('leaseInfo'), leasesForRequest(state.control.processLeases, e, now), e?.id);
   if ($('similarRequests'))
     $('similarRequests').textContent =
-      group && group.count > 1 ? `+${group.count - 1} similar requests` : 'None';
+      similar > 1 ? `+${similar - 1} similar requests` : 'None';
   if ($('similarRequests'))
-    $('similarRequests').title = group && group.count > 1 ? 'Remember also settles requests the rule covers.' : '';
+    $('similarRequests').title = similar > 1 ? 'Remember also settles requests the rule covers.' : '';
   if ($('askSource') && e) $('askSource').textContent = askSource(e, state.control.rules);
   const ended = endedRequest(e),
     ruleMode = endedRuleMode(e),
@@ -3147,7 +3151,7 @@ function updateDecisions() {
           ? ''
           : e.remainingMs > 0 && e.state === 'awaiting-decision'
             ? `${Math.ceil(e.remainingMs / 1000)} s left` +
-              (group && group.count > 1 ? ` · +${group.count - 1} similar` : '') +
+              (similar > 1 ? ` · +${similar - 1} similar` : '') +
               (limited ? ' · limited attribution' : '')
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
@@ -3212,7 +3216,7 @@ function consume(next: ClientState) {
       state.control.enforcement?.state,
       state.control.rules,
       state.control.rule_states,
-      state.control.networkZones?.revision,
+      requestZoneRevision(),
       state.control.policy
         ? [
             state.control.policy.snapshot.token,

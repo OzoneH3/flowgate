@@ -247,7 +247,7 @@ const phaseText: Record<PairSide['phase'], string> = {
 };
 
 /** The other request of the same connection, only when BOTH reference each other. */
-export function counterpart(e: Ev, events: Ev[]): Ev | undefined {
+export function counterpart<T extends Ev>(e: T, events: T[]): T | undefined {
   const id = e.local_peer?.correlated_event_id;
   if (!id) return;
   const c = events.find((x) => x.id === id);

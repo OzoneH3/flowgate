@@ -583,6 +583,13 @@ try {
   const permissionTooltip = prompt.getByRole('tooltip');
   await permissionTooltip.waitFor();
   assert.equal(await permissionTooltip.innerText(), 'Allow this connection only.');
+  const tooltipBounds = await permissionTooltip.boundingBox();
+  for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'promptLocalAddress', 'promptPeerAddress']) {
+    const rect = await bounds('#' + id);
+    assert(tooltipBounds.y + tooltipBounds.height <= rect.y || tooltipBounds.y >= rect.y + rect.height ||
+      tooltipBounds.x + tooltipBounds.width <= rect.x || tooltipBounds.x >= rect.x + rect.width,
+      'Permission tooltip covers ' + id);
+  }
   await prompt.mouse.move(3, 3);
   await permissionTooltip.waitFor({ state: 'hidden' });
   assert.equal(await prompt.locator('#rememberToggle, #forAWhileToggle').count(), 0);

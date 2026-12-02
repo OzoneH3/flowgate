@@ -12,13 +12,27 @@ export function setupTooltips() {
   function position() {
     if (!anchor) return;
     const bounds = anchor.getBoundingClientRect();
+    tooltip.style.maxHeight = '';
     const { width, height } = tooltip.getBoundingClientRect();
     const x = point ? point.x + 12 : bounds.left;
     const below = point ? point.y + 16 : bounds.bottom + 6;
     const above = (point ? point.y - 10 : bounds.top - 6) - height;
     tooltip.style.left = Math.max(8, Math.min(x, innerWidth - width - 8)) + 'px';
-    tooltip.style.top =
-      Math.max(8, Math.min(below + height + 8 <= innerHeight ? below : above, innerHeight - height - 8)) + 'px';
+    let top = Math.max(8, Math.min(below + height + 8 <= innerHeight ? below : above, innerHeight - height - 8));
+    // Keep decision labels and both endpoint values readable during native
+    // keyboard focus or hover. The footer can wrap on a short or scaled screen.
+    const shell = anchor.closest('.prompt-shell');
+    if (shell) {
+      const protectedRows = [...shell.querySelectorAll('footer, #decisionActions')]
+        .map(row => row.getBoundingClientRect())
+        .filter(row => row.height > 0 && row.bottom > 0 && row.top < innerHeight);
+      const boundary = Math.min(innerHeight, ...protectedRows.map(row => Math.max(0, row.top)));
+      if (top + height + 4 > boundary) {
+        tooltip.style.maxHeight = Math.max(0, boundary - 12) + 'px';
+        top = Math.max(8, boundary - tooltip.getBoundingClientRect().height - 4);
+      }
+    }
+    tooltip.style.top = top + 'px';
   }
 
   const watchTitle = new MutationObserver(() => {

@@ -16,7 +16,7 @@ export const requestBridge = {
   onClock: (fn) => {
     const listener = (
       _e: unknown,
-      clock: { generation: string; serverNow: number; publication?: number },
+      clock: import('./state-clock').StateClock,
     ) => fn(clock);
     ipcRenderer.on('state:clock', listener);
     return () => ipcRenderer.removeListener('state:clock', listener);

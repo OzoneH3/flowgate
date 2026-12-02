@@ -42,6 +42,8 @@ import {
 import { isDisplayUnit } from './display-units';
 import { bundledAsset, userStylesheet } from './assets';
 import { ApplicationIcons } from './icons';
+import { promptState, promptQueue, promptAccountVisible, promptMetadataKeys, promptDocumentMatches } from './prompt-state';
+import type { ClientState } from './protocol';
 import { Background } from './background';
 import { TrafficHistory } from './history';
 import type { RequestRef } from './notifications';
@@ -420,6 +422,15 @@ function receivesBackendUpdates(w: BrowserWindow) {
   if (w === prompt) return !promptIdle;
   return w.isVisible() && !w.isMinimized();
 }
+function cardRef(sender: Electron.WebContents) {
+  const ref = promptRefs.get(sender.id);
+  if (!ref) return;
+  return !promptIdle && promptDocumentMatches(sender.getURL(), ref) ? ref : { id: '', generation: '' };
+}
+function senderState(sender: Electron.WebContents, state: ClientState) {
+  const ref = cardRef(sender);
+  return ref ? promptState(state, ref) : state;
+}
 let backend: Backend;
 let evaluation: Evaluation;
 let background: Background;
@@ -575,7 +586,8 @@ function trusted(e: IpcMainInvokeEvent, allowed?: AuxiliarySender) {
     u.protocol !== 'flowgate:' ||
     u.host !== 'app' ||
     u.pathname !== documentPath ||
-    (documentPath === '/prompt.html' && allowed !== 'prompt' && allowed !== 'both') ||
+    (documentPath === '/prompt.html' && (!promptDocumentMatches(u.href, promptRefs.get(e.sender.id)!) ||
+       (allowed !== 'prompt' && allowed !== 'both'))) ||
     (documentPath === '/pane.html' && allowed !== 'pane' && allowed !== 'both')
   )
     throw Error('Unexpected IPC origin');
@@ -719,13 +731,14 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
   }
   const refresh = () => {
     if (backend && !w.isDestroyed()) {
-      w.webContents.send('state', backend.view());
+      w.webContents.send('state', senderState(w.webContents, backend.view()));
       if (!isPrompt) {
         panePublication = '';
         publishPanes();
       }
     }
   };
+  if (isPrompt) w.webContents.on('did-finish-load', refresh);
   w.on('show', refresh);
   w.on('restore', refresh);
   void w.loadURL(isPrompt ? promptURL({ id, generation }) : 'flowgate://app/index.html');
@@ -782,13 +795,16 @@ app.whenReady().then(async () => {
   });
   backend = new Backend(observer!, controller, (state, clockOnly) => {
     if (clockOnly) {
-      for (const w of windows)
-        if (receivesBackendUpdates(w))
-          w.webContents.send('state:clock', {
-            generation: state.control.generation,
-            serverNow: state.control.serverNow,
-            publication: state.publication,
-          });
+      for (const w of windows) {
+        if (!receivesBackendUpdates(w)) continue;
+        const ref = cardRef(w.webContents);
+        w.webContents.send('state:clock', {
+          generation: state.control.generation,
+          serverNow: state.control.serverNow,
+          publication: state.publication,
+          ...(ref ? { queue: promptQueue(state, ref) } : {}),
+        });
+      }
       automaticDecision();
       background?.update(state);
       return;
@@ -800,17 +816,19 @@ app.whenReady().then(async () => {
     icons.observe(state);
     for (const w of windows)
       if (receivesBackendUpdates(w))
-        w.webContents.send('state', state);
+        w.webContents.send('state', senderState(w.webContents, state));
     automaticDecision();
     background?.update(state);
   });
   ipcMain.handle('application:metadata', (e, value) => {
     trusted(e, 'both');
-    return icons.metadata(value);
+    const ref = cardRef(e.sender);
+    return icons.metadata(ref ? promptMetadataKeys(promptState(backend.view(), ref), value) : value);
   });
   ipcMain.handle('application:icons', (e, value) => {
     trusted(e, 'both');
-    return icons.request(value);
+    const ref = cardRef(e.sender);
+    return icons.request(ref ? promptMetadataKeys(promptState(backend.view(), ref), value) : value);
   });
   ipcMain.handle('pane:snapshot', (e) => {
     trusted(e, 'pane');
@@ -1143,7 +1161,12 @@ app.whenReady().then(async () => {
     trusted(e);
     return background.requestQuit(e.sender === main.webContents);
   });
-  ipcMain.handle('account:name', (e, uid) => { trusted(e, 'both'); return accountName(uid); });
+  ipcMain.handle('account:name', (e, uid) => {
+    trusted(e, 'both');
+    const ref = cardRef(e.sender);
+    if (ref && !promptAccountVisible(promptState(backend.view(), ref), uid)) return null;
+    return accountName(uid);
+  });
   ipcMain.handle('prompt:preferences', (e, value) => {
     trusted(e, 'prompt');
     if (!promptRefs.has(e.sender.id)) throw Error('Permission window required');
@@ -1232,7 +1255,7 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('snapshot', (e) => {
     trusted(e, 'prompt');
-    return backend.view();
+    return senderState(e.sender, backend.view());
   });
   ipcMain.handle('decision:preview', (e, value) => {
     trusted(e, 'prompt');

@@ -1,8 +1,14 @@
 import type { ClientState } from './protocol';
 // Clock messages carry no authority or inventory. Reject late ticks from another daemon.
+export interface StateClock {
+  generation: string;
+  serverNow: number;
+  publication?: number;
+  queue?: Pick<NonNullable<ClientState['prompt']>, 'pendingGroups' | 'nextGroups' | 'similar'>;
+}
 export function advanceClock(
   state: ClientState | undefined,
-  clock: { generation: string; serverNow: number; publication?: number },
+  clock: StateClock,
 ): ClientState | undefined {
   if (
     !state ||
@@ -17,6 +23,7 @@ export function advanceClock(
   const now = clock.serverNow;
   return {
     ...state,
+    ...(state.prompt && clock.queue ? { prompt: { ...state.prompt, ...clock.queue } } : {}),
     publication: clock.publication ?? state.publication,
     control: {
       ...state.control,

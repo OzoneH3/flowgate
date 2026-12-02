@@ -73,7 +73,7 @@ test('main process rejects non-main management calls prior to dispatch and prese
     return { sender: { id, mainFrame }, senderFrame: mainFrame };
   }
   const main = sender(1, 'index.html'),
-    card = sender(2, 'prompt.html'),
+    card = sender(2, 'prompt.html?request=selected&generation=one'),
     pane = sender(3, 'pane.html');
   const windows = [main, card, pane].map((e) => ({
     webContents: e.sender,
@@ -92,7 +92,8 @@ test('main process rejects non-main management calls prior to dispatch and prese
   vm.runInNewContext(compiled, {
     URL,
     windows,
-    promptRefs: new Map([[2, {}]]),
+    promptDocumentMatches: require('../dist/test/prompt-state.cjs').promptDocumentMatches,
+    promptRefs: new Map([[2, { id: 'selected', generation: 'one' }]]),
     paneRoles: new Map([[3, 'info']]),
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
     rules: service,
@@ -132,4 +133,123 @@ test('main process rejects non-main management calls prior to dispatch and prese
   assert.deepEqual({ ...preference(card, { forAWhileSeconds: 300 }) }, { forAWhileSeconds: 300 });
   assert.equal(writes.at(-1), 'preference');
   assert.deepEqual({ ...saved.ui }, { forAWhileSeconds: 300, keepInTray: true });
+});
+
+test('permission frames retain only the selected request, its paired peer and nonidentifying queue totals', () => {
+  const {
+    promptState,
+    promptMetadataKeys,
+    promptAccountVisible,
+    promptDocumentMatches,
+  } = require('../dist/test/prompt-state.cjs');
+  const app = (key) => ({ key, revision: 'r', name: key, executable: '/' + key });
+  const event = (id, uid, request_group) => ({
+    id,
+    request_group,
+    state: 'awaiting-decision',
+    remainingMs: 2000,
+    first_seen: '2021-01-01',
+    attribution: { application: app(id), owners: [{ pid: 7, start_ticks: '11', uid }] },
+  });
+  const a = event('A', 1, 'g'),
+    peer = event('B', 2, 'h'),
+    rival = event('secret', 3, 'g');
+  const unrelated = event('other', 4, 'i');
+  a.local_peer = { correlated_event_id: 'B' };
+  peer.local_peer = { correlated_event_id: 'A' };
+  a.ask_rule = { id: 'my-ask' };
+  const full = {
+    publication: 9,
+    observation: { activity: { rows: ['secret inventory row'], processes: {} } },
+    control: {
+      generation: 'boot',
+      connected: true,
+      readOnly: false,
+      permissions: { can_decide: true },
+      events: [rival, a, peer, unrelated],
+      policy: { applications: ['secret policy'] },
+      networkZones: { revision: 'zone', local_prefixes: ['secret subnet'] },
+      rules: [{ id: 'my-ask' }, { id: 'secret rule' }],
+      processLeases: [
+        { event_id: 'A' },
+        { pid: 7, start: '11', uid: 3, application: 'secret lease' },
+      ],
+      permissionResults: [
+        { generation: 'boot', eventId: 'A' },
+        { generation: 'old', eventId: 'A', detail: 'secret outcome' },
+      ],
+    },
+  };
+  const ref = { generation: 'boot', id: 'A' };
+  const selected = promptState(full, ref);
+  assert.deepEqual(
+    selected.control.events.map((e) => e.id),
+    ['A', 'B'],
+  );
+  assert.deepEqual(selected.prompt, {
+    pendingGroups: 3,
+    nextGroups: 2,
+    similar: 2,
+    zoneRevision: 'zone',
+    gameApplication: undefined,
+  });
+  assert.equal(selected.publication, 9);
+  assert.deepEqual(selected.control.rules, [{ id: 'my-ask' }]);
+  assert.deepEqual(selected.control.permissionResults, [{ generation: 'boot', eventId: 'A' }]);
+  assert.doesNotMatch(JSON.stringify(selected), /secret/);
+  const ownKey = JSON.stringify(['A', 'r', '/A']),
+    alien = JSON.stringify(['secret', 'r', '/secret']);
+  assert.deepEqual(promptMetadataKeys(selected, [ownKey]), [ownKey]);
+  assert.throws(() => promptMetadataKeys(selected, [ownKey, alien]), /another request/);
+  assert.equal(promptAccountVisible(selected, 1), true);
+  assert.equal(promptAccountVisible(selected, 3), false);
+  assert.deepEqual(
+    promptState(full, { ...ref, id: 'secret' }).control.events.map((e) => e.id),
+    ['secret'],
+  );
+  peer.local_peer.correlated_event_id = 'other';
+  assert.deepEqual(
+    promptState(full, ref).control.events.map((e) => e.id),
+    ['A'],
+  );
+  for (const empty of [
+    promptState(full, { ...ref, generation: 'old' }),
+    promptState(full, { id: '', generation: '' }),
+  ]) {
+    assert.equal(empty.control.connected, false);
+    assert.deepEqual(empty.control.events, []);
+    assert.deepEqual(empty.prompt.pendingGroups, 0);
+    assert.throws(() => promptMetadataKeys(empty, [ownKey]), /another request/);
+    assert.equal(promptAccountVisible(empty, 1), false);
+  }
+  assert.equal(
+    promptDocumentMatches('flowgate://app/prompt.html?request=A&generation=boot', ref),
+    true,
+  );
+  assert.equal(
+    promptDocumentMatches('flowgate://app/prompt.html?request=B&generation=boot', ref),
+    false,
+  );
+  assert.equal(
+    promptDocumentMatches('flowgate://app/prompt.html?request=A&generation=old', ref),
+    false,
+  );
+});
+
+test('initial, refreshed, subscribed and retargeted states use the main-process recipient projection', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
+  assert.match(
+    source,
+    /w\.webContents\.send\('state', senderState\(w\.webContents, backend\.view\(\)\)\)/,
+  );
+  assert.match(source, /w\.webContents\.send\('state', senderState\(w\.webContents, state\)\)/);
+  assert.match(
+    source,
+    /ipcMain\.handle\('snapshot',[\s\S]{1,130}return senderState\(e\.sender, backend\.view\(\)\)/,
+  );
+  assert.match(source, /if \(isPrompt\) w\.webContents\.on\('did-finish-load', refresh\)/);
+  assert.match(
+    source,
+    /promptRefs\.set\(w\.webContents\.id, ref\);[\s\S]{1,650}w\.loadURL\(promptURL\(ref/,
+  );
 });
