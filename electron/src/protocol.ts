@@ -374,6 +374,7 @@ export interface Reply {
   pair?: PairResult;
   decision_preview?: unknown;
   decision_receipt?: unknown;
+  mutation_receipt?: unknown;
   request_rule_preview?: unknown;
   process_leases?: import('./process-lease').ProcessLease[];
   // queue-reconcile-v1: other requests the operation settled.
@@ -406,6 +407,13 @@ export interface ViewEvent extends RequestEvent {
   attempt?: Attempt;
 }
 export interface ClientState {
+  prompt?: {
+    pendingGroups: number;
+    nextGroups: number;
+    similar: number;
+    zoneRevision?: string;
+    gameApplication?: Application;
+  };
   publication?: number;
   observation: {
     connected: boolean;
@@ -840,7 +848,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
   let snapshotRevision: string | undefined;
   // Connection analysis reads independent Activity samples without publishing a request-list revision.
   if (
-    operation !== 'connection-analyze' &&
+    operation !== 'connection-analyze' && operation !== 'mutation-status' &&
     array(r.capabilities, 64).includes('request-list-snapshot-v1') &&
     r.snapshot_revision === undefined
   )
@@ -909,6 +917,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     upload_shaping: r.upload_shaping,
     decision_preview: r.decision_preview,
     decision_receipt: r.decision_receipt,
+    mutation_receipt: r.mutation_receipt,
     request_rule_preview: r.request_rule_preview,
     process_leases: parseProcessLeases(r.process_leases),
     settled: settledList(r.settled),

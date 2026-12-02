@@ -1,4 +1,4 @@
-import { eventLabel, pushResult, type PermissionResult } from './permission-results';
+import { attemptResult, eventLabel, pushResult, type PermissionResult } from './permission-results';
 import { inventoryStamp } from './inventory-coherence';
 import {
   REMEMBER_ZONE_CAPABILITY,
@@ -15,6 +15,7 @@ import {
 } from './decision-remember';
 import { POLICY_CAPABILITY } from './policy';
 import net from 'node:net';
+import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
   parseReply,
@@ -101,6 +102,14 @@ class ReceiptUnavailable extends Error {}
 const transportFailure = (e: unknown) =>
   e instanceof Error && ('code' in e || e.message === 'Backend timed out' || e.message === 'Backend closed without acknowledgement');
 
+function confirmsOnce(reply: Reply, token: string, id: string, state: string): boolean {
+  const receipt = reply.mutation_receipt as {
+    id?: string; operation?: string; state?: string; result?: { id?: string; state?: string };
+  } | undefined;
+  return receipt?.id === token && receipt.operation === 'decide' && receipt.state === 'completed' &&
+    receipt.result?.id === id && receipt.result.state === state;
+}
+
 // Queue reconciliation (queue-reconcile-v1). A request acknowledged as decided,
 // or reported settled by an acknowledged operation, is remembered per
 // (generation, id) with the sequence number of the last list request issued
@@ -185,7 +194,7 @@ export class Backend {
   // outcome unknown and Check result available.
   receiptCheckDelays = [500, 1000, 2000, 4000, 8000];
   private receiptWaits = new Set<() => void>();
-  private receiptChecks = new Set<Promise<void>>();
+  private receiptChecks = new Map<string, Promise<void>>();
   constructor(
     readonly observer: string,
     public controller: string | undefined,
@@ -208,7 +217,7 @@ export class Backend {
   }
   // Test/shutdown hook: resolves when every automatic receipt check finished.
   async receiptChecksSettled() {
-    while (this.receiptChecks.size) await Promise.all([...this.receiptChecks]);
+    while (this.receiptChecks.size) await Promise.all(this.receiptChecks.values());
   }
   now() {
     return this.reply
@@ -468,8 +477,9 @@ export class Backend {
           this.reviewFailures.set(event.id, {generation: r.generation, event, failure, until: this.now()+300000});
         }
       }
-      for (const id of this.attempts.keys())
-        if (!r.events.some((e) => e.id === id)) this.attempts.delete(id);
+      for (const [id, attempt] of this.attempts)
+        if (!r.events.some((e) => e.id === id) && !(attempt.scope === 'once' && attempt.reconcile && this.receiptChecks.has(attempt.reconcile)))
+          this.attempts.delete(id);
       this.state.control = {
         snapshotStarted,
         runtimeChecks: r.runtime_checks,
@@ -779,11 +789,46 @@ export class Backend {
     if (!source) throw Error('No fresh independently verified application identity is visible. Open the application in Activity after it reconnects; the ended connection cannot be approved.');
     return source;
   }
+  // The token is minted for one request/action by this Backend. A status read
+  // never authorizes or resends a decision. A missing result can still be in flight.
+  private async reconcileOnce(generation: string, id: string, token: string): Promise<Attempt> {
+    const known = () => this.state.control.generation === generation && this.attempts.get(id);
+    const original = known();
+    if (!this.controller || !this.state.control.connected || this.state.control.readOnly ||
+        !original || original.phase !== 'unknown' || original.reconcile !== token || original.scope !== 'once')
+      throw Error('Original Once receipt unavailable');
+    let reply: Reply;
+    try {
+      reply = await call(this.controller, { operation: 'mutation-status', generation, mutation_id: token });
+    } catch (error) {
+      throw transportFailure(error) ? new ReceiptUnavailable((error as Error).message) : error;
+    }
+    const current = known();
+    if (this.stopped || reply.generation !== generation || !current) throw Error('Daemon generation or request changed');
+    if (current.phase === 'acknowledged') return current;
+    if (current !== original) throw Error('Original Once attempt changed');
+    if (reply.error_code === 'not_found') return original;
+    if (reply.error) throw Error(reply.error);
+    const action = token.split(':')[2] === 'allow' ? 'allow' : 'block';
+    const state = action === 'allow' ? 'allowed' : 'blocked';
+    if (!confirmsOnce(reply, token, id, state))
+      throw Error('Invalid Once decision receipt');
+    const result: Attempt = { phase: 'acknowledged', scope: 'once', message: `Backend confirmed ${state}` };
+    this.attempts.set(id, result);
+    this.settle(generation, [{ id, state }], reply.server_time);
+    const entry = this.results.find(r => r.generation === generation && r.eventId === id && r.severity === 'unknown');
+    const outcome = attemptResult(result, action);
+    if (entry) Object.assign(entry, outcome);
+    this.emit();
+    this.reconcileSoon();
+    return result;
+  }
   async reconcileDecision(value: {
     generation: string;
     id: string;
     preview_token: string;
   }): Promise<Attempt> {
+    if (value.preview_token.startsWith('once:')) return this.reconcileOnce(value.generation, value.id, value.preview_token);
     const held = this.decisionPreviews.get(value.preview_token);
     if (
       !held?.sent ||
@@ -919,6 +964,8 @@ export class Backend {
       held.sent = true;
     } else if (d.network_zone || d.zone_revision || d.preview_token)
       throw Error('Decision network scope unsupported');
+    const onceMutation = d.scope === 'once' && c.capabilities?.includes('once-mutation-receipts-v1')
+      ? `once:${d.id}:${d.action}:${randomBytes(16).toString('hex')}` : undefined;
     this.attempts.set(d.id, {
       phase: 'submitting',
       message: 'Submitting · waiting for backend acknowledgement',
@@ -928,6 +975,7 @@ export class Backend {
     try {
       const r = await call(this.controller, {
         operation: 'decide',
+        ...(onceMutation ? { mutation_id: onceMutation } : {}),
         generation: d.generation,
         ...(zoned
           ? {
@@ -945,6 +993,7 @@ export class Backend {
         scope: d.scope,
       });
       if (r.generation !== d.generation) throw Error('Backend generation changed');
+      if (onceMutation && r.error_code === 'snapshot_unavailable') throw Error(r.error);
       if (r.error && temporary && r.error_code === 'process_scope_unavailable') {
         // Nothing was decided: the request stays answerable (Once/Remember).
         this.attempts.delete(d.id);
@@ -961,6 +1010,7 @@ export class Backend {
       } else if (
         r.decision?.id !== d.id ||
         r.decision.state !== (d.action === 'allow' ? 'allowed' : 'blocked') ||
+        (onceMutation && !confirmsOnce(r, onceMutation, d.id, r.decision.state)) ||
         (zoned && (!r.saved_rule || !sameRememberedRule(r.saved_rule, held!.preview.rule)))
       )
         throw Error('Invalid decision acknowledgement');
@@ -981,7 +1031,8 @@ export class Backend {
         message:
           'Acknowledgement unavailable; outcome unknown. No automatic retry. ' +
           (e as Error).message,
-        reconcile: zoned ? d.preview_token : undefined,
+        reconcile: onceMutation ?? (zoned ? d.preview_token : undefined),
+        scope: d.scope,
       };
       // No further prompt until a list issued after this point was read.
       this.reconcileAfter = this.listIssued;
@@ -1003,8 +1054,8 @@ export class Backend {
   // receipt that matches the reviewed rule becomes acknowledged.
   private checkReceipt(value: { generation: string; id: string; preview_token: string }) {
     if (this.stopped) return;
-    const run = this.checkReceiptLoop(value).finally(() => this.receiptChecks.delete(run));
-    this.receiptChecks.add(run);
+    const run = this.checkReceiptLoop(value).finally(() => this.receiptChecks.delete(value.preview_token));
+    this.receiptChecks.set(value.preview_token, run);
   }
   private receiptDelay(ms: number) {
     return new Promise<void>((resolve) => {

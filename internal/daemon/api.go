@@ -321,7 +321,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					}
 					r.Permissions = &permissions
 					if !r.ReadOnly {
-						r.Capabilities = append(r.Capabilities, MutationReceiptCapability, ApplicationRuleDeleteCapability)
+						r.Capabilities = append(r.Capabilities, MutationReceiptCapability, OnceMutationReceiptCapability, ApplicationRuleDeleteCapability)
 					}
 					if e.Traffic != nil {
 						s := trafficStatusFor(e.Traffic.Status(), admin)

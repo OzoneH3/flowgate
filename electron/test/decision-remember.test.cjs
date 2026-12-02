@@ -36,6 +36,7 @@ async function setup(
     receiptProjected = false,
     previewError,
     receiptChecks = [],
+    onceStatus,
     gate,
   } = {},
 ) {
@@ -48,7 +49,7 @@ async function setup(
   const issued = new Map(),
     sent = [];
   const e = {
-    id: 'e',
+    id: onceStatus ? 'ab'.repeat(16) : 'e',
     state: 'awaiting-decision',
     deadline,
     flow: {
@@ -92,6 +93,7 @@ async function setup(
     server_time: new Date().toISOString(),
     capabilities: [
       'explicit-administrator-v1',
+      ...(onceStatus ? ['once-mutation-receipts-v1'] : []),
       ...(cap ? [REMEMBER_ZONE_CAPABILITY] : []),
       ...(fields ? [REMEMBER_FIELDS_CAPABILITY] : []),
     ],
@@ -190,10 +192,15 @@ async function setup(
         const p = issued.get(q.preview_token);
         r.decision = { ...e, state: q.action === 'allow' ? 'allowed' : 'blocked' };
         r.saved_rule = projected ? { ...p?.rule, follows_updates: true } : p?.rule;
+        if (onceStatus) r.mutation_receipt = { id: q.mutation_id, operation: 'decide', state: 'completed', result: { id: e.id, state: r.decision.state } };
         if (lost) {
           s.destroy();
           return;
         }
+      } else if (q.operation === 'mutation-status') {
+        queries++;
+        Promise.resolve(onceStatus(q, queries, e)).then(answer => s.end(JSON.stringify({ ...r, ...answer }) + '\n'));
+        return;
       } else if (q.operation === 'decision-status') {
         queries++;
         const p = issued.get(q.preview_token);
@@ -755,4 +762,73 @@ test('Remember acknowledgement comparison ignores only the derived update label'
  ]) {
   assert.equal(sameRememberedRule({ ...projected, ...patch }, p.rule), false, JSON.stringify(patch));
  }
+});
+
+for (const action of ['allow', 'block']) {
+  test(`lost ${action} once confirms only the original receipt with one submission`, async t => {
+    const { b, e, counts, sent } = await setup(t, {
+      lost: true, receiptChecks: [0, 0],
+      onceStatus: (q, n, event) => n === 1 ? { error_code: 'not_found', error: 'Missing' } : {
+        mutation_receipt: { id: q.mutation_id, operation: 'decide', state: 'completed',
+          result: { id: event.id, state: action === 'allow' ? 'allowed' : 'blocked' } },
+      },
+    });
+    const choice = { id: e.id, generation: 'g', scope: 'once', action };
+    const result = await b.decide(choice);
+    assert.equal(result.phase, 'unknown');
+    assert.match(result.reconcile, new RegExp(`^once:${e.id}:${action}:[a-f0-9]{32}$`));
+    b.noteResult('g', e.id, {severity: 'unknown', text: 'Result unknown', detail: 'Lost'});
+    await b.receiptChecksSettled();
+    assert.equal(b.view().control.events[0].attempt.phase, 'acknowledged');
+    assert.equal(b.view().control.permissionResults[0].severity, 'ok');
+    assert.equal(counts().commits, 1);
+    const status = sent.filter(q => q.operation === 'mutation-status');
+    assert.equal(status.length, 2);
+    assert(status.every(q => q.mutation_id === result.reconcile && q.generation === 'g'));
+    await assert.rejects(b.decide(choice));
+  });
+}
+
+test('lost before Once commit stays unknown, and a mismatched or late-generation status cannot confirm', async t => {
+  let response = 'missing';
+  const { b, e, fx, counts } = await setup(t, { lost: true, receiptChecks: [0, 0], onceStatus: q =>
+    response === 'missing' ? { error: 'Missing', error_code: 'not_found' } : {
+      mutation_receipt: { id: response === 'wrong token' ? 'another' : q.mutation_id,
+        operation: 'decide', state: 'completed', result: { id: response === 'wrong request' ? 'other' : e.id, state: response === 'wrong action' ? 'blocked' : 'allowed' } },
+    } });
+  const result = await b.decide({ id: e.id, generation: 'g', scope: 'once', action: 'allow' });
+  const args = { id: e.id, generation: 'g', preview_token: result.reconcile };
+  await b.receiptChecksSettled();
+  assert.equal(b.view().control.events[0].attempt.phase, 'unknown');
+  for (response of ['wrong token', 'wrong request', 'wrong action']) await assert.rejects(b.reconcileDecision(args));
+  fx.generation = 'next';
+  await b.pollControl();
+  await assert.rejects(b.reconcileDecision(args));
+  assert.equal(counts().commits, 1);
+});
+
+test('Once status arriving after restart cannot record the old result', async t => {
+  const gate = gates();
+  const { b, e, fx, counts } = await setup(t, {
+    lost: true, receiptChecks: [0], onceStatus: async (q, n, event) => {
+      await gate.gate(n);
+      return { mutation_receipt: { id: q.mutation_id, operation: 'decide', state: 'completed', result: { id: event.id, state: 'allowed' } } };
+    },
+  });
+  await b.decide({ id: e.id, generation: 'g', scope: 'once', action: 'allow' });
+  await until(() => gate.held.length === 1, 'Once status in flight');
+  fx.generation = 'next';
+  await b.pollControl();
+  gate.held[0].release('completed');
+  await b.receiptChecksSettled();
+  assert.equal(b.view().control.events[0].attempt, undefined);
+  assert.equal(counts().commits, 1);
+});
+
+
+test('direct Once acknowledgement matches the mutation and needs no status read', async t => {
+  const { b, e, counts } = await setup(t, { onceStatus: () => assert.fail('unexpected status read') });
+  const result = await b.decide({ id: e.id, generation: 'g', scope: 'once', action: 'block' });
+  assert.equal(result.phase, 'acknowledged');
+  assert.deepEqual(counts(), { commits: 1, previews: 0, queries: 0 });
 });

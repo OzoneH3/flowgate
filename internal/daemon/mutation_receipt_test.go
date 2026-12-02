@@ -177,3 +177,72 @@ func TestApplicationRuleDeleteStoreErrorIsAtomic(t *testing.T) {
 		t.Fatal(rows)
 	}
 }
+
+func TestOnceReceiptScopeAndBoundedLifetime(t *testing.T) {
+	x := newQueueFixture(t)
+	owner := x.proc(42, "10", 1000)
+	_, event := x.flow(t, owner, "tcp", "10.0.0.1:40001", "192.0.2.1:443", "seq")
+	q := Request{Version: 1, Operation: "decide", Generation: x.e.Generation, ID: event.ID, Action: "allow", Scope: "once", MutationID: "once:" + event.ID + ":allow:" + randomID()}
+	status := Request{Version: 1, Operation: "mutation-status", Generation: q.Generation, MutationID: q.MutationID}
+	read := func(req Request, uid uint32, readonly bool) Response {
+		t.Helper()
+		r := Response{PeerUID: uid, ReadOnly: readonly}
+		handled, _ := x.e.beginMutation(req, &r, false)
+		if !handled {
+			t.Fatal("expected lookup or refusal", req.Operation)
+		}
+		return r
+	}
+	if read(status, 1000, false).ErrorCode != "not_found" {
+		t.Fatal("premature receipt")
+	}
+	r := Response{PeerUID: 1000}
+	handled, entry := x.e.beginMutation(q, &r, false)
+	if handled || entry == nil {
+		t.Fatal(r)
+	}
+	decision, err := x.e.Decide(event.ID, "allow", "once", 1000, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Decision = &decision
+	x.e.completeMutation(entry, &r)
+	if got := read(status, 1000, false); got.MutationReceipt == nil || string(got.MutationReceipt.Result) != `{"id":"`+event.ID+`","state":"allowed"}` {
+		t.Fatal(got)
+	}
+	if !read(q, 1000, false).Replayed || read(status, 1001, false).ErrorCode != "not_found" || read(status, 1000, true).ErrorCode != "read_only" {
+		t.Fatal("incorrect receipt authority")
+	}
+	for _, change := range []func(*Request){
+		func(q *Request) { q.ID = randomID() },
+		func(q *Request) { q.Action = "block" },
+		func(q *Request) { q.Scope = "persistent" },
+		func(q *Request) { q.Operation = "rule-save" },
+	} {
+		other := q
+		change(&other)
+		if read(other, 1000, false).ErrorCode != "mutation_conflict" {
+			t.Fatal("retargeted receipt", other)
+		}
+	}
+	stale := status
+	stale.Generation = "old"
+	if read(stale, 1000, false).ErrorCode != "generation_conflict" {
+		t.Fatal("cross-generation lookup")
+	}
+	for range len(x.e.mutationReceipts.once) {
+		other := q
+		other.ID = randomID()
+		other.MutationID = "once:" + other.ID + ":allow:" + randomID()
+		r := Response{PeerUID: 1000}
+		_, entry := x.e.beginMutation(other, &r, false)
+		r.Decision = &Event{ID: other.ID, State: "allowed"}
+		x.e.completeMutation(entry, &r)
+	}
+	if read(status, 1000, false).ErrorCode != "not_found" || len(x.e.mutationReceipts.entries) != 0 || x.e.mutationReceipts.bytes != 0 {
+		t.Fatal("Once history not bounded independently")
+	}
+	if _, err = x.e.Decide(event.ID, "allow", "once", 1000, false); err == nil {
+		t.Fatal("eviction rearmed spent event")
+	}
+}

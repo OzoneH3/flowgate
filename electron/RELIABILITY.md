@@ -312,3 +312,9 @@ Remaining uncertainty: no prolonged lockup was reproduced; initial509-row Expand
 All remains76ms. These bounded runs do not establish that every intermittent freeze
 or indefinite resource leak is resolved. Existing rule-blink ordering safeguards,
 external changes, lost ACK reconciliation and scope/identity semantics remain intact.
+
+## Lost Once decision acknowledgements
+
+With `once-mutation-receipts-v1`, the desktop assigns a fresh mutation identity to each deliberate Allow once or Deny once. It binds that identity to the original request, action and daemon generation. If the reply is lost, the desktop queries `mutation-status` on the same controller. A matching confirmed result updates the permission result in Pending. A missing, mismatched, evicted or prior-generation receipt leaves the outcome unknown. The desktop never resubmits the decision during reconciliation. Older daemons retain the existing unknown-outcome behavior.
+
+The daemon keeps the latest 256 confirmed Once outcomes in memory. This uses separate capacity from durable-policy mutation receipts and stores only the request ID and outcome. The same UID and administrator role that submitted the decision can query it within the original daemon generation. The original request deadline and one-shot consumption still govern admission. Receipt confirmation describes the daemon decision; receiver delivery requires independent evidence.

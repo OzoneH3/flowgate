@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"flowgate/internal/policy"
 	"flowgate/internal/uploadshape"
+	"strings"
 	"sync"
 )
+
+const OnceMutationReceiptCapability = "once-mutation-receipts-v1"
 
 const MutationReceiptCapability = "mutation-receipts-v1"
 
@@ -45,14 +48,17 @@ type mutationKey struct {
 }
 
 type mutationEntry struct {
+	onceKey     *mutationKey
 	fingerprint [32]byte
 	receipt     MutationReceipt
 }
 
 type mutationReceipts struct {
-	mu      sync.Mutex
-	entries map[mutationKey]*mutationEntry
-	bytes   int
+	mu       sync.Mutex
+	entries  map[mutationKey]*mutationEntry
+	bytes    int
+	once     [256]*mutationEntry
+	nextOnce int
 }
 
 func receiptOperation(operation string) bool {
@@ -75,6 +81,9 @@ func (e *Engine) beginMutation(q Request, r *Response, admin bool) (handled bool
 	if r.ReadOnly || e.Mode == "host-monitor" || !e.activityAuthorized(r.PeerUID) {
 		r.ErrorCode, r.Error = "read_only", "Mutation receipts require an authorized primary endpoint"
 		return true, nil
+	}
+	if strings.HasPrefix(q.MutationID, "once:") {
+		return e.beginOnceReceipt(q, r, admin)
 	}
 	decoded, err := hex.DecodeString(q.MutationID)
 	if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != q.MutationID || (!status && !receiptOperation(q.Operation)) {
@@ -123,10 +132,71 @@ func (e *Engine) beginMutation(q Request, r *Response, admin bool) (handled bool
 	return false, entry
 }
 
+// A Once decision consumes a single daemon-minted event. Its token encodes that
+// event and action, so eviction can never make an old token act on a new request.
+// Only confirmed decisions occupy this bounded history. A missing receipt is
+// deliberately inconclusive, including while the original operation is in flight.
+func (e *Engine) beginOnceReceipt(q Request, r *Response, admin bool) (bool, *mutationEntry) {
+	parts := strings.Split(q.MutationID, ":")
+	if len(parts) != 4 || !lowerHexID(parts[1]) || (parts[2] != "allow" && parts[2] != "block") || !lowerHexID(parts[3]) {
+		r.ErrorCode, r.Error = "invalid_request", "Invalid Once mutation identity"
+		return true, nil
+	}
+	status := q.Operation == "mutation-status"
+	if !status && (q.Operation != "decide" || q.ID != parts[1] || q.Action != parts[2] || q.Scope != "once" || q.PreviewToken != "" || q.Remember != nil || q.NetworkZone != "" || q.ZoneRevision != "" || q.DurationSeconds != 0) {
+		r.ErrorCode, r.Error = "mutation_conflict", "Once identity belongs to a different decision"
+		return true, nil
+	}
+	if q.Generation != e.Generation {
+		r.ErrorCode, r.Error = "generation_conflict", "Daemon generation changed"
+		return true, nil
+	}
+	key := mutationKey{q.MutationID, r.PeerUID, admin}
+	c := &e.mutationReceipts
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, entry := range c.once {
+		if entry != nil && *entry.onceKey == key {
+			receipt := entry.receipt
+			r.MutationReceipt, r.Replayed = &receipt, !status
+			return true, nil
+		}
+	}
+	if status {
+		r.ErrorCode, r.Error = "not_found", "No confirmed Once receipt for this principal and generation"
+		return true, nil
+	}
+	return false, &mutationEntry{onceKey: &key, receipt: MutationReceipt{ID: q.MutationID, Operation: "decide"}}
+}
+
+func lowerHexID(value string) bool {
+	data, err := hex.DecodeString(value)
+	return err == nil && len(data) == 16 && hex.EncodeToString(data) == value
+}
+
 // Save the operation result before list publication and the socket write.
 // A failure in either of those steps cannot erase an acknowledged mutation.
 func (e *Engine) completeMutation(entry *mutationEntry, r *Response) {
 	if entry == nil {
+		return
+	}
+	if entry.onceKey != nil {
+		if r.Error == "" && r.Decision != nil {
+			// Return only the event identity and outcome. Receipt history must
+			// not multiply retained attribution, rule inventories or flow data.
+			result, _ := json.Marshal(struct {
+				ID    string `json:"id"`
+				State string `json:"state"`
+			}{r.Decision.ID, r.Decision.State})
+			entry.receipt.State, entry.receipt.Result = "completed", result
+			c := &e.mutationReceipts
+			c.mu.Lock()
+			c.once[c.nextOnce] = entry
+			c.nextOnce = (c.nextOnce + 1) % len(c.once)
+			c.mu.Unlock()
+			receipt := entry.receipt
+			r.MutationReceipt = &receipt
+		}
 		return
 	}
 	result, err := json.Marshal(mutationResult{
