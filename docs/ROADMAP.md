@@ -88,6 +88,29 @@ optional integration. Matched-load UDP performance, broader shaping and
 NetLimiter parity remain open. [RC23 evidence](../.workspace/rc23/REPORT.md)
 · [Distribution decision packet](../.workspace/rc23/distribution/DECISION.md)
 
+### RC24 follow-up
+
+RC24 keeps managed background startup hidden on Fedora without a tray host.
+Stock application search raises the original process. The refused-upgrade
+comparison measured persisted intent, active hooks and new receiver traffic
+through a collector change, deliberate Stop and re-arm. If a refusal reports
+an unexpected mode, capture the protection request IDs and intent-write
+timeline before re-arming. The operator can verify enforcement with a fresh
+blocked connection and an independent allowed control.
+
+For Ubuntu keyboard tray access, record the first failed transition alongside
+completed trials. The installed launcher has separate physical keyboard
+evidence. The rights holder still needs to record the first-party terms and
+source and notice delivery choice for these bytes.
+
+Stable performance work should set loss, latency and service CPU budgets
+before testing representative Proton workloads. Direct-Wine matched
+trials at nominal 125 packets/s lost 7/1,250 allowed datagrams steady
+and 21/1,250 in bursts. At 25/s the two trials delivered all allowed
+datagrams with a 176–209 ms protected p99. A per-sequence diagnostic
+needs the tuple, queue ID, submitted verdict and receiver observation.
+[Qualification](../.workspace/rc24/REPORT.md) · [Decision packet](../.workspace/rc24/distribution/DECISION.md)
+
 ### P0 · Qualify the next release
 
 1. **Patch Electron and select one candidate.** Update the lockfile to a patched

@@ -3,6 +3,55 @@
 The standalone package targets x86-64 Linux with systemd. Results below are
 specific to the recorded package, guest and test. [Standalone verification record](STANDALONE-RELEASE.md#verification-record)
 
+## RC24 installed follow-up · 2 December 2026
+
+On stock Fedora 45 GNOME at 800×600, the managed RC24 login launcher
+kept the editor focused through an empty start and a start with an inbound
+request already pending. The editor received every character. The shell
+acknowledged the request, and the installed FlowGate menu entry raised
+the original process. Scripts requesting a foreground window can use
+`flowgate-ui --show`. An unflagged non-interactive launch selects background
+startup. Settings displayed a checking message until discovery finished. The settled message reports that delivery follows desktop and
+Do Not Disturb settings.
+
+On stock Fedora at 800×600 and stock COSMIC at 640×480, opening the incoming
+notification submitted zero decisions. At physical Enter the compositor
+showed both endpoints and all four action labels. Allow once delivered
+one target and zero competitors on each desktop, preserved saved rules,
+and produced the selected request’s daemon final.
+
+On Ubuntu 26.04, two of three fresh diagnostic sessions completed physical
+panel entry and selected Open FlowGate, Pending and Quit. The third stopped
+before reaching the panel when Alt+F4 left the main window visible. A
+separate physical application-search trial raised the running instance
+and reached both Pending and Quit. The normal RC24 matrix completed the
+three tray actions on its first Ubuntu session. Stock shells determine direct
+tray access.
+
+The RC23→RC24 refusal test preserved active input and output hooks, the
+daemon generation and all three saved rules. Fresh connections delivered
+zero for each blocked direction and one for the separately allowed control.
+After a deliberate Stop, the refused installer reported Monitoring and
+explained re-arm. The earlier RC21→RC22 monitoring result remains unexplained.
+
+In matched busy-host loopback trials with two synthetic Windows executables
+and two Wine prefixes, RC24 delivered every allowed datagram at 25/s per
+sender. The two protected p99 values were 176–209 ms, compared with
+2–3 ms with filtering off. At nominal 125/s, the matched steady and burst
+trials lost 7 and 21 of 1,250 allowed datagrams, respectively, versus zero
+off. Every protected denied and unruled receiver stayed at zero. These
+observations are specific to the tested direct-Wine workload.
+
+
+RC24 matrix `1796221339312584321` passed 230/230 API cases and restored
+all ten rule inventories. Of 1,071 original GUI states, 1,023 passed, one
+failed, 20 direct-keyboard tray states were blocked and 27 were inapplicable.
+The CachyOS Plasma firewall-menu tooltip opened on focus in the original
+and repeat. A pointer transition dismissed it before Enter on the original
+and after Enter on the repeat. The original failed and the focused repeat
+passed. The runner was `9d24335f68f05c442b2c1fae8bd7b8152c912a11`.
+[RC24 qualification and original attempts](../.workspace/rc24/REPORT.md)
+
 ## RC23 installed audit follow-up · 2 December 2026
 
 RC23 `0.1.0-rc.23-e8ea9a27691d` presented both source and destination
