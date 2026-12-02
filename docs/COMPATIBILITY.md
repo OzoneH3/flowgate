@@ -3,6 +3,51 @@
 The standalone package targets x86-64 Linux with systemd. Results below are
 specific to the recorded package, guest and test. [Standalone verification record](STANDALONE-RELEASE.md#verification-record)
 
+## RC23 installed audit follow-up · 2 December 2026
+
+RC23 `0.1.0-rc.23-e8ea9a27691d` presented both source and destination
+addresses and ports alongside the decision controls on stock COSMIC at
+640×480 and stock Fedora GNOME at 800×600. On both desktops an incoming
+notification left typing uninterrupted. The stock Show action opened the
+matching request. The settled compositor frame at physical Enter showed
+both tuples and all four action labels. Each Allow once delivered one
+selected payload, zero competing payloads, and kept the saved rules.
+Separate outgoing tests opened the request-linked Decision Log entries.
+Temporary shell banners can cover part of the window until they clear.
+On cold launch without a tray host, Fedora can focus FlowGate’s main window,
+including when no request exists. Typing continuity was established with the
+app already running.
+
+On Fedora without a tray host, the physical keyboard launcher reached
+Pending and both Quit choices. Keep running retained both requests.
+Cinnamon, COSMIC and Hyprland application search raised the running process.
+Xfce Appfinder raised the same PID and X11 window across `:0` and `:0.0`.
+On CachyOS Plasma an expired review stayed mapped through delayed terminal
+metadata. Both Once actions disabled and both eligible future-rule actions
+became available after the matching response.
+
+The daemon refused a superseded Once action after a matching Block was saved.
+On Xfce, losing the acknowledgement after a committed Allow or Deny showed
+the recorded result. Losing the submission before commit showed an unknown
+result, with zero deliveries and no automatic retry.
+
+The separate RC23 Wine test delivered 1,048 of 1,250 allowed datagrams
+in its steady window and 957 of 1,250 in its burst window. The denied
+executable and unruled prefix delivered zero. Native load windows delivered
+842 of 842. Experimental shaping passed eight competing TCP rate bands
+across a restart on the tested private interface. These figures apply to
+the recorded synthetic workload and guest configuration.
+[Installed evidence and qualification report](../.workspace/rc23/REPORT.md)
+
+Original matrix `1796211297744235352` used runner
+`dfd25961284b3f936886a4a2ed64045ce5d9599e`. All 230 API cases
+passed and every profile restored its full rule inventory. The first
+GUI attempt recorded 1,015 passed, five failed, 24 blocked and 27
+inapplicable. Fresh same-runner repeats passed the four Fedora status
+comparisons, the Mint refused-review disclosure and four Ubuntu
+direct-tray states. The 20 established stock direct-tray limitations
+remain. Distribution clearance is pending.
+
 ## RC21 desktop qualification · 2 December 2026
 
 RC21 `0.1.0-rc.21-139ce0a1d95f` qualified both required installed

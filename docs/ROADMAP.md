@@ -68,6 +68,26 @@ and distribution decision. Stock notification review, Pending and the manual
 window controls remain available. RC21 also verified the two presentation
 fixes that kept RC20 on hold. [RC21 qualification](RC21-DESKTOP-QUALIFICATION.md)
 
+### RC23 audit follow-up
+
+RC23 qualified the compact stock review on Fedora GNOME and COSMIC,
+request-scoped desktop IPC and one-shot receipt recovery. The installed
+upgrade checks now include RC20→RC21, RC21→RC23, RC22→RC23 and interruptions
+on either side of the durable snapshot. A successful rollback retained the
+newest compatible rule and required explicit re-arm. One earlier RC22
+refusal reported Monitoring without enough evidence to explain why.
+Preserve operator intent and capture active hooks, receiver counts and
+persistent intent whenever a refusal changes the displayed protection mode.
+
+The maintainer decision covers first-party source, binaries, installer and
+artwork, redistribution authority, and delivery of notices and corresponding
+source. Stock GNOME and COSMIC qualification uses the shipped notification
+and Pending routes. Keep GNOME Shell window identity and the COSMIC helper’s
+successor-request handoff as separate prerequisites for adopting either
+optional integration. Matched-load UDP performance, broader shaping and
+NetLimiter parity remain open. [RC23 evidence](../.workspace/rc23/REPORT.md)
+· [Distribution decision packet](../.workspace/rc23/distribution/DECISION.md)
+
 ### P0 · Qualify the next release
 
 1. **Patch Electron and select one candidate.** Update the lockfile to a patched
