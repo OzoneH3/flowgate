@@ -137,3 +137,38 @@ func TestEditorExpiredRuleStaysExpired(t *testing.T) {
 		t.Fatal("expired rule revived", action)
 	}
 }
+
+func TestOnceAfterCommittedPolicyChange(t *testing.T) {
+	for _, path := range []string{"editor finished", "settlement in progress"} {
+		t.Run(path, func(t *testing.T) {
+			e, flow, _, _ := fixture()
+			e.SaveRules = func([]policy.Rule) error { return nil }
+			pending := e.Observe(flow, "original")
+			ask, _, err := e.EditRule("", pending.ID, nil, policy.Rule{Priority: 100, Action: "ask", Filter: *pending.RememberedFilter}, 1000, false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pending = e.Observe(flow, "held")
+			block := ask
+			block.Action = "block"
+			if path == "editor finished" {
+				_, _, err = e.EditRule(ask.ID, "", &ask.Version, block, 1000, false, true)
+			} else {
+				// Stop at the same publication boundary used by the rule editor.
+				e.mu.Lock()
+				block.Version++
+				err = e.publishRulesLocked([]policy.Rule{block})
+				e.mu.Unlock()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.Decide(pending.ID, "allow", "once", 1000, false); err == nil {
+				t.Fatal("accepted a superseded Once decision")
+			}
+			if got := e.RetainedState(pending.ID, pending.Attribution.Fingerprint); got != "drop" {
+				t.Fatalf("retained verdict %q", got)
+			}
+		})
+	}
+}

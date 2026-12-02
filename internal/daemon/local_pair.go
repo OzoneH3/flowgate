@@ -272,6 +272,9 @@ func (e *Engine) DecidePair(generation string, ids []string, action, scope strin
 		if a.Application == nil || a.Fingerprint != v.Attribution.Fingerprint {
 			return PairDecision{}, nil, e.rejectPendingBindingLocked(v, a)
 		}
+		if v.queuePolicyEpoch != e.queuePolicyEpoch.Load() && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
+			return PairDecision{}, nil, mutationError("stale_decision", "Current policy already decided this request")
+		}
 		attrs[v] = a
 	}
 	leases := map[*Event]*processLease{}

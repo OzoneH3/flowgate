@@ -646,6 +646,9 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		if a.Application == nil || a.Fingerprint != v.Attribution.Fingerprint {
 			return Event{}, e.rejectPendingBindingLocked(v, a)
 		}
+		if v.queuePolicyEpoch != e.queuePolicyEpoch.Load() && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
+			return Event{}, mutationError("stale_decision", "Current policy already decided this request")
+		}
 		var lease *processLease
 		if scope == ForAWhileScope {
 			// Validated before any mutation: refusal leaves the request pending.

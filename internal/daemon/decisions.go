@@ -162,35 +162,43 @@ func (e *Engine) settlePendingLocked(reason string) {
 			e.noteSettledLocked(v)
 			continue
 		}
-		flow := v.Flow
-		flow.NetworkScope = e.Zones.ClassifyFlow(flow)
-		var diagnostic *decisionlog.ProcessEvaluation
-		if e.Decisions != nil {
-			diagnostic = newProcessEvaluation(a)
-			diagnostic.Basis = "policy_reevaluation"
-		}
-		action, rule, matches, _ := e.evaluateClassifiedLinkTraceLocked(e.rules, flow, a, now, nil, diagnostic)
-		action, rule, lease := e.leaseOverlayLocked(action, rule, flow, a, now)
-		if action != "allow" && action != "block" {
-			continue
-		}
-		v.processEvaluation = diagnostic
-		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
-		v.Rule, v.Conflicts, v.decided = rule, matches, e.ruleLocked(rule)
-		v.Reason = "re-evaluated after policy change (" + reason + ")"
-		if diagnostic != nil && diagnostic.Outcome == "ownership_indeterminate" {
-			v.Reason += "; blocked because ownership could not exclude the process rule target"
-		}
-		source, scope := "rule", ""
-		if lease != nil {
-			v.Reason += "; " + lease.reason()
-			v.leaseID = lease.ID
-			source, scope = ForAWhileSource, ForAWhileScope
-		}
-		e.recordFinal(v, action, source, scope, v.Reason, v.decided, nil, "deferred", "")
-		e.markRetainedDecidedLocked(v.ID)
-		e.noteSettledLocked(v)
+		e.settleCurrentPolicyLocked(v, a, now, reason)
 	}
+}
+
+// A policy edit can publish while the request's ownership is being resolved.
+// Use the same rule and lease evaluation for settlement and for a decision
+// arriving between publication and the editor's post-commit settlement.
+func (e *Engine) settleCurrentPolicyLocked(v *Event, a identity.Attribution, now time.Time, reason string) bool {
+	flow := v.Flow
+	flow.NetworkScope = e.Zones.ClassifyFlow(flow)
+	var diagnostic *decisionlog.ProcessEvaluation
+	if e.Decisions != nil {
+		diagnostic = newProcessEvaluation(a)
+		diagnostic.Basis = "policy_reevaluation"
+	}
+	action, rule, matches, _ := e.evaluateClassifiedLinkTraceLocked(e.rules, flow, a, now, nil, diagnostic)
+	action, rule, lease := e.leaseOverlayLocked(action, rule, flow, a, now)
+	if action != "allow" && action != "block" {
+		return false
+	}
+	v.processEvaluation = diagnostic
+	v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
+	v.Rule, v.Conflicts, v.decided = rule, matches, e.ruleLocked(rule)
+	v.Reason = "re-evaluated after policy change (" + reason + ")"
+	if diagnostic != nil && diagnostic.Outcome == "ownership_indeterminate" {
+		v.Reason += "; blocked because ownership could not exclude the process rule target"
+	}
+	source, scope := "rule", ""
+	if lease != nil {
+		v.Reason += "; " + lease.reason()
+		v.leaseID = lease.ID
+		source, scope = ForAWhileSource, ForAWhileScope
+	}
+	e.recordFinal(v, action, source, scope, v.Reason, v.decided, nil, "deferred", "")
+	e.markRetainedDecidedLocked(v.ID)
+	e.noteSettledLocked(v)
+	return true
 }
 
 // resetCachedLocked replaces the old discard-everything behaviour: cached

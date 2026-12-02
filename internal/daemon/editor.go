@@ -254,7 +254,8 @@ func (e *Engine) applyRuleLocked(candidate policy.Rule, index int, now time.Time
 		}
 		a, ok := e.resolvedEventLocked(v)
 		if !ok {
-			continue // checked again when it is decided
+			e.requestSettleLocked("committed rule edit")
+			continue
 		}
 		if a.Fingerprint != v.Attribution.Fingerprint || a.Application == nil {
 			e.recordFinal(v, "block", "identity_changed", "", "identity changed during rule edit; held packets drop", nil, nil, "deferred", "")
