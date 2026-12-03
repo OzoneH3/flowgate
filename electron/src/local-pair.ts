@@ -127,6 +127,10 @@ export interface PairResult {
   incoming_admission?: PairAdmission;
   sentence: string;
 }
+export type PairSubmission =
+  | { phase: 'acknowledged'; message: string; text: string; result: PairResult }
+  | { phase: 'unknown' | 'rejected'; message: string };
+
 export function parsePairResult(raw: unknown, event: (v: unknown) => RequestEvent): PairResult | undefined {
   if (raw == null) return;
   const p = obj(raw);
