@@ -17,7 +17,7 @@ import {
   type ZoneSource,
 } from './network-zones';
 import { parseProcessTarget, type ProcessTarget } from './process-rules';
-import { parseLocalPeer, parseOwnSockets, parsePairResult, type LocalPeer, type OwnSocket, type PairChoice, type PairResult } from './local-pair';
+import { parseLocalPeer, parseOwnSockets, parsePairResult, type LocalPeer, type OwnSocket, type PairChoice, type PairResult, type PairSubmission } from './local-pair';
 import { parseLeaseRef, parseProcessLeases, validForAWhileSeconds } from './process-lease';
 import {
   parseEvaluation,
@@ -541,7 +541,7 @@ export interface Bridge {
   ): () => void;
   decide(value: Decision): Promise<Attempt>;
   // local-pair-v1: one decision for both sides of a verified local pair.
-  decidePair(value: PairChoice): Promise<{ message: string; text: string; result: PairResult }>;
+  decidePair(value: PairChoice): Promise<PairSubmission>;
   decisionPreview(value: Decision): Promise<import('./decision-remember').DecisionPreview>;
   decisionReconcile(value: {
     generation: string;

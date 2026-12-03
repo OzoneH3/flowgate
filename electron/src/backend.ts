@@ -39,7 +39,7 @@ import {
 } from './request-rule';
 import { forAWhileDurations, forAWhileSupported, type ProcessLease } from './process-lease';
 import { endedLeaseAvailable, validateEndedLease, type EndedLeaseChoice } from './prompt-decision';
-import { LOCAL_PAIR_CAPABILITY, pairResultText, validatePairChoice, type PairChoice, type PairResult } from './local-pair';
+import { LOCAL_PAIR_CAPABILITY, pairResultText, validatePairChoice, type PairChoice, type PairSubmission } from './local-pair';
 export class BackendCallError extends Error {
  constructor(error:Error,readonly requestMayHaveBeenSent:boolean){super(error.message,{cause:error});this.name="BackendCallError";if("code" in error)Object.assign(this,{code:error.code});}
 }
@@ -1092,7 +1092,7 @@ export class Backend {
   // local-pair-v1: both sides of one verified local connection. The backend
   // confirms the exact pair (events referencing each other) and returns BOTH
   // verdicts; nothing is inferred here and no retry is sent.
-  async decidePair(raw: PairChoice): Promise<{ message: string; text: string; result: PairResult }> {
+  async decidePair(raw: PairChoice): Promise<PairSubmission> {
     const d = validatePairChoice(raw),
       c = this.state.control;
     const listed = d.ids.map((id) => this.reply?.events.find((e) => e.id === id));
@@ -1113,42 +1113,50 @@ export class Backend {
       this.emit();
     };
     mark({ phase: 'submitting', message: 'Submitting · waiting for backend acknowledgement' });
+    const unknown = (reason: string): PairSubmission => {
+      const result = { phase: 'unknown' as const, message: 'Acknowledgement unavailable; outcome unknown. No automatic retry. ' + reason };
+      mark(result);
+      this.reconcileAfter = this.listIssued;
+      this.reconcileSoon();
+      return result;
+    };
     let r: Reply;
     try {
       r = await call(this.controller, { operation: 'decide-pair', generation: d.generation, event_ids: d.ids, action: d.action, scope: d.scope });
     } catch (error) {
-      const message = 'Acknowledgement lost; outcome unknown. No automatic retry. ' + String((error as Error)?.message ?? error);
-      mark({ phase: 'unknown', message });
-      this.reconcileAfter = this.listIssued;
-      this.reconcileSoon();
-      throw Error(message);
+      return unknown(String((error as Error)?.message ?? error));
     }
-    if (r.generation !== d.generation) {
-      mark({ phase: 'unknown', message: 'Backend generation changed' });
-      throw Error('Backend generation changed');
-    }
+    // A genuine generation_conflict refuses this request before mutation. A
+    // different generation on a success (or other error) cannot confirm it.
+    if (r.error_code === 'snapshot_unavailable' || (r.error && r.pair))
+      return unknown(r.error || 'Backend could not publish the decision snapshot');
+    if (r.generation !== d.generation && !(r.error && r.error_code === 'generation_conflict'))
+      return unknown('Backend generation changed');
     if (r.error) {
-      // Refused before any change (validation runs first): nothing was decided.
       if (this.state.control.generation === d.generation) for (const id of pending) this.attempts.delete(id);
       this.emit();
       this.reconcileSoon();
-      throw Error((r.error_code ? r.error_code + ': ' : '') + r.error);
+      return { phase: 'rejected', message: (r.error_code ? r.error_code + ': ' : '') + r.error };
     }
     const p = r.pair;
-    if (!p || p.events.some((e) => !d.ids.includes(e.id)) || p.events.length !== d.ids.length) {
-      mark({ phase: 'unknown', message: 'Invalid pair acknowledgement; outcome unknown' });
-      this.reconcileAfter = this.listIssued;
-      this.reconcileSoon();
-      throw Error('Invalid pair acknowledgement; outcome unknown');
+    const decided = d.action === 'allow' ? 'allowed' : 'blocked';
+    if (!p || p.events.length !== listed.length ||
+        !listed.every(original => p.events.some(e => e.id === original!.id &&
+          e.flow.direction === original!.flow.direction &&
+          e.state === (original!.state === 'awaiting-decision' ? decided : original!.state))) ||
+        (listed.length === 1 && (listed[0]!.flow.direction !== 'outgoing' || p.incoming_admission?.action !== d.action))) {
+      return unknown('Invalid pair acknowledgement');
     }
     const text = pairResultText(p);
-    for (const e of p.events)
-      if (e.state === 'allowed' || e.state === 'blocked')
-        this.attempts.set(e.id, { phase: 'acknowledged', message: `Backend acknowledged ${e.state} · ${e.reason}`, scope: 'once' });
+    if (this.state.control.generation === d.generation) {
+      for (const e of p.events)
+        if (e.state === 'allowed' || e.state === 'blocked')
+          this.attempts.set(e.id, { phase: 'acknowledged', message: `Backend acknowledged ${e.state} · ${e.reason}`, scope: 'once' });
+    }
     this.settle(d.generation, [...p.events.map((e) => ({ id: e.id, state: e.state, event: e })), ...(r.settled ?? [])], r.server_time, r.snapshot_revision);
     this.emit();
     this.reconcileSoon();
-    return { message: r.scope_preview || p.sentence, text, result: p };
+    return { phase: 'acknowledged', message: r.scope_preview || p.sentence, text, result: p };
   }
   /** Keeps a submission outcome for review (newest first, bounded). */
   noteResult(generation: string, eventId: string, outcome: Pick<PermissionResult, 'severity' | 'text' | 'detail'>) {

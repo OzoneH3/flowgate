@@ -467,3 +467,38 @@ test('snapshot revision fences survive polling after an acknowledgement and rese
   await b.pollControl();
   assert.deepEqual(visible(b), ['a'], 'restarted daemon has its own revision sequence');
 });
+
+test('pair outcomes retain transport uncertainty and bind both distinct reply IDs before acknowledging', async (t) => {
+  const { pairSubmissionOutcome } = require('../dist/test/permission-results.cjs');
+  const outgoing = ev('a1', { state: 'allowed' });
+  const incoming = ev('b2', { flow: { ...outgoing.flow, direction: 'incoming' } });
+  const pair = { events: [outgoing, { ...incoming, state: 'allowed' }], sentence: 'Accepted both sides' };
+  const admission = { action: 'allow', outcome: 'pair', local: '127.0.0.1:8080', remote: '127.0.0.1:50000', sentence: 'Incoming admission' };
+  for (const [label, reply, expected, single] of [
+    ['explicit refusal', { generation: 'new', error_code: 'generation_conflict', error: 'Backend changed; reload' }, 'error'],
+    ['unverifiable generation', { generation: 'new', pair }, 'unknown'],
+    ['publication failed after mutation', { pair, error_code: 'snapshot_unavailable', error: 'Operation completed; list publication failed' }, 'unknown'],
+    ['contradictory refusal and pair', { generation: 'new', pair, error_code: 'generation_conflict', error: 'Backend changed' }, 'unknown'],
+    ['reply lost', 'drop', 'unknown'],
+    ['duplicate id', { pair: { ...pair, events: [outgoing, outgoing] } }, 'unknown'],
+    ['foreign id', { pair: { ...pair, events: [outgoing, { ...incoming, id: 'c3' }] } }, 'unknown'],
+    ['both exact sides', { pair }, 'ok'],
+    ['staged admission', { pair: { ...pair, events: [outgoing], incoming_admission: admission } }, 'ok', true],
+    ['missing staged incoming admission', { pair: { ...pair, events: [outgoing] } }, 'unknown', true],
+  ]) {
+    await t.test(label, async (t) => {
+      const { b, world, sent } = await fixture(t, { caps: [...CAPS, 'local-pair-v1'], handle: (q) => q.operation === 'decide-pair' ? reply : {} });
+      world.events = single ? [{ ...outgoing, state: 'awaiting-decision' }] : [outgoing, incoming];
+      await b.pollControl();
+      const ids = single ? ['a1'] : ['a1', 'b2'];
+      const result = await b.decidePair({ generation: 'g', ids, action: 'allow', scope: 'once' });
+      const outcome = pairSubmissionOutcome(result, 'allow');
+      assert.equal(outcome.severity, expected);
+      if (expected === 'unknown') assert.match(outcome.text, /unknown.*no retry/i);
+      if (expected === 'error') assert.match(outcome.text, /Not decided:.*generation_conflict/i);
+      const writes = sent.filter((q) => q.operation === 'decide-pair');
+      assert.equal(writes.length, 1);
+      assert.deepEqual(writes[0].event_ids, ids);
+    });
+  }
+});

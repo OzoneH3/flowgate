@@ -60,7 +60,7 @@ import { Backend, call } from './backend';
 import { validateDecision } from './protocol';
 import { validateRequestRule } from './request-rule';
 import { endedLeaseResult, validateEndedLease } from './prompt-decision';
-import { attemptResult, failureResult, pairOutcome } from './permission-results';
+import { attemptResult, failureResult, pairSubmissionOutcome } from './permission-results';
 import { validatePairChoice } from './local-pair';
 import { validForAWhileSeconds } from './process-lease';
 if (process.getuid?.() === 0) throw Error('FlowGate Electron must run unprivileged');
@@ -1324,7 +1324,7 @@ app.whenReady().then(async () => {
     }
     const run = backend.decidePair(choice);
     promptAnswered(e.sender);
-    return trackResult(choice.generation, ref?.id ?? choice.ids[0], run, (r) => pairOutcome(r.result, choice.action, r.text));
+    return trackResult(choice.generation, ref?.id ?? choice.ids[0], run, (r) => pairSubmissionOutcome(r, choice.action));
   });
   // Future application rule from a retained, ended request. The prompt window
   // may act only on its own request; saving never decides that request.

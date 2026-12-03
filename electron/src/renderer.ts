@@ -98,6 +98,7 @@ import { runtimeBadge, runtimeDegradation } from './runtime-checks';
 import { queueHealthNow, queueHealthWarning } from './queue-health';
 import { headerVersion, type GuiBuild } from './build-info';
 import type { Attempt, ClientState, ViewEvent, Scope } from './protocol';
+import { pairSubmissionOutcome } from './permission-results';
 import { recordDecisionResult, showsLocalResult, type CardResult } from './card-result';
 import { attributionReasonLabel } from './attribution-reason';
 import {
@@ -2603,7 +2604,10 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     updateDecisions();
     try {
       const r = await window.flowgate.decidePair(plan.choice);
-      cardResults.set(e.id, { text: r.text, detail: r.message });
+      if (r.phase === 'rejected') keys.forEach((k) => localSubmitted.delete(k));
+      const outcome = pairSubmissionOutcome(r, action);
+      recordDecisionResult(cardResults, e.id, plan.choice.generation, state.control.generation,
+        { text: outcome.text, detail: outcome.detail, phase: r.phase });
     } catch (error) {
       keys.forEach((k) => localSubmitted.delete(k));
       note(e, shortError(errorText(error)), errorText(error));

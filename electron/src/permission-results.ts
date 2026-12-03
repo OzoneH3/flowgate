@@ -1,4 +1,4 @@
-import type { PairResult } from './local-pair';
+import type { PairResult, PairSubmission } from './local-pair';
 import type { Attempt, RequestEvent } from './protocol';
 
 // Outcomes of permission submissions. The permission window hides on a valid
@@ -60,6 +60,13 @@ export function pairOutcome(r: PairResult, action: 'allow' | 'block', text: stri
   const a = r.incoming_admission;
   const conflict = !!a && a.outcome === 'rule' && a.configured_action !== action;
   return { severity: conflict ? 'warning' : 'ok', text, detail: [r.sentence, a?.sentence].filter(Boolean).join('\n') };
+}
+
+/** The permission card and Pending use the same phase from the submitted operation. */
+export function pairSubmissionOutcome(submission: PairSubmission, action: 'allow' | 'block') {
+  return submission.phase === 'acknowledged'
+    ? pairOutcome(submission.result, action, submission.text)
+    : attemptResult(submission, action);
 }
 
 export function pushResult(list: PermissionResult[], entry: PermissionResult) {
