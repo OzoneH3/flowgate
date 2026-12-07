@@ -321,10 +321,10 @@ func Resolve(f Flow) (result Attribution) {
 		return a
 	}
 	_, resolved := resolveHolderIdentities(wanted, inspectWithProvenance, nil)
+	a.diagnosticIssues = resolved.Issues
 	if !begin.IsZero() {
 		a.diagnosticHolderAttempts = resolved.diagnosticAttempts
 		a.diagnosticFirstIssues = resolved.diagnosticFirstIssues
-		a.diagnosticIssues = resolved.Issues
 		a.diagnosticSocketIssues = resolved.SocketIssues
 	}
 	// Observed owners are evidence recorded before the recheck, so a failed

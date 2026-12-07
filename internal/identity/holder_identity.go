@@ -315,6 +315,11 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 	detail := recheck()
 	out.retryTopology = identityClean && retryableHolderTopology(c, detail)
 	if detail.Err != nil {
+		// RecheckDetail returns internal issue identifiers. Retain the failed
+		// recheck even when an initial census issue was also recorded.
+		if code := detail.Err.Error(); code != "census_incomplete" {
+			fail(code)
+		}
 		fail("holder_census_incomplete")
 		for socket := range classes {
 			out.SocketIssues[socket] = "holder_census_incomplete"
