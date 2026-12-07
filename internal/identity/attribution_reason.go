@@ -36,6 +36,6 @@ const (
 func (a *Attribution) setReason(code, reason string) {
 	a.ReasonCode, a.Reason = code, reason
 	if failure := a.DescriptorReadFailure; failure != nil && code == ReasonProcessVisibilityIncomplete {
-		a.Reason += fmt.Sprintf(" (descriptor_unreadable: %s, group start %s, observed %s, errno %d)", failure.FDPath, failure.GroupStart, failure.Socket, failure.Errno)
+		a.Reason += fmt.Sprintf(" (descriptor_unreadable: errno %d)", failure.Errno)
 	}
 }

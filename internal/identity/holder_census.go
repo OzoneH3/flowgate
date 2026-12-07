@@ -59,10 +59,7 @@ type Holder struct {
 // DescriptorReadFailure identifies one failed verification of a previously
 // observed socket FD. The earlier inode match is not a current owner proof.
 type DescriptorReadFailure struct {
-	Socket     string        `json:"observed_socket"`
-	GroupStart string        `json:"group_start_ticks"`
-	FDPath     string        `json:"fd_path"`
-	Errno      syscall.Errno `json:"errno,omitempty"`
+	Errno syscall.Errno `json:"errno,omitempty"`
 }
 
 type HolderCensus struct {
@@ -430,7 +427,7 @@ func (p holderProc) recheckGroup(tgid int, g *holderGroup) error {
 			if p.readFailures != nil && p.readFailures[socket] == nil {
 				var errno syscall.Errno
 				errors.As(err, &errno)
-				p.readFailures[socket] = &DescriptorReadFailure{Socket: socket, GroupStart: g.start, FDPath: path, Errno: errno}
+				p.readFailures[socket] = &DescriptorReadFailure{Errno: errno}
 			}
 			return errors.New("descriptor_unreadable")
 		}

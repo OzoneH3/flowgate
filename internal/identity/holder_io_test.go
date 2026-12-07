@@ -1,7 +1,10 @@
 package identity
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -166,8 +169,15 @@ func TestDescriptorReadFailureScopedToSelectedSocket(t *testing.T) {
 				if a.DescriptorReadFailure != nil {
 					t.Fatalf("vanished fd classified as unreadable: %+v", a)
 				}
-			} else if f := a.DescriptorReadFailure; f == nil || f.Socket != s1 || f.FDPath != fd || f.GroupStart != "1000" || f.Errno != injected {
+			} else if f := a.DescriptorReadFailure; f == nil || f.Errno != injected {
 				t.Fatalf("missing exact read failure: %+v", f)
+			}
+			if a.DescriptorReadFailure != nil {
+				a.setReason(ReasonProcessVisibilityIncomplete, "incomplete")
+				encoded, err := json.Marshal(a.DescriptorReadFailure)
+				if err != nil || string(encoded) != fmt.Sprintf("{\"errno\":%d}", injected) || strings.Contains(a.Reason, "/proc/") || strings.Contains(a.Reason, "1000") {
+					t.Fatalf("read failure exposed process information: %s %q", encoded, a.Reason)
+				}
 			}
 			other := Attribution{Sockets: []Socket{{Inode: 102}}}
 			other.recordDescriptorReadFailure(c)
