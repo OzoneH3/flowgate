@@ -421,7 +421,7 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 		switch a.ReasonCode {
 		case ReasonSocketChanged, ReasonSocketCensusUnavailable, ReasonMultipleCandidates:
 		case ReasonProcessVisibilityIncomplete:
-			if len(a.diagnosticIssues) != 0 {
+			if a.DescriptorReadFailure == nil && len(a.diagnosticIssues) != 0 {
 				a.Reason += " (" + strings.Join(a.diagnosticIssues, ", ") + ")"
 			}
 		default:

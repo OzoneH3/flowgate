@@ -46,8 +46,9 @@ func (f Flow) Key() string {
 }
 
 type Attribution struct {
-	freshConnectionProof                                            bool          // set only by complete observation, never JSON or reuse
-	renewalPhase                                                    *renewalPhase // observation-only; never identity or policy evidence
+	DescriptorReadFailure                                           *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
+	freshConnectionProof                                            bool                   // set only by complete observation, never JSON or reuse
+	renewalPhase                                                    *renewalPhase          // observation-only; never identity or policy evidence
 	diagnosticHolderAttempts                                        int
 	diagnosticFirstIssues                                           []string
 	diagnosticBegin, diagnosticEnd                                  time.Time
@@ -320,7 +321,8 @@ func Resolve(f Flow) (result Attribution) {
 		diagnosticNoSocket("resolve", f, sockets, begin)
 		return a
 	}
-	_, resolved := resolveHolderIdentities(wanted, inspectWithProvenance, nil)
+	census, resolved := resolveHolderIdentities(wanted, inspectWithProvenance, nil)
+	a.recordDescriptorReadFailure(census)
 	a.diagnosticIssues = resolved.Issues
 	if !begin.IsZero() {
 		a.diagnosticHolderAttempts = resolved.diagnosticAttempts
@@ -346,6 +348,14 @@ func Resolve(f Flow) (result Attribution) {
 	}
 	finalizeAttribution(&a, wanted, covered, !resolved.Complete, current)
 	return a
+}
+
+// A flow can have more than one candidate socket. Attribute a failed FD read
+// to this flow only when its socket selection was unambiguous.
+func (a *Attribution) recordDescriptorReadFailure(c HolderCensus) {
+	if len(c.src.readFailures) != 0 && len(a.Sockets) == 1 {
+		a.DescriptorReadFailure = c.src.readFailures[fmt.Sprintf("socket:[%d]", a.Sockets[0].Inode)]
+	}
 }
 
 // collectOwners appends the de-duplicated holders of this flow's wanted sockets
