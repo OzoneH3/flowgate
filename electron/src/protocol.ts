@@ -250,6 +250,7 @@ export interface RequestEvent {
     network_scope?: SocketRow['network_scope'];
   };
   attribution: {
+    reported_wine?: { application: Application };
     runtime_table?: RuntimeTable;
     status: string;
     reason: string;
@@ -780,6 +781,7 @@ function event(v: unknown): RequestEvent {
       network_scope: parseConnectionZone(f.network_scope),
     },
     attribution: {
+      reported_wine: a.reported_wine ? {application: application(object(a.reported_wine).application)} : undefined,
       runtime_table: parseRuntimeTable(a.runtime_table),
       status: string(a.status),
       reason: string(a.reason),

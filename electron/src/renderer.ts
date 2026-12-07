@@ -2577,7 +2577,13 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
   const e = currentEvent();
   if (!e || e.id !== id || (Boolean(promptID) && !promptLayoutReady))
     return;
-  if (promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
+  if (!e.attribution.reported_wine && promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
+  if (e.attribution.reported_wine) {
+    if (!actionable(e, 'once')) return;
+    rememberOn = false;
+    forAWhileOn = false;
+    chosenScope = 'once';
+  }
   const directLease = temporaryAction && !popupTemporaryOnce;
   const scope = temporaryAction ? (directLease ? 'for-a-while' : 'once') : chosenScope;
   if (temporaryAction && scope === 'once' && !actionable(e, scope)) return;
@@ -3158,6 +3164,23 @@ function updateDecisions() {
               (similar > 1 ? ` · +${similar - 1} similar` : '') +
               (limited ? ' · limited attribution' : '')
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
+  }
+  if (e?.attribution.reported_wine) {
+    for (const id of ['decisionOptions','rememberPanel','forAWhileDurationWrap','forAWhileNote','allowForAWhile','blockForAWhile','futureApplicationRule']) {
+      const node=$(id);
+      if(node) node.hidden=true;
+    }
+    const remember=$<HTMLInputElement>('rememberToggle');
+    if(remember) remember.disabled=true;
+    for(const action of ['allow','block'] as const) {
+      const button=$<HTMLButtonElement>(action);
+      if(!button) continue;
+      button.hidden=false;
+      button.textContent=action==='allow'?'Allow this connection once':'Block this connection';
+      button.disabled = pacing || !actionable(e,'once');
+    }
+    const heading=$('requestApplication');
+    if(heading) heading.textContent=e.attribution.reported_wine.application.name+' · reported by Wine';
   }
   measurePrompt();
 }

@@ -225,11 +225,16 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 				}
 			}
 		}
-		if len(rules) == 0 {
+		if len(rules) == 0 && a.ReportedWine == nil {
 			return "allow", DefaultLoopback, nil
 		}
 	}
-	if a.Application == nil || a.Application.Key == "" || a.Application.Revision == "" || a.Principal() == nil {
+	app, principal := a.Application, a.Principal()
+	report := a.ReportedWine
+	if report != nil {
+		app, principal = &report.Application, &identity.PrincipalIdentity{UID: report.UID}
+	}
+	if app == nil || app.Key == "" || app.Revision == "" || principal == nil {
 		if trace != nil {
 			for _, r := range rules {
 				if !r.Filter.Process.IsZero() {
@@ -241,7 +246,7 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 	}
 	var matches []Rule
 	for _, r := range EffectiveProgramRules(rules, now) {
-		if r.NetworkEndpoint {
+		if r.NetworkEndpoint || (report != nil && r.Action != "block") {
 			continue
 		}
 		x := r.Filter
@@ -249,7 +254,7 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 		// Keep old rules inspectable, but do not revive either bundle rules or
 		// native shared-runtime rules. Explicit AllPrograms scopes retain their
 		// normal UID, direction, network and protocol checks below.
-		if !x.AllPrograms && identity.RuntimeRuleBlocked(a.Application) != "" && (x.Process.IsZero() || (!identity.NativeProcessAuthority(a) && r.Action != "block")) {
+		if !x.AllPrograms && identity.RuntimeRuleBlocked(app) != "" && (x.Process.IsZero() || (!identity.NativeProcessAuthority(a) && r.Action != "block")) {
 			if trace != nil && !x.Process.IsZero() {
 				trace(r, "runtime_authority_unavailable")
 			}
@@ -293,7 +298,8 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 			}
 			continue
 		}
-		if (!x.AllPrograms && !r.MatchesApplication(a.Application.Key, a.Application.Revision, a.Principal().UID, *a.Application)) || (x.AllPrograms && !x.AllUIDs && x.UID != a.Principal().UID) || x.Direction != f.Direction || !ProtocolMatches(x.Protocol, f.Protocol) {
+		possibleProcessBlock := report != nil && indeterminate && x.UID == principal.UID
+		if (!x.AllPrograms && !possibleProcessBlock && !r.MatchesApplication(app.Key, app.Revision, principal.UID, *app)) || (x.AllPrograms && !x.AllUIDs && x.UID != principal.UID) || x.Direction != f.Direction || !ProtocolMatches(x.Protocol, f.Protocol) {
 			if trace != nil && !x.Process.IsZero() {
 				trace(r, "application_principal_or_flow_mismatch")
 			}
@@ -367,7 +373,7 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 	// Root sharing is a fallback. Remove inherited candidates only when an
 	// explicit root-principal rule actually matches; preserve normal weighting
 	// for machine-wide AllUIDs policy and for all other principals.
-	if a.Principal().UID == 0 {
+	if principal.UID == 0 {
 		explicit := false
 		for _, r := range matches {
 			if r.Filter.UID == 0 && !r.Filter.AllUIDs {
@@ -394,6 +400,9 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 		ids = append(ids, r.ID)
 	}
 	if len(matches) == 0 {
+		if report != nil {
+			return "ask", "reported-wine-connection", ids
+		}
 		if localhost {
 			return "allow", DefaultLoopback, ids
 		}

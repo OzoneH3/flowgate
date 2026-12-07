@@ -206,6 +206,15 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
   card.append(route, meta);
+  const reported = e.attribution.reported_wine?.application;
+  if (reported) {
+    const evidence = el('dl', '', 'connection-fields');
+    row(evidence, 'Reported by Wine', reported.executable);
+    row(evidence, 'Wine prefix', reported.prefix || '');
+    row(evidence, 'Local endpoint', e.flow.local);
+    row(evidence, 'Remote endpoint', e.flow.remote);
+    card.append(evidence, el('p', e.permission, 'decision-note'));
+  }
   // The popup also keeps the application and peer visible when collapsed.
   chevron.onclick = () => {
     const collapsed = !fields.hidden;

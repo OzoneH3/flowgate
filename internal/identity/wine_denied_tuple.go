@@ -3,16 +3,31 @@ package identity
 import (
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// This exchange runs under the table lock. Its output goes only to the daemon
-// journal. It does not construct an Attribution or populate the policy cache.
-func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, serverValid func(*Process) bool) {
+type WineConnectionReport struct {
+	Application Application  `json:"application"`
+	UID         uint32       `json:"uid"`
+	BrokerPID   int          `json:"broker_pid"`
+	BrokerStart string       `json:"broker_start"`
+	Generation  string       `json:"generation"`
+	Row         WindowsOwner `json:"row"`
+	Cookie      string       `json:"cookie"`
+}
+
+// The table lock serializes request/reply exchange. This report can identify a
+// requester for connection-only consent. It cannot certify exclusive ownership.
+func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, serverValid func(*Process) bool) (report *WineConnectionReport) {
 	start := time.Now()
 	status := "session_unavailable"
 	var snap tableSnapshot
@@ -99,4 +114,65 @@ func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, server
 			}
 		}
 	}
+	if status != "one_matching_row" || snap.Rows[0].State != 3 || snap.Rows[0].PID == 0 ||
+		snap.Rows[0].Scope != 0 || snap.Rows[0].Family != family || s.State != 2 ||
+		directionKey(s) == "" || s.Inode == 0 || s.NetNS != f.NetNS || s.UID != broker.UID || w.generation == "" {
+		return nil
+	}
+	win := strings.ReplaceAll(snap.Rows[0].Image, "\\", "/")
+	if len(win) < 4 || win[1:3] != ":/" || !((win[0] >= 'A' && win[0] <= 'Z') || (win[0] >= 'a' && win[0] <= 'z')) || strings.Contains("/"+win[3:]+"/", "/../") {
+		return nil
+	}
+	drivePath := filepath.Join(w.prefix, "dosdevices", strings.ToLower(win[:1])+":", win[3:])
+	path, err := filepath.EvalSymlinks(drivePath)
+	if err != nil {
+		return nil
+	}
+	// The DOS drive mapping must resolve to the same file in the broker's
+	// filesystem view, including absolute drive links inside that root.
+	root, err := os.Open(fmt.Sprintf("/proc/%d/root", broker.PID))
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	fd, err := unix.Openat2(int(root.Fd()), drivePath, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS})
+	if err != nil {
+		return nil
+	}
+	target := os.NewFile(uintptr(fd), drivePath)
+	defer target.Close()
+	inside, err := target.Stat()
+	host, err2 := os.Stat(path)
+	if err != nil || err2 != nil || !host.Mode().IsRegular() || !os.SameFile(inside, host) {
+		return nil
+	}
+	app := Application{Kind: "wine", Executable: path, Name: filepath.Base(path), Revision: statStamp(host), Prefix: w.prefix, Runtime: w.broker}
+	if app.Revision == "" {
+		return nil
+	}
+	app.Key = ApplicationKey(broker.UID, app)
+	dump, _ := resolveDump(f)
+	sockets, err := dump()
+	if err != nil {
+		return nil
+	}
+	matches := receivers(sockets, f)
+	if len(matches) != 1 || matches[0].Cookie != s.Cookie || matches[0].Inode != s.Inode || matches[0].State != 2 || matches[0].Local != s.Local || matches[0].Remote != s.Remote {
+		return nil
+	}
+	return &WineConnectionReport{Application: app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: snap.Rows[0], Cookie: s.Cookie}
+}
+
+func (a *Attribution) bindWineReport(f Flow, r *WineConnectionReport, broker *Process) {
+	if r == nil || a.Fingerprint == "" || a.ReasonCode != ReasonProcessVisibilityIncomplete || !slices.Contains(a.diagnosticIssues, "descriptor_unreadable") || !sameBrokerGeneration(*broker, a.Owners) || !consistentWineHolders(a.Owners, *broker, r.Application) {
+		return
+	}
+	for _, issue := range a.diagnosticIssues {
+		if issue != "descriptor_unreadable" && issue != "holder_census_incomplete" {
+			return
+		}
+	}
+	a.ReportedWine = r
+	b, _ := json.Marshal(r)
+	a.Fingerprint = digest(fmt.Sprintf("%s|%s|%s", a.Fingerprint, f.Key(), b))
 }

@@ -505,3 +505,14 @@ test('unverified runtime process offer survives parsing without enabling applica
  delete reply.events[0].scope_previews['process-remember'];
  assert.notEqual(liveLeaseReason(reply.events[0],CAPS),'');
 });
+
+test('reported Wine choices address one pending connection regardless of previous UI options', () => {
+  const e = awaitingEvent();
+  e.attribution.reported_wine = { application: e.attribution.application };
+  for (const action of ['allow', 'block']) {
+    assert.deepEqual(promptPlan(e, action, choice({ remember: true, forAWhile: true, pairIds: ['e1','other'] })), {
+      kind: 'decide', decision: { generation: 'g', id: 'e1', action, scope: 'once' }, review: false,
+    });
+  }
+  assert.equal(promptPlan({ ...e, remainingMs: 0 }, 'allow', choice()).kind, 'unavailable');
+});

@@ -135,6 +135,11 @@ export function promptPlan(
   action: 'allow' | 'block',
   c: PromptChoice,
 ): PromptPlan {
+  if (e.attribution.reported_wine) {
+    if (e.state !== 'awaiting-decision' || e.remainingMs <= 0 || !e.scope_previews.once)
+      return { kind: 'unavailable', note: 'This connection request has ended.' };
+    return { kind: 'decide', decision: { generation: c.generation, id: e.id, action, scope: 'once' }, review: false };
+  }
   if (endedRequest(e)) {
     // For a while on an ended request: a process lease only, never a decision.
     if (c.forAWhile && !c.remember) {

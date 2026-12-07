@@ -422,7 +422,7 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 	if !a.VisibilityComplete {
 		if a.DescriptorReadFailure != nil && a.DescriptorReadFailure.Errno == syscall.EACCES &&
 			f.Direction == "outgoing" && f.Protocol == "tcp" && len(a.Sockets) == 1 && w.session != nil {
-			w.observeDeniedTuple(f, a.Sockets[0], broker, serverValid)
+			a.bindWineReport(f, w.observeDeniedTuple(f, a.Sockets[0], broker, w.sameServer), broker)
 		}
 		switch a.ReasonCode {
 		case ReasonSocketChanged, ReasonSocketCensusUnavailable, ReasonMultipleCandidates:

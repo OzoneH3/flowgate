@@ -406,7 +406,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	}
 	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
 	action, rule, lease := e.leaseOverlayLocked(base, rule, f, a, now)
-	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && a.Application != nil {
+	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && (a.Application != nil || a.ReportedWine != nil) {
 		valid := old.Rule == rule && ((old.State == "allowed" && action == "allow") || (old.State == "blocked" && action == "block") || (old.State == "awaiting-decision" && action == "ask"))
 		// Once and For-a-while flow admissions keep their own flow lease while no
 		// configured rule decides the flow.
@@ -430,7 +430,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	// local-pair-v1: identify the same-host peer; a reviewed pair decision may
 	// answer this (incoming) side when no configured rule decides it.
 	var pair *pairHit
-	if rule != policy.DefaultLoopback && !nonLoopbackDevice {
+	if a.ReportedWine == nil && rule != policy.DefaultLoopback && !nonLoopbackDevice {
 		pair = e.observeLocalPairLocked(&v, a, action, now)
 	}
 	if pair != nil {
@@ -478,6 +478,11 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		if p, err := leaseOwner(a); err == nil {
 			v.ScopePreviews[ForAWhileScope] = forAWhilePreview(f, p, ForAWhileDuration)
 		}
+	}
+	if a.ReportedWine != nil {
+		v.RequestGroup = v.ID
+		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
+		v.ScopePreviews = map[string]string{"once": v.Permission}
 	}
 	switch action {
 	case "allow":
@@ -587,7 +592,7 @@ func (e *Engine) ListWithZones(uid uint32, admin bool) ([]Event, identity.Networ
 	return out, e.Zones
 }
 func owned(a identity.Attribution, uid uint32) bool {
-	return a.Principal() != nil && a.Principal().UID == uid
+	return (a.ReportedWine != nil && a.ReportedWine.UID == uid) || (a.Principal() != nil && a.Principal().UID == uid)
 }
 func (e *Engine) Decide(id, action, scope string, uid uint32, admin bool) (Event, error) {
 	v, _, err := e.DecideSettled(id, action, scope, 0, uid, admin)
@@ -643,10 +648,13 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		if reviewed != nil && !e.Now().Before(reviewDeadline) {
 			return Event{}, mutationError("preview_expired", "Preview expired during identity revalidation; review again")
 		}
-		if a.Application == nil || a.Fingerprint != v.Attribution.Fingerprint {
+		if (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != v.Attribution.Fingerprint {
 			return Event{}, e.rejectPendingBindingLocked(v, a)
 		}
-		if v.queuePolicyEpoch != e.queuePolicyEpoch.Load() && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
+		if v.Attribution.ReportedWine != nil && (scope != "once" || reviewed != nil) {
+			return Event{}, mutationError("invalid_scope", "Only this connection can be decided")
+		}
+		if (v.Attribution.ReportedWine != nil || v.queuePolicyEpoch != e.queuePolicyEpoch.Load()) && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
 			return Event{}, mutationError("stale_decision", "Current policy already decided this request")
 		}
 		var lease *processLease
@@ -843,7 +851,7 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 		}
 		return state
 	}
-	if !e.Now().Before(v.Deadline) || a.Application == nil || a.Fingerprint != fingerprint {
+	if !e.Now().Before(v.Deadline) || (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != fingerprint {
 		// Preserve the actual recheck, not just the original successful evidence.
 		// In particular, runtime holder changes otherwise appear as an opaque
 		// fingerprint mismatch after an acknowledged Allow.
@@ -1059,4 +1067,15 @@ func (e *Engine) ProfileSnapshot() map[string]any {
 		}
 	}
 	return out
+}
+
+func (e *Engine) reportedRequest(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, v := range e.events {
+		if v.ID == id {
+			return v.Attribution.ReportedWine != nil
+		}
+	}
+	return false
 }

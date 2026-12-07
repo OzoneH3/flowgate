@@ -60,7 +60,7 @@ func (e *Engine) baseRecord(v *Event, kind string) decisionlog.Record {
 	}
 	r.Flow = &decisionlog.Flow{NetworkScope: v.Flow.NetworkScope, Direction: v.Flow.Direction, Protocol: v.Flow.Protocol, Family: family, Local: v.Flow.Local.String(), Remote: v.Flow.Remote.String(), Interface: v.Flow.Interface}
 	a := v.Attribution
-	r.Attribution = &decisionlog.Attribution{Status: clip(a.Status, 64), Reason: clip(a.Reason, 512), ReasonCode: clip(a.ReasonCode, 64)}
+	r.Attribution = &decisionlog.Attribution{ReportedWine: a.ReportedWine, Status: clip(a.Status, 64), Reason: clip(a.Reason, 512), ReasonCode: clip(a.ReasonCode, 64)}
 	if a.Table != nil && len(a.Table.Owners) <= 4 {
 		table := *a.Table
 		table.Method = clip(table.Method, 512)
@@ -73,6 +73,10 @@ func (e *Engine) baseRecord(v *Event, kind string) decisionlog.Record {
 	}
 	if a.Application != nil {
 		r.Application = &decisionlog.Application{Key: a.Application.Key, Prefix: clip(a.Application.Prefix, 4096), Name: clip(a.Application.Name, 256), Kind: a.Application.Kind, Executable: clip(a.Application.Executable, 1024), Revision: clip(a.Application.Revision, 256)}
+	}
+	if a.ReportedWine != nil {
+		uid := a.ReportedWine.UID
+		r.PrincipalUID = &uid
 	}
 	if p := a.Principal(); p != nil {
 		uid := p.UID
@@ -154,7 +158,7 @@ func (e *Engine) settlePendingLocked(reason string) {
 			}
 			continue
 		}
-		if a.Application == nil || a.Fingerprint != v.Attribution.Fingerprint {
+		if (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != v.Attribution.Fingerprint {
 			// The attempt ended (socket gone) or its identity changed: it can no
 			// longer be decided, so it must not linger as an actionable prompt.
 			// Same disposition as the decision path; nothing is approved.

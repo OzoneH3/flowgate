@@ -424,7 +424,7 @@ func (p holderProc) recheckGroup(tgid int, g *holderGroup) error {
 		checked++
 		target, err := p.readlink(path)
 		if err != nil && !holderGone(err) {
-			if p.readFailures != nil && p.readFailures[socket] == nil {
+			if p.readFailures != nil && (p.readFailures[socket] == nil || p.readFailures[socket].Errno == syscall.EACCES) {
 				var errno syscall.Errno
 				errors.As(err, &errno)
 				p.readFailures[socket] = &DescriptorReadFailure{Errno: errno}

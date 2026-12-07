@@ -46,6 +46,7 @@ func (f Flow) Key() string {
 }
 
 type Attribution struct {
+	ReportedWine                                                    *WineConnectionReport  `json:"reported_wine,omitempty"`
 	DescriptorReadFailure                                           *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
 	freshConnectionProof                                            bool                   // set only by complete observation, never JSON or reuse
 	renewalPhase                                                    *renewalPhase          // observation-only; never identity or policy evidence
