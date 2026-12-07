@@ -22,6 +22,7 @@ import (
 )
 
 type Event struct {
+	retryUntil       time.Time
 	queuePolicyEpoch uint64
 	ID               string               `json:"id"`
 	Flow             identity.Flow        `json:"flow"`
@@ -92,6 +93,7 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	wineRetries              map[wineRetryKey]wineRetryConsent // guarded by mu, memory only
 	queuePolicyEpoch         atomic.Uint64
 	connectionChecksDisabled bool
 	connectionChecksRevision uint64
@@ -483,6 +485,9 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		v.RequestGroup = v.ID
 		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
 		v.ScopePreviews = map[string]string{"once": v.Permission}
+		if _, ok := reportedRetryKey(f, a); ok {
+			v.ScopePreviews[wineRetriesScope] = retryDescription(f)
+		}
 	}
 	switch action {
 	case "allow":
@@ -513,6 +518,11 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 				}
 			}
 		}
+	}
+	if strings.HasPrefix(rule, wineRetryPrefix) {
+		c, _ := e.retryConsent(f, a, now)
+		v.retryUntil = c.Until
+		v.Reason = "Temporary Wine retry approval from request " + c.Request + " until " + c.Until.UTC().Format(time.RFC3339)
 	}
 	if v.decided != nil && v.decided.NetworkEndpoint {
 		v.Permission = endpointSentence(*v.decided)
@@ -602,7 +612,7 @@ func (e *Engine) Decide(id, action, scope string, uid uint32, admin bool) (Event
 // DecideSettled is Decide plus the other requests the decision settled.
 // leaseSeconds is the For a while duration (0 = 15 s); other scopes need 0.
 func (e *Engine) DecideSettled(id, action, scope string, leaseSeconds int64, uid uint32, admin bool) (Event, []SettledRequest, error) {
-	e.lockResolved(e.requestSelection(id, uid, admin, scope != "once"))
+	e.lockResolved(e.requestSelection(id, uid, admin, scope != "once" && scope != wineRetriesScope))
 	defer e.unlockResolved()
 	defer e.collectSettledLocked()()
 	if leaseSeconds != 0 && scope != ForAWhileScope {
@@ -624,7 +634,7 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 	if action != "allow" && action != "block" {
 		return Event{}, fmt.Errorf("action must be allow or block")
 	}
-	if scope != "once" && scope != ForAWhileScope && scope != "application" && !(scope == "persistent" && e.SaveRules != nil) {
+	if scope != "once" && scope != wineRetriesScope && scope != ForAWhileScope && scope != "application" && !(scope == "persistent" && e.SaveRules != nil) {
 		return Event{}, fmt.Errorf("scope must be once, for-a-while or application")
 	}
 	remember := scope == "application" || scope == "persistent"
@@ -651,7 +661,10 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		if (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != v.Attribution.Fingerprint {
 			return Event{}, e.rejectPendingBindingLocked(v, a)
 		}
-		if v.Attribution.ReportedWine != nil && (scope != "once" || reviewed != nil) {
+		if scope == wineRetriesScope && (v.Attribution.ReportedWine == nil || action != "allow" || v.ScopePreviews[wineRetriesScope] == "") {
+			return Event{}, mutationError("invalid_scope", "Temporary retry approval is unavailable for this request")
+		}
+		if v.Attribution.ReportedWine != nil && ((scope != "once" && scope != wineRetriesScope) || reviewed != nil) {
 			return Event{}, mutationError("invalid_scope", "Only this connection can be decided")
 		}
 		if (v.Attribution.ReportedWine != nil || v.queuePolicyEpoch != e.queuePolicyEpoch.Load()) && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
@@ -715,11 +728,23 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 			e.publishRuleStateLocked(next)
 			remembered = &r
 		}
+		var retries wineRetryConsent
+		if scope == wineRetriesScope {
+			var err error
+			retries, err = e.saveRetryConsent(v, a, now)
+			if err != nil {
+				return Event{}, err
+			}
+		}
 		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
 		v.Reason = "explicit client decision; FlowGate permission is not proof of network delivery"
 		v.Rule = "once:" + v.ID
 		v.Deadline = now.Add(30 * time.Second)
 		reason := "explicit user decision"
+		if scope == wineRetriesScope {
+			reason = retryDescription(v.Flow) + " Expires " + retries.Until.UTC().Format(time.RFC3339)
+			v.Reason = reason
+		}
 		if lease != nil {
 			e.storeLeaseLocked(lease)
 			v.Lease = lease.ref()
@@ -832,7 +857,11 @@ func (e *Engine) SetRules(rules []policy.Rule) error {
 func (e *Engine) RetainedState(id, fingerprint string) string {
 	e.mu.Lock()
 	v, state := e.retainedEventLocked(id, fingerprint)
-	if state != "allowed" {
+	pendingRetry := false
+	if state == "pending" {
+		_, pendingRetry = e.retryConsent(v.Flow, v.Attribution, e.Now())
+	}
+	if state != "allowed" && !pendingRetry {
 		e.mu.Unlock()
 		return state
 	}
@@ -845,6 +874,15 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 	e.mu.Lock()
 	e.peerPrefetched = peers
 	defer func() { e.peerPrefetched = nil; e.mu.Unlock() }()
+	if pendingRetry {
+		current, state := e.retainedEventLocked(id, fingerprint)
+		if current == v && state == "pending" && v.Deadline.Equal(deadline) {
+			if a.Fingerprint != fingerprint || a.ReportedWine == nil {
+				return "pending"
+			}
+			e.settleCurrentPolicyLocked(v, a, e.Now(), "temporary Wine retry approval")
+		}
+	}
 	if current, state := e.retainedEventLocked(id, fingerprint); current != v || state != "allowed" || !v.Deadline.Equal(deadline) {
 		if state == "allowed" {
 			return "drop" // replaced or re-leased meanwhile; never reuse this resolution

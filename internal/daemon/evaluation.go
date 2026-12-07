@@ -41,4 +41,5 @@ func (e *Engine) ResetAdmission() {
 	e.flushCapacity(e.Now(), true)
 	e.discardPendingLocked("evaluation stopped; retained packets drop")
 	e.events = map[string]*Event{}
+	clear(e.wineRetries)
 }

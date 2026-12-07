@@ -194,6 +194,12 @@ func (e *Engine) settleCurrentPolicyLocked(v *Event, a identity.Attribution, now
 		v.Reason += "; blocked because ownership could not exclude the process rule target"
 	}
 	source, scope := "rule", ""
+	if strings.HasPrefix(rule, wineRetryPrefix) {
+		c, _ := e.retryConsent(flow, a, now)
+		v.retryUntil = c.Until
+		source, scope = "temporary_wine_consent", wineRetriesScope
+		v.Reason = "Temporary Wine retry approval from request " + c.Request + " until " + c.Until.UTC().Format(time.RFC3339)
+	}
 	if lease != nil {
 		v.Reason += "; " + lease.reason()
 		v.leaseID = lease.ID
@@ -328,6 +334,8 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 		source, scope := "rule", ""
 		if v.Rule == "unsafe-attribution" {
 			source = "attribution"
+		} else if strings.HasPrefix(v.Rule, wineRetryPrefix) {
+			source, scope = "temporary_wine_consent", wineRetriesScope
 		} else if leaseIDOf(v.Rule) != "" {
 			source, scope = ForAWhileSource, ForAWhileScope
 		} else if strings.HasPrefix(v.Rule, "once:") || target.decided == nil {

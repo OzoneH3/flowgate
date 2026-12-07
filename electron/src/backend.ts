@@ -919,7 +919,7 @@ export class Backend {
   async decide(raw: Decision, onRuleAcknowledged?: () => void, renewTimedReview = false): Promise<Attempt> {
     const d = validateDecision(raw);
     // For a while creates an in-memory lease, not a rule: no rule mutation lock.
-    return d.scope === 'once' || d.scope === 'for-a-while'
+    return d.scope === 'once' || d.scope === 'wine-retries' || d.scope === 'for-a-while'
       ? this.decideInner(d)
       : this.ruleMutation(async () => this.decideInner(
           renewTimedReview ? await this.renewTimedReview(d) : d,
@@ -951,7 +951,7 @@ export class Backend {
     )
       throw Error('Request is no longer actionable; refresh authoritative state');
     const zoned =
-      d.scope !== 'once' &&
+      d.scope !== 'once' && d.scope !== 'wine-retries' &&
       !temporary &&
       (c.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) ||
         c.capabilities?.includes(REMEMBER_FIELDS_CAPABILITY));

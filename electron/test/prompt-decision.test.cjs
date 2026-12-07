@@ -516,3 +516,15 @@ test('reported Wine choices address one pending connection regardless of previou
   }
   assert.equal(promptPlan({ ...e, remainingMs: 0 }, 'allow', choice()).kind, 'unavailable');
 });
+
+test('temporary reported Wine consent requires a dedicated click and offer', () => {
+  const e = awaitingEvent();
+  e.attribution.reported_wine = { application: e.attribution.application };
+  assert.equal(promptPlan(e, 'allow', choice({ wineRetries:true })).kind, 'unavailable');
+  e.scope_previews['wine-retries'] = 'Five minutes, same Wine process and service';
+  const plan=promptPlan(e, 'allow', choice({ wineRetries:true }));
+  assert.equal(plan.decision.scope,'wine-retries');
+  assert.equal(validateDecision(plan.decision).scope,'wine-retries');
+  assert.equal(promptPlan(e, 'block', choice({wineRetries:true})).kind,'unavailable');
+  assert.equal(promptPlan(e, 'allow', choice()).decision.scope,'once');
+});

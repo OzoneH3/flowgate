@@ -266,7 +266,7 @@ export interface RequestEvent {
   // local-pair-v1: other endpoint of a same-host connection (exact reversed tuple).
   local_peer?: LocalPeer;
   remembered_filter?: RuleFilter;
-  scope_previews: Partial<Record<Scope | 'for-a-while' | 'process-remember', string>>;
+  scope_previews: Partial<Record<Scope | 'wine-retries' | 'for-a-while' | 'process-remember', string>>;
   // Equivalent repeated requests share a group (backend `request_group`).
   request_group?: string;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
@@ -465,7 +465,7 @@ export interface Decision {
   id: string;
   action: Action;
   // 'for-a-while' (decision-for-a-while-v1): Once plus a 15 s process-instance lease; never a rule.
-  scope: Scope | 'for-a-while';
+  scope: Scope | 'for-a-while' | 'wine-retries';
   network_zone?: 'any' | NetworkZone;
   zone_revision?: string;
   preview_token?: string;
@@ -759,7 +759,7 @@ function event(v: unknown): RequestEvent {
     a = object(e.attribution),
     scopes = object(e.scope_previews);
   const previews: RequestEvent['scope_previews'] = {};
-  for (const key of ['once', 'application', 'persistent', 'for-a-while', 'process-remember'] as const)
+  for (const key of ['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'process-remember'] as const)
     if (typeof scopes[key] === 'string' && scopes[key]) previews[key] = scopes[key] as string;
   if (!string(e.id) || !Number.isFinite(Date.parse(string(e.deadline))))
     throw Error('Invalid request identity/deadline');
@@ -1212,7 +1212,7 @@ export function validateDecision(v: unknown): Decision {
     !string(d.generation) ||
     string(d.generation).length > 256 ||
     !['allow', 'block'].includes(string(d.action)) ||
-    !['once', 'application', 'persistent', 'for-a-while'].includes(string(d.scope))
+    !['once', 'application', 'persistent', 'for-a-while', 'wine-retries'].includes(string(d.scope))
   )
     throw Error('Invalid decision');
   if (
@@ -1221,6 +1221,11 @@ export function validateDecision(v: unknown): Decision {
       (d.duration_seconds !== undefined && !validForAWhileSeconds(d.duration_seconds)))
   )
     throw Error('Invalid For a while decision');
+  if (d.scope === 'wine-retries') {
+    if (d.action !== 'allow' || ['network_zone','zone_revision','preview_token','remember','duration_seconds'].some(k => d[k] !== undefined))
+      throw Error('Invalid temporary Wine consent');
+    return d as unknown as Decision;
+  }
   if (d.scope === 'for-a-while') return d as unknown as Decision;
   const zoned =
     d.network_zone !== undefined || d.zone_revision !== undefined || d.preview_token !== undefined;

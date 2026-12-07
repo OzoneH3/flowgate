@@ -2408,6 +2408,8 @@ function renderRequests() {
       const temporary = $<HTMLButtonElement>(action + 'ForAWhile');
       if (temporary) temporary.onclick = () => void decideFromCard(e.id, action, true);
     }
+    const retries = $<HTMLButtonElement>('allowWineRetries');
+    if (retries) retries.onclick = () => void decideFromCard(e.id, 'allow', false, true);
     const rememberBox = $<HTMLInputElement>('rememberToggle');
     if (rememberBox) {
       rememberBox.checked = rememberOn;
@@ -2564,6 +2566,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
     return a.reconcile ? 'Result unknown · no retry sent. Use Check result.' : 'Result unknown · no retry sent.';
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
   const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Denied' : 'Allowed';
+  if (a.scope === 'wine-retries') return 'Allowed for 5 minutes for this running Wine process.';
   return a.scope === 'for-a-while'
     ? a.leaseUntil
       ? `${verdict} for a while (until ${new Date(a.leaseUntil).toLocaleTimeString()}).`
@@ -2572,7 +2575,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
       ? `${verdict} · rule saved.`
       : `${verdict} once.`;
 }
-async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false) {
+async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineRetries = false) {
   syncRememberScope();
   const e = currentEvent();
   if (!e || e.id !== id || (Boolean(promptID) && !promptLayoutReady))
@@ -2591,6 +2594,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     generation: state.control.generation,
     zoneRevision: requestZoneRevision() || '',
     capabilities: state.control.capabilities,
+    wineRetries,
     forAWhile: directLease || forAWhileOn,
     forAWhileSeconds,
     remember: !temporaryAction && rememberMode() && rememberOn,
@@ -2661,7 +2665,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     return;
   }
   if (!actionable(e, scope)) return;
-  const reviewRequired = !temporaryAction && needsDecisionReview();
+  const reviewRequired = !wineRetries && !temporaryAction && needsDecisionReview();
   const preview = decisionReviews[action];
   if (
     reviewRequired &&
@@ -2670,7 +2674,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
       Date.parse(preview.expires_at) <= (state.control.serverNow || Date.now()))
   )
     return;
-  const decision = temporaryAction ? plan.decision : decisionFor(action, e, reviewRequired ? preview : undefined),
+  const decision = (wineRetries || temporaryAction) ? plan.decision : decisionFor(action, e, reviewRequired ? preview : undefined),
     key = state.control.generation + ':' + e.id;
   localSubmitted.add(key);
   cardNote = undefined;
@@ -3163,6 +3167,8 @@ function updateDecisions() {
       button.title = button.textContent;
       button.disabled = pacing || !actionable(e, 'once');
     }
+    const retries = $<HTMLButtonElement>('allowWineRetries');
+    if (retries) retries.disabled = pacing || !actionable(e, 'once');
     const heading = $('requestApplication');
     if (heading) heading.textContent = e.attribution.reported_wine.application.name + ' · reported by Wine';
   }

@@ -174,14 +174,20 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     fields.append(el('dt', label), dd);
     return dd;
   };
-  const appField = empty('Application:', 'fieldApplication');
-  appField.append(el('span', f.application, 'nl-link'));
-  appField.title = f.executable;
-  row(fields, 'Process Id:', f.process, 'fieldProcess');
+  const reported = e.attribution.reported_wine?.application;
+  const appField = empty(reported ? 'Reported by Wine' : 'Application:', 'fieldApplication');
+  appField.append(el('span', reported?.executable || f.application, 'nl-link'));
+  appField.title = reported?.executable || f.executable;
+  if (reported) row(fields, 'Wine prefix', reported.prefix || '');
+  else row(fields, 'Process Id:', f.process, 'fieldProcess');
   for (const [label, id, ep] of [
     ['Local Address:', 'fieldLocal', f.local],
     ['Remote Address:', 'fieldRemote', f.remote],
   ] as const) {
+    if (reported) {
+      row(fields, label, id === 'fieldLocal' ? e.flow.local : e.flow.remote, id);
+      continue;
+    }
     const dd = empty(label, id);
     dd.append(el('span', ep.address, 'nl-address'));
     if (ep.port) {
@@ -206,15 +212,13 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
   card.append(route, meta);
-  const reported = e.attribution.reported_wine?.application;
   if (reported) {
     card.classList.add('reported-wine-request');
-    const evidence = el('dl', '', 'connection-fields');
-    row(evidence, 'Reported by Wine', reported.executable);
-    row(evidence, 'Wine prefix', reported.prefix || '');
-    row(evidence, 'Local endpoint', e.flow.local);
-    row(evidence, 'Remote endpoint', e.flow.remote);
-    card.append(evidence, el('p', e.permission, 'decision-note'));
+    const note = el('div', '', 'reported-consent-note');
+    note.append(el('p', e.permission));
+    const retry = e.scope_previews['wine-retries'];
+    if (retry) note.append(el('p', retry));
+    card.append(note);
   }
   // The popup also keeps the application and peer visible when collapsed.
   chevron.onclick = () => {
@@ -358,6 +362,12 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const button = el('button', o.popup ? label + ' always' : label, id, id);
     button.type = 'button';
     actions.append(button);
+  }
+  if (reported && e.scope_previews['wine-retries']) {
+    const retries = el('button', 'Allow for 5 minutes', 'allow', 'allowWineRetries');
+    retries.type = 'button';
+    retries.title = e.scope_previews['wine-retries'];
+    actions.prepend(retries);
   }
   if (!o.popup && o.rememberMode)
     options.append(checkbox('rememberToggle', 'Remember', 'remember-toggle', "Create rule and don't ask me again"));

@@ -78,3 +78,56 @@ func TestReportedWineConnectionChoice(t *testing.T) {
 		})
 	}
 }
+
+func TestTimedReportedWineConsent(t *testing.T) {
+	x := newQueueFixture(t)
+	e := x.e
+	e.Zones, _ = identity.NewNetworkZones(nil, []string{"198.51.100.0/24"})
+	report := identity.WineConnectionReport{Application: identity.Application{Key: "alpha", Revision: "v1", Executable: "/games/alpha.exe", Kind: "wine", Prefix: "/a"}, UID: 1000, Generation: "wine-a", BrokerPID: 70, BrokerStart: "10", Cookie: "first", Row: identity.WindowsOwner{PID: 4, Created: 111}}
+	observe := func(local, remote string, r identity.WineConnectionReport) Event {
+		f, _ := identity.ParseFlow("tcp", "outgoing", "192.0.2.1:"+local, remote)
+		f.NetNS = "test-net"
+		r.Cookie = local
+		a := identity.Attribution{Fingerprint: local, ReportedWine: &r, ReasonCode: identity.ReasonProcessVisibilityIncomplete}
+		x.owners[f.Local.String()+">"+f.Remote.String()] = a
+		return e.Observe(f, local)
+	}
+	first := observe("3000", "198.51.100.2:443", report)
+	held := observe("3001", "198.51.100.3:443", report)
+	if first.ScopePreviews[wineRetriesScope] == "" {
+		t.Fatal("missing temporary choice", first.Flow.NetworkScope)
+	}
+	if _, err := e.Decide(first.ID, "allow", wineRetriesScope, 1000, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.RetainedState(held.ID, "3001"); got != "allow" {
+		t.Fatal("already waiting", got)
+	}
+	if next := observe("3002", "198.51.100.4:443", report); next.State != "allowed" {
+		t.Fatal(next.State)
+	}
+	for _, change := range []func(*identity.WineConnectionReport){
+		func(r *identity.WineConnectionReport) { r.Row.Created++ }, func(r *identity.WineConnectionReport) { r.Row.PID++ }, func(r *identity.WineConnectionReport) { r.Generation = "other" }, func(r *identity.WineConnectionReport) { r.Application.Prefix = "/b" }, func(r *identity.WineConnectionReport) { r.Application.Key = "beta" }, func(r *identity.WineConnectionReport) { r.UID++ }, func(r *identity.WineConnectionReport) { r.Application.Revision = "v2" },
+	} {
+		different := report
+		change(&different)
+		if v := observe("3003", "198.51.100.2:443", different); v.State != "awaiting-decision" {
+			t.Fatal("inherited consent", different)
+		}
+	}
+	if v := observe("3004", "198.51.100.2:8443", report); v.State != "awaiting-decision" {
+		t.Fatal("different service", v.State)
+	}
+	e.rules = []policy.Rule{{ID: "block", Action: "block", Filter: policy.Filter{UID: 1000, Application: "alpha", Revision: "v1", Direction: "outgoing", Protocol: "tcp"}}}
+	if v := observe("3005", "198.51.100.2:443", report); v.State != "blocked" || v.Rule != "block" {
+		t.Fatal("configured Block lost", v.Rule)
+	}
+	if v := e.RetainedState(held.ID, "3001"); v != "drop" {
+		t.Fatal("retained Block lost", v)
+	}
+	e.rules = nil
+	*x.now = x.now.Add(5 * time.Minute)
+	if v := observe("3006", "198.51.100.2:443", report); v.State != "awaiting-decision" {
+		t.Fatal("consent outlived five minutes")
+	}
+}

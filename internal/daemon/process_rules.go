@@ -241,6 +241,11 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 	if diagnostic != nil && action == "block" && processReasons[rule] == "ownership_indeterminate" {
 		diagnostic.Outcome = "ownership_indeterminate"
 	}
+	if action == "ask" && rule == "reported-wine-connection" {
+		if c, ok := e.retryConsent(f, a, now); ok {
+			return "allow", wineRetryPrefix + c.Request, conflicts, nonLoopback
+		}
+	}
 	return action, rule, conflicts, nonLoopback
 }
 
