@@ -22,6 +22,7 @@ import (
 )
 
 type WindowsOwner struct {
+	DetailError   uint32 `json:"detail_error,omitempty"`
 	UnixPID       int    `json:"unix_pid,omitempty"`
 	Family        int    `json:"family"`
 	Scope         uint32 `json:"scope_id"`
@@ -51,6 +52,7 @@ type TableEvidence struct {
 	Generation string `json:"table_generation,omitempty"`
 }
 type tableSnapshot struct {
+	Skipped                        int `json:"unrelated_rows_skipped,omitempty"`
 	diagnosticBegin, diagnosticEnd time.Time
 	Kind                           string         `json:"kind,omitempty"`
 	Family                         int            `json:"family"`
@@ -418,6 +420,10 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 	// kernel recheck failed, or holder enumeration was incomplete. Keep that
 	// evidence when refusing the broker, before a Windows table is consulted.
 	if !a.VisibilityComplete {
+		if a.DescriptorReadFailure != nil && a.DescriptorReadFailure.Errno == syscall.EACCES &&
+			f.Direction == "outgoing" && f.Protocol == "tcp" && len(a.Sockets) == 1 && w.session != nil {
+			w.observeDeniedTuple(f, a.Sockets[0], broker, serverValid)
+		}
 		switch a.ReasonCode {
 		case ReasonSocketChanged, ReasonSocketCensusUnavailable, ReasonMultipleCandidates:
 		case ReasonProcessVisibilityIncomplete:
