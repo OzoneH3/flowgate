@@ -87,6 +87,19 @@ func retryDescription(f identity.Flow) string {
 
 const wineRememberScope = "wine-remember"
 
+func (e *Engine) waitingWineRuleLocked(v *Event, now time.Time) *policy.Rule {
+	if v.State != "awaiting-decision" || v.Attribution.ReportedWine == nil || v.queuePolicyEpoch == e.queuePolicyEpoch.Load() {
+		return nil
+	}
+	action, id, _ := e.evaluateLocked(e.rules, v.Flow, v.Attribution, now)
+	if action == "allow" {
+		if r := e.ruleLocked(id); r != nil && r.Schema == policy.WineConsentSchema {
+			return r
+		}
+	}
+	return nil
+}
+
 func persistentWineRule(v *Event, a identity.Attribution, now time.Time) (policy.Rule, error) {
 	k, ok := reportedRetryKey(v.Flow, a)
 	if !ok {

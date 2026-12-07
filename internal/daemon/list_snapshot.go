@@ -53,6 +53,20 @@ type listReadState struct {
 	done        chan struct{}
 }
 
+// A saved choice no longer needs user input while the packet worker checks
+// the socket. Only the list projection changes here; the packet stays held.
+func (e *Engine) listEventLocked(v *Event, now time.Time) Event {
+	row := *v
+	row.RequestRule = e.requestRuleSourceLocked(v.ID)
+	row.PreviousRevisionRules = e.previousRevisionRulesLocked(v)
+	if rule := e.waitingWineRuleLocked(v, now); rule != nil {
+		row.State, row.Rule = "rechecking", rule.ID
+		row.Reason = "Saved Wine Allow matches; checking the held connection"
+		row.ScopePreviews = nil
+	}
+	return row
+}
+
 func (s *listReadState) publish(e *Engine) error {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
@@ -70,10 +84,7 @@ func (s *listReadState) publish(e *Engine) error {
 		if target := identity.DescribePermissionTarget(event.Attribution); target != nil {
 			targets[event.ID] = *target
 		}
-		row := *event
-		row.RequestRule = e.requestRuleSourceLocked(event.ID)
-		row.PreviousRevisionRules = e.previousRevisionRulesLocked(event)
-		view.Events = append(view.Events, row)
+		view.Events = append(view.Events, e.listEventLocked(event, now))
 	}
 	for _, rule := range e.rules {
 		view.Rules = append(view.Rules, rule)
@@ -131,7 +142,7 @@ func (s *listReadState) read(uid uint32, admin bool, now time.Time) (ListSnapsho
 		}
 		// Time passing never needs an engine mutation on this path. Live decision
 		// handlers still validate the actual deadline and ownership themselves.
-		if event.State == "awaiting-decision" && !now.Before(event.Deadline) {
+		if (event.State == "awaiting-decision" || event.State == "rechecking") && !now.Before(event.Deadline) {
 			event.State = "expired"
 			event.Reason = "decision deadline passed"
 		}

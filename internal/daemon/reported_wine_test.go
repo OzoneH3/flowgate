@@ -161,12 +161,40 @@ func TestSavedWineConsentSurvivesRelaunch(t *testing.T) {
 	e.SaveRules = func(rules []policy.Rule) error { disk = append([]policy.Rule(nil), rules...); return nil }
 	first := observe("3000", "198.51.100.1:443", report)
 	held := observe("3001", "198.51.100.2:443", report)
+	ended := observe("3012", "198.51.100.4:443", report)
+	otherPrefix := report
+	otherPrefix.Application.Prefix = "/b"
+	uncovered := observe("3013", "198.51.100.5:443", otherPrefix)
+	connectionOnly := report
+	connectionOnly.ConnectionOnly = true
+	once := observe("3014", "198.51.100.6:443", connectionOnly)
 	if first.ScopePreviews[wineRememberScope] == "" || e.RetainedState(first.ID, "3000") != "pending" {
 		t.Fatal("missing initial prompt")
 	}
 	approved, err := e.Decide(first.ID, "allow", wineRememberScope, 1000, false)
 	if err != nil || len(disk) != 1 || approved.Rule != disk[0].ID || disk[0].Validate() != nil || approved.decided == nil {
 		t.Fatalf("save: %v %+v", err, disk)
+	}
+	if err := e.listReads.publish(e); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := e.listReads.read(1000, false, *x.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	states := map[string]string{}
+	for _, row := range snapshot.Events {
+		states[row.ID] = row.State
+		if row.State == "rechecking" && (row.Rule != disk[0].ID || len(row.ScopePreviews) != 0) {
+			t.Fatal("covered socket offered another choice", row)
+		}
+	}
+	if states[held.ID] != "rechecking" || states[ended.ID] != "rechecking" || states[uncovered.ID] != "awaiting-decision" || states[once.ID] != "awaiting-decision" {
+		t.Fatal("prompt state after saving", states)
+	}
+	delete(x.owners, ended.Flow.Local.String()+">"+ended.Flow.Remote.String())
+	if got := e.RetainedState(ended.ID, "3012"); got != "drop" || stateOf(e, ended.ID) != "expired" {
+		t.Fatal("ended socket still actionable after recheck", got)
 	}
 	if got := e.RetainedState(held.ID, "3001"); got != "allow" {
 		t.Fatal("queued retry", got)

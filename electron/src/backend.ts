@@ -1028,6 +1028,9 @@ export class Backend {
           scope: d.scope,
           leaseUntil: temporary ? r.decision.lease?.until : undefined,
         };
+        // A saved Wine rule may cover other held sockets. Get their current
+        // prompt states before advancing to another card from the old list.
+        if (d.scope === 'wine-remember') this.reconcileAfter = this.listIssued;
         this.settle(d.generation, [{ id: d.id, state: r.decision.state, event: r.decision }, ...(r.settled ?? [])], r.server_time, r.snapshot_revision);
       }
     } catch (e) {

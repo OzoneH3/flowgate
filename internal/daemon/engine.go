@@ -484,6 +484,9 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	if a.ReportedWine != nil {
 		v.RequestGroup = v.ID
 		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
+		if a.ReportedWine.ConnectionOnly {
+			v.Permission += " FlowGate could not read a process’s open socket list, so this connection needs its own decision even if you saved an Allow."
+		}
 		v.ScopePreviews = map[string]string{"once": v.Permission}
 		if k, ok := reportedRetryKey(f, a); ok {
 			if action == "ask" {
@@ -601,10 +604,7 @@ func (e *Engine) ListWithZones(uid uint32, admin bool) ([]Event, identity.Networ
 	e.pruneRequestRulesLocked(e.Now())
 	for _, v := range e.events {
 		if admin || owned(v.Attribution, uid) {
-			row := *v
-			row.RequestRule = e.requestRuleSourceLocked(v.ID)
-			row.PreviousRevisionRules = e.previousRevisionRulesLocked(v)
-			out = append(out, row)
+			out = append(out, e.listEventLocked(v, e.Now()))
 		}
 	}
 	return out, e.Zones
@@ -902,11 +902,7 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 	pendingRetry := false
 	if state == "pending" {
 		_, pendingRetry = e.retryConsent(v.Flow, v.Attribution, e.Now())
-		if !pendingRetry && v.Attribution.ReportedWine != nil && v.queuePolicyEpoch != e.queuePolicyEpoch.Load() {
-			action, rule, _ := e.evaluateLocked(e.rules, v.Flow, v.Attribution, e.Now())
-			saved := e.ruleLocked(rule)
-			pendingRetry = action == "allow" && saved != nil && saved.Schema == policy.WineConsentSchema
-		}
+		pendingRetry = pendingRetry || e.waitingWineRuleLocked(v, e.Now()) != nil
 	}
 	if state != "allowed" && !pendingRetry {
 		e.mu.Unlock()
@@ -925,7 +921,8 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 		current, state := e.retainedEventLocked(id, fingerprint)
 		if current == v && state == "pending" && v.Deadline.Equal(deadline) {
 			if a.Fingerprint != fingerprint || a.ReportedWine == nil {
-				return "pending"
+				_ = e.rejectPendingBindingLocked(v, a)
+				return "drop"
 			}
 			e.settleCurrentPolicyLocked(v, a, e.Now(), "Wine consent for waiting connection")
 		}
