@@ -3147,24 +3147,6 @@ function updateDecisions() {
     countdown.textContent = text;
     countdown.hidden = !text;
   }
-  const expiry = document.querySelector<HTMLElement>('.expiry');
-  if (expiry && (!keepPresentation || promptID)) {
-    const limited = !!e && (!e.attribution.visibility_complete || e.attribution.status !== 'directly-associated');
-    const endedLine = ended ? endedStatusLine($('decisionNote')?.textContent, $('requestResult')?.textContent) : '';
-    expiry.classList.toggle('ended', !!endedLine);
-    expiry.title = endedLine;
-    expiry.textContent = !e
-      ? ''
-      : ended
-        ? endedLine
-        : promptID
-          ? ''
-          : e.remainingMs > 0 && e.state === 'awaiting-decision'
-            ? `${Math.ceil(e.remainingMs / 1000)} s left` +
-              (similar > 1 ? ` · +${similar - 1} similar` : '') +
-              (limited ? ' · limited attribution' : '')
-            : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
-  }
   if (e?.attribution.reported_wine) {
     for (const id of ['decisionOptions', 'rememberPanel', 'forAWhileDurationWrap', 'forAWhileNote',
       'allowForAWhile', 'blockForAWhile', 'futureApplicationRule', 'createRule']) {
@@ -3183,6 +3165,24 @@ function updateDecisions() {
     }
     const heading = $('requestApplication');
     if (heading) heading.textContent = e.attribution.reported_wine.application.name + ' · reported by Wine';
+  }
+  const expiry = document.querySelector<HTMLElement>('.expiry');
+  if (expiry && (!keepPresentation || promptID)) {
+    const limited = !!e && (!e.attribution.visibility_complete || e.attribution.status !== 'directly-associated');
+    const endedLine = ended ? endedStatusLine($('decisionNote')?.textContent, $('requestResult')?.textContent) : '';
+    expiry.classList.toggle('ended', !!endedLine);
+    expiry.title = endedLine;
+    expiry.textContent = !e
+      ? ''
+      : ended
+        ? endedLine
+        : promptID
+          ? ''
+          : e.remainingMs > 0 && e.state === 'awaiting-decision'
+            ? `${Math.ceil(e.remainingMs / 1000)} s left` +
+              (similar > 1 ? ` · +${similar - 1} similar` : '') +
+              (limited ? ' · limited attribution' : '')
+            : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
   measurePrompt();
 }
