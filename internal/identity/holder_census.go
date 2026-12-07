@@ -110,11 +110,12 @@ type holderTask struct {
 	rep    int // class representative TID; 0 for zombies
 }
 type holderGroup struct {
-	start        string
-	leaderExited bool
-	proven       bool
-	tasks        map[int]holderTask
-	paths        map[string]string // matched fd path -> socket
+	excludedByGroupScan bool
+	start               string
+	leaderExited        bool
+	proven              bool
+	tasks               map[int]holderTask
+	paths               map[string]string // matched fd path -> socket
 }
 
 var errHolderGone = errors.New("task exited")
@@ -321,8 +322,22 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 		task.rep = rep
 		g.tasks[tid] = task
 	}
-	// The unproven fallback reads every live task's table; only the task and
-	// descriptor budgets bound it.
+	// A group scan can exclude a non-holder when table sharing could not be
+	// established. A positive sighting still requires per-task verification.
+	var groupMatches map[string]bool
+	if !g.proven && !zombie && p.iterator != nil {
+		matches, err := p.scanGroupSockets(tgid, wanted, lim.FDs, fdCount)
+		if err == nil {
+			if len(matches) == 0 {
+				g.excludedByGroupScan = true
+				return g, ""
+			}
+			groupMatches = matches
+		} else if errors.Is(err, fditer.ErrBudget) {
+			*fdCount = lim.FDs
+			return g, "stop"
+		}
+	}
 	for _, rep := range reps {
 		stopped, late := false, false
 		err := p.scanFDTable(tgid, rep, lim.FDs-*fdCount, func(path, target string) bool {
@@ -336,6 +351,7 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 			}
 			if wanted[target] {
 				g.paths[path] = target
+				delete(groupMatches, target)
 			}
 			return true
 		})
@@ -352,6 +368,9 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 		if err != nil {
 			return g, "fd_table_unreadable"
 		}
+	}
+	if len(groupMatches) > 0 {
+		return g, "descriptor_changed"
 	}
 	return g, ""
 }

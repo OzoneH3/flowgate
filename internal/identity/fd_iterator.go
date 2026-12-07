@@ -150,3 +150,28 @@ func (p holderProc) scanFDTable(tgid, tid, remaining int, visit func(string, str
 	procTableCount.Add(1)
 	return p.fds(tgid, tid, visit)
 }
+
+// A TGID walk sees the leader's table and private workers' tables. Its rows
+// are suitable for exclusion only. Charge the same cumulative FD budget as
+// the per-task walk, including non-socket descriptors.
+func (p holderProc) scanGroupSockets(tgid int, wanted map[string]bool, limit int, used *int) (map[string]bool, error) {
+	rows, err := p.iterator.ReadGroup(tgid, min(max(limit-*used, 0), fditer.MaxFDs), p.deadline)
+	if err != nil {
+		return nil, err
+	}
+	*used += len(rows)
+	var matches map[string]bool
+	for _, row := range rows {
+		if row.Inode == 0 {
+			continue
+		}
+		socket := fmt.Sprintf("socket:[%d]", row.Inode)
+		if wanted[socket] {
+			if matches == nil {
+				matches = map[string]bool{}
+			}
+			matches[socket] = true
+		}
+	}
+	return matches, nil
+}

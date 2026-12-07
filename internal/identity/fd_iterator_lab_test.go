@@ -4,6 +4,10 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -40,6 +44,7 @@ func TestFDIteratorRealHolderMatrix(t *testing.T) {
 		run  func(*testing.T)
 	}{
 		{"topology", TestHolderCensusRealTopologies},
+		{"group-negative-and-private-worker", checkIteratorGroupExclusion},
 		{"identity", TestHolderIdentityRealTopologies},
 		{"transfers-and-churn", TestHolderChurnRealTopologies},
 	} {
@@ -52,5 +57,32 @@ func TestFDIteratorRealHolderMatrix(t *testing.T) {
 	fmt.Printf("Iterator matrix fresh tables=%d fallback requests=%d\n", after-before, failures)
 	if failures != 0 {
 		t.Fatalf("matrix used %d fallback requests; cannot claim iterator-only coverage", failures)
+	}
+}
+
+func checkIteratorGroupExclusion(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "holder-census")
+	if b, e := exec.Command("cc", "-Wall", "-O2", "-pthread", "../../fixtures/ownership/holder-census.c", "-o", bin).CombinedOutput(); e != nil {
+		t.Fatalf("%v: %s", e, b)
+	}
+	owner := startHolderFixture(t, bin, "private-live", "4", "udp")
+	other := startHolderFixture(t, bin, "control", "4", "udp")
+	p := procHolders()
+	p.sameFiles = func(a, b int) (bool, error) { return false, syscall.EPERM }
+	c := p.census(map[string]bool{owner.socket: true}, defaultHolderLimits)
+	if !c.Complete || len(c.Holders) != 1 || c.Holders[0].TGID != owner.tgid || len(c.Holders[0].Members) != 1 || c.Holders[0].Members[0].TID != owner.worker0 || c.Holders[0].Proven {
+		t.Fatalf("private holder: %+v %v", c.Holders, c.Issues)
+	}
+	if g := c.groups[other.tgid]; g == nil || !g.excludedByGroupScan {
+		t.Fatal("did not exclude unrelated group")
+	}
+	if err := c.Recheck(); err != nil {
+		t.Fatal(err)
+	}
+	// Reusing the negative result for a different socket would leak authority.
+	// The final scan must report this previously excluded group as a new holder.
+	c.wanted[other.socket] = true
+	if d := c.RecheckDetail(); !slices.Contains(d.Appeared, other.socket) {
+		t.Fatalf("new matching socket omitted: %+v", d)
 	}
 }

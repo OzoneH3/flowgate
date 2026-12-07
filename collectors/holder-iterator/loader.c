@@ -8,7 +8,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
-const char flowgate_fd_iterator_protocol[] __attribute__((used)) = "FLOWGATE_FD_ITERATOR=2";
+const char flowgate_fd_iterator_protocol[] __attribute__((used)) = "FLOWGATE_FD_ITERATOR=3";
 int main(int argc, char **argv) {
   if(argc!=2 || strcmp(argv[1],"--send-program-fd"))return 2;
   struct fds_bpf *s=fds_bpf__open_and_load();
@@ -21,7 +21,7 @@ int main(int argc, char **argv) {
   }
   // The trusted, pinned loader supplies the tag of its embedded, relocated
   // object. The receiver independently verifies the received FD's type/tag/name.
-  unsigned char magic[13]="FGFI2";memcpy(magic+5,info.tag,8);
+  unsigned char magic[13]="FGFI3";memcpy(magic+5,info.tag,8);
   struct iovec io={.iov_base=magic,.iov_len=sizeof(magic)};
   struct msghdr msg={.msg_iov=&io,.msg_iovlen=1,.msg_control=control,.msg_controllen=sizeof(control)};
   struct cmsghdr *c=CMSG_FIRSTHDR(&msg);

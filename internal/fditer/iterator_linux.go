@@ -61,6 +61,17 @@ func bpf(cmd int, attr unsafe.Pointer, size uintptr) (int, error) {
 // retry with /proc after any error, without double-counting partially read FDs.
 // The explicit TID selects that task's table, including unshared CLONE_FILES.
 func (r *Reader) Read(tid, limit int, deadline time.Time) (rows []Row, err error) {
+	return r.read(tid, false, limit, deadline)
+}
+
+// ReadGroup walks the TGID, including workers with private descriptor tables.
+// Linux skips workers that currently share the leader's table. Returned rows
+// cannot establish which individual tasks share a descriptor.
+func (r *Reader) ReadGroup(tgid, limit int, deadline time.Time) ([]Row, error) {
+	return r.read(tgid, true, limit, deadline)
+}
+
+func (r *Reader) read(id int, group bool, limit int, deadline time.Time) (rows []Row, err error) {
 	defer func() {
 		if err == nil {
 			r.success.Add(1)
@@ -68,7 +79,7 @@ func (r *Reader) Read(tid, limit int, deadline time.Time) (rows []Row, err error
 			r.failure.Add(1)
 		}
 	}()
-	if tid <= 0 || limit < 0 || limit > MaxFDs || deadline.IsZero() {
+	if id <= 0 || limit < 0 || limit > MaxFDs || deadline.IsZero() {
 		return nil, fmt.Errorf("invalid iterator bounds")
 	}
 	r.mu.RLock()
@@ -84,7 +95,10 @@ func (r *Reader) Read(tid, limit int, deadline time.Time) (rows []Row, err error
 	case <-timer.C:
 		return nil, os.ErrDeadlineExceeded
 	}
-	info := &[3]uint32{uint32(tid), 0, 0}
+	info := &[3]uint32{uint32(id), 0, 0}
+	if group {
+		info[0], info[1] = 0, uint32(id)
+	}
 	// iter_info is an address embedded in a syscall ABI integer. Pin it so a
 	// stack move cannot invalidate the address while building/calling the syscall.
 	var pin runtime.Pinner
@@ -111,17 +125,22 @@ func (r *Reader) Read(tid, limit int, deadline time.Time) (rows []Row, err error
 	}
 	f := os.NewFile(uintptr(fd), "task-file-iterator")
 	defer f.Close()
-	return decode(f, limit, deadline, time.Now)
+	return decode(f, limit, deadline, time.Now, group)
 }
 
 var ErrBudget = errors.New("descriptor iterator budget exceeded")
 
-func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time) ([]Row, error) {
+func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool) ([]Row, error) {
 	// One read is at most 4096 records; memory and residence never grow with a
 	// hostile task beyond the existing descriptor/deadline budget.
 	buf := make([]byte, 4096*rowSize)
 	rows := make([]Row, 0, min(limit, 1024))
 	ended := false
+	var table uint32
+	var visited map[uint32]bool
+	if group {
+		visited = make(map[uint32]bool)
+	}
 	pending := 0
 	empty := 0
 	for {
@@ -143,11 +162,13 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time) 
 			inode := binary.NativeEndian.Uint64(buf[p:])
 			fd := binary.NativeEndian.Uint32(buf[p+8:])
 			end := binary.NativeEndian.Uint32(buf[p+12:])
-			if ended || end > 1 {
+			tag := end >> 2
+			status := end & 3
+			if ended || status > 1 || (status == 0 && tag == 0) {
 				return nil, fmt.Errorf("invalid iterator record")
 			}
-			if end == 1 {
-				if inode != 0 || fd != 0 {
+			if status == 1 {
+				if inode != 0 || fd != 0 || tag != 0 {
 					return nil, fmt.Errorf("invalid iterator trailer")
 				}
 				ended = true
@@ -156,7 +177,15 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time) 
 			if len(rows) >= limit {
 				return nil, ErrBudget
 			}
-			if len(rows) > 0 && fd <= rows[len(rows)-1].FD {
+			if tag != table {
+				if table != 0 && (!group || visited[tag]) {
+					return nil, fmt.Errorf("iterator table changed unexpectedly")
+				}
+				table = tag
+				if group {
+					visited[tag] = true
+				}
+			} else if len(rows) > 0 && fd <= rows[len(rows)-1].FD {
 				return nil, fmt.Errorf("iterator descriptor order changed")
 			}
 			rows = append(rows, Row{Inode: inode, FD: fd})

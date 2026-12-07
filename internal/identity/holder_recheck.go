@@ -251,6 +251,22 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 		}
 		if known {
 			err := p.sameTopology(tgid, old)
+			if err == nil && old.excludedByGroupScan {
+				matches, e := p.scanGroupSockets(tgid, c.wanted, c.lim.FDs, &budget.fds)
+				if e != nil {
+					global("group_scan_incomplete")
+					continue
+				}
+				if e = p.sameTopology(tgid, old); e != nil {
+					global(e.Error())
+					continue
+				}
+				for socket := range matches {
+					if !slices.Contains(d.Appeared, socket) {
+						d.Appeared = append(d.Appeared, socket)
+					}
+				}
+			}
 			if err == nil {
 				continue
 			}

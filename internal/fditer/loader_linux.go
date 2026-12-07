@@ -89,7 +89,7 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 			fds = append(fds, rights...)
 		}
 	}
-	if recvErr != nil || waitErr != nil || parseErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || n != 13 || string(data[:5]) != "FGFI2" || len(fds) != 1 {
+	if recvErr != nil || waitErr != nil || parseErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || n != 13 || string(data[:5]) != "FGFI3" || len(fds) != 1 {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}

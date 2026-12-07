@@ -25,6 +25,15 @@ int fds(struct bpf_iter__task_file *ctx) {
   // Filesystem socket nodes opened O_PATH are not socket descriptors.
   if (!r.end && (mode & 0170000) == 0140000 && magic == 0x534f434b)
     if (bpf_core_read(&r.inode, sizeof(r.inode), &i->i_ino)) r.end=2;
+  // PID-selected iteration may visit several distinct tables with overlapping
+  // FD numbers. Tag valid rows with the task that supplied the table.
+  if (!r.end) {
+    int tid = 0;
+    struct task_struct *task = ctx->task;
+    if (!task || bpf_core_read(&tid, sizeof(tid), &task->pid) || tid <= 0 ||
+        (__u32)tid > 0x3fffffff) r.end = 2;
+    else r.end = (__u32)tid << 2;
+  }
   // seq_file manages buffer overflow/retry. The iterator callback must return
   // a verifier-bounded value, not the helper's arbitrary signed result.
   // Userspace requires a complete record stream and the final trailer.
