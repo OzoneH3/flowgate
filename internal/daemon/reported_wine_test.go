@@ -94,6 +94,17 @@ func TestTimedReportedWineConsent(t *testing.T) {
 	}
 	first := observe("3000", "198.51.100.2:443", report)
 	held := observe("3001", "198.51.100.3:443", report)
+	if first.ID == held.ID || first.RequestGroup != held.RequestGroup {
+		t.Fatal("simultaneous retries must share one presentation group and keep distinct decision IDs")
+	}
+	other := report
+	other.Row.Created++
+	if foreign := observe("3010", "198.51.100.3:443", other); foreign.RequestGroup == first.RequestGroup {
+		t.Fatal("different Wine process grouped")
+	}
+	if otherPort := observe("3011", "198.51.100.3:8443", report); otherPort.RequestGroup == first.RequestGroup {
+		t.Fatal("different service grouped")
+	}
 	if first.ScopePreviews[wineRetriesScope] == "" {
 		t.Fatal("missing temporary choice", first.Flow.NetworkScope)
 	}
@@ -127,7 +138,7 @@ func TestTimedReportedWineConsent(t *testing.T) {
 	}
 	e.rules = nil
 	*x.now = x.now.Add(5 * time.Minute)
-	if v := observe("3006", "198.51.100.2:443", report); v.State != "awaiting-decision" {
+	if v := observe("3006", "198.51.100.2:443", report); v.State != "awaiting-decision" || v.RequestGroup == first.RequestGroup {
 		t.Fatal("consent outlived five minutes")
 	}
 }

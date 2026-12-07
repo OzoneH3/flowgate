@@ -485,7 +485,10 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		v.RequestGroup = v.ID
 		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
 		v.ScopePreviews = map[string]string{"once": v.Permission}
-		if _, ok := reportedRetryKey(f, a); ok {
+		if k, ok := reportedRetryKey(f, a); ok {
+			if action == "ask" {
+				v.RequestGroup = e.pendingWineGroup(k, v.ID, now)
+			}
 			v.ScopePreviews[wineRetriesScope] = retryDescription(f)
 		}
 	}

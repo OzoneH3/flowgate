@@ -40,6 +40,21 @@ func reportedRetryKey(f identity.Flow, a identity.Attribution) (wineRetryKey, bo
 		Created: r.Row.Created, Key: r.Application.Key, Revision: r.Application.Revision, Prefix: r.Application.Prefix, Executable: r.Application.Executable,
 		NetNS: f.NetNS, Zone: f.NetworkScope.Zone, ZoneRevision: f.NetworkScope.Revision, Interface: f.Interface, Port: f.Remote.Port()}, true
 }
+
+// A burst has a presentation group only while an equivalent prompt is live.
+// The request ID and socket fingerprint still govern each packet decision.
+func (e *Engine) pendingWineGroup(key wineRetryKey, id string, now time.Time) string {
+	for _, v := range e.events {
+		if v.State != "awaiting-decision" || !now.Before(v.Deadline) || v.ScopePreviews[wineRetriesScope] == "" {
+			continue
+		}
+		if other, ok := reportedRetryKey(v.Flow, v.Attribution); ok && other == key {
+			return v.RequestGroup
+		}
+	}
+	return id
+}
+
 func (e *Engine) retryConsent(f identity.Flow, a identity.Attribution, now time.Time) (wineRetryConsent, bool) {
 	k, ok := reportedRetryKey(f, a)
 	c, found := e.wineRetries[k]
