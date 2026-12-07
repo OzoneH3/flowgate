@@ -151,10 +151,10 @@ class StateFreshness(unittest.TestCase):
         self.state['generation'] = 'new-release'
         verify_extra(deepcopy(self.state))
 
-    def install(self):
-        release['install'](
-            SimpleNamespace(operation='install', desktop_config=None, import_preferences=None),
-            self.payload, {'release': NEW, 'files': {}}, {'files': {}},
+    def install(self, operation='install', manifest=None):
+        return release['install'](
+            SimpleNamespace(operation=operation, desktop_config=None, import_preferences=None),
+            self.payload, manifest or {'release': NEW, 'files': {}}, {'files': {}},
         )
 
     def save_intent(self, mode):
@@ -209,6 +209,38 @@ class StateFreshness(unittest.TestCase):
         self.assertNotIn('systemctl-stop', self.operations)
         self.assertNotIn('traffic-start', self.operations)
         self.assertFalse((self.data / 'standalone-pending.json').exists())
+
+    def test_update_verified_current_skips_activation(self):
+        identity = {'release': OLD, 'version': '0.1.0', 'source': 'a' * 40}
+        self.old_manifest.update(identity)
+        gui = self.base / 'gui' / OLD
+        gui.mkdir(parents=True)
+        receipt = self.data / 'standalone.json'
+        receipt.write_text(json.dumps({'phase': 'complete', 'release': OLD, 'gui': {},
+                                       'files': self.old_manifest['files']}))
+        before = receipt.read_bytes()
+        with patch.dict(scope, immutable_tree=release['immutable_tree']):
+            self.assertEqual(self.install('update', identity), 10)
+            (gui / 'unexpected').touch()
+            with self.assertRaisesRegex(RuntimeError, 'Immutable payload differs'):
+                self.install('update', identity)
+        self.host_installer.assert_not_called()
+        scope['desktop'].assert_not_called()
+        self.assertEqual(self.state, self.before)
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertFalse(self.pending.exists())
+
+        with self.assertRaisesRegex(RuntimeError, 'already installed'):
+            self.install('install', identity)
+        with self.assertRaisesRegex(RuntimeError, 'identity or receipt differs'):
+            self.install('update', {**identity, 'source': 'a' * 12 + 'b' * 28})
+        receipt.write_text(json.dumps({**json.loads(before), 'phase': 'preparing'}))
+        with self.assertRaisesRegex(RuntimeError, 'identity or receipt differs'):
+            self.install('update', identity)
+        self.pending.write_text('{}')
+        with self.assertRaisesRegex(RuntimeError, 'interrupted update'):
+            self.install('update', identity)
+        self.host_installer.assert_not_called()
 
     def test_collector_stop_during_staging_is_not_overwritten(self):
         self.change = self.stopped_collector
@@ -400,7 +432,7 @@ class StateFreshness(unittest.TestCase):
         self.assertTrue(self.pending.exists())
 
     def test_unchanged_state_permits_handoff(self):
-        self.install()
+        self.assertIsNone(self.install('update'))
         self.assertIn('protection-stop', self.operations)
         self.assertIn('systemctl-stop', self.operations)
 

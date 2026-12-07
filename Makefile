@@ -37,7 +37,7 @@ archive-path:
 
 check:
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-release.py
-	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-freshness.py
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-freshness.py -b
 	PYTHONDONTWRITEBYTECODE=1 python3 scripts/checks/test-standalone-identity.py
 
 ci:
@@ -52,9 +52,14 @@ update: package
 	  receipt="$$(basename "$$artifact").sha256"; \
 	  (cd "$$(dirname "$$artifact")" && /usr/bin/sha256sum -c -- "$$receipt" flowgate-release.py.sha256); \
 	  digest=$$(cut -d ' ' -f 1 "$$artifact.sha256"); \
-	  $(MAKE) preflight BUNDLE="$$artifact" SHA256="$$digest"; \
-	  $(MAKE) install BUNDLE="$$artifact" SHA256="$$digest"
-	/usr/local/bin/flowgate-ui --reload-installed
+	  status=0; \
+	  sudo /usr/bin/python3 -I -B "$(CURDIR)/deployment/standalone/release.py" update \
+	    --bundle "$$artifact" --sha256 "$$digest" $(INSTALL_FLAGS) || status=$$?; \
+	  case $$status in \
+	    0) /usr/local/bin/flowgate-ui --reload-installed ;; \
+	    10) exit 0 ;; \
+	    *) exit "$$status" ;; \
+	  esac
 
 preflight install:
 	@test -n "$(SHA256)" || { printf '%s\n' 'Set SHA256 to the verified package digest'; exit 2; }

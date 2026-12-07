@@ -94,7 +94,8 @@ their short Git SHA.
 
 To install or update from the current checkout, run `make update` as the
 intended desktop administrator. It checks both receipts, runs preflight and
-install with sudo, then reloads FlowGate in a graphical session.
+install with sudo, then reloads FlowGate in a graphical session after a change.
+A repeated update verifies the active release and reports that it is up to date.
 
 A fresh install starts in **Monitoring**. When you're ready to enable
 protection, review essential networking first. Then choose **Incoming only**

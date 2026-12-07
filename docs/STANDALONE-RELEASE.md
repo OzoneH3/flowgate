@@ -55,8 +55,11 @@ Make builds the current checkout, checks the archive and installer receipts,
 then runs preflight and install with sudo. In a graphical session it reloads
 the installed desktop, starting it even if it was closed. From a headless shell,
 launch `flowgate-ui` at the next graphical login. For an upgrade, obtain the
-desired source revision before invoking Make. Install refuses a release ID
-already installed (same version and source revision).
+desired source revision before invoking Make. If that version and full source
+revision are already active, `make update` verifies the installed release and
+exits successfully, keeping the daemon and desktop running. This also covers a
+local rebuild of the same revision. An explicit `make install` still refuses
+to replace an installed release with the same ID.
 
 ## Build and inspect a package
 

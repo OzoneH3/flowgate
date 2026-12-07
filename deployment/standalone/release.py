@@ -588,6 +588,20 @@ def install(options, payload, manifest, backend):
             print('Verified legacy UDP helper on a noexec mount. Install requires active UDP collection before restoring protection.')
         return
     if old is not None and old[0].name == manifest['release']:
+        if options.operation == 'update':
+            # A local rebuild of the same source can have different bytes. Verify
+            # the running installation against its own committed receipt.
+            record = read_record(DATA / 'standalone.json')
+            if (any(old[1].get(key) != manifest[key] for key in ('source', 'version', 'release')) or
+                record.get('phase') != 'complete' or record.get('release') != manifest['release'] or
+                record.get('files') != old[1]['files']):
+                raise RuntimeError('Installed release identity or receipt differs')
+            gui = BASE / 'gui' / manifest['release']
+            if not gui.is_dir():
+                raise RuntimeError(f'Missing installed desktop: {gui}')
+            immutable_tree(gui, gui, record['gui'])
+            print(f"Already up to date at {manifest['release']}. Current protection: {selected}.")
+            return 10  # make update consumes this status to skip the desktop reload.
         raise RuntimeError('This exact release is already installed')
     release = manifest['release']
     secure_directory(BASE / 'releases')
@@ -1273,7 +1287,8 @@ def uninstall(options, api, host, record, pending):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='operation', required=True)
-    for operation in ('preflight', 'install'):
+    package_commands = ('preflight', 'install', 'update')
+    for operation in package_commands:
         command = sub.add_parser(operation)
         command.add_argument('--bundle', type=Path, required=True)
         command.add_argument('--sha256', required=True)
@@ -1289,22 +1304,21 @@ def main():
         parser.error('FlowGate requires Python 3.9 or newer')
     if not os.access(SHA256SUM, os.X_OK):
         parser.error(f'FlowGate requires {SHA256SUM}')
-    if options.operation in ('preflight', 'install') and (
+    if options.operation in package_commands and (
         not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal')
     ):
         parser.error('System Python must support Linux pidfds to stop the installed desktop safely')
     if os.geteuid() != 0 or not __debug__ or not os.sys.flags.isolated:
         parser.error('Run as root using /usr/bin/python3 -I')
-    if options.operation in ('preflight', 'install'):
+    if options.operation in package_commands:
         system_runuser()
     os.umask(0o077)
     os.environ['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
     with locked():
-        if options.operation in ('preflight', 'install'):
+        if options.operation in package_commands:
             with tempfile.TemporaryDirectory(prefix='.stage-', dir=BASE) as directory:
                 payload, manifest, backend = unpack(options.bundle, options.sha256, Path(directory))
-                install(options, payload, manifest, backend)
-            return
+                return install(options, payload, manifest, backend)
         pending = DATA / 'standalone-pending.json'
         receipt = pending if pending.exists() else DATA / 'standalone.json'
         if not existing(receipt) and options.operation == 'uninstall':
@@ -1323,7 +1337,7 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        raise SystemExit(main())
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, AssertionError) as exc:
         detail = (exc.stderr or '').strip() if isinstance(exc, subprocess.CalledProcessError) else ''
         raise SystemExit(f'FlowGate: {detail or exc}')
