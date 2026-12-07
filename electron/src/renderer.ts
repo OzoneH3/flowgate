@@ -3166,6 +3166,11 @@ function updateDecisions() {
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
   if (e?.attribution.reported_wine) {
+    for (const id of ['decisionOptions', 'rememberPanel', 'forAWhileDurationWrap', 'forAWhileNote',
+      'allowForAWhile', 'blockForAWhile', 'futureApplicationRule', 'createRule']) {
+      const control = $(id);
+      if (control) control.hidden = true;
+    }
     const remember = $<HTMLInputElement>('rememberToggle');
     if (remember) remember.disabled = true;
     for (const action of ['allow', 'block'] as const) {
