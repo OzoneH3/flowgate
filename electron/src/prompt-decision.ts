@@ -117,7 +117,7 @@ export interface PromptChoice {
   duration: number;
   // local-pair-v1: the backend-verified pair of this connection (outgoing id
   // first; the incoming id when it exists). Plain Allow/Deny answers exactly it.
-  wineRetries?: boolean;
+  wineScope?: 'wine-retries' | 'wine-remember';
   pairIds?: string[];
 }
 export type PromptPlan =
@@ -139,9 +139,9 @@ export function promptPlan(
   if (e.attribution.reported_wine) {
     if (e.state !== 'awaiting-decision' || e.remainingMs <= 0 || !e.scope_previews.once)
       return { kind: 'unavailable', note: 'This connection request has ended.' };
-    if (c.wineRetries && (action !== 'allow' || !e.scope_previews['wine-retries']))
-      return { kind: 'unavailable', note: 'Temporary approval is unavailable for this request.' };
-    return { kind: 'decide', decision: { generation: c.generation, id: e.id, action, scope: c.wineRetries ? 'wine-retries' : 'once' }, review: false };
+    if (c.wineScope && (action !== 'allow' || !e.scope_previews[c.wineScope]))
+      return { kind: 'unavailable', note: 'This approval is unavailable for this request.' };
+    return { kind: 'decide', decision: { generation: c.generation, id: e.id, action, scope: c.wineScope || 'once' }, review: false };
   }
   if (endedRequest(e)) {
     // For a while on an ended request: a process lease only, never a decision.

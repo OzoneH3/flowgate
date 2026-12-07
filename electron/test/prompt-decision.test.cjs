@@ -517,14 +517,18 @@ test('reported Wine choices address one pending connection regardless of previou
   assert.equal(promptPlan({ ...e, remainingMs: 0 }, 'allow', choice()).kind, 'unavailable');
 });
 
-test('temporary reported Wine consent requires a dedicated click and offer', () => {
-  const e = awaitingEvent();
-  e.attribution.reported_wine = { application: e.attribution.application };
-  assert.equal(promptPlan(e, 'allow', choice({ wineRetries:true })).kind, 'unavailable');
-  e.scope_previews['wine-retries'] = 'Five minutes, same Wine process and service';
-  const plan=promptPlan(e, 'allow', choice({ wineRetries:true }));
-  assert.equal(plan.decision.scope,'wine-retries');
-  assert.equal(validateDecision(plan.decision).scope,'wine-retries');
-  assert.equal(promptPlan(e, 'block', choice({wineRetries:true})).kind,'unavailable');
-  assert.equal(promptPlan(e, 'allow', choice()).decision.scope,'once');
-});
+for (const scope of ['wine-retries', 'wine-remember']) {
+  test(`reported Wine ${scope} requires its own live offer and Allow click`, () => {
+    const e = awaitingEvent();
+    e.attribution.reported_wine = { application: e.attribution.application };
+    const selection = choice({wineScope: scope});
+    assert.equal(promptPlan(e, 'allow', selection).kind, 'unavailable');
+    e.scope_previews[scope] = 'Offered scope';
+    const plan = promptPlan(e, 'allow', selection);
+    assert.deepEqual(validateDecision(plan.decision), {generation: 'g', id: 'e1', action: 'allow', scope});
+    assert.equal(promptPlan(e, 'block', selection).kind, 'unavailable');
+    assert.equal(promptPlan(e, 'allow', choice()).decision.scope, 'once');
+    assert.equal(promptPlan({...e, remainingMs: 0}, 'allow', selection).kind, 'unavailable');
+    assert.throws(() => validateDecision({...plan.decision, duration_seconds: 300}));
+  });
+}

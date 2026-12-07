@@ -230,6 +230,7 @@ export interface Activity {
   processes: Record<string, Process>;
 }
 export interface RequestEvent {
+  rule?: string;
   revalidation?: {
     code: string; reason: string; checked_at: string;
     changes: { field: string; before: string; after: string }[];
@@ -266,7 +267,7 @@ export interface RequestEvent {
   // local-pair-v1: other endpoint of a same-host connection (exact reversed tuple).
   local_peer?: LocalPeer;
   remembered_filter?: RuleFilter;
-  scope_previews: Partial<Record<Scope | 'wine-retries' | 'for-a-while' | 'process-remember', string>>;
+  scope_previews: Partial<Record<Scope | 'wine-remember' | 'wine-retries' | 'for-a-while' | 'process-remember', string>>;
   // Equivalent repeated requests share a group (backend `request_group`).
   request_group?: string;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
@@ -465,7 +466,7 @@ export interface Decision {
   id: string;
   action: Action;
   // 'for-a-while' (decision-for-a-while-v1): Once plus a 15 s process-instance lease; never a rule.
-  scope: Scope | 'for-a-while' | 'wine-retries';
+  scope: Scope | 'for-a-while' | 'wine-retries' | 'wine-remember';
   network_zone?: 'any' | NetworkZone;
   zone_revision?: string;
   preview_token?: string;
@@ -759,12 +760,13 @@ function event(v: unknown): RequestEvent {
     a = object(e.attribution),
     scopes = object(e.scope_previews);
   const previews: RequestEvent['scope_previews'] = {};
-  for (const key of ['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'process-remember'] as const)
+  for (const key of ['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'wine-remember', 'process-remember'] as const)
     if (typeof scopes[key] === 'string' && scopes[key]) previews[key] = scopes[key] as string;
   if (!string(e.id) || !Number.isFinite(Date.parse(string(e.deadline))))
     throw Error('Invalid request identity/deadline');
   return {
     id: string(e.id),
+    rule: string(e.rule) || undefined,
     revalidation: pendingRevalidation(e.revalidation),
     state: string(e.state),
     reason: string(e.reason),
@@ -1212,7 +1214,7 @@ export function validateDecision(v: unknown): Decision {
     !string(d.generation) ||
     string(d.generation).length > 256 ||
     !['allow', 'block'].includes(string(d.action)) ||
-    !['once', 'application', 'persistent', 'for-a-while', 'wine-retries'].includes(string(d.scope))
+    !['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'wine-remember'].includes(string(d.scope))
   )
     throw Error('Invalid decision');
   if (
@@ -1221,9 +1223,9 @@ export function validateDecision(v: unknown): Decision {
       (d.duration_seconds !== undefined && !validForAWhileSeconds(d.duration_seconds)))
   )
     throw Error('Invalid For a while decision');
-  if (d.scope === 'wine-retries') {
+  if (d.scope === 'wine-retries' || d.scope === 'wine-remember') {
     if (d.action !== 'allow' || ['network_zone','zone_revision','preview_token','remember','duration_seconds'].some(k => d[k] !== undefined))
-      throw Error('Invalid temporary Wine consent');
+      throw Error('Invalid Wine consent');
     return d as unknown as Decision;
   }
   if (d.scope === 'for-a-while') return d as unknown as Decision;
@@ -1258,6 +1260,7 @@ export function validateDecision(v: unknown): Decision {
 }
 
 export interface RuleFilter {
+  wine_reported_prefix?: string;
   interface_index?: number;
   interface_name?: string;
   local_address?: string;
@@ -1415,6 +1418,7 @@ function ruleFilter(v: unknown): RuleFilter {
   )
     throw Error('Invalid interface binding');
   return {
+    ...(typeof f.wine_reported_prefix === 'string' ? {wine_reported_prefix: f.wine_reported_prefix} : {}),
     interface_index: f.interface_index === undefined ? undefined : Number(f.interface_index),
     interface_name: f.interface_name === undefined ? undefined : string(f.interface_name),
     local_address: f.local_address === undefined ? undefined : string(f.local_address),
@@ -1459,7 +1463,17 @@ export function parseRule(v: unknown): Rule {
     filter = ruleFilter(r.filter);
   if (r.network_endpoint !== undefined && (r.network_endpoint !== true || r.schema !== 7)) throw Error('Invalid endpoint rule schema');
   let preset: Rule['preset'];
-  if (number(r.schema) === 7) {
+  if (r.schema !== 8 && object(r.filter).wine_reported_prefix !== undefined) throw Error('Unexpected Wine consent scope');
+  if (r.schema === 8) {
+    const f = object(r.filter);
+    const keys = ['wine_reported_prefix', 'application', 'revision', 'uid', 'direction', 'protocol', 'remote_port', 'network_zone', 'zone_model'];
+    if (!filter.wine_reported_prefix?.startsWith('/') || !string(r.executable).startsWith('/') ||
+        !filter.application || !filter.revision || !filter.network_zone || filter.direction !== 'outgoing' ||
+        filter.protocol !== 'tcp' || !Number.isSafeInteger(f.uid) || Number(f.uid) < 0 || Number(f.uid) > 4294967295 ||
+        !Number.isInteger(f.remote_port) || Number(f.remote_port) <= 0 || Number(f.remote_port) > 65535 ||
+        r.action !== 'allow' || r.root_application || r.share_with_root || r.preset || r.follows_updates ||
+        Object.keys(f).some(k => !keys.includes(k))) throw Error('Invalid reported Wine rule scope');
+  } else if (number(r.schema) === 7) {
     validateEndpointRule(v);
   } else if (number(r.schema) === 5) {
     const rawFilter = object(r.filter);

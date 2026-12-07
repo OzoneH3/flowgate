@@ -59,6 +59,7 @@ export class Rules {
     if (s.id) {
       const r = c.rules?.find((r) => r.id === s.id);
       if (!r) throw Error('Rule no longer exists');
+      if (r.schema === 8) throw Error('Use Delete to revoke this saved Wine permission.');
       if (r.network_endpoint) throw Error('Endpoint rules are immutable. Delete and recreate through Endpoint permission.');
       if (r.schema === 5 || r.preset)
         throw Error(
@@ -127,7 +128,7 @@ export class Rules {
     const basis = c.rules?.find((r) => r.id === b.rule);
     if (!basis) throw Error('Rule no longer exists');
     const f = basis.filter;
-    if (basis.network_endpoint || basis.preset || basis.schema === 5 || f.process || f.all_programs || f.all_uids || !f.application || !f.revision)
+    if (basis.schema === 8 || basis.network_endpoint || basis.preset || basis.schema === 5 || f.process || f.all_programs || f.all_uids || !f.application || !f.revision)
       throw Error('This rule cannot be the basis of a new application rule');
     const rule: Rule = {
       version: 0,
