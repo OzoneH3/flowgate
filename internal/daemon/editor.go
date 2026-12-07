@@ -102,6 +102,9 @@ func RuleSentence(r policy.Rule) string {
 // immutable identity from a currently attributable pending request. Edits require
 // a version and preserve application/revision/UID/direction, ID and creation time.
 func (e *Engine) EditRule(id, eventID string, expected *uint64, candidate policy.Rule, uid uint32, admin, commit bool) (policy.Rule, string, error) {
+	if candidate.Schema == policy.WineConsentSchema || candidate.Filter.WineReportedPrefix != "" {
+		return policy.Rule{}, "", mutationError("immutable_target", "Saved Wine consent requires a live Wine request")
+	}
 	if candidate.NetworkEndpoint || candidate.Schema == policy.NetworkEndpointSchema {
 		return policy.Rule{}, "", mutationError("immutable_target", "Endpoint rules require their dedicated preview/save; delete and recreate to change")
 	}
@@ -128,6 +131,9 @@ func (e *Engine) EditRule(id, eventID string, expected *uint64, candidate policy
 			return policy.Rule{}, "", mutationError("not_found", "rule no longer exists")
 		}
 		old := e.rules[index]
+		if old.Schema == policy.WineConsentSchema {
+			return policy.Rule{}, "", mutationError("immutable_target", "Delete saved Wine consent to revoke it")
+		}
 		if old.NetworkEndpoint {
 			return policy.Rule{}, "", mutationError("immutable_target", "Endpoint rules must be conditionally deleted and recreated")
 		}
@@ -353,6 +359,9 @@ func (e *Engine) CreateRuleFromBasis(basisID string, candidate policy.Rule, uid 
 // reviewRuleLocked is shared by pending/editor and observed-application creation.
 // The caller supplies independently verified immutable identity and holds e.mu.
 func (e *Engine) reviewRuleLocked(candidate policy.Rule, now time.Time, expiryUnchanged bool) (policy.Rule, string, error) {
+	if candidate.Schema == policy.WineConsentSchema || candidate.Filter.WineReportedPrefix != "" {
+		return policy.Rule{}, "", mutationError("immutable_target", "Saved Wine consent requires a live Wine request")
+	}
 	if candidate.NetworkEndpoint || candidate.Schema == policy.NetworkEndpointSchema {
 		return policy.Rule{}, "", mutationError("immutable_target", "Endpoint authority cannot be created through an application editor")
 	}

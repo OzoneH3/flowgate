@@ -19,7 +19,7 @@ var holderIteratorSHA256 string
 var udpCollectorSHA256 string
 
 func buildIdentity() daemon.BuildIdentity {
-	b := daemon.BuildIdentity{Source: sourceRevision, Version: releaseVersion, MaxRuleSchema: policy.NetworkEndpointSchema, HolderIteratorSHA256: holderIteratorSHA256, UDPCollectorSHA256: udpCollectorSHA256}
+	b := daemon.BuildIdentity{Source: sourceRevision, Version: releaseVersion, MaxRuleSchema: policy.WineConsentSchema, HolderIteratorSHA256: holderIteratorSHA256, UDPCollectorSHA256: udpCollectorSHA256}
 	if v, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range v.Settings {
 			switch s.Key {

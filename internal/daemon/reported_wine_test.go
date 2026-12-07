@@ -142,3 +142,80 @@ func TestTimedReportedWineConsent(t *testing.T) {
 		t.Fatal("consent outlived five minutes")
 	}
 }
+
+func TestSavedWineConsentSurvivesRelaunch(t *testing.T) {
+	x := newQueueFixture(t)
+	e := x.e
+	e.Zones, _ = identity.NewNetworkZones(nil, []string{"198.51.100.0/24"})
+	app := identity.Application{Revision: "v1", Executable: "/games/alpha.exe", Kind: "wine", Prefix: "/a"}
+	report := identity.WineConnectionReport{Application: app, UID: 1000, Generation: "gen", BrokerPID: 70, BrokerStart: "10", Cookie: "one", Row: identity.WindowsOwner{PID: 4, Created: 111}}
+	observe := func(local, remote string, r identity.WineConnectionReport) Event {
+		f, _ := identity.ParseFlow("tcp", "outgoing", "192.0.2.1:"+local, remote)
+		f.NetNS = "test-net"
+		r.Application.Key = identity.ApplicationKey(r.UID, r.Application)
+		a := identity.Attribution{Fingerprint: local, ReportedWine: &r, ReasonCode: identity.ReasonProcessVisibilityIncomplete}
+		x.owners[f.Local.String()+">"+f.Remote.String()] = a
+		return e.Observe(f, local)
+	}
+	var disk []policy.Rule
+	e.SaveRules = func(rules []policy.Rule) error { disk = append([]policy.Rule(nil), rules...); return nil }
+	first := observe("3000", "198.51.100.1:443", report)
+	held := observe("3001", "198.51.100.2:443", report)
+	if first.ScopePreviews[wineRememberScope] == "" || e.RetainedState(first.ID, "3000") != "pending" {
+		t.Fatal("missing initial prompt")
+	}
+	approved, err := e.Decide(first.ID, "allow", wineRememberScope, 1000, false)
+	if err != nil || len(disk) != 1 || approved.Rule != disk[0].ID || disk[0].Validate() != nil || approved.decided == nil {
+		t.Fatalf("save: %v %+v", err, disk)
+	}
+	if got := e.RetainedState(held.ID, "3001"); got != "allow" {
+		t.Fatal("queued retry", got)
+	}
+	if _, err = e.Decide(first.ID, "allow", wineRememberScope, 1000, false); err == nil {
+		t.Fatal("duplicate decision")
+	}
+	x = newQueueFixture(t)
+	x.e.Zones = e.Zones
+	e = x.e
+	if err = e.SetRules(disk); err != nil {
+		t.Fatal(err)
+	}
+	report.Cookie, report.Generation, report.BrokerStart = "different", "new", "new"
+	report.Row.Created++
+	report.Row.PID++
+	report.BrokerPID++
+	if v := observe("3002", "198.51.100.3:443", report); v.State != "allowed" || v.Rule != disk[0].ID {
+		t.Fatal("relaunch", v.State, v.Rule)
+	}
+	for _, change := range []func(*identity.WineConnectionReport){
+		func(r *identity.WineConnectionReport) { r.Application.Executable = "/games/beta.exe" },
+		func(r *identity.WineConnectionReport) { r.Application.Prefix = "/b" },
+		func(r *identity.WineConnectionReport) { r.Application.Revision = "replaced" },
+		func(r *identity.WineConnectionReport) { r.UID++ },
+		func(r *identity.WineConnectionReport) { r.Cookie = "" },
+		func(r *identity.WineConnectionReport) { r.Generation = "" },
+		func(r *identity.WineConnectionReport) { r.Row.Created = 0 },
+	} {
+		other := report
+		change(&other)
+		if v := observe("3003", "198.51.100.5:443", other); v.State == "allowed" {
+			t.Fatal("consent transferred", other)
+		}
+	}
+	if v := observe("3004", "198.51.100.6:8443", report); v.State != "awaiting-decision" {
+		t.Fatal("different port", v.State)
+	}
+	if v := observe("3005", "203.0.113.1:443", report); v.State == "allowed" {
+		t.Fatal("different network")
+	}
+	block := policy.Rule{ID: "block", Action: "block", Priority: -100, Filter: policy.Filter{UID: 1000, Application: disk[0].Filter.Application, Revision: "v1", Direction: "outgoing", Protocol: "tcp"}}
+	e.rules = append(append([]policy.Rule{}, disk...), block)
+	if v := observe("3006", "198.51.100.2:443", report); v.State != "blocked" || v.Rule != "block" {
+		t.Fatal("Block lost", v.Rule)
+	}
+	e.rules[0].Disabled = true
+	e.rules = e.rules[:1]
+	if v := observe("3007", "198.51.100.2:443", report); v.State != "awaiting-decision" {
+		t.Fatal("disabled", v.State)
+	}
+}

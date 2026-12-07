@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"flowgate/internal/identity"
+	"flowgate/internal/policy"
 	"fmt"
 	"time"
 )
@@ -82,4 +83,44 @@ func (e *Engine) saveRetryConsent(v *Event, a identity.Attribution, now time.Tim
 }
 func retryDescription(f identity.Flow) string {
 	return fmt.Sprintf("For 5 minutes, allow this running Wine process to connect to any %s address on TCP port %d. Other programs sharing an admitted socket can use it.", f.NetworkScope.Zone, f.Remote.Port())
+}
+
+const wineRememberScope = "wine-remember"
+
+func persistentWineRule(v *Event, a identity.Attribution, now time.Time) (policy.Rule, error) {
+	k, ok := reportedRetryKey(v.Flow, a)
+	if !ok {
+		return policy.Rule{}, mutationError("invalid_scope", "A current Wine report and known network zone are required")
+	}
+	zoneModel := ""
+	if v.Flow.NetworkScope.Source == identity.AutomaticZoneModel {
+		zoneModel = identity.AutomaticZoneModel
+	}
+	r := policy.Rule{ID: "user:" + v.ID, Schema: policy.WineConsentSchema, Priority: 100, Version: 1, Action: "allow",
+		Created: now, Executable: k.Executable, Filter: policy.Filter{WineReportedPrefix: k.Prefix, Application: k.Key, Revision: k.Revision,
+			UID: k.UID, Direction: "outgoing", Protocol: "tcp", RemotePort: k.Port, NetworkZone: k.Zone, ZoneModel: zoneModel}}
+	return r, r.Validate()
+}
+
+func persistentWineDescription(f identity.Flow) string {
+	return fmt.Sprintf("Save an Allow for this executable version in this Wine prefix for your user, including future launches, to any %s address on TCP port %d. Other programs sharing an admitted socket can use it. Remove this permission in Rules.", f.NetworkScope.Zone, f.Remote.Port())
+}
+
+// Saving a disabled or expired choice again renews that same inventory entry.
+func (e *Engine) withWineConsentLocked(r policy.Rule) ([]policy.Rule, policy.Rule, error) {
+	next := append([]policy.Rule(nil), e.rules...)
+	for i, old := range next {
+		if old.Schema == policy.WineConsentSchema && old.Filter == r.Filter {
+			if old.Version == ^uint64(0) {
+				return nil, r, mutationError("version_conflict", "Delete the exhausted rule before saving a new choice")
+			}
+			r.ID, r.Created, r.Version = old.ID, old.Created, old.Version+1
+			next[i] = r
+			return next, r, nil
+		}
+	}
+	if len(next) >= 256 {
+		return nil, r, mutationError("capacity", "Rule capacity reached")
+	}
+	return append(next, r), r, nil
 }
