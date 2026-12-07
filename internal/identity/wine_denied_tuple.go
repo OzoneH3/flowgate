@@ -1,0 +1,178 @@
+package identity
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+type WineConnectionReport struct {
+	Application Application  `json:"application"`
+	UID         uint32       `json:"uid"`
+	BrokerPID   int          `json:"broker_pid"`
+	BrokerStart string       `json:"broker_start"`
+	Generation  string       `json:"generation"`
+	Row         WindowsOwner `json:"row"`
+	Cookie      string       `json:"cookie"`
+}
+
+// The table lock serializes request/reply exchange. This report can identify a
+// requester for connection-only consent. It cannot certify exclusive ownership.
+func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, serverValid func(*Process) bool) (report *WineConnectionReport) {
+	start := time.Now()
+	status := "session_unavailable"
+	var snap tableSnapshot
+	defer func() {
+		record := map[string]any{"start": start, "end": time.Now(), "generation": w.generation, "broker_pid": broker.PID, "broker_start": broker.Start, "uid": broker.UID, "prefix": w.prefix, "local": f.Local, "remote": f.Remote, "cookie": s.Cookie, "status": status, "rows": snap.Rows, "table_error": snap.Error, "unrelated_rows_skipped": snap.Skipped}
+		data, err := json.Marshal(record)
+		if err == nil {
+			log.Printf("wine_denied_tuple %s", data)
+		}
+	}()
+	if w.dead || w.session == nil || broker.Application.Prefix != w.prefix || s.Cookie == "" || !w.session.current() || !serverValid(broker) {
+		return
+	}
+	family := 4
+	if s.Family == unix.AF_INET6 {
+		family = 6
+	} else if s.Family != unix.AF_INET {
+		return
+	}
+	req := []byte{'o', byte('0' + family)}
+	for _, ep := range []netip.AddrPort{f.Local, f.Remote} {
+		if !ep.IsValid() || ep.Addr().Zone() != "" {
+			return
+		}
+		if family == 4 {
+			if !ep.Addr().Unmap().Is4() {
+				return
+			}
+			a := ep.Addr().As4()
+			req = append(req, a[:]...)
+		} else {
+			a := ep.Addr().As16()
+			req = append(req, a[:]...)
+		}
+	}
+	req = binary.BigEndian.AppendUint16(req, f.Local.Port())
+	req = binary.BigEndian.AppendUint16(req, f.Remote.Port())
+	req = append(req, '\n')
+	if _, err := w.input.Write(req); err != nil {
+		status = "observer_write_failed"
+		w.stop()
+		return
+	}
+	select {
+	case raw, ok := <-w.output:
+		if !ok || w.lost.Load() || json.Unmarshal(raw, &snap) != nil || snap.Kind != "tuple-observation" || snap.Family != family || snap.Schema != 3 || snap.Version != w.version || len(snap.Rows) > 4096 {
+			status = "observer_protocol_failed"
+			w.stop()
+			return
+		}
+	case <-time.After(2 * time.Second):
+		status = "observer_timeout"
+		w.stop()
+		return
+	}
+	if !w.session.current() || !serverValid(broker) {
+		status = "session_changed"
+		return
+	}
+	if !snap.Complete || snap.Error != 0 {
+		status = "table_query_failed"
+		if snap.Error == 5 {
+			status = "observer_access_denied"
+		}
+		return
+	}
+	status = "no_matching_row"
+	if len(snap.Rows) == 1 {
+		status = "one_matching_row"
+	} else if len(snap.Rows) > 1 {
+		status = "multiple_matching_rows"
+	}
+	for _, r := range snap.Rows {
+		local, e := netip.ParseAddr(r.Address)
+		remote, e2 := netip.ParseAddr(r.RemoteAddress)
+		if e != nil || e2 != nil || local.Unmap() != f.Local.Addr().Unmap() || remote.Unmap() != f.Remote.Addr().Unmap() || r.Port != f.Local.Port() || r.RemotePort != f.Remote.Port() {
+			status = "tuple_mismatch"
+			return
+		}
+		if r.DetailError != 0 || r.Created == 0 || r.Image == "" {
+			status = "matching_details_unresolved"
+			if r.DetailError == 5 {
+				status = "matching_details_access_denied"
+			}
+		}
+	}
+	if status != "one_matching_row" || snap.Rows[0].State != 3 || snap.Rows[0].PID == 0 ||
+		snap.Rows[0].Scope != 0 || snap.Rows[0].Family != family || s.State != 2 ||
+		directionKey(s) == "" || s.Inode == 0 || s.NetNS != f.NetNS || s.UID != broker.UID || w.generation == "" {
+		return nil
+	}
+	win := strings.ReplaceAll(snap.Rows[0].Image, "\\", "/")
+	if len(win) < 4 || win[1:3] != ":/" || !((win[0] >= 'A' && win[0] <= 'Z') || (win[0] >= 'a' && win[0] <= 'z')) || strings.Contains("/"+win[3:]+"/", "/../") {
+		return nil
+	}
+	drivePath := filepath.Join(w.prefix, "dosdevices", strings.ToLower(win[:1])+":", win[3:])
+	path, err := filepath.EvalSymlinks(drivePath)
+	if err != nil {
+		return nil
+	}
+	// The DOS drive mapping must resolve to the same file in the broker's
+	// filesystem view, including absolute drive links inside that root.
+	root, err := os.Open(fmt.Sprintf("/proc/%d/root", broker.PID))
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	fd, err := unix.Openat2(int(root.Fd()), drivePath, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS})
+	if err != nil {
+		return nil
+	}
+	target := os.NewFile(uintptr(fd), drivePath)
+	defer target.Close()
+	inside, err := target.Stat()
+	host, err2 := os.Stat(path)
+	if err != nil || err2 != nil || !host.Mode().IsRegular() || !os.SameFile(inside, host) {
+		return nil
+	}
+	app := Application{Kind: "wine", Executable: path, Name: filepath.Base(path), Revision: statStamp(host), Prefix: w.prefix, Runtime: w.broker}
+	if app.Revision == "" {
+		return nil
+	}
+	app.Key = ApplicationKey(broker.UID, app)
+	dump, _ := resolveDump(f)
+	sockets, err := dump()
+	if err != nil {
+		return nil
+	}
+	matches := receivers(sockets, f)
+	if len(matches) != 1 || matches[0].Cookie != s.Cookie || matches[0].Inode != s.Inode || matches[0].State != 2 || matches[0].Local != s.Local || matches[0].Remote != s.Remote {
+		return nil
+	}
+	return &WineConnectionReport{Application: app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: snap.Rows[0], Cookie: s.Cookie}
+}
+
+func (a *Attribution) bindWineReport(f Flow, r *WineConnectionReport, broker *Process) {
+	if r == nil || a.DescriptorReadFailure == nil || a.DescriptorReadFailure.Errno != unix.EACCES || a.Fingerprint == "" || a.ReasonCode != ReasonProcessVisibilityIncomplete || !slices.Contains(a.diagnosticIssues, "descriptor_unreadable") || !sameBrokerGeneration(*broker, a.Owners) || !consistentWineHolders(a.Owners, *broker, r.Application) {
+		return
+	}
+	for _, issue := range a.diagnosticIssues {
+		if issue != "descriptor_unreadable" && issue != "holder_census_incomplete" {
+			return
+		}
+	}
+	a.ReportedWine = r
+	b, _ := json.Marshal(r)
+	a.Fingerprint = digest(fmt.Sprintf("%s|%s|%s", a.Fingerprint, f.Key(), b))
+}

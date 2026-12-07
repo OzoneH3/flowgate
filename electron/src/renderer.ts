@@ -2182,6 +2182,7 @@ function renderInfo() {
   commit();
 }
 function eventName(e: ViewEvent) {
+  if (e.attribution.reported_wine) return e.attribution.reported_wine.application.name + ' · reported by Wine';
   return (
     e.attribution.application?.display_name ||
     e.attribution.application?.name.replace(/ \(deleted\)$/, '') ||
@@ -2326,6 +2327,7 @@ function renderRequests() {
     rememberMode(),
     forAWhileMode(),
     forAWhileDurations(state.control),
+    state.control.permissions?.can_manage_rules,
     e?.previous_revision_rules,
     e ? pairSignature(e, state.control.events) : null,
   ]);
@@ -2380,6 +2382,7 @@ function renderRequests() {
       ...buildRequestCard(e, {
         popup: Boolean(promptID),
         name: eventName(e),
+        canSaveRules: canManageRules(state.control) && state.control.permissions?.can_manage_rules === true,
         rememberMode: rememberMode(),
         forAWhile: forAWhileMode(),
         rememberOptions: rememberOptions(e, eventName(e)),
@@ -2404,10 +2407,15 @@ function renderRequests() {
     const controls = $('decisionControls'),
       dock = $('decisionDock');
     for (const action of ['allow', 'block'] as const) {
-      $<HTMLButtonElement>(action).onclick = () => void decideFromCard(e.id, action);
+      $<HTMLButtonElement>(action).onclick = () => {
+        const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
+        void decideFromCard(e.id, action, false, action === 'allow' && (scope === 'wine-remember' || scope === 'wine-retries') ? scope : undefined);
+      };
       const temporary = $<HTMLButtonElement>(action + 'ForAWhile');
       if (temporary) temporary.onclick = () => void decideFromCard(e.id, action, true);
     }
+    const wineScope = $<HTMLSelectElement>('wineAllowScope');
+    if (wineScope) wineScope.onchange = () => updateDecisions();
     const rememberBox = $<HTMLInputElement>('rememberToggle');
     if (rememberBox) {
       rememberBox.checked = rememberOn;
@@ -2564,6 +2572,8 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
     return a.reconcile ? 'Result unknown · no retry sent. Use Check result.' : 'Result unknown · no retry sent.';
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
   const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Denied' : 'Allowed';
+  if (a.scope === 'wine-remember') return 'Allow saved for this Wine executable and prefix.';
+  if (a.scope === 'wine-retries') return 'Allowed for 5 minutes for this running Wine process.';
   return a.scope === 'for-a-while'
     ? a.leaseUntil
       ? `${verdict} for a while (until ${new Date(a.leaseUntil).toLocaleTimeString()}).`
@@ -2572,12 +2582,18 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
       ? `${verdict} · rule saved.`
       : `${verdict} once.`;
 }
-async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false) {
+async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: 'wine-retries' | 'wine-remember') {
   syncRememberScope();
   const e = currentEvent();
   if (!e || e.id !== id || (Boolean(promptID) && !promptLayoutReady))
     return;
-  if (promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
+  if (!e.attribution.reported_wine && promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
+  if (e.attribution.reported_wine) {
+    if (!actionable(e, 'once')) return;
+    rememberOn = false;
+    forAWhileOn = false;
+    chosenScope = 'once';
+  }
   const directLease = temporaryAction && !popupTemporaryOnce;
   const scope = temporaryAction ? (directLease ? 'for-a-while' : 'once') : chosenScope;
   if (temporaryAction && scope === 'once' && !actionable(e, scope)) return;
@@ -2585,6 +2601,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     generation: state.control.generation,
     zoneRevision: requestZoneRevision() || '',
     capabilities: state.control.capabilities,
+    wineScope,
     forAWhile: directLease || forAWhileOn,
     forAWhileSeconds,
     remember: !temporaryAction && rememberMode() && rememberOn,
@@ -2655,7 +2672,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     return;
   }
   if (!actionable(e, scope)) return;
-  const reviewRequired = !temporaryAction && needsDecisionReview();
+  const reviewRequired = !wineScope && !temporaryAction && needsDecisionReview();
   const preview = decisionReviews[action];
   if (
     reviewRequired &&
@@ -2664,7 +2681,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
       Date.parse(preview.expires_at) <= (state.control.serverNow || Date.now()))
   )
     return;
-  const decision = temporaryAction ? plan.decision : decisionFor(action, e, reviewRequired ? preview : undefined),
+  const decision = (wineScope || e.attribution.reported_wine || temporaryAction) ? plan.decision : decisionFor(action, e, reviewRequired ? preview : undefined),
     key = state.control.generation + ':' + e.id;
   localSubmitted.add(key);
   cardNote = undefined;
@@ -3140,6 +3157,35 @@ function updateDecisions() {
     }
     countdown.textContent = text;
     countdown.hidden = !text;
+  }
+  if (e?.attribution.reported_wine) {
+    for (const id of ['decisionOptions', 'rememberPanel', 'forAWhileDurationWrap', 'forAWhileNote',
+      'allowForAWhile', 'blockForAWhile', 'futureApplicationRule', 'createRule']) {
+      const control = $(id);
+      if (control) control.hidden = true;
+    }
+    const remember = $<HTMLInputElement>('rememberToggle');
+    if (remember) remember.disabled = true;
+    const wineScope = $<HTMLSelectElement>('wineAllowScope');
+    const scope = wineScope?.value;
+    if (wineScope) wineScope.disabled = !actionable(e, 'once');
+    const scopeText = $('wineScopeText');
+    if (scopeText) scopeText.textContent = scope === 'wine-remember' || scope === 'wine-retries' ? e.scope_previews[scope] || '' : '';
+    for (const action of ['allow', 'block'] as const) {
+      const button = $<HTMLButtonElement>(action);
+      if (!button) continue;
+      button.hidden = false;
+      button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
+      button.title = button.textContent;
+      button.disabled = pacing || !actionable(e, 'once');
+    }
+    const target = $('permissionTarget');
+    if (target) {
+      if (promptID) target.textContent = scopeText?.textContent || e.scope_previews.once || '';
+      else target.hidden = true;
+    }
+    const preview = $('scopePreview');
+    if (preview) preview.textContent = scopeText?.textContent || e.scope_previews.once || '';
   }
   const expiry = document.querySelector<HTMLElement>('.expiry');
   if (expiry && (!keepPresentation || promptID)) {

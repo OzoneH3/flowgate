@@ -505,3 +505,30 @@ test('unverified runtime process offer survives parsing without enabling applica
  delete reply.events[0].scope_previews['process-remember'];
  assert.notEqual(liveLeaseReason(reply.events[0],CAPS),'');
 });
+
+test('reported Wine choices address one pending connection regardless of previous UI options', () => {
+  const e = awaitingEvent();
+  e.attribution.reported_wine = { application: e.attribution.application };
+  for (const action of ['allow', 'block']) {
+    assert.deepEqual(promptPlan(e, action, choice({ remember: true, forAWhile: true, pairIds: ['e1','other'] })), {
+      kind: 'decide', decision: { generation: 'g', id: 'e1', action, scope: 'once' }, review: false,
+    });
+  }
+  assert.equal(promptPlan({ ...e, remainingMs: 0 }, 'allow', choice()).kind, 'unavailable');
+});
+
+for (const scope of ['wine-retries', 'wine-remember']) {
+  test(`reported Wine ${scope} requires its own live offer and Allow click`, () => {
+    const e = awaitingEvent();
+    e.attribution.reported_wine = { application: e.attribution.application };
+    const selection = choice({wineScope: scope});
+    assert.equal(promptPlan(e, 'allow', selection).kind, 'unavailable');
+    e.scope_previews[scope] = 'Offered scope';
+    const plan = promptPlan(e, 'allow', selection);
+    assert.deepEqual(validateDecision(plan.decision), {generation: 'g', id: 'e1', action: 'allow', scope});
+    assert.equal(promptPlan(e, 'block', selection).kind, 'unavailable');
+    assert.equal(promptPlan(e, 'allow', choice()).decision.scope, 'once');
+    assert.equal(promptPlan({...e, remainingMs: 0}, 'allow', selection).kind, 'unavailable');
+    assert.throws(() => validateDecision({...plan.decision, duration_seconds: 300}));
+  });
+}

@@ -181,6 +181,7 @@ input[type=checkbox] { accent-color: var(--cyan); }
   .prompt-shell:has(.while-action) footer::after {
     min-height: calc(var(--control-height) + 42px);
   }
+  .prompt-shell:has(.reported-wine-request) footer::after { min-height: var(--control-height); }
   #decisionActions {
     position: fixed;
     position-anchor: --popup-actions;

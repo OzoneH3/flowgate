@@ -56,6 +56,12 @@ type Holder struct {
 	FDPath       string         `json:"fd_path"`
 }
 
+// DescriptorReadFailure identifies one failed verification of a previously
+// observed socket FD. The earlier inode match is not a current owner proof.
+type DescriptorReadFailure struct {
+	Errno syscall.Errno `json:"errno,omitempty"`
+}
+
 type HolderCensus struct {
 	Holders  []Holder
 	Complete bool
@@ -84,15 +90,16 @@ var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks:
 
 // holderProc is the /proc surface; tests substitute a model of it.
 type holderProc struct {
-	iterator  *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
-	groups    func() ([]int, error)
-	tasks     func(tgid, max int) ([]int, error)
-	stat      func(tgid, tid int) (start string, zombie bool, err error)
-	fds       func(tgid, tid int, visit func(path, target string) bool) error
-	readlink  func(path string) (string, error)
-	sameFiles func(a, b int) (bool, error)
-	now       func() time.Time
-	deadline  time.Time // fixed at census start; bounds Recheck as well
+	readFailures map[string]*DescriptorReadFailure
+	iterator     *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
+	groups       func() ([]int, error)
+	tasks        func(tgid, max int) ([]int, error)
+	stat         func(tgid, tid int) (start string, zombie bool, err error)
+	fds          func(tgid, tid int, visit func(path, target string) bool) error
+	readlink     func(path string) (string, error)
+	sameFiles    func(a, b int) (bool, error)
+	now          func() time.Time
+	deadline     time.Time // fixed at census start; bounds Recheck as well
 }
 
 func (p holderProc) late() bool { return !p.deadline.IsZero() && p.now().After(p.deadline) }
@@ -135,6 +142,7 @@ func (p holderProc) census(wanted map[string]bool, lim holderLimits) HolderCensu
 func (p holderProc) censusBudget(wanted map[string]bool, lim holderLimits, budget *holderBudget) HolderCensus {
 	defer diagnostics.Begin(diagnostics.HolderCensus).End()
 	p.deadline = budget.deadline
+	p.readFailures = make(map[string]*DescriptorReadFailure)
 	c := HolderCensus{Complete: true, SocketIssues: map[string][]string{}, src: p, wanted: wanted, lim: lim, deadline: p.deadline, budget: budget, groups: map[int]*holderGroup{}}
 	omitted := func(socket, code string) {
 		if !slices.Contains(c.SocketIssues[socket], code) {
@@ -416,6 +424,11 @@ func (p holderProc) recheckGroup(tgid int, g *holderGroup) error {
 		checked++
 		target, err := p.readlink(path)
 		if err != nil && !holderGone(err) {
+			if p.readFailures != nil && (p.readFailures[socket] == nil || p.readFailures[socket].Errno == syscall.EACCES) {
+				var errno syscall.Errno
+				errors.As(err, &errno)
+				p.readFailures[socket] = &DescriptorReadFailure{Errno: errno}
+			}
 			return errors.New("descriptor_unreadable")
 		}
 		if err != nil || target != socket {

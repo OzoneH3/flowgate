@@ -43,10 +43,11 @@ type Application struct {
 	Revision   string `json:"revision"`
 }
 type Attribution struct {
-	RuntimeTable *identity.TableEvidence `json:"runtime_table,omitempty"`
-	Status       string                  `json:"status"`
-	Reason       string                  `json:"reason"`
-	ReasonCode   string                  `json:"reason_code,omitempty"`
+	ReportedWine *identity.WineConnectionReport `json:"reported_wine,omitempty"`
+	RuntimeTable *identity.TableEvidence        `json:"runtime_table,omitempty"`
+	Status       string                         `json:"status"`
+	Reason       string                         `json:"reason"`
+	ReasonCode   string                         `json:"reason_code,omitempty"`
 }
 
 // RuleSnapshot is the rule exactly as evaluated at decision time. Version is a

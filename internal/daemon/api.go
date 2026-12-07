@@ -1043,7 +1043,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							} else {
 								var v Event
 								var err error
-								if q.PreviewToken != "" {
+								if q.Scope == wineRememberScope && (!permissions.CanManageRules || q.Generation != e.Generation || q.PreviewToken != "") {
+									err = mutationError("forbidden", "Saving Wine consent requires current rule-management authority")
+								} else if q.PreviewToken != "" {
 									var rule policy.Rule
 									v, rule, r.Replayed, r.Settled, err = e.DecideReviewedSettled(q.Generation, q.ID, q.Action, q.Scope, q.NetworkZone, q.ZoneRevision, q.PreviewToken, cred.Uid, admin, RememberOptions{q.Remember, q.DurationSeconds})
 									if err == nil {
@@ -1051,6 +1053,8 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									}
 								} else if q.NetworkZone != "" || q.ZoneRevision != "" || q.Remember != nil || (q.DurationSeconds != 0 && q.Scope != ForAWhileScope) {
 									err = mutationError("preview_required", "Explicit network scope requires reviewed decision token")
+								} else if q.Generation == "" && e.reportedRequest(q.ID) {
+									err = mutationError("generation_conflict", "Reported Wine connection requires daemon generation")
 								} else {
 									// For a while: duration_seconds is the lease duration (absent = 15 s).
 									v, r.Settled, err = e.DecideSettled(q.ID, q.Action, q.Scope, q.DurationSeconds, cred.Uid, admin)
@@ -1064,6 +1068,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								} else {
 									projected := eventFor(v, cred.Uid, admin)
 									r.Decision = &projected
+									if q.Scope == wineRememberScope {
+										r.SavedRule = v.decided
+									}
 								}
 							}
 						default:

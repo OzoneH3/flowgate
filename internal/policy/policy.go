@@ -11,19 +11,20 @@ import (
 )
 
 type Filter struct {
-	InterfaceIndex uint32            `json:"interface_index,omitempty"`
-	InterfaceName  string            `json:"interface_name,omitempty"`
-	LocalAddress   string            `json:"local_address,omitempty"`
-	PeerService    PeerService       `json:"peer_service,omitzero"`
-	ZoneModel      string            `json:"zone_model,omitempty"`
-	NetworkZone    string            `json:"network_zone,omitempty"`
-	AllPrograms    bool              `json:"all_programs,omitempty"`
-	AllUIDs        bool              `json:"all_uids,omitempty"`
-	Process        identity.Instance `json:"process,omitzero"`
-	Application    string            `json:"application"`
-	Revision       string            `json:"revision"`
-	Direction      string            `json:"direction"`
-	Protocol       string            `json:"protocol"`
+	WineReportedPrefix string            `json:"wine_reported_prefix,omitempty"`
+	InterfaceIndex     uint32            `json:"interface_index,omitempty"`
+	InterfaceName      string            `json:"interface_name,omitempty"`
+	LocalAddress       string            `json:"local_address,omitempty"`
+	PeerService        PeerService       `json:"peer_service,omitzero"`
+	ZoneModel          string            `json:"zone_model,omitempty"`
+	NetworkZone        string            `json:"network_zone,omitempty"`
+	AllPrograms        bool              `json:"all_programs,omitempty"`
+	AllUIDs            bool              `json:"all_uids,omitempty"`
+	Process            identity.Instance `json:"process,omitzero"`
+	Application        string            `json:"application"`
+	Revision           string            `json:"revision"`
+	Direction          string            `json:"direction"`
+	Protocol           string            `json:"protocol"`
 	// Remote retains v1 exact endpoint semantics; new fields are additive (schema 2).
 	RemoteAddress string `json:"remote_address,omitempty"`
 	LocalPort     uint16 `json:"local_port,omitempty"`
@@ -65,7 +66,7 @@ func (r Rule) validRootPair() bool {
 // (user, runtime kind, prefix and executable path) on every admission. Process
 // grants and presets stay pinned; application keys require matching path evidence.
 func (r Rule) FollowsUpdates() bool {
-	return r.Preset == nil && !r.Filter.AllPrograms && !r.Filter.AllUIDs && r.Filter.Process.IsZero() && r.Filter.Application != "" && r.Filter.Revision != "" && r.Executable != "" && !strings.HasSuffix(r.Executable, " (deleted)")
+	return r.Filter.WineReportedPrefix == "" && r.Preset == nil && !r.Filter.AllPrograms && !r.Filter.AllUIDs && r.Filter.Process.IsZero() && r.Filter.Application != "" && r.Filter.Revision != "" && r.Executable != "" && !strings.HasSuffix(r.Executable, " (deleted)")
 }
 
 // updateWitness proves the same stored target from current resolver evidence;
@@ -100,6 +101,9 @@ func (r Rule) MatchesApplication(key, revision string, uid uint32, current ...id
 }
 
 func (r Rule) Validate() error {
+	if r.Schema == WineConsentSchema || r.Filter.WineReportedPrefix != "" {
+		return r.validateWineConsent()
+	}
 	if r.NetworkEndpoint || r.Schema == NetworkEndpointSchema {
 		return r.validateNetworkEndpoint()
 	}
@@ -225,11 +229,16 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 				}
 			}
 		}
-		if len(rules) == 0 {
+		if len(rules) == 0 && a.ReportedWine == nil {
 			return "allow", DefaultLoopback, nil
 		}
 	}
-	if a.Application == nil || a.Application.Key == "" || a.Application.Revision == "" || a.Principal() == nil {
+	app, principal := a.Application, a.Principal()
+	report := a.ReportedWine
+	if report != nil {
+		app, principal = &report.Application, &identity.PrincipalIdentity{UID: report.UID}
+	}
+	if app == nil || app.Key == "" || app.Revision == "" || principal == nil {
 		if trace != nil {
 			for _, r := range rules {
 				if !r.Filter.Process.IsZero() {
@@ -239,9 +248,13 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 		}
 		return "block", "unsafe-attribution", nil
 	}
-	var matches []Rule
+	var matches, consent []Rule
 	for _, r := range EffectiveProgramRules(rules, now) {
-		if r.NetworkEndpoint {
+		isConsent := r.Schema == WineConsentSchema
+		if isConsent && !r.wineConsentApplies(f, a, app) {
+			continue
+		}
+		if r.NetworkEndpoint || (report != nil && r.Action != "block" && !isConsent) {
 			continue
 		}
 		x := r.Filter
@@ -249,7 +262,7 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 		// Keep old rules inspectable, but do not revive either bundle rules or
 		// native shared-runtime rules. Explicit AllPrograms scopes retain their
 		// normal UID, direction, network and protocol checks below.
-		if !x.AllPrograms && identity.RuntimeRuleBlocked(a.Application) != "" && (x.Process.IsZero() || (!identity.NativeProcessAuthority(a) && r.Action != "block")) {
+		if !x.AllPrograms && identity.RuntimeRuleBlocked(app) != "" && (x.Process.IsZero() || (!identity.NativeProcessAuthority(a) && r.Action != "block")) {
 			if trace != nil && !x.Process.IsZero() {
 				trace(r, "runtime_authority_unavailable")
 			}
@@ -293,7 +306,8 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 			}
 			continue
 		}
-		if (!x.AllPrograms && !r.MatchesApplication(a.Application.Key, a.Application.Revision, a.Principal().UID, *a.Application)) || (x.AllPrograms && !x.AllUIDs && x.UID != a.Principal().UID) || x.Direction != f.Direction || !ProtocolMatches(x.Protocol, f.Protocol) {
+		possibleProcessBlock := report != nil && indeterminate && x.UID == principal.UID
+		if (!x.AllPrograms && !possibleProcessBlock && !r.MatchesApplication(app.Key, app.Revision, principal.UID, *app)) || (x.AllPrograms && !x.AllUIDs && x.UID != principal.UID) || x.Direction != f.Direction || !ProtocolMatches(x.Protocol, f.Protocol) {
 			if trace != nil && !x.Process.IsZero() {
 				trace(r, "application_principal_or_flow_mismatch")
 			}
@@ -362,12 +376,19 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 				trace(r, "matched")
 			}
 		}
-		matches = append(matches, r)
+		if isConsent {
+			consent = append(consent, r)
+		} else {
+			matches = append(matches, r)
+		}
+	}
+	if len(matches) == 0 {
+		matches = consent
 	}
 	// Root sharing is a fallback. Remove inherited candidates only when an
 	// explicit root-principal rule actually matches; preserve normal weighting
 	// for machine-wide AllUIDs policy and for all other principals.
-	if a.Principal().UID == 0 {
+	if principal.UID == 0 {
 		explicit := false
 		for _, r := range matches {
 			if r.Filter.UID == 0 && !r.Filter.AllUIDs {
@@ -394,6 +415,9 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 		ids = append(ids, r.ID)
 	}
 	if len(matches) == 0 {
+		if report != nil {
+			return "ask", "reported-wine-connection", ids
+		}
 		if localhost {
 			return "allow", DefaultLoopback, ids
 		}

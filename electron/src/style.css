@@ -1900,3 +1900,15 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
 .quick-editor #uploadDetailsBody p:empty { display: none; }
 .quick-editor #uploadDetailsBody details { margin-bottom: 8px; }
 .shaping-detail-note { color: var(--fg-muted); }
+
+/* Reported Wine requests have dedicated consent choices. */
+.reported-consent-note { min-width: 0; overflow-wrap: anywhere; }
+.reported-choice { display: flex; flex-wrap: wrap; gap: .5em; align-items: center; }
+.reported-consent-note p:empty { display: none; }
+.reported-consent-note p { margin: .4em 0; }
+.reported-wine-paths { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; }
+.reported-wine-paths dd { margin: 0; }
+#requestCard.reported-wine-request :is(#decisionOptions, #rememberPanel, #forAWhileDurationWrap,
+  #forAWhileNote, #allowForAWhile, #blockForAWhile, #futureApplicationRule, #createRule) {
+  display: none !important;
+}

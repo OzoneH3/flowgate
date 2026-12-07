@@ -22,6 +22,7 @@ import (
 )
 
 type Event struct {
+	retryUntil       time.Time
 	queuePolicyEpoch uint64
 	ID               string               `json:"id"`
 	Flow             identity.Flow        `json:"flow"`
@@ -92,6 +93,7 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	wineRetries              map[wineRetryKey]wineRetryConsent // guarded by mu, memory only
 	queuePolicyEpoch         atomic.Uint64
 	connectionChecksDisabled bool
 	connectionChecksRevision uint64
@@ -406,7 +408,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	}
 	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
 	action, rule, lease := e.leaseOverlayLocked(base, rule, f, a, now)
-	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && a.Application != nil {
+	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && (a.Application != nil || a.ReportedWine != nil) {
 		valid := old.Rule == rule && ((old.State == "allowed" && action == "allow") || (old.State == "blocked" && action == "block") || (old.State == "awaiting-decision" && action == "ask"))
 		// Once and For-a-while flow admissions keep their own flow lease while no
 		// configured rule decides the flow.
@@ -430,7 +432,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	// local-pair-v1: identify the same-host peer; a reviewed pair decision may
 	// answer this (incoming) side when no configured rule decides it.
 	var pair *pairHit
-	if rule != policy.DefaultLoopback && !nonLoopbackDevice {
+	if a.ReportedWine == nil && rule != policy.DefaultLoopback && !nonLoopbackDevice {
 		pair = e.observeLocalPairLocked(&v, a, action, now)
 	}
 	if pair != nil {
@@ -479,6 +481,22 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 			v.ScopePreviews[ForAWhileScope] = forAWhilePreview(f, p, ForAWhileDuration)
 		}
 	}
+	if a.ReportedWine != nil {
+		v.RequestGroup = v.ID
+		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
+		v.ScopePreviews = map[string]string{"once": v.Permission}
+		if k, ok := reportedRetryKey(f, a); ok {
+			if action == "ask" {
+				v.RequestGroup = e.pendingWineGroup(k, v.ID, now)
+			}
+			v.ScopePreviews[wineRetriesScope] = retryDescription(f)
+			if e.SaveRules != nil {
+				if _, err := persistentWineRule(&v, a, now); err == nil {
+					v.ScopePreviews[wineRememberScope] = persistentWineDescription(f)
+				}
+			}
+		}
+	}
 	switch action {
 	case "allow":
 		v.State = "allowed"
@@ -508,6 +526,11 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 				}
 			}
 		}
+	}
+	if strings.HasPrefix(rule, wineRetryPrefix) {
+		c, _ := e.retryConsent(f, a, now)
+		v.retryUntil = c.Until
+		v.Reason = "Temporary Wine retry approval from request " + c.Request + " until " + c.Until.UTC().Format(time.RFC3339)
 	}
 	if v.decided != nil && v.decided.NetworkEndpoint {
 		v.Permission = endpointSentence(*v.decided)
@@ -587,7 +610,7 @@ func (e *Engine) ListWithZones(uid uint32, admin bool) ([]Event, identity.Networ
 	return out, e.Zones
 }
 func owned(a identity.Attribution, uid uint32) bool {
-	return a.Principal() != nil && a.Principal().UID == uid
+	return (a.ReportedWine != nil && a.ReportedWine.UID == uid) || (a.Principal() != nil && a.Principal().UID == uid)
 }
 func (e *Engine) Decide(id, action, scope string, uid uint32, admin bool) (Event, error) {
 	v, _, err := e.DecideSettled(id, action, scope, 0, uid, admin)
@@ -597,7 +620,7 @@ func (e *Engine) Decide(id, action, scope string, uid uint32, admin bool) (Event
 // DecideSettled is Decide plus the other requests the decision settled.
 // leaseSeconds is the For a while duration (0 = 15 s); other scopes need 0.
 func (e *Engine) DecideSettled(id, action, scope string, leaseSeconds int64, uid uint32, admin bool) (Event, []SettledRequest, error) {
-	e.lockResolved(e.requestSelection(id, uid, admin, scope != "once"))
+	e.lockResolved(e.requestSelection(id, uid, admin, scope != "once" && scope != wineRetriesScope && scope != wineRememberScope))
 	defer e.unlockResolved()
 	defer e.collectSettledLocked()()
 	if leaseSeconds != 0 && scope != ForAWhileScope {
@@ -619,7 +642,7 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 	if action != "allow" && action != "block" {
 		return Event{}, fmt.Errorf("action must be allow or block")
 	}
-	if scope != "once" && scope != ForAWhileScope && scope != "application" && !(scope == "persistent" && e.SaveRules != nil) {
+	if scope != "once" && scope != wineRetriesScope && scope != wineRememberScope && scope != ForAWhileScope && scope != "application" && !(scope == "persistent" && e.SaveRules != nil) {
 		return Event{}, fmt.Errorf("scope must be once, for-a-while or application")
 	}
 	remember := scope == "application" || scope == "persistent"
@@ -643,10 +666,19 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		if reviewed != nil && !e.Now().Before(reviewDeadline) {
 			return Event{}, mutationError("preview_expired", "Preview expired during identity revalidation; review again")
 		}
-		if a.Application == nil || a.Fingerprint != v.Attribution.Fingerprint {
+		if (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != v.Attribution.Fingerprint {
 			return Event{}, e.rejectPendingBindingLocked(v, a)
 		}
-		if v.queuePolicyEpoch != e.queuePolicyEpoch.Load() && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
+		if scope == wineRememberScope && (action != "allow" || e.SaveRules == nil || v.ScopePreviews[wineRememberScope] == "") {
+			return Event{}, mutationError("invalid_scope", "Saved Wine consent is unavailable for this request")
+		}
+		if scope == wineRetriesScope && (v.Attribution.ReportedWine == nil || action != "allow" || v.ScopePreviews[wineRetriesScope] == "") {
+			return Event{}, mutationError("invalid_scope", "Temporary retry approval is unavailable for this request")
+		}
+		if v.Attribution.ReportedWine != nil && ((scope != "once" && scope != wineRetriesScope && scope != wineRememberScope) || reviewed != nil) {
+			return Event{}, mutationError("invalid_scope", "Only this connection can be decided")
+		}
+		if (v.Attribution.ReportedWine != nil || v.queuePolicyEpoch != e.queuePolicyEpoch.Load()) && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
 			return Event{}, mutationError("stale_decision", "Current policy already decided this request")
 		}
 		var lease *processLease
@@ -707,11 +739,49 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 			e.publishRuleStateLocked(next)
 			remembered = &r
 		}
+		if scope == wineRememberScope {
+			r, err := persistentWineRule(v, a, now)
+			if err != nil {
+				return Event{}, err
+			}
+			next, r, err := e.withWineConsentLocked(r)
+			if err != nil {
+				return Event{}, err
+			}
+			if action, id, _ := e.evaluateLocked(next, v.Flow, a, now); action != "allow" || id != r.ID {
+				return Event{}, mutationError("policy_conflict", "The saved scope no longer applies to this connection")
+			}
+			if err = e.reconcileSocketPolicyLocked(next); err != nil {
+				return Event{}, err
+			}
+			if err = e.SaveRules(next); err != nil {
+				return Event{}, mutationError("persistence_failed", "Rule persistence failed: "+err.Error())
+			}
+			e.publishRuleStateLocked(next)
+			remembered = &r
+		}
+		var retries wineRetryConsent
+		if scope == wineRetriesScope {
+			var err error
+			retries, err = e.saveRetryConsent(v, a, now)
+			if err != nil {
+				return Event{}, err
+			}
+		}
 		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
 		v.Reason = "explicit client decision; FlowGate permission is not proof of network delivery"
 		v.Rule = "once:" + v.ID
 		v.Deadline = now.Add(30 * time.Second)
 		reason := "explicit user decision"
+		if scope == wineRememberScope {
+			v.decided = remembered
+			reason = persistentWineDescription(v.Flow)
+			v.Reason = reason
+		}
+		if scope == wineRetriesScope {
+			reason = retryDescription(v.Flow) + " Expires " + retries.Until.UTC().Format(time.RFC3339)
+			v.Reason = reason
+		}
 		if lease != nil {
 			e.storeLeaseLocked(lease)
 			v.Lease = lease.ref()
@@ -746,6 +816,11 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 				v.Permission = sentence
 			}
 
+			// The retained packet worker rechecks each eligible Wine socket. Do
+			// not delay this acknowledgement resolving unrelated waiting requests.
+			if scope == wineRememberScope {
+				return *v, nil
+			}
 			e.settlePendingLocked("remembered decision " + remembered.ID)
 			for key, other := range e.events {
 				if other.ID == v.ID || other.State == "awaiting-decision" {
@@ -824,7 +899,16 @@ func (e *Engine) SetRules(rules []policy.Rule) error {
 func (e *Engine) RetainedState(id, fingerprint string) string {
 	e.mu.Lock()
 	v, state := e.retainedEventLocked(id, fingerprint)
-	if state != "allowed" {
+	pendingRetry := false
+	if state == "pending" {
+		_, pendingRetry = e.retryConsent(v.Flow, v.Attribution, e.Now())
+		if !pendingRetry && v.Attribution.ReportedWine != nil && v.queuePolicyEpoch != e.queuePolicyEpoch.Load() {
+			action, rule, _ := e.evaluateLocked(e.rules, v.Flow, v.Attribution, e.Now())
+			saved := e.ruleLocked(rule)
+			pendingRetry = action == "allow" && saved != nil && saved.Schema == policy.WineConsentSchema
+		}
+	}
+	if state != "allowed" && !pendingRetry {
 		e.mu.Unlock()
 		return state
 	}
@@ -837,13 +921,22 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 	e.mu.Lock()
 	e.peerPrefetched = peers
 	defer func() { e.peerPrefetched = nil; e.mu.Unlock() }()
+	if pendingRetry {
+		current, state := e.retainedEventLocked(id, fingerprint)
+		if current == v && state == "pending" && v.Deadline.Equal(deadline) {
+			if a.Fingerprint != fingerprint || a.ReportedWine == nil {
+				return "pending"
+			}
+			e.settleCurrentPolicyLocked(v, a, e.Now(), "Wine consent for waiting connection")
+		}
+	}
 	if current, state := e.retainedEventLocked(id, fingerprint); current != v || state != "allowed" || !v.Deadline.Equal(deadline) {
 		if state == "allowed" {
 			return "drop" // replaced or re-leased meanwhile; never reuse this resolution
 		}
 		return state
 	}
-	if !e.Now().Before(v.Deadline) || a.Application == nil || a.Fingerprint != fingerprint {
+	if !e.Now().Before(v.Deadline) || (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != fingerprint {
 		// Preserve the actual recheck, not just the original successful evidence.
 		// In particular, runtime holder changes otherwise appear as an opaque
 		// fingerprint mismatch after an acknowledged Allow.
@@ -1059,4 +1152,15 @@ func (e *Engine) ProfileSnapshot() map[string]any {
 		}
 	}
 	return out
+}
+
+func (e *Engine) reportedRequest(id string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, v := range e.events {
+		if v.ID == id {
+			return v.Attribution.ReportedWine != nil
+		}
+	}
+	return false
 }

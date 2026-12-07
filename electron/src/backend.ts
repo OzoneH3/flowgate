@@ -919,7 +919,7 @@ export class Backend {
   async decide(raw: Decision, onRuleAcknowledged?: () => void, renewTimedReview = false): Promise<Attempt> {
     const d = validateDecision(raw);
     // For a while creates an in-memory lease, not a rule: no rule mutation lock.
-    return d.scope === 'once' || d.scope === 'for-a-while'
+    return d.scope === 'once' || d.scope === 'wine-retries' || d.scope === 'for-a-while'
       ? this.decideInner(d)
       : this.ruleMutation(async () => this.decideInner(
           renewTimedReview ? await this.renewTimedReview(d) : d,
@@ -931,6 +931,8 @@ export class Backend {
     const c = this.state.control;
     const e = this.reply?.events.find((e) => e.id === d.id);
     const temporary = d.scope === 'for-a-while';
+    if (d.scope === 'wine-remember' && (!canManageRules(c) || c.permissions?.can_manage_rules !== true || !e?.attribution.reported_wine))
+      throw Error('Saved Wine approval unavailable for this request');
     if (temporary && !forAWhileSupported(c.capabilities))
       throw Error('For a while unsupported by this backend');
     if (temporary && d.duration_seconds !== undefined && !forAWhileDurations(c).includes(d.duration_seconds))
@@ -951,7 +953,7 @@ export class Backend {
     )
       throw Error('Request is no longer actionable; refresh authoritative state');
     const zoned =
-      d.scope !== 'once' &&
+      d.scope !== 'once' && d.scope !== 'wine-retries' && d.scope !== 'wine-remember' &&
       !temporary &&
       (c.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) ||
         c.capabilities?.includes(REMEMBER_FIELDS_CAPABILITY));
@@ -1011,6 +1013,10 @@ export class Backend {
         r.decision?.id !== d.id ||
         r.decision.state !== (d.action === 'allow' ? 'allowed' : 'blocked') ||
         (onceMutation && !confirmsOnce(r, onceMutation, d.id, r.decision.state)) ||
+        (d.scope === 'wine-remember' && (!r.saved_rule || r.saved_rule.schema !== 8 ||
+          r.decision.rule !== r.saved_rule.id || r.saved_rule.filter.application !== e.attribution.reported_wine?.application.key ||
+          r.saved_rule.filter.wine_reported_prefix !== e.attribution.reported_wine?.application.prefix ||
+          r.saved_rule.filter.revision !== e.attribution.reported_wine?.application.revision)) ||
         (zoned && (!r.saved_rule || !sameRememberedRule(r.saved_rule, held!.preview.rule)))
       )
         throw Error('Invalid decision acknowledgement');

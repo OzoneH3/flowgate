@@ -86,7 +86,7 @@ func ResolveBatch(flows []Flow) []Attribution {
 	if len(pending) == 0 {
 		return out
 	}
-	_, resolved := resolveHolderIdentities(union, inspectWithProvenance, nil)
+	census, resolved := resolveHolderIdentities(union, inspectWithProvenance, nil)
 	// Owners are evidence recorded per flow BEFORE the recheck, restricted to that
 	// flow's sockets, exactly as Resolve does for its single flow.
 	covered := make([]int, len(flows))
@@ -97,6 +97,7 @@ func ResolveBatch(flows []Flow) []Attribution {
 				mine[k] = ps
 			}
 		}
+		out[i].recordDescriptorReadFailure(census)
 		covered[i] = collectOwners(&out[i], wanted[i], mine)
 	}
 	again, err := socketDumps.full()

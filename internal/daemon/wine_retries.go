@@ -1,0 +1,126 @@
+package daemon
+
+import (
+	"flowgate/internal/identity"
+	"flowgate/internal/policy"
+	"fmt"
+	"time"
+)
+
+// The consent covers repeated incomplete-holder observations. Every packet
+// admission still needs the resolver's fresh, single-row TCP socket proof.
+const wineRetriesScope = "wine-retries"
+const wineRetryDuration = 5 * time.Minute
+const wineRetryPrefix = "wine-retries:"
+
+type wineRetryKey struct {
+	UID                               uint32
+	BrokerPID                         int
+	BrokerStart, Observer             string
+	WindowsPID                        uint32
+	Created                           uint64
+	Key, Revision, Prefix, Executable string
+	NetNS, Zone, ZoneRevision         string
+	Interface                         uint32
+	Port                              uint16
+}
+type wineRetryConsent struct {
+	Request string
+	Until   time.Time
+}
+
+func reportedRetryKey(f identity.Flow, a identity.Attribution) (wineRetryKey, bool) {
+	r := a.ReportedWine
+	if r == nil || f.Direction != "outgoing" || f.Protocol != "tcp" || f.NetNS == "" || f.Remote.Port() == 0 ||
+		f.NetworkScope.State != "known" || f.NetworkScope.Zone == "" || f.NetworkScope.Revision == "" ||
+		r.Application.Key == "" || r.Application.Revision == "" || r.Application.Prefix == "" || r.Application.Executable == "" ||
+		r.BrokerPID <= 0 || r.BrokerStart == "" || r.Generation == "" || r.Row.PID == 0 || r.Row.Created == 0 || r.Cookie == "" {
+		return wineRetryKey{}, false
+	}
+	return wineRetryKey{UID: r.UID, BrokerPID: r.BrokerPID, BrokerStart: r.BrokerStart, Observer: r.Generation, WindowsPID: r.Row.PID,
+		Created: r.Row.Created, Key: r.Application.Key, Revision: r.Application.Revision, Prefix: r.Application.Prefix, Executable: r.Application.Executable,
+		NetNS: f.NetNS, Zone: f.NetworkScope.Zone, ZoneRevision: f.NetworkScope.Revision, Interface: f.Interface, Port: f.Remote.Port()}, true
+}
+
+// A burst has a presentation group only while an equivalent prompt is live.
+// The request ID and socket fingerprint still govern each packet decision.
+func (e *Engine) pendingWineGroup(key wineRetryKey, id string, now time.Time) string {
+	for _, v := range e.events {
+		if v.State != "awaiting-decision" || !now.Before(v.Deadline) || v.ScopePreviews[wineRetriesScope] == "" {
+			continue
+		}
+		if other, ok := reportedRetryKey(v.Flow, v.Attribution); ok && other == key {
+			return v.RequestGroup
+		}
+	}
+	return id
+}
+
+func (e *Engine) retryConsent(f identity.Flow, a identity.Attribution, now time.Time) (wineRetryConsent, bool) {
+	k, ok := reportedRetryKey(f, a)
+	c, found := e.wineRetries[k]
+	return c, ok && found && now.Before(c.Until)
+}
+func (e *Engine) saveRetryConsent(v *Event, a identity.Attribution, now time.Time) (wineRetryConsent, error) {
+	k, ok := reportedRetryKey(v.Flow, a)
+	if !ok {
+		return wineRetryConsent{}, mutationError("invalid_scope", "A current Wine process report and known network zone are required")
+	}
+	if e.wineRetries == nil {
+		e.wineRetries = make(map[wineRetryKey]wineRetryConsent)
+	}
+	for key, c := range e.wineRetries {
+		if !now.Before(c.Until) {
+			delete(e.wineRetries, key)
+		}
+	}
+	if _, exists := e.wineRetries[k]; !exists && len(e.wineRetries) >= maxProcessLeases {
+		return wineRetryConsent{}, mutationError("capacity", "Temporary consent capacity reached")
+	}
+	c := wineRetryConsent{Request: v.ID, Until: now.Add(wineRetryDuration)}
+	e.wineRetries[k] = c
+	return c, nil
+}
+func retryDescription(f identity.Flow) string {
+	return fmt.Sprintf("For 5 minutes, allow this running Wine process to connect to any %s address on TCP port %d. Other programs sharing an admitted socket can use it.", f.NetworkScope.Zone, f.Remote.Port())
+}
+
+const wineRememberScope = "wine-remember"
+
+func persistentWineRule(v *Event, a identity.Attribution, now time.Time) (policy.Rule, error) {
+	k, ok := reportedRetryKey(v.Flow, a)
+	if !ok {
+		return policy.Rule{}, mutationError("invalid_scope", "A current Wine report and known network zone are required")
+	}
+	zoneModel := ""
+	if v.Flow.NetworkScope.Source == identity.AutomaticZoneModel {
+		zoneModel = identity.AutomaticZoneModel
+	}
+	r := policy.Rule{ID: "user:" + v.ID, Schema: policy.WineConsentSchema, Priority: 100, Version: 1, Action: "allow",
+		Created: now, Executable: k.Executable, Filter: policy.Filter{WineReportedPrefix: k.Prefix, Application: k.Key, Revision: k.Revision,
+			UID: k.UID, Direction: "outgoing", Protocol: "tcp", RemotePort: k.Port, NetworkZone: k.Zone, ZoneModel: zoneModel}}
+	return r, r.Validate()
+}
+
+func persistentWineDescription(f identity.Flow) string {
+	return fmt.Sprintf("Save an Allow for this executable version in this Wine prefix for your user, including future launches, to any %s address on TCP port %d. Other programs sharing an admitted socket can use it. Remove this permission in Rules.", f.NetworkScope.Zone, f.Remote.Port())
+}
+
+// Saving a disabled or expired choice again renews that same inventory entry.
+func (e *Engine) withWineConsentLocked(r policy.Rule) ([]policy.Rule, policy.Rule, error) {
+	next := append([]policy.Rule(nil), e.rules...)
+	for i, old := range next {
+		if old.Schema == policy.WineConsentSchema && old.Filter == r.Filter {
+			if old.Version == ^uint64(0) {
+				return nil, r, mutationError("version_conflict", "Delete the exhausted rule before saving a new choice")
+			}
+			r.ID, r.Created, r.Version = old.ID, old.Created, old.Version+1
+			next[i] = r
+			return next, r, nil
+		}
+	}
+	if len(next) >= 256 {
+		return nil, r, mutationError("capacity", "Rule capacity reached")
+	}
+	return append(next, r), r, nil
+}

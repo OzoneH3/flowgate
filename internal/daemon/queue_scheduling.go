@@ -10,7 +10,7 @@ func (e *Engine) QueuePolicyEpoch() uint64 { return e.queuePolicyEpoch.Load() }
 func (v Event) QueueSchedulingHint() (uint64, time.Time) {
 	until := v.Deadline
 	if v.State == "allowed" {
-		until = time.Time{}
+		until = v.retryUntil
 	}
 	if v.decided != nil && !v.decided.Expires.IsZero() && (until.IsZero() || v.decided.Expires.Before(until)) {
 		until = v.decided.Expires

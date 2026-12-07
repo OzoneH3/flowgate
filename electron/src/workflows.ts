@@ -190,6 +190,7 @@ export async function openRule(source: RuleSource, options: EditorOptions = {}) 
     previewNeedsRefresh = false;
     saving = false;
     const r = draft.rule;
+    if (r.schema === 8) throw Error('Delete the saved Wine permission to review it on the next connection.');
     if (r.network_endpoint) throw Error('Endpoint rules are immutable. Delete and recreate through Endpoint permission.');
     $('editorApplication').textContent =
       `${draft.targetScope === 'process' ? 'This process · ' : targetLabel(r.filter.process) + ' · '}${r.executable || r.filter.application} · ${r.filter.direction} · ${accountLabel(r.filter.uid)}`;
@@ -938,7 +939,7 @@ export function updateWorkflows(next: ClientState) {
           e.preventDefault();
           selected = r.id;
           selectRule();
-          if (e.key === 'Enter' && !r.network_endpoint) void openRule({ id: r.id });
+          if (e.key === 'Enter' && !r.network_endpoint && r.schema !== 8) void openRule({ id: r.id });
         }
       };
       body.append(tr);
@@ -996,7 +997,7 @@ function selectRule() {
   const presetSelected = r?.schema === 5;
   if (endpointSelected && !canManageEndpoints(state.control)) $<HTMLButtonElement>('deleteRule').disabled = true;
   for (const id of ['editRule', 'toggleRule']) {
-    $<HTMLButtonElement>(id).disabled ||= presetSelected || endpointSelected;
+    $<HTMLButtonElement>(id).disabled ||= presetSelected || endpointSelected || r?.schema === 8;
     $<HTMLButtonElement>(id).title = endpointSelected ? 'Recreate through Endpoint permission to change scope.' : presetSelected
       ? 'Manage this legacy preset through the Essential API.'
       : '';
@@ -1015,7 +1016,7 @@ function selectRule() {
         ],
         [
           'Target',
-          r.network_endpoint ? 'Network endpoint · all matching users/programs' : r.preset
+          r.filter.wine_reported_prefix ? 'Executable reported by Wine' : r.network_endpoint ? 'Network endpoint · all matching users/programs' : r.preset
             ? r.filter.peer_service
               ? 'All programs → exact local service'
               : r.filter.all_programs
@@ -1023,6 +1024,7 @@ function selectRule() {
                 : 'Exact application'
             : targetLabel(r.filter.process),
         ],
+        ...(r.filter.wine_reported_prefix ? [['Wine prefix', r.filter.wine_reported_prefix], ['Rule scope', 'This executable revision, account, network zone and TCP service. A program sharing an admitted socket can use it. Delete the rule to ask again.']] : []),
         ...(r.network_endpoint ? [['Scope', ENDPOINT_SCOPE], ['Precedence', ENDPOINT_PRECEDENCE], ['Removal / expiry', ENDPOINT_LIFETIME], ['Changes', 'Delete and recreate; generic edit and enable/disable are unavailable.']] : []),
         ...(r.preset
           ? [

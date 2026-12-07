@@ -272,3 +272,23 @@ footer {
 
 /* Optional column labels for user layouts of the same scope controls. */
 .scope-caption, .scope-value, .scope-layout-direction, .scope-layout-protocol { display: none; }
+
+#requestCard.reported-wine-request .reported-consent-note {
+  grid-area: onceNote;
+  min-width: 0;
+  line-height: 1.4;
+}
+.reported-consent-note p { margin: .4em 0; }
+#requestCard.reported-wine-request #decisionActions {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+#requestCard.reported-wine-request #decisionActions button { min-width: 0; }
+.reported-wine-paths { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; }
+.reported-wine-paths dd { overflow-wrap: anywhere; }
+#requestCard.reported-wine-request .nl-fields dd { min-width: 0; overflow-wrap: anywhere; }
+
+.reported-choice { display: flex; flex-wrap: wrap; align-items: center; gap: .5em; margin-bottom: .6em; }
+.reported-consent-note p:empty { display: none; }

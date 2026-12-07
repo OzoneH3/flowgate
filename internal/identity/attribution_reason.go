@@ -1,5 +1,7 @@
 package identity
 
+import "fmt"
+
 // Attribution reason codes describe the observation that produced a result.
 // They are diagnostics, not permission authority or proof of a root cause.
 // Empty codes are retained for legacy/injected results; consumers must not infer
@@ -33,4 +35,7 @@ const (
 // cannot retain an earlier native-success diagnostic. It changes no authority.
 func (a *Attribution) setReason(code, reason string) {
 	a.ReasonCode, a.Reason = code, reason
+	if failure := a.DescriptorReadFailure; failure != nil && code == ReasonProcessVisibilityIncomplete {
+		a.Reason += fmt.Sprintf(" (descriptor_unreadable: errno %d)", failure.Errno)
+	}
 }

@@ -22,6 +22,7 @@ import (
 )
 
 type WindowsOwner struct {
+	DetailError   uint32 `json:"detail_error,omitempty"`
 	UnixPID       int    `json:"unix_pid,omitempty"`
 	Family        int    `json:"family"`
 	Scope         uint32 `json:"scope_id"`
@@ -51,6 +52,7 @@ type TableEvidence struct {
 	Generation string `json:"table_generation,omitempty"`
 }
 type tableSnapshot struct {
+	Skipped                        int `json:"unrelated_rows_skipped,omitempty"`
 	diagnosticBegin, diagnosticEnd time.Time
 	Kind                           string         `json:"kind,omitempty"`
 	Family                         int            `json:"family"`
@@ -414,12 +416,40 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 	a.Application = nil
 	a.Association = nil
 	a.Status = "unidentified"
-	a.setReason(ReasonRuntimeEvidenceIncomplete, "Wine census relationship incomplete")
-	if !a.VisibilityComplete || len(a.Sockets) != 1 || broker.Application.Prefix != w.prefix || (f.Direction != "incoming" && f.Direction != "outgoing") {
+	// The native observation already explains whether the socket changed, the
+	// kernel recheck failed, or holder enumeration was incomplete. Keep that
+	// evidence when refusing the broker, before a Windows table is consulted.
+	if !a.VisibilityComplete {
+		if a.DescriptorReadFailure != nil && a.DescriptorReadFailure.Errno == syscall.EACCES &&
+			f.Direction == "outgoing" && f.Protocol == "tcp" && len(a.Sockets) == 1 && w.session != nil {
+			a.bindWineReport(f, w.observeDeniedTuple(f, a.Sockets[0], broker, serverValid), broker)
+		}
+		switch a.ReasonCode {
+		case ReasonSocketChanged, ReasonSocketCensusUnavailable, ReasonMultipleCandidates:
+		case ReasonProcessVisibilityIncomplete:
+			if a.DescriptorReadFailure == nil && len(a.diagnosticIssues) != 0 {
+				a.Reason += " (" + strings.Join(a.diagnosticIssues, ", ") + ")"
+			}
+		default:
+			a.setReason(ReasonProcessVisibilityIncomplete, "incomplete Linux socket ownership observation")
+		}
+		return nil, a
+	}
+	if len(a.Sockets) != 1 {
+		a.setReason(ReasonMultipleCandidates, "Wine census requires exactly one Linux socket")
+		return nil, a
+	}
+	if broker.Application.Prefix != w.prefix {
+		a.setReason(ReasonRuntimeEvidenceIncomplete, "broker prefix differs from selected Wine session")
+		return nil, a
+	}
+	if f.Direction != "incoming" && f.Direction != "outgoing" {
+		a.setReason(ReasonRuntimeEvidenceIncomplete, "unsupported flow direction for Wine census")
 		return nil, a
 	}
 	for _, p := range a.Owners {
 		if p.PID != broker.PID && (p.Application.Kind != "wine" || p.Application.Prefix != w.prefix || p.UID != broker.UID) {
+			a.setReason(ReasonRuntimeHolderConflict, "visible non-broker holder differs in application kind, prefix or user")
 			return nil, a
 		}
 	}
@@ -469,6 +499,7 @@ func (w *WineTable) finishCensus(f Flow, a, again Attribution, broker *Process, 
 	rowsValid := err == nil
 	defer func() { diagnosticBookends(f, initial, again, broker, first, second, rows, rows2, result, rowsValid) }()
 	if err != nil {
+		a.setReason(ReasonRuntimeCensusUnavailable, err.Error())
 		return a
 	}
 	b, _ := json.Marshal(rows)
@@ -486,14 +517,17 @@ func (w *WineTable) finishCensus(f Flow, a, again Attribution, broker *Process, 
 	}
 	win := strings.ReplaceAll(rows[0].Image, "\\", "/")
 	if len(win) < 3 || win[1] != ':' || win[2] != '/' {
+		a.setReason(ReasonRuntimeIdentityUnverified, "runtime image lacks an absolute drive path")
 		return a
 	}
 	path, err := filepath.EvalSymlinks(filepath.Join(w.prefix, "dosdevices", strings.ToLower(win[:1])+":", win[3:]))
 	if err != nil {
+		a.setReason(ReasonRuntimeIdentityUnverified, "runtime image path unavailable in selected prefix")
 		return a
 	}
 	revision := stamp(path)
 	if revision == "" || !imageVisible(broker, path, revision) {
+		a.setReason(ReasonRuntimeIdentityUnverified, "runtime image revision not corroborated for the selected broker")
 		return a
 	}
 	app := Application{Kind: "wine", Name: filepath.Base(path), Executable: path, Revision: revision, Prefix: w.prefix, Runtime: w.broker, Evidence: []string{"runtime Windows handle-table owner PID plus process creation time and full image path", "one kernel socket cookie and pinned broker image", "snapshot model; not protection against hostile same-user handle transfer"}}

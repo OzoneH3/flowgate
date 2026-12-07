@@ -1,7 +1,10 @@
 package identity
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -140,5 +143,47 @@ func TestHolderTaskListBoundErrorDoesNotRetry(t *testing.T) {
 	err := c.src.sameTopology(10, c.groups[10])
 	if err == nil || holderTopologyChange(err.Error()) {
 		t.Fatalf("bound treated as topology: %v", err)
+	}
+}
+
+func TestDescriptorReadFailureScopedToSelectedSocket(t *testing.T) {
+	for _, injected := range []error{syscall.EACCES, syscall.EIO, syscall.ENOENT} {
+		t.Run(injected.Error(), func(t *testing.T) {
+			f := holderFixture()
+			p := f.proc()
+			read := p.readlink
+			const fd = "/proc/10/task/10/fd/3"
+			p.readlink = func(path string) (string, error) {
+				if path == fd {
+					return "", injected
+				}
+				return read(path)
+			}
+			c := p.census(censusWanted, defaultHolderLimits)
+			if c.Complete {
+				t.Fatal("failed FD recheck became complete")
+			}
+			a := Attribution{Sockets: []Socket{{Inode: 101}}}
+			a.recordDescriptorReadFailure(c)
+			if injected == syscall.ENOENT {
+				if a.DescriptorReadFailure != nil {
+					t.Fatalf("vanished fd classified as unreadable: %+v", a)
+				}
+			} else if f := a.DescriptorReadFailure; f == nil || f.Errno != injected {
+				t.Fatalf("missing exact read failure: %+v", f)
+			}
+			if a.DescriptorReadFailure != nil {
+				a.setReason(ReasonProcessVisibilityIncomplete, "incomplete")
+				encoded, err := json.Marshal(a.DescriptorReadFailure)
+				if err != nil || string(encoded) != fmt.Sprintf("{\"errno\":%d}", injected) || strings.Contains(a.Reason, "/proc/") || strings.Contains(a.Reason, "1000") {
+					t.Fatalf("read failure exposed process information: %s %q", encoded, a.Reason)
+				}
+			}
+			other := Attribution{Sockets: []Socket{{Inode: 102}}}
+			other.recordDescriptorReadFailure(c)
+			if other.DescriptorReadFailure != nil {
+				t.Fatal("another socket inherited a direct read failure")
+			}
+		})
 	}
 }

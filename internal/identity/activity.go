@@ -49,7 +49,8 @@ type FastPathPresentation struct {
 }
 
 type ActivityRow struct {
-	FastPath *FastPathPresentation `json:"fast_path,omitempty"`
+	DescriptorReadFailure *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
+	FastPath              *FastPathPresentation  `json:"fast_path,omitempty"`
 	// Per-socket snapshot witness; never a permission key. A process may also
 	// hold other sockets through only its leader table.
 	HolderWitness      string              `json:"holder_witness,omitempty"`
@@ -224,6 +225,11 @@ func (c *ActivityCollector) collect(localPort uint16) ActivitySnapshot {
 			out.Issues = append(out.Issues, resolved.Issues...)
 		}
 		out.Inaccessible += census.Inaccessible
+		for socket, failure := range census.src.readFailures {
+			for _, index := range wanted[socket] {
+				out.Rows[index].DescriptorReadFailure = failure
+			}
+		}
 		for socket := range resolved.SocketIssues {
 			for _, index := range wanted[socket] {
 				out.Rows[index].Ownership = "Owner metadata unavailable"

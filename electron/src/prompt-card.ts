@@ -16,6 +16,7 @@ export interface CardOptions {
   name: string;
   popup?: boolean;
   rememberMode: boolean;
+  canSaveRules?: boolean;
   forAWhile: boolean;
   rememberOptions: RememberOption[];
   // decision-for-a-while-durations-v1 (FlowGate extension): offered durations.
@@ -86,11 +87,14 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     bar.append(el('span', `${direction} connection`, 'scope-layout-direction'),
       el('span', `${protocol} / ${e.flow.family === 'ipv4' ? 'IPv4' : 'IPv6'}`, 'scope-layout-protocol'));
   }
+  const reported = e.attribution.reported_wine?.application;
   const sides = fromTo(e, summary);
   const programCell = () => {
     // The game's own metadata (icon) never renames the verified title.
     const game = summary.contextApplication || (summary.ownIdentity ? undefined : gameIconApplication(e.attribution.provenance) || o.gameApplication);
-    const heading = summary.contextApplication
+    const heading = reported
+      ? applicationHeading(reported, reported.name, reported.name)
+      : summary.contextApplication
       ? applicationHeading(summary.contextApplication, summary.title)
       : game
       ? applicationHeading(game, summary.title, summary.title)
@@ -111,7 +115,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     addClass(heading, 'nl-program');
     const cell = el('div', '', 'nl-cell');
     cell.append(heading);
-    if (summary.owner) {
+    if (reported) cell.append(el('span', 'Reported by Wine', 'request-owner nl-owner'));
+    if (!reported && summary.owner) {
       // A Proton game is the launch context; the helper owns the socket.
       const owner = el('span', '', 'request-owner nl-owner', 'requestOwner');
       owner.append(el('span', 'socket owner ', 'nl-owner-label'), el('span', summary.owner, 'nl-owner-name'));
@@ -139,7 +144,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
           .catch(() => {});
       cell.append(by);
     }
-    if (summary.note) {
+    if (!reported && summary.note) {
       const note = el('span', summary.note, 'request-owner nl-owner nl-unverified', 'requestHostedNote');
       note.title = e.attribution.application?.hosted?.reason || '';
       cell.append(note);
@@ -174,10 +179,12 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     fields.append(el('dt', label), dd);
     return dd;
   };
-  const appField = empty('Application:', 'fieldApplication');
-  appField.append(el('span', f.application, 'nl-link'));
-  appField.title = f.executable;
-  row(fields, 'Process Id:', f.process, 'fieldProcess');
+  if (!reported) {
+    const appField = empty('Application:', 'fieldApplication');
+    appField.append(el('span', f.application, 'nl-link'));
+    appField.title = f.executable;
+    row(fields, 'Process Id:', f.process, 'fieldProcess');
+  }
   for (const [label, id, ep] of [
     ['Local Address:', 'fieldLocal', f.local],
     ['Remote Address:', 'fieldRemote', f.remote],
@@ -206,6 +213,26 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
   card.append(route, meta);
+  if (reported) {
+    card.classList.add('reported-wine-request');
+    const note = el('div', '', 'reported-consent-note');
+    const savedScope = o.canSaveRules && e.scope_previews['wine-remember'];
+    const retryScope = e.scope_previews['wine-retries'];
+    if (savedScope || retryScope) {
+      const label = el('label', 'Allow for ', 'reported-choice');
+      const select = el('select', '', '', 'wineAllowScope');
+      if (savedScope) select.append(new Option('This and future launches', 'wine-remember'));
+      select.append(new Option('This connection', 'once'));
+      if (retryScope) select.append(new Option('5 minutes', 'wine-retries'));
+      label.append(select);
+      note.append(label);
+    }
+    note.append(el('p', e.permission), el('p', savedScope || '', 'reported-scope', 'wineScopeText'));
+    const paths = el('dl', '', 'reported-wine-paths');
+    row(paths, 'Wine prefix', reported.prefix || '');
+    note.append(paths);
+    card.append(note);
+  }
   // The popup also keeps the application and peer visible when collapsed.
   chevron.onclick = () => {
     const collapsed = !fields.hidden;
@@ -249,7 +276,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   row(conn, 'Deadline', e.deadline);
 
   const app = section(details, 'Application', 'application').list;
-  row(app, 'Executable', e.attribution.application?.executable || 'Unavailable');
+  row(app, reported ? 'Executable reported by Wine' : 'Executable', reported?.executable || e.attribution.application?.executable || 'Unavailable');
+  if (reported?.prefix) row(app, 'Wine prefix', reported.prefix);
   if (e.attribution.permission_target?.prefix) row(app, 'Prefix', e.attribution.permission_target.prefix);
   row(
     app,
@@ -297,7 +325,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   }
 
   const rule = section(details, 'Rule', 'rule').list;
-  const lines = targetLines(e.attribution.permission_target);
+  const lines = reported ? [] : targetLines(e.attribution.permission_target);
   if (lines.length) {
     // Scope of the option currently selected; the renderer switches it.
     const scope = row(rule, 'Selected', `${lines[0].label}: ${lines[0].text}`, 'permissionScope');
@@ -306,7 +334,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       scope.dataset[line.label === 'Once' ? 'once' : line.label === 'Remember' ? 'remember' : 'forAWhile'] =
         `${line.label}: ${line.text}`;
   }
-  if (e.attribution.permission_target) {
+  if (!reported && e.attribution.permission_target) {
     row(rule, 'Remember', e.attribution.permission_target.remember);
     if (e.attribution.permission_target.shared_with_note)
       row(rule, 'Shared', e.attribution.permission_target.shared_with_note);
