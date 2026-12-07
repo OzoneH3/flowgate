@@ -28,6 +28,9 @@ func TestReportedWineBinding(t *testing.T) {
 		func(v *Attribution) { v.diagnosticIssues = append(v.diagnosticIssues, "holder_groups_changed") },
 		func(v *Attribution) { v.diagnosticIssues = []string{"holder_census_incomplete"} },
 		func(v *Attribution) {
+			v.diagnosticIssues = []string{"fd_table_unreadable", "recheck_budget", "holder_census_incomplete"}
+		},
+		func(v *Attribution) {
 			v.Owners = append(v.Owners, Process{PID: 8, Application: Application{Executable: "/path/beta.exe"}})
 		},
 		func(v *Attribution) {

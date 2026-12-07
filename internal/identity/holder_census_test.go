@@ -638,3 +638,35 @@ func TestHolderCensusDeadlineDuringDescriptorRecheck(t *testing.T) {
 		t.Fatalf("deadline not checked during FD loop: reads=%d err=%v", reads, err)
 	}
 }
+
+func TestRepeatedUnreadableGroupBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*censusProc)
+		scoped bool
+	}{
+		{"same unreadable group", func(*censusProc) {}, true},
+		{"replaced generation", func(f *censusProc) { f.groups[60][60].start = "replacement" }, false},
+		{"another group needs the budget", func(f *censusProc) {
+			f.groups[61] = map[int]*censusTask{61: {start: "new", table: 600}}
+			f.tables[600] = map[int]string{3: "file"}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := holderFixture()
+			f.fdErr[60] = syscall.EACCES
+			c := f.proc().census(censusWanted, defaultHolderLimits)
+			if c.Complete || c.unreadableTGID != 60 || !slices.Equal(c.Issues, []string{"fd_table_unreadable"}) {
+				t.Fatal(c.Issues)
+			}
+			delete(f.fdErr, 60)
+			f.tables[f.task(60).table] = map[int]string{2: "file", 3: "file"}
+			c.lim.FDs = c.budget.fds
+			tc.change(f)
+			d := c.RecheckDetail()
+			if d.Err == nil || (d.Err.Error() == "unreadable_table_recheck_fd_limit") != tc.scoped {
+				t.Fatalf("incorrect incomplete census outcome: %v", d.Err)
+			}
+		})
+	}
+}

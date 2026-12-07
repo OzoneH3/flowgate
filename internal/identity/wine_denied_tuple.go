@@ -184,6 +184,10 @@ func (a *Attribution) wineReportEligible() bool {
 		case cause:
 			found = true
 		case "holder_census_incomplete":
+		case "unreadable_table_recheck_fd_limit":
+			if selectedDenied {
+				return false
+			}
 		default:
 			return false
 		}

@@ -240,6 +240,18 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 		global("group_limit")
 		return d
 	}
+	// The initially unreadable group cannot restore complete attribution.
+	// Check all other groups first so an exhausted repeat of that same read
+	// can be distinguished from leaving a different group unchecked.
+	var repeat int
+	if c.Inaccessible == 1 && len(c.Issues) == 1 && c.Issues[0] == "fd_table_unreadable" && c.unreadableGroup != nil {
+		if i := slices.Index(groups, c.unreadableTGID); i >= 0 {
+			groups = slices.Clone(groups)
+			last := len(groups) - 1
+			groups[i], groups[last] = groups[last], groups[i]
+			repeat = c.unreadableTGID
+		}
+	}
 	for _, tgid := range groups {
 		if p.late() {
 			global("time_limit")
@@ -277,6 +289,10 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 		}
 		fresh, code := p.scanStableGroup(tgid, c.wanted, c.lim, &budget.tasks, &budget.fds)
 		if code == "stop" {
+			if tgid == repeat && c.sameUnreadableRepeat(tgid, fresh, budget, d) {
+				global("unreadable_table_recheck_fd_limit")
+				return d
+			}
 			global("recheck_budget")
 			return d
 		}
@@ -291,4 +307,23 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 	}
 	slices.Sort(d.Appeared)
 	return d
+}
+
+// Scope the diagnostic only after checking every other group. Both ordinary
+// attribution and this recheck stay incomplete. The sole consumer of this
+// detail is a freshly authenticated connection-only Wine permission request.
+func (c HolderCensus) sameUnreadableRepeat(tgid int, fresh *holderGroup, budget *holderBudget, d HolderRecheck) bool {
+	old := c.unreadableGroup
+	if old == nil || fresh == nil || old.start != fresh.start || budget.fds < c.lim.FDs || budget.tasks >= c.lim.Tasks {
+		return false
+	}
+	if d.Err == nil || d.Err.Error() != "census_incomplete" || len(d.Groups) != 0 || len(d.Appeared) != 0 || len(d.Reconcilable) != 0 {
+		return false
+	}
+	for path, socket := range fresh.paths {
+		if old.paths[path] != socket {
+			return false
+		}
+	}
+	return !c.src.late() && c.src.sameTopology(tgid, old) == nil && !c.src.late()
 }

@@ -63,9 +63,12 @@ type DescriptorReadFailure struct {
 }
 
 type HolderCensus struct {
-	Holders  []Holder
-	Complete bool
-	Issues   []string
+	// Partial observations from a table read failure never enter the holder set.
+	unreadableTGID  int
+	unreadableGroup *holderGroup
+	Holders         []Holder
+	Complete        bool
+	Issues          []string
 	// Inaccessible counts thread groups whose /proc group, task or descriptor
 	// entries were actually unreadable (not exits, limits or changes).
 	Inaccessible int
@@ -181,6 +184,10 @@ func (p holderProc) censusBudget(wanted map[string]bool, lim holderLimits, budge
 			switch code {
 			case "group_unreadable", "task_list_unreadable", "task_unreadable", "fd_table_unreadable":
 				c.Inaccessible++
+			}
+			if code == "fd_table_unreadable" && g != nil {
+				c.unreadableTGID = tgid
+				c.unreadableGroup = g
 			}
 			if g != nil {
 				for _, socket := range g.paths {
