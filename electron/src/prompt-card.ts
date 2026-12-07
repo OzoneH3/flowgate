@@ -208,6 +208,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   card.append(route, meta);
   const reported = e.attribution.reported_wine?.application;
   if (reported) {
+    card.classList.add('reported-wine-request');
     const evidence = el('dl', '', 'connection-fields');
     row(evidence, 'Reported by Wine', reported.executable);
     row(evidence, 'Wine prefix', reported.prefix || '');

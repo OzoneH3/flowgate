@@ -3166,21 +3166,18 @@ function updateDecisions() {
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
   if (e?.attribution.reported_wine) {
-    for (const id of ['decisionOptions','rememberPanel','forAWhileDurationWrap','forAWhileNote','allowForAWhile','blockForAWhile','futureApplicationRule']) {
-      const node=$(id);
-      if(node) node.hidden=true;
+    const remember = $<HTMLInputElement>('rememberToggle');
+    if (remember) remember.disabled = true;
+    for (const action of ['allow', 'block'] as const) {
+      const button = $<HTMLButtonElement>(action);
+      if (!button) continue;
+      button.hidden = false;
+      button.textContent = action === 'allow' ? 'Allow this connection once' : 'Block this connection';
+      button.title = button.textContent;
+      button.disabled = pacing || !actionable(e, 'once');
     }
-    const remember=$<HTMLInputElement>('rememberToggle');
-    if(remember) remember.disabled=true;
-    for(const action of ['allow','block'] as const) {
-      const button=$<HTMLButtonElement>(action);
-      if(!button) continue;
-      button.hidden=false;
-      button.textContent=action==='allow'?'Allow this connection once':'Block this connection';
-      button.disabled = pacing || !actionable(e,'once');
-    }
-    const heading=$('requestApplication');
-    if(heading) heading.textContent=e.attribution.reported_wine.application.name+' · reported by Wine';
+    const heading = $('requestApplication');
+    if (heading) heading.textContent = e.attribution.reported_wine.application.name + ' · reported by Wine';
   }
   measurePrompt();
 }

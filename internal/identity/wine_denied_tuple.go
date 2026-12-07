@@ -164,7 +164,7 @@ func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, server
 }
 
 func (a *Attribution) bindWineReport(f Flow, r *WineConnectionReport, broker *Process) {
-	if r == nil || a.Fingerprint == "" || a.ReasonCode != ReasonProcessVisibilityIncomplete || !slices.Contains(a.diagnosticIssues, "descriptor_unreadable") || !sameBrokerGeneration(*broker, a.Owners) || !consistentWineHolders(a.Owners, *broker, r.Application) {
+	if r == nil || a.DescriptorReadFailure == nil || a.DescriptorReadFailure.Errno != unix.EACCES || a.Fingerprint == "" || a.ReasonCode != ReasonProcessVisibilityIncomplete || !slices.Contains(a.diagnosticIssues, "descriptor_unreadable") || !sameBrokerGeneration(*broker, a.Owners) || !consistentWineHolders(a.Owners, *broker, r.Application) {
 		return
 	}
 	for _, issue := range a.diagnosticIssues {

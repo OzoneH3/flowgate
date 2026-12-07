@@ -1900,3 +1900,9 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
 .quick-editor #uploadDetailsBody p:empty { display: none; }
 .quick-editor #uploadDetailsBody details { margin-bottom: 8px; }
 .shaping-detail-note { color: var(--fg-muted); }
+
+/* Only a held connection can be decided when the Wine holder census is incomplete. */
+#requestCard.reported-wine-request :is(#decisionOptions, #rememberPanel, #forAWhileDurationWrap,
+  #forAWhileNote, #allowForAWhile, #blockForAWhile, #futureApplicationRule, #createRule) {
+  display: none !important;
+}
