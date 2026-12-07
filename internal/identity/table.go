@@ -420,7 +420,7 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 	// kernel recheck failed, or holder enumeration was incomplete. Keep that
 	// evidence when refusing the broker, before a Windows table is consulted.
 	if !a.VisibilityComplete {
-		if a.DescriptorReadFailure != nil && a.DescriptorReadFailure.Errno == syscall.EACCES &&
+		if a.wineReportEligible() &&
 			f.Direction == "outgoing" && f.Protocol == "tcp" && len(a.Sockets) == 1 && w.session != nil {
 			a.bindWineReport(f, w.observeDeniedTuple(f, a.Sockets[0], broker, serverValid), broker)
 		}

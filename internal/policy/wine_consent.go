@@ -37,7 +37,7 @@ func (r Rule) wineConsentApplies(f identity.Flow, a identity.Attribution, app *i
 		return false
 	}
 	if report := a.ReportedWine; report != nil {
-		return report.Cookie != "" && report.Generation != "" && report.BrokerPID > 0 && report.BrokerStart != "" && report.Row.PID > 0 && report.Row.Created > 0
+		return !report.ConnectionOnly && report.Cookie != "" && report.Generation != "" && report.BrokerPID > 0 && report.BrokerStart != "" && report.Row.PID > 0 && report.Row.Created > 0
 	}
 	return a.VisibilityComplete && a.Application != nil
 }

@@ -17,6 +17,31 @@ func TestReportedWineBinding(t *testing.T) {
 	if a.ReportedWine == nil || a.Principal() != nil || a.Application != nil {
 		t.Fatal("expected a report with no application permission authority")
 	}
+	table := baseline
+	table.DescriptorReadFailure = nil
+	table.diagnosticIssues = []string{"fd_table_unreadable", "holder_census_incomplete"}
+	table.bindWineReport(f, &report, &broker)
+	if table.ReportedWine == nil || !table.ReportedWine.ConnectionOnly || table.Fingerprint == a.Fingerprint || table.Principal() != nil {
+		t.Fatal("table failure must yield a distinct, connection-only report")
+	}
+	for _, change := range []func(*Attribution){
+		func(v *Attribution) { v.diagnosticIssues = append(v.diagnosticIssues, "holder_groups_changed") },
+		func(v *Attribution) { v.diagnosticIssues = []string{"holder_census_incomplete"} },
+		func(v *Attribution) {
+			v.Owners = append(v.Owners, Process{PID: 8, Application: Application{Executable: "/path/beta.exe"}})
+		},
+		func(v *Attribution) {
+			v.Owners = append(v.Owners, Process{PID: 8, Application: Application{Executable: app.Executable, Prefix: "/b"}})
+		},
+	} {
+		v := table
+		v.ReportedWine = nil
+		change(&v)
+		v.bindWineReport(f, &report, &broker)
+		if v.ReportedWine != nil {
+			t.Fatal("conflicting or insufficient evidence prompted")
+		}
+	}
 	for _, edit := range []func(*WineConnectionReport){func(r *WineConnectionReport) { r.Cookie = "other" }, func(r *WineConnectionReport) { r.Generation = "two" }, func(r *WineConnectionReport) { r.Row.Created++ }, func(r *WineConnectionReport) { r.Application.Prefix = "/b" }, func(r *WineConnectionReport) { r.Application.Executable = "/path/beta.exe" }} {
 		changed := report
 		edit(&changed)

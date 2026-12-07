@@ -118,7 +118,7 @@ func TestTimedReportedWineConsent(t *testing.T) {
 		t.Fatal(next.State)
 	}
 	for _, change := range []func(*identity.WineConnectionReport){
-		func(r *identity.WineConnectionReport) { r.Row.Created++ }, func(r *identity.WineConnectionReport) { r.Row.PID++ }, func(r *identity.WineConnectionReport) { r.Generation = "other" }, func(r *identity.WineConnectionReport) { r.Application.Prefix = "/b" }, func(r *identity.WineConnectionReport) { r.Application.Key = "beta" }, func(r *identity.WineConnectionReport) { r.UID++ }, func(r *identity.WineConnectionReport) { r.Application.Revision = "v2" },
+		func(r *identity.WineConnectionReport) { r.ConnectionOnly = true }, func(r *identity.WineConnectionReport) { r.Row.Created++ }, func(r *identity.WineConnectionReport) { r.Row.PID++ }, func(r *identity.WineConnectionReport) { r.Generation = "other" }, func(r *identity.WineConnectionReport) { r.Application.Prefix = "/b" }, func(r *identity.WineConnectionReport) { r.Application.Key = "beta" }, func(r *identity.WineConnectionReport) { r.UID++ }, func(r *identity.WineConnectionReport) { r.Application.Revision = "v2" },
 	} {
 		different := report
 		change(&different)
@@ -186,6 +186,21 @@ func TestSavedWineConsentSurvivesRelaunch(t *testing.T) {
 	report.BrokerPID++
 	if v := observe("3002", "198.51.100.3:443", report); v.State != "allowed" || v.Rule != disk[0].ID {
 		t.Fatal("relaunch", v.State, v.Rule)
+	}
+	table := report
+	table.ConnectionOnly = true
+	only := observe("3010", "198.51.100.3:443", table)
+	other := observe("3011", "198.51.100.3:443", table)
+	if only.State != "awaiting-decision" || len(only.ScopePreviews) != 1 || only.ScopePreviews["once"] == "" || only.RequestGroup == other.RequestGroup {
+		t.Fatalf("expected independent once-only request: %s %v", only.State, only.ScopePreviews)
+	}
+	for _, scope := range []string{wineRetriesScope, wineRememberScope} {
+		if _, err = e.Decide(only.ID, "allow", scope, 1000, false); err == nil {
+			t.Fatal("broader scope allowed", scope)
+		}
+	}
+	if _, err = e.Decide(only.ID, "allow", "once", 1000, false); err != nil || e.RetainedState(only.ID, "3010") != "allow" || e.RetainedState(other.ID, "3011") != "pending" {
+		t.Fatal("once decision escaped held request or failed", err)
 	}
 	for _, change := range []func(*identity.WineConnectionReport){
 		func(r *identity.WineConnectionReport) { r.Application.Executable = "/games/beta.exe" },

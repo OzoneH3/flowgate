@@ -31,7 +31,7 @@ type wineRetryConsent struct {
 
 func reportedRetryKey(f identity.Flow, a identity.Attribution) (wineRetryKey, bool) {
 	r := a.ReportedWine
-	if r == nil || f.Direction != "outgoing" || f.Protocol != "tcp" || f.NetNS == "" || f.Remote.Port() == 0 ||
+	if r == nil || r.ConnectionOnly || f.Direction != "outgoing" || f.Protocol != "tcp" || f.NetNS == "" || f.Remote.Port() == 0 ||
 		f.NetworkScope.State != "known" || f.NetworkScope.Zone == "" || f.NetworkScope.Revision == "" ||
 		r.Application.Key == "" || r.Application.Revision == "" || r.Application.Prefix == "" || r.Application.Executable == "" ||
 		r.BrokerPID <= 0 || r.BrokerStart == "" || r.Generation == "" || r.Row.PID == 0 || r.Row.Created == 0 || r.Cookie == "" {

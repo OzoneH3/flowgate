@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -16,13 +15,15 @@ import (
 )
 
 type WineConnectionReport struct {
-	Application Application  `json:"application"`
-	UID         uint32       `json:"uid"`
-	BrokerPID   int          `json:"broker_pid"`
-	BrokerStart string       `json:"broker_start"`
-	Generation  string       `json:"generation"`
-	Row         WindowsOwner `json:"row"`
-	Cookie      string       `json:"cookie"`
+	// ConnectionOnly requires a fresh operator choice for this socket even when a saved Wine consent exists.
+	ConnectionOnly bool         `json:"connection_only,omitempty"`
+	Application    Application  `json:"application"`
+	UID            uint32       `json:"uid"`
+	BrokerPID      int          `json:"broker_pid"`
+	BrokerStart    string       `json:"broker_start"`
+	Generation     string       `json:"generation"`
+	Row            WindowsOwner `json:"row"`
+	Cookie         string       `json:"cookie"`
 }
 
 // The table lock serializes request/reply exchange. This report can identify a
@@ -163,16 +164,40 @@ func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, server
 	return &WineConnectionReport{Application: app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: snap.Rows[0], Cookie: s.Cookie}
 }
 
-func (a *Attribution) bindWineReport(f Flow, r *WineConnectionReport, broker *Process) {
-	if r == nil || a.DescriptorReadFailure == nil || a.DescriptorReadFailure.Errno != unix.EACCES || a.Fingerprint == "" || a.ReasonCode != ReasonProcessVisibilityIncomplete || !slices.Contains(a.diagnosticIssues, "descriptor_unreadable") || !sameBrokerGeneration(*broker, a.Owners) || !consistentWineHolders(a.Owners, *broker, r.Application) {
-		return
+// Permit only the two specific incomplete-census outcomes for which the
+// operator can review a current, independently authenticated TCP owner row.
+func (a *Attribution) wineReportEligible() bool {
+	if a.VisibilityComplete || a.Fingerprint == "" || a.ReasonCode != ReasonProcessVisibilityIncomplete {
+		return false
 	}
+	selectedDenied := a.DescriptorReadFailure != nil
+	cause := "fd_table_unreadable"
+	if selectedDenied {
+		if a.DescriptorReadFailure.Errno != unix.EACCES {
+			return false
+		}
+		cause = "descriptor_unreadable"
+	}
+	found := false
 	for _, issue := range a.diagnosticIssues {
-		if issue != "descriptor_unreadable" && issue != "holder_census_incomplete" {
-			return
+		switch issue {
+		case cause:
+			found = true
+		case "holder_census_incomplete":
+		default:
+			return false
 		}
 	}
-	a.ReportedWine = r
-	b, _ := json.Marshal(r)
+	return found
+}
+
+func (a *Attribution) bindWineReport(f Flow, r *WineConnectionReport, broker *Process) {
+	if r == nil || !a.wineReportEligible() || !sameBrokerGeneration(*broker, a.Owners) || !consistentWineHolders(a.Owners, *broker, r.Application) {
+		return
+	}
+	report := *r
+	report.ConnectionOnly = a.DescriptorReadFailure == nil
+	a.ReportedWine = &report
+	b, _ := json.Marshal(report)
 	a.Fingerprint = digest(fmt.Sprintf("%s|%s|%s", a.Fingerprint, f.Key(), b))
 }
