@@ -267,7 +267,7 @@ export interface RequestEvent {
   // local-pair-v1: other endpoint of a same-host connection (exact reversed tuple).
   local_peer?: LocalPeer;
   remembered_filter?: RuleFilter;
-  scope_previews: Partial<Record<Scope | 'wine-remember' | 'wine-retries' | 'for-a-while' | 'process-remember', string>>;
+  scope_previews: Partial<Record<Scope | 'wine-remember' | 'wine-retries' | 'wine-process' | 'for-a-while' | 'process-remember', string>>;
   // Equivalent repeated requests share a group (backend `request_group`).
   request_group?: string;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
@@ -466,7 +466,7 @@ export interface Decision {
   id: string;
   action: Action;
   // 'for-a-while' (decision-for-a-while-v1): Once plus a 15 s process-instance lease; never a rule.
-  scope: Scope | 'for-a-while' | 'wine-retries' | 'wine-remember';
+  scope: Scope | 'for-a-while' | 'wine-retries' | 'wine-process' | 'wine-remember';
   network_zone?: 'any' | NetworkZone;
   zone_revision?: string;
   preview_token?: string;
@@ -760,7 +760,7 @@ function event(v: unknown): RequestEvent {
     a = object(e.attribution),
     scopes = object(e.scope_previews);
   const previews: RequestEvent['scope_previews'] = {};
-  for (const key of ['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'wine-remember', 'process-remember'] as const)
+  for (const key of ['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'wine-process', 'wine-remember', 'process-remember'] as const)
     if (typeof scopes[key] === 'string' && scopes[key]) previews[key] = scopes[key] as string;
   if (!string(e.id) || !Number.isFinite(Date.parse(string(e.deadline))))
     throw Error('Invalid request identity/deadline');
@@ -1214,7 +1214,7 @@ export function validateDecision(v: unknown): Decision {
     !string(d.generation) ||
     string(d.generation).length > 256 ||
     !['allow', 'block'].includes(string(d.action)) ||
-    !['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'wine-remember'].includes(string(d.scope))
+    !['once', 'application', 'persistent', 'for-a-while', 'wine-retries', 'wine-process', 'wine-remember'].includes(string(d.scope))
   )
     throw Error('Invalid decision');
   if (
@@ -1223,7 +1223,7 @@ export function validateDecision(v: unknown): Decision {
       (d.duration_seconds !== undefined && !validForAWhileSeconds(d.duration_seconds)))
   )
     throw Error('Invalid For a while decision');
-  if (d.scope === 'wine-retries' || d.scope === 'wine-remember') {
+  if (d.scope === 'wine-retries' || d.scope === 'wine-process' || d.scope === 'wine-remember') {
     if (d.action !== 'allow' || ['network_zone','zone_revision','preview_token','remember','duration_seconds'].some(k => d[k] !== undefined))
       throw Error('Invalid Wine consent');
     return d as unknown as Decision;
@@ -1458,13 +1458,14 @@ function ruleVersion(v: unknown): number {
 /** Whether a stored rule applies to this revision of its application, per the daemon. */
 export const ruleCoversRevision = (rule: Rule, revision: string) =>
   rule.filter.revision === revision || (rule.follows_updates === true && !rule.filter.process);
+export const isWineConsentSchema = (schema: unknown) => schema === 8 || schema === 9;
 export function parseRule(v: unknown): Rule {
   const r = object(v),
     filter = ruleFilter(r.filter);
   if (r.network_endpoint !== undefined && (r.network_endpoint !== true || r.schema !== 7)) throw Error('Invalid endpoint rule schema');
   let preset: Rule['preset'];
-  if (r.schema !== 8 && object(r.filter).wine_reported_prefix !== undefined) throw Error('Unexpected Wine consent scope');
-  if (r.schema === 8) {
+  if (!isWineConsentSchema(r.schema) && object(r.filter).wine_reported_prefix !== undefined) throw Error('Unexpected Wine consent scope');
+  if (isWineConsentSchema(r.schema)) {
     const f = object(r.filter);
     const keys = ['wine_reported_prefix', 'application', 'revision', 'uid', 'direction', 'protocol', 'remote_port', 'network_zone', 'zone_model'];
     if (!filter.wine_reported_prefix?.startsWith('/') || !string(r.executable).startsWith('/') ||

@@ -218,16 +218,17 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const note = el('div', '', 'reported-consent-note');
     const savedScope = o.canSaveRules && e.scope_previews['wine-remember'];
     const retryScope = e.scope_previews['wine-retries'];
-    if (savedScope || retryScope) {
+    const processScope = e.scope_previews['wine-process'];
+    if (savedScope || retryScope || processScope) {
       const label = el('label', 'Allow for ', 'reported-choice');
       const select = el('select', '', '', 'wineAllowScope');
-      if (savedScope) select.append(new Option('This and future launches', 'wine-remember'));
-      select.append(new Option('This connection', 'once'));
       if (retryScope) select.append(new Option('5 minutes', 'wine-retries'));
+      if (processScope) select.append(new Option('Until this program exits', 'wine-process'));
+      if (savedScope) select.append(new Option('This and future launches', 'wine-remember'));
       label.append(select);
       note.append(label);
     }
-    note.append(el('p', e.permission), el('p', savedScope || '', 'reported-scope', 'wineScopeText'));
+    note.append(el('p', e.permission), el('p', retryScope || processScope || savedScope || '', 'reported-scope', 'wineScopeText'));
     const paths = el('dl', '', 'reported-wine-paths');
     row(paths, 'Wine prefix', reported.prefix || '');
     note.append(paths);

@@ -18,6 +18,7 @@ import net from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
+  isWineConsentSchema,
   parseReply,
   canDecide,
   validateDecision,
@@ -919,7 +920,7 @@ export class Backend {
   async decide(raw: Decision, onRuleAcknowledged?: () => void, renewTimedReview = false): Promise<Attempt> {
     const d = validateDecision(raw);
     // For a while creates an in-memory lease, not a rule: no rule mutation lock.
-    return d.scope === 'once' || d.scope === 'wine-retries' || d.scope === 'for-a-while'
+    return d.scope === 'once' || d.scope === 'wine-retries' || d.scope === 'wine-process' || d.scope === 'for-a-while'
       ? this.decideInner(d)
       : this.ruleMutation(async () => this.decideInner(
           renewTimedReview ? await this.renewTimedReview(d) : d,
@@ -953,7 +954,7 @@ export class Backend {
     )
       throw Error('Request is no longer actionable; refresh authoritative state');
     const zoned =
-      d.scope !== 'once' && d.scope !== 'wine-retries' && d.scope !== 'wine-remember' &&
+      d.scope !== 'once' && d.scope !== 'wine-retries' && d.scope !== 'wine-process' && d.scope !== 'wine-remember' &&
       !temporary &&
       (c.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) ||
         c.capabilities?.includes(REMEMBER_FIELDS_CAPABILITY));
@@ -1013,7 +1014,7 @@ export class Backend {
         r.decision?.id !== d.id ||
         r.decision.state !== (d.action === 'allow' ? 'allowed' : 'blocked') ||
         (onceMutation && !confirmsOnce(r, onceMutation, d.id, r.decision.state)) ||
-        (d.scope === 'wine-remember' && (!r.saved_rule || r.saved_rule.schema !== 8 ||
+        (d.scope === 'wine-remember' && (!r.saved_rule || !isWineConsentSchema(r.saved_rule.schema) ||
           r.decision.rule !== r.saved_rule.id || r.saved_rule.filter.application !== e.attribution.reported_wine?.application.key ||
           r.saved_rule.filter.wine_reported_prefix !== e.attribution.reported_wine?.application.prefix ||
           r.saved_rule.filter.revision !== e.attribution.reported_wine?.application.revision)) ||
@@ -1030,7 +1031,7 @@ export class Backend {
         };
         // A saved Wine rule may cover other held sockets. Get their current
         // prompt states before advancing to another card from the old list.
-        if (d.scope === 'wine-remember') this.reconcileAfter = this.listIssued;
+        if (d.scope === 'wine-remember' || d.scope === 'wine-retries' || d.scope === 'wine-process') this.reconcileAfter = this.listIssued;
         this.settle(d.generation, [{ id: d.id, state: r.decision.state, event: r.decision }, ...(r.settled ?? [])], r.server_time, r.snapshot_revision);
       }
     } catch (e) {

@@ -1,5 +1,5 @@
 import type { Row } from './model';
-import type { ClientState } from './protocol';
+import { isWineConsentSchema, type ClientState } from './protocol';
 export const SAVED_SHAPING_CAPABILITY = 'saved-shaping-settings-v1';
 export const WINE_SHAPING_CAPABILITY = 'experimental-wine-tcp-shaping-v1';
 export const MAX_STORED_CAPS = 1024;
@@ -31,7 +31,7 @@ export interface BudgetEdit { generation: string; expected_version: number; budg
 export function savedUploadTarget(state: ClientState, target: UploadTarget): UploadTarget | undefined {
   if (!state.control?.connected || !target.application || !target.revision) return;
   const rules = state.control.rules?.filter(rule =>
-    rule.schema !== 8 && !rule.preset && !rule.network_endpoint && !rule.filter.all_programs && !rule.filter.all_uids &&
+    !isWineConsentSchema(rule.schema) && !rule.preset && !rule.network_endpoint && !rule.filter.all_programs && !rule.filter.all_uids &&
     rule.filter.application === target.application && rule.filter.revision === target.revision &&
     rule.filter.uid === target.uid);
   if (rules?.some(rule => rule.native_shaping_identity === true)) return target;

@@ -117,7 +117,7 @@ export interface PromptChoice {
   duration: number;
   // local-pair-v1: the backend-verified pair of this connection (outgoing id
   // first; the incoming id when it exists). Plain Allow/Deny answers exactly it.
-  wineScope?: 'wine-retries' | 'wine-remember';
+  wineScope?: 'wine-retries' | 'wine-process' | 'wine-remember';
   pairIds?: string[];
 }
 export type PromptPlan =

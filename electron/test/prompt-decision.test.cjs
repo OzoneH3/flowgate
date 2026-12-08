@@ -517,7 +517,7 @@ test('reported Wine choices address one pending connection regardless of previou
   assert.equal(promptPlan({ ...e, remainingMs: 0 }, 'allow', choice()).kind, 'unavailable');
 });
 
-for (const scope of ['wine-retries', 'wine-remember']) {
+for (const scope of ['wine-retries', 'wine-process', 'wine-remember']) {
   test(`reported Wine ${scope} requires its own live offer and Allow click`, () => {
     const e = awaitingEvent();
     e.attribution.reported_wine = { application: e.attribution.application };

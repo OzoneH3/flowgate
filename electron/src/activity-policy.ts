@@ -1,6 +1,6 @@
 import { accountLabel } from './accounts';
 import { uploadButton, priorityButton } from "./upload-shaping-view";
-import { runtimeWitness } from './protocol';
+import { isWineConsentSchema, runtimeWitness } from './protocol';
 import { matchesApplicationZone } from './application-zones';
 import { acceptsPublication } from './publication';
 import { applicationHeading } from './application-heading';
@@ -75,7 +75,7 @@ export function scopeLabel(ref: PolicyRuleRef) {
 }
 function savedApplicationBasis(status: ReturnType<typeof ruleStatus>) {
   return [...status.incoming, ...status.outgoing].find((r) =>
-    !r.preset && !r.network_endpoint && r.schema !== 8 && r.schema !== 5 &&
+    !r.preset && !r.network_endpoint && !isWineConsentSchema(r.schema) && r.schema !== 5 &&
     !r.filter.process && !r.filter.all_programs && !r.filter.all_uids &&
     !!r.filter.application && !!r.filter.revision,
   );

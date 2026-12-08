@@ -79,6 +79,8 @@ test('results: a conflicting rule on the other hook is a warning; lost acks are 
   assert.equal(pr.failureResult(Error('not_a_pair: tuples differ')).severity, 'error');
   assert.equal(pr.attemptResult({ phase: 'unknown', message: 'x' }, 'allow').severity, 'unknown');
   assert.equal(pr.attemptResult({ phase: 'acknowledged', message: 'x', scope: 'once' }, 'block').text, 'Denied once');
+  for (const [scope, label] of [['wine-process', 'Allowed until this program exits'], ['wine-retries', 'Allowed for 5 minutes']])
+    assert.equal(pr.attemptResult({ phase: 'acknowledged', message: '', scope }, 'allow').text, label);
   const list = [];
   for (let i = 0; i < 60; i++) pr.pushResult(list, { id: String(i), severity: i % 2 ? 'ok' : 'error' });
   assert.equal(list.length, pr.MAX_RESULTS);

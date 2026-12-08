@@ -114,6 +114,7 @@ type holderTask struct {
 }
 type holderGroup struct {
 	excludedByGroupScan bool
+	matchedGroupSocket  bool
 	start               string
 	leaderExited        bool
 	proven              bool
@@ -339,6 +340,7 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 				g.excludedByGroupScan = true
 				return g, ""
 			}
+			g.matchedGroupSocket = true
 			groupMatches = matches
 		} else if errors.Is(err, fditer.ErrBudget) {
 			*fdCount = lim.FDs

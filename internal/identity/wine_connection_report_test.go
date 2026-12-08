@@ -21,8 +21,13 @@ func TestReportedWineBinding(t *testing.T) {
 	table.DescriptorReadFailure = nil
 	table.diagnosticIssues = []string{"fd_table_unreadable", "holder_census_incomplete"}
 	table.bindWineReport(f, &report, &broker)
-	if table.ReportedWine == nil || !table.ReportedWine.ConnectionOnly || table.Fingerprint == a.Fingerprint || table.Principal() != nil {
-		t.Fatal("table failure must yield a distinct, connection-only report")
+	if table.ReportedWine == nil || !table.ReportedWine.TemporaryOnly {
+		t.Fatal("unscoped table failures cannot use a saved rule")
+	}
+	table.singleUnreadableTable = true
+	table.bindWineReport(f, &report, &broker)
+	if table.ReportedWine == nil || !table.ReportedWine.UnreadableHolderTable || table.ReportedWine.TemporaryOnly || table.Fingerprint == a.Fingerprint || table.Principal() != nil {
+		t.Fatal("table failure must yield a distinct unreadable-table report")
 	}
 	for _, change := range []func(*Attribution){
 		func(v *Attribution) { v.diagnosticIssues = append(v.diagnosticIssues, "holder_groups_changed") },

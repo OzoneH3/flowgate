@@ -659,12 +659,15 @@ func TestRepeatedUnreadableGroupBudget(t *testing.T) {
 			if c.Complete || c.unreadableTGID != 60 || !slices.Equal(c.Issues, []string{"fd_table_unreadable"}) {
 				t.Fatal(c.Issues)
 			}
+			if !c.RecheckDetail().singleUnreadableTable {
+				t.Fatal("stable repeat of the same unreadable table was not recognized")
+			}
 			delete(f.fdErr, 60)
 			f.tables[f.task(60).table] = map[int]string{2: "file", 3: "file"}
 			c.lim.FDs = c.budget.fds
 			tc.change(f)
 			d := c.RecheckDetail()
-			if d.Err == nil || (d.Err.Error() == "unreadable_table_recheck_fd_limit") != tc.scoped {
+			if d.Err == nil || (d.Err.Error() == "unreadable_table_recheck_fd_limit") != tc.scoped || d.singleUnreadableTable != tc.scoped {
 				t.Fatalf("incorrect incomplete census outcome: %v", d.Err)
 			}
 		})

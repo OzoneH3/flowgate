@@ -11,12 +11,20 @@ import (
 // visibility. Older ordinary application Allows never imply this consent.
 const WineConsentSchema = 8
 
+// WineHolderTableConsentSchema also covers a current Wine report when a Linux
+// descriptor table could not be enumerated. Existing rules keep their scope.
+const WineHolderTableConsentSchema = 9
+
+func (r Rule) IsWineConsent() bool {
+	return r.Schema == WineConsentSchema || r.Schema == WineHolderTableConsentSchema
+}
+
 func (r Rule) validateWineConsent() error {
 	f := r.Filter
 	expected := Filter{WineReportedPrefix: f.WineReportedPrefix, Application: f.Application, Revision: f.Revision, UID: f.UID,
 		Direction: "outgoing", Protocol: "tcp", NetworkZone: f.NetworkZone, ZoneModel: f.ZoneModel, RemotePort: f.RemotePort}
 	app := identity.Application{Kind: "wine", Executable: r.Executable, Prefix: f.WineReportedPrefix}
-	if r.Schema != WineConsentSchema || r.ID == "" || r.Action != "allow" || r.Priority != 100 || r.Version == 0 ||
+	if !r.IsWineConsent() || r.ID == "" || r.Action != "allow" || r.Priority != 100 || r.Version == 0 ||
 		r.Preset != nil || r.NetworkEndpoint || r.Invocation != nil || r.ShareWithRoot || r.RootApplication != "" ||
 		f != expected || f.Revision == "" || f.RemotePort == 0 || (f.NetworkZone != "local" && f.NetworkZone != "internet") ||
 		(f.ZoneModel != "" && f.ZoneModel != identity.AutomaticZoneModel) || !filepath.IsAbs(app.Prefix) || filepath.Clean(app.Prefix) != app.Prefix ||
@@ -37,7 +45,10 @@ func (r Rule) wineConsentApplies(f identity.Flow, a identity.Attribution, app *i
 		return false
 	}
 	if report := a.ReportedWine; report != nil {
-		return !report.ConnectionOnly && report.Cookie != "" && report.Generation != "" && report.BrokerPID > 0 && report.BrokerStart != "" && report.Row.PID > 0 && report.Row.Created > 0
+		if report.UnreadableHolderTable && r.Schema != WineHolderTableConsentSchema {
+			return false
+		}
+		return !report.ConnectionOnly && !report.TemporaryOnly && report.Cookie != "" && report.Generation != "" && report.BrokerPID > 0 && report.BrokerStart != "" && report.Row.PID > 0 && report.Row.Created > 0
 	}
 	return a.VisibilityComplete && a.Application != nil
 }

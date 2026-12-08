@@ -197,8 +197,8 @@ func (e *Engine) settleCurrentPolicyLocked(v *Event, a identity.Attribution, now
 	if strings.HasPrefix(rule, wineRetryPrefix) {
 		c, _ := e.retryConsent(flow, a, now)
 		v.retryUntil = c.Until
-		source, scope = "temporary_wine_consent", wineRetriesScope
-		v.Reason = "Temporary Wine retry approval from request " + c.Request + " until " + c.Until.UTC().Format(time.RFC3339)
+		source, scope = "temporary_wine_consent", c.Scope
+		v.Reason = retryDescription(flow, c.Scope) + " Approved by request " + c.Request
 	}
 	if lease != nil {
 		v.Reason += "; " + lease.reason()
@@ -336,6 +336,9 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 			source = "attribution"
 		} else if strings.HasPrefix(v.Rule, wineRetryPrefix) {
 			source, scope = "temporary_wine_consent", wineRetriesScope
+			if v.retryUntil.IsZero() {
+				scope = wineProcessScope
+			}
 		} else if leaseIDOf(v.Rule) != "" {
 			source, scope = ForAWhileSource, ForAWhileScope
 		} else if strings.HasPrefix(v.Rule, "once:") || target.decided == nil {

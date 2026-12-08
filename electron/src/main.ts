@@ -1302,7 +1302,7 @@ app.whenReady().then(async () => {
       nextRemember = carry;
       promptAnswered(e.sender);
     }), renewTimedReview);
-    if (d.scope === 'once' || d.scope === 'wine-retries' || d.scope === 'for-a-while') promptAnswered(e.sender);
+    if (d.scope === 'once' || d.scope === 'for-a-while') promptAnswered(e.sender);
     else void run.then(a => {
       const ref=promptRefs.get(e.sender.id);
       if (a.phase === 'acknowledged' && ref?.id === d.id && ref.generation === d.generation) {

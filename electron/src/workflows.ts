@@ -10,7 +10,7 @@ import { setupProtectionControls } from './protection-view';
 import { ZONE_CAPABILITY, zoneLabel, zoneRuleLabel } from './network-zones';
 import { ANY_PROTOCOL_CAPABILITY, PROCESS_CAPABILITY, targetLabel } from './process-rules';
 import { renderDaemonEvaluation } from './evaluation-view';
-import { canManageRules, STORED_ASK_CAPABILITY } from './protocol';
+import { canManageRules, isWineConsentSchema, STORED_ASK_CAPABILITY } from './protocol';
 import { reviewedScope, previewSeconds } from './editor-presentation';
 import { revisionScope, savedRuleState } from './rule-status';
 import type {
@@ -190,7 +190,7 @@ export async function openRule(source: RuleSource, options: EditorOptions = {}) 
     previewNeedsRefresh = false;
     saving = false;
     const r = draft.rule;
-    if (r.schema === 8) throw Error('Delete the saved Wine permission to review it on the next connection.');
+    if (isWineConsentSchema(r.schema)) throw Error('Delete the saved Wine permission to review it on the next connection.');
     if (r.network_endpoint) throw Error('Endpoint rules are immutable. Delete and recreate through Endpoint permission.');
     $('editorApplication').textContent =
       `${draft.targetScope === 'process' ? 'This process · ' : targetLabel(r.filter.process) + ' · '}${r.executable || r.filter.application} · ${r.filter.direction} · ${accountLabel(r.filter.uid)}`;
@@ -939,7 +939,7 @@ export function updateWorkflows(next: ClientState) {
           e.preventDefault();
           selected = r.id;
           selectRule();
-          if (e.key === 'Enter' && !r.network_endpoint && r.schema !== 8) void openRule({ id: r.id });
+          if (e.key === 'Enter' && !r.network_endpoint && !isWineConsentSchema(r.schema)) void openRule({ id: r.id });
         }
       };
       body.append(tr);
@@ -997,7 +997,7 @@ function selectRule() {
   const presetSelected = r?.schema === 5;
   if (endpointSelected && !canManageEndpoints(state.control)) $<HTMLButtonElement>('deleteRule').disabled = true;
   for (const id of ['editRule', 'toggleRule']) {
-    $<HTMLButtonElement>(id).disabled ||= presetSelected || endpointSelected || r?.schema === 8;
+    $<HTMLButtonElement>(id).disabled ||= presetSelected || endpointSelected || isWineConsentSchema(r?.schema);
     $<HTMLButtonElement>(id).title = endpointSelected ? 'Recreate through Endpoint permission to change scope.' : presetSelected
       ? 'Manage this legacy preset through the Essential API.'
       : '';

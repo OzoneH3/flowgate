@@ -59,9 +59,9 @@ func (e *Engine) listEventLocked(v *Event, now time.Time) Event {
 	row := *v
 	row.RequestRule = e.requestRuleSourceLocked(v.ID)
 	row.PreviousRevisionRules = e.previousRevisionRulesLocked(v)
-	if rule := e.waitingWineRuleLocked(v, now); rule != nil {
-		row.State, row.Rule = "rechecking", rule.ID
-		row.Reason = "Saved Wine Allow matches; checking the held connection"
+	if id := e.waitingWineRuleLocked(v, now); id != "" {
+		row.State, row.Rule = "rechecking", id
+		row.Reason = "Wine permission matches; checking the held connection"
 		row.ScopePreviews = nil
 	}
 	return row

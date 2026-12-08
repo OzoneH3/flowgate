@@ -12,9 +12,10 @@ import (
 // exclude hidden holders. Groups names stale groups; Appeared names sockets
 // newly held by a rescanned group. None of these may authorize a Resolve result.
 type HolderRecheck struct {
-	Err      error
-	Groups   map[int]string
-	Appeared []string
+	singleUnreadableTable bool // same inaccessible group at both checks; no observed wanted FD in its partial table
+	Err                   error
+	Groups                map[int]string
+	Appeared              []string
 	// Reconcilable lists the fresh holders of groups whose only change since the
 	// census is same-table membership of the same live, kcmp-proven thread group
 	// (threads joined or left an already inspected table; same class set, same
@@ -289,7 +290,8 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 		}
 		fresh, code := p.scanStableGroup(tgid, c.wanted, c.lim, &budget.tasks, &budget.fds)
 		if code == "stop" {
-			if tgid == repeat && c.sameUnreadableRepeat(tgid, fresh, budget, d) {
+			if tgid == repeat && budget.fds >= c.lim.FDs && budget.tasks < c.lim.Tasks && c.sameUnreadableRepeat(tgid, fresh, d) {
+				d.singleUnreadableTable = len(c.unreadableGroup.paths) == 0 && !c.unreadableGroup.matchedGroupSocket && !fresh.matchedGroupSocket
 				global("unreadable_table_recheck_fd_limit")
 				return d
 			}
@@ -297,6 +299,9 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 			return d
 		}
 		if code != "" {
+			if tgid == repeat && code == "fd_table_unreadable" && len(c.unreadableGroup.paths) == 0 && c.sameUnreadableRepeat(tgid, fresh, d) {
+				d.singleUnreadableTable = !c.unreadableGroup.matchedGroupSocket && !fresh.matchedGroupSocket
+			}
 			global(code)
 			continue
 		}
@@ -311,10 +316,10 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 
 // Scope the diagnostic only after checking every other group. Both ordinary
 // attribution and this recheck stay incomplete. The sole consumer of this
-// detail is a freshly authenticated connection-only Wine permission request.
-func (c HolderCensus) sameUnreadableRepeat(tgid int, fresh *holderGroup, budget *holderBudget, d HolderRecheck) bool {
+// detail is a freshly authenticated Wine connection report.
+func (c HolderCensus) sameUnreadableRepeat(tgid int, fresh *holderGroup, d HolderRecheck) bool {
 	old := c.unreadableGroup
-	if old == nil || fresh == nil || old.start != fresh.start || budget.fds < c.lim.FDs || budget.tasks >= c.lim.Tasks {
+	if old == nil || fresh == nil || old.start != fresh.start {
 		return false
 	}
 	if d.Err == nil || d.Err.Error() != "census_incomplete" || len(d.Groups) != 0 || len(d.Appeared) != 0 || len(d.Reconcilable) != 0 {

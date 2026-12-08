@@ -98,6 +98,7 @@ type inspectedHolder struct {
 }
 
 type holderIdentities struct {
+	singleUnreadableTable bool
 	diagnosticAttempts    int
 	diagnosticFirstIssues []string
 	Owners                map[string][]Process
@@ -313,6 +314,7 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 	// application association or authorize any Resolve result.
 	identityClean := !identityFailed
 	detail := recheck()
+	out.singleUnreadableTable = detail.singleUnreadableTable
 	out.retryTopology = identityClean && retryableHolderTopology(c, detail)
 	if detail.Err != nil {
 		// RecheckDetail returns internal issue identifiers. Retain the failed

@@ -15,7 +15,9 @@ import (
 )
 
 type WineConnectionReport struct {
-	// ConnectionOnly requires a fresh operator choice for this socket even when a saved Wine consent exists.
+	UnreadableHolderTable bool `json:"unreadable_holder_table,omitempty"`
+	TemporaryOnly         bool `json:"temporary_only,omitempty"`
+	// ConnectionOnly preserves older decision-log entries and their scope.
 	ConnectionOnly bool         `json:"connection_only,omitempty"`
 	Application    Application  `json:"application"`
 	UID            uint32       `json:"uid"`
@@ -27,7 +29,7 @@ type WineConnectionReport struct {
 }
 
 // The table lock serializes request/reply exchange. This report can identify a
-// requester for connection-only consent. It cannot certify exclusive ownership.
+// requester for explicit Wine consent. It cannot certify exclusive ownership.
 func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, serverValid func(*Process) bool) (report *WineConnectionReport) {
 	start := time.Now()
 	status := "session_unavailable"
@@ -200,7 +202,8 @@ func (a *Attribution) bindWineReport(f Flow, r *WineConnectionReport, broker *Pr
 		return
 	}
 	report := *r
-	report.ConnectionOnly = a.DescriptorReadFailure == nil
+	report.UnreadableHolderTable = a.DescriptorReadFailure == nil
+	report.TemporaryOnly = report.UnreadableHolderTable && !a.singleUnreadableTable
 	a.ReportedWine = &report
 	b, _ := json.Marshal(report)
 	a.Fingerprint = digest(fmt.Sprintf("%s|%s|%s", a.Fingerprint, f.Key(), b))

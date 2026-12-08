@@ -46,6 +46,7 @@ func (f Flow) Key() string {
 }
 
 type Attribution struct {
+	singleUnreadableTable                                           bool
 	ReportedWine                                                    *WineConnectionReport  `json:"reported_wine,omitempty"`
 	DescriptorReadFailure                                           *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
 	freshConnectionProof                                            bool                   // set only by complete observation, never JSON or reuse
@@ -325,6 +326,7 @@ func Resolve(f Flow) (result Attribution) {
 	census, resolved := resolveHolderIdentities(wanted, inspectWithProvenance, nil)
 	a.recordDescriptorReadFailure(census)
 	a.diagnosticIssues = resolved.Issues
+	a.singleUnreadableTable = resolved.singleUnreadableTable
 	if !begin.IsZero() {
 		a.diagnosticHolderAttempts = resolved.diagnosticAttempts
 		a.diagnosticFirstIssues = resolved.diagnosticFirstIssues

@@ -101,7 +101,7 @@ func (r Rule) MatchesApplication(key, revision string, uid uint32, current ...id
 }
 
 func (r Rule) Validate() error {
-	if r.Schema == WineConsentSchema || r.Filter.WineReportedPrefix != "" {
+	if r.IsWineConsent() || r.Filter.WineReportedPrefix != "" {
 		return r.validateWineConsent()
 	}
 	if r.NetworkEndpoint || r.Schema == NetworkEndpointSchema {
@@ -250,7 +250,7 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 	}
 	var matches, consent []Rule
 	for _, r := range EffectiveProgramRules(rules, now) {
-		isConsent := r.Schema == WineConsentSchema
+		isConsent := r.IsWineConsent()
 		if isConsent && !r.wineConsentApplies(f, a, app) {
 			continue
 		}

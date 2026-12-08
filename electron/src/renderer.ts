@@ -2349,7 +2349,10 @@ function renderRequests() {
       }
     }
     const container = $('requestDetails');
-    const requestChanged = container.dataset.eventId !== (e?.id ?? '');
+    const requestChanged = container.dataset.eventId !== (e?.id ?? '') ||
+      container.dataset.generation !== state.control.generation;
+    const previousWineScope = requestChanged ? undefined : $<HTMLSelectElement>('wineAllowScope')?.value;
+    container.dataset.generation = state.control.generation ?? '';
     container.dataset.eventId = e?.id ?? '';
     container.replaceChildren();
     if (!promptID && requestChanged) container.scrollTop = 0;
@@ -2409,13 +2412,17 @@ function renderRequests() {
     for (const action of ['allow', 'block'] as const) {
       $<HTMLButtonElement>(action).onclick = () => {
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
-        void decideFromCard(e.id, action, false, action === 'allow' && (scope === 'wine-remember' || scope === 'wine-retries') ? scope : undefined);
+        void decideFromCard(e.id, action, false, action === 'allow' && (scope === 'wine-remember' || scope === 'wine-process' || scope === 'wine-retries') ? scope : undefined);
       };
       const temporary = $<HTMLButtonElement>(action + 'ForAWhile');
       if (temporary) temporary.onclick = () => void decideFromCard(e.id, action, true);
     }
     const wineScope = $<HTMLSelectElement>('wineAllowScope');
-    if (wineScope) wineScope.onchange = () => updateDecisions();
+    if (wineScope) {
+      if (previousWineScope && Array.from(wineScope.options).some(option => option.value === previousWineScope))
+        wineScope.value = previousWineScope;
+      wineScope.onchange = () => updateDecisions();
+    }
     const rememberBox = $<HTMLInputElement>('rememberToggle');
     if (rememberBox) {
       rememberBox.checked = rememberOn;
@@ -2573,6 +2580,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
   const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Denied' : 'Allowed';
   if (a.scope === 'wine-remember') return 'Allow saved for this Wine executable and prefix.';
+  if (a.scope === 'wine-process') return 'Allowed until this Wine process exits.';
   if (a.scope === 'wine-retries') return 'Allowed for 5 minutes for this running Wine process.';
   return a.scope === 'for-a-while'
     ? a.leaseUntil
@@ -2582,7 +2590,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
       ? `${verdict} · rule saved.`
       : `${verdict} once.`;
 }
-async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: 'wine-retries' | 'wine-remember') {
+async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: 'wine-retries' | 'wine-process' | 'wine-remember') {
   syncRememberScope();
   const e = currentEvent();
   if (!e || e.id !== id || (Boolean(promptID) && !promptLayoutReady))
@@ -3170,12 +3178,12 @@ function updateDecisions() {
     const scope = wineScope?.value;
     if (wineScope) wineScope.disabled = !actionable(e, 'once');
     const scopeText = $('wineScopeText');
-    if (scopeText) scopeText.textContent = scope === 'wine-remember' || scope === 'wine-retries' ? e.scope_previews[scope] || '' : '';
+    if (scopeText) scopeText.textContent = scope === 'wine-remember' || scope === 'wine-process' || scope === 'wine-retries' ? e.scope_previews[scope] || '' : '';
     for (const action of ['allow', 'block'] as const) {
       const button = $<HTMLButtonElement>(action);
       if (!button) continue;
       button.hidden = false;
-      button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
+      button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
       button.title = button.textContent;
       button.disabled = pacing || !actionable(e, 'once');
     }

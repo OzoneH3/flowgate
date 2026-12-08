@@ -50,7 +50,9 @@ export function attemptResult(a: Attempt, action: 'allow' | 'block'): Pick<Permi
   if (a.phase === 'submitting') return { severity: 'unknown', text: 'Submitting…', detail: a.message };
   return {
     severity: 'ok',
-    text: a.scope === 'for-a-while' ? `${verb} for a while` : a.rule ? `${verb} · rule saved` : `${verb} once`,
+    text: a.scope === 'wine-process' ? 'Allowed until this program exits' :
+      a.scope === 'wine-retries' ? 'Allowed for 5 minutes' :
+      a.scope === 'for-a-while' ? `${verb} for a while` : a.rule ? `${verb} · rule saved` : `${verb} once`,
     detail: a.message,
   };
 }
