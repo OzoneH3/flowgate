@@ -101,6 +101,13 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 		x.owners[f.Local.String()+">"+f.Remote.String()] = a
 		return e.Observe(f, local)
 	}
+	// The login path has complete holder bookends but lacks Linux PE corroboration.
+	// An existing process grant is the only permission these reports may consume.
+	login := report
+	login.TemporaryOnly, login.UnreadableHolderTable, login.ExistingConsentOnly = false, false, true
+	if got := observe("2999", "198.51.100.2:443", login); got.State != "blocked" || len(got.ScopePreviews) != 0 {
+		t.Fatal("missing explicit process consent", got.State, got.ScopePreviews)
+	}
 	first := observe("3000", "198.51.100.2:443", report)
 	held := observe("3001", "198.51.100.3:443", report)
 	if first.ID == held.ID || first.RequestGroup != held.RequestGroup {
@@ -146,9 +153,17 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 	if next := observe("3002", "198.51.100.4:443", report); next.State != "allowed" {
 		t.Fatal(next.State)
 	}
+	if got := observe("3030", "198.51.100.2:443", login); got.State != "allowed" || got.Rule != wineRetryPrefix+first.ID {
+		t.Fatal("approved process lost on login socket", got.State, got.Rule)
+	}
 	for _, change := range []func(*identity.WineConnectionReport){
 		func(r *identity.WineConnectionReport) { r.ConnectionOnly = true }, func(r *identity.WineConnectionReport) { r.Row.Created++ }, func(r *identity.WineConnectionReport) { r.Row.PID++ }, func(r *identity.WineConnectionReport) { r.Generation = "other" }, func(r *identity.WineConnectionReport) { r.Application.Prefix = "/b" }, func(r *identity.WineConnectionReport) { r.Application.Key = "beta" }, func(r *identity.WineConnectionReport) { r.UID++ }, func(r *identity.WineConnectionReport) { r.Application.Revision = "v2" },
 	} {
+		separate := login
+		change(&separate)
+		if got := observe("3031", "198.51.100.2:443", separate); got.State != "blocked" {
+			t.Fatal("login permission transferred", separate, got.State)
+		}
 		different := report
 		change(&different)
 		if v := observe("3003", "198.51.100.2:443", different); v.State != "awaiting-decision" {
@@ -159,6 +174,9 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 		t.Fatal("different service", v.State)
 	}
 	e.rules = []policy.Rule{{ID: "block", Action: "block", Filter: policy.Filter{UID: 1000, Application: "alpha", Revision: "v1", Direction: "outgoing", Protocol: "tcp"}}}
+	if got := observe("3032", "198.51.100.2:443", login); got.State != "blocked" || got.Rule != "block" {
+		t.Fatal("configured Block lost on login connection", got)
+	}
 	if v := observe("3005", "198.51.100.2:443", report); v.State != "blocked" || v.Rule != "block" {
 		t.Fatal("configured Block lost", v.Rule)
 	}
@@ -169,6 +187,13 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 	*x.now = x.now.Add(5 * time.Minute)
 	if scope == wineProcessScope {
 		*x.now = x.now.Add(12 * time.Hour)
+		if v := observe("3033", "198.51.100.2:443", login); v.State != "allowed" {
+			t.Fatal("live login process lost its grant", v.State)
+		}
+		login.Row.Created++
+		if v := observe("3034", "198.51.100.2:443", login); v.State != "blocked" {
+			t.Fatal("relaunched login process inherited the grant", v.State)
+		}
 		if v := observe("3006", "198.51.100.2:443", report); v.State != "allowed" {
 			t.Fatal("running process lost consent", v.State)
 		}
@@ -177,6 +202,9 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 			t.Fatal("relaunched process inherited consent", v.State)
 		}
 		return
+	}
+	if v := observe("3033", "198.51.100.2:443", login); v.State != "blocked" {
+		t.Fatal("login approval outlived five minutes", v.State)
 	}
 	if v := observe("3006", "198.51.100.2:443", report); v.State != "awaiting-decision" || v.RequestGroup == first.RequestGroup {
 		t.Fatal("consent outlived five minutes")
@@ -267,6 +295,11 @@ func TestSavedWineConsentSurvivesRelaunch(t *testing.T) {
 	report.BrokerPID++
 	if v := observe("3002", "198.51.100.3:443", report); v.State != "allowed" || v.Rule != disk[0].ID {
 		t.Fatal("relaunch", v.State, v.Rule)
+	}
+	login := report
+	login.UnreadableHolderTable, login.ExistingConsentOnly = false, true
+	if v := observe("3030", "198.51.100.3:443", login); v.State != "blocked" || v.Rule != policy.WineProcessConsentRequired {
+		t.Fatal("persistent permission authorized a login without a process grant", v.State, v.Rule)
 	}
 	table := report
 	table.ConnectionOnly = true

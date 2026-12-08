@@ -104,7 +104,7 @@ func retryDescription(f identity.Flow, scope string) string {
 	if scope == wineProcessScope {
 		duration = "Until this program exits"
 	}
-	return fmt.Sprintf("%s, allow this running Wine process to connect to any %s address on TCP port %d. This includes connections where FlowGate cannot read a process’s open socket list. Other programs sharing an admitted socket can use it.", duration, f.NetworkScope.Zone, f.Remote.Port())
+	return fmt.Sprintf("%s, allow this running Wine process to connect to any %s address on TCP port %d. This includes connections where FlowGate cannot read a process’s open socket list or independently confirm the loaded executable version. Other programs sharing an admitted socket can use it.", duration, f.NetworkScope.Zone, f.Remote.Port())
 }
 
 const wineRememberScope = "wine-remember"
@@ -127,7 +127,7 @@ func (e *Engine) waitingWineRuleLocked(v *Event, now time.Time) string {
 
 func persistentWineRule(v *Event, a identity.Attribution, now time.Time) (policy.Rule, error) {
 	k, ok := reportedRetryKey(v.Flow, a)
-	if !ok || a.ReportedWine.TemporaryOnly {
+	if !ok || a.ReportedWine.TemporaryOnly || a.ReportedWine.ExistingConsentOnly {
 		return policy.Rule{}, mutationError("invalid_scope", "A current Wine report and known network zone are required")
 	}
 	zoneModel := ""

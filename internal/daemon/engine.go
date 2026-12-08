@@ -487,7 +487,10 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 			v.ScopePreviews[ForAWhileScope] = forAWhilePreview(f, p, ForAWhileDuration)
 		}
 	}
-	if a.ReportedWine != nil {
+	if a.ReportedWine != nil && a.ReportedWine.ExistingConsentOnly {
+		v.Permission = "Wine reported this running program on the socket. Its loaded image could not be corroborated. Only an existing temporary approval for this process can apply."
+	}
+	if a.ReportedWine != nil && !a.ReportedWine.ExistingConsentOnly {
 		v.RequestGroup = v.ID
 		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
 		if a.ReportedWine.UnreadableHolderTable {

@@ -167,3 +167,66 @@ func TestWineProcessPrefilterUsesFullInspectionRuntimePredicate(t *testing.T) {
 		})
 	}
 }
+
+// Exercise the final admission path using two Windows observations, a fresh
+// socket dump, and a real drive file opened through the broker's proc root.
+func TestWineUnverifiedImageRetryEvidence(t *testing.T) {
+	prefix := t.TempDir()
+	drive := filepath.Join(prefix, "dosdevices", "c:")
+	if err := os.MkdirAll(drive, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(drive, "alpha.exe")
+	if err := os.WriteFile(path, []byte("alpha"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := ParseFlow("tcp", "outgoing", "192.0.2.1:3100", "198.51.100.1:443")
+	f.NetNS = "n"
+	broker := Process{PID: os.Getpid(), Start: "boot", UID: uint32(os.Getuid()), NetNS: f.NetNS, ExecutableRevision: "broker-rev", Application: Application{Prefix: prefix}}
+	sock := Socket{Protocol: "tcp", Local: f.Local, Remote: f.Remote, State: 2, NetNS: f.NetNS, Family: 2, Inode: 842, Cookie: "0100000000000000", UID: broker.UID}
+	row := WindowsOwner{PID: 468, Created: 600, CreationTime: "600", Family: 4, Image: `C:\alpha.exe`, Address: "192.0.2.1", Port: 3100, RemoteAddress: "198.51.100.1", RemotePort: 443, State: 3}
+	snap := tableSnapshot{Rows: []WindowsOwner{row}, Family: 4, Complete: true, Schema: 3, Version: "11.0"}
+	a := Attribution{VisibilityComplete: true, Owners: []Process{broker}, Sockets: []Socket{sock}, Status: "unidentified"}
+	p := preparedWineCensus{flow: f, initial: a, broker: &broker, family: 4, first: snap, rows: snap.Rows}
+	w := WineTable{prefix: prefix, generation: "current"}
+	old := socketDumps.full
+	t.Cleanup(func() { socketDumps.full = old })
+	for _, which := range []string{"same", "stale session", "ambiguous", "replaced", "foreign holder", "deleted image", "changed windows generation", "wrong row address"} {
+		t.Run(which, func(t *testing.T) {
+			live := sock
+			after := snap
+			after.Rows = append([]WindowsOwner(nil), snap.Rows...)
+			again := a
+			proof := wineImageUnavailable
+			switch which {
+			case "ambiguous":
+				after.Rows = append(after.Rows, row)
+			case "changed windows generation":
+				after.Rows[0].Created++
+			case "wrong row address":
+				after.Rows[0].Address = "0.0.0.0"
+			case "replaced":
+				live.Cookie = "0200000000000000"
+			case "deleted image":
+				proof = wineImageConflict
+			case "foreign holder":
+				again.Owners = append([]Process{broker}, Process{PID: broker.PID + 1, Application: Application{Executable: "/elsewhere/beta.exe"}})
+			}
+			socketDumps.full = func() ([]Socket, error) { return []Socket{live}, nil }
+			got := w.finishAdmissionCensus(&p, again, after, func(*Process, string, string) wineImageProof { return proof }, func() bool { return which != "stale session" })
+			if got.Application != nil || got.freshConnectionProof {
+				t.Fatal("became a verified application")
+			}
+			r := got.ReportedWine
+			if which != "same" {
+				if r != nil {
+					t.Fatal("ineligible evidence", r)
+				}
+				return
+			}
+			if r == nil || !r.ExistingConsentOnly || r.Row.PID != row.PID || r.Row.Created != row.Created || r.Application.Revision != stamp(path) || r.Application.Executable != path || r.Application.Prefix != prefix || r.Cookie != sock.Cookie {
+				t.Fatalf("missing process-bound report: %+v", r)
+			}
+		})
+	}
+}

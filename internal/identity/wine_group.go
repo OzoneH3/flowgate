@@ -163,13 +163,13 @@ func (w *WineTable) resolveFrozenPrefix(flows []Flow, initial []Attribution, obs
 	// Starts only AFTER every included first runtime snapshot. Other prefixes
 	// never participate in this barrier or wait for it before their completion.
 	final := ResolveBatch(finalFlows)
-	images := map[string]bool{}
-	imageVisible := func(b *Process, path, revision string) bool {
+	images := map[string]wineImageProof{}
+	imageVisible := func(b *Process, path, revision string) wineImageProof {
 		key := fmt.Sprintf("%d:%s:%s:%s", b.PID, b.Start, path, revision)
 		if ok, exists := images[key]; exists {
 			return ok
 		}
-		ok := w.imageRevisionVisible(b, path, revision)
+		ok := w.imageRevisionProof(b, path, revision)
 		images[key] = ok
 		return ok
 	}

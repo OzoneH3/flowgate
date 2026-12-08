@@ -473,14 +473,54 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 	return &preparedWineCensus{f, a, broker, family, first, rows}, Attribution{}
 }
 
-func (w *WineTable) completeCensusLocked(p *preparedWineCensus, again Attribution, imageVisible func(*Process, string, string) bool) Attribution {
+func (w *WineTable) completeCensusLocked(p *preparedWineCensus, again Attribution, imageProof func(*Process, string, string) wineImageProof) Attribution {
 	second, err := w.snapshotFamily(p.flow.Protocol, p.family)
 	if err != nil {
 		a := p.initial
 		a.setReason(ReasonRuntimeCensusUnavailable, err.Error())
 		return a
 	}
-	return w.finishCensus(p.flow, p.initial, again, p.broker, p.first, second, p.rows, imageVisible)
+	return w.finishAdmissionCensus(p, again, second, imageProof, func() bool {
+		return w.session != nil && w.session.current() && w.sameServer(p.broker)
+	})
+}
+
+// selectTableRows coalesces identical handles for fully verified process rules.
+// The reported-only retry contract requires exactly one raw row in both reads.
+func (s tableSnapshot) singleCopyOf(row WindowsOwner) bool {
+	count := 0
+	for _, r := range s.Rows {
+		r.CreationTime = row.CreationTime // display string derived from Created
+		if r == row {
+			count++
+		}
+	}
+	return count == 1
+}
+
+func (w *WineTable) finishAdmissionCensus(p *preparedWineCensus, again Attribution, second tableSnapshot, imageProof func(*Process, string, string) wineImageProof, sessionCurrent func() bool) Attribution {
+	var unverifiedPath, unverifiedRevision string
+	result := w.finishCensus(p.flow, p.initial, again, p.broker, p.first, second, p.rows, func(b *Process, path, revision string) bool {
+		proof := imageProof(b, path, revision)
+		if proof == wineImageUnavailable {
+			unverifiedPath, unverifiedRevision = path, revision
+		}
+		return proof == wineImageVerified
+	})
+	// Only the admission path can project this evidence. Activity and normal
+	// saved application rules still require a corroborated loaded image.
+	if unverifiedPath != "" && p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing" &&
+		p.first.singleCopyOf(p.rows[0]) && second.singleCopyOf(p.rows[0]) && sessionCurrent() {
+		report := w.reportTCPRow(p.flow, again.Sockets[0], p.broker, p.rows[0])
+		if report != nil && report.Application.Executable == unverifiedPath && report.Application.Revision == unverifiedRevision &&
+			consistentWineHolders(p.initial.Owners, *p.broker, report.Application) && consistentWineHolders(again.Owners, *p.broker, report.Application) {
+			report.ExistingConsentOnly = true
+			result.ReportedWine = report
+			result.Owners, result.Sockets = again.Owners, again.Sockets
+			result.Fingerprint = digest(result.Fingerprint + "|wine-process-consent|" + unverifiedRevision + "|" + fingerprint(again.Owners, again.Sockets))
+		}
+	}
+	return result
 }
 
 func (w *WineTable) resolveAttributionLocked(f Flow, a Attribution) Attribution {
@@ -488,7 +528,7 @@ func (w *WineTable) resolveAttributionLocked(f Flow, a Attribution) Attribution 
 	if p == nil {
 		return result
 	}
-	return w.completeCensusLocked(p, Resolve(f), w.imageRevisionVisible)
+	return w.completeCensusLocked(p, Resolve(f), w.imageRevisionProof)
 }
 
 // Shared final validation for per-admission and batched observation censuses.
@@ -660,24 +700,24 @@ func wineProcessCandidate(pid int, stat func(string) (string, int, error), readL
 	return err != nil || start != after || exe != readLink(base+"/exe")
 }
 
-// Public Windows process paths identify the application, but filesystem paths
-// alone cannot establish its loaded revision. Retain the existing mapped-image
-// corroboration and reject deleted mappings even if the path has been reused.
-func (w *WineTable) imageRevisionVisible(broker *Process, path, revision string) bool {
-	return w.imageRevisionVisibleCounted(broker, path, revision, false)
-}
+type wineImageProof int
 
-func (w *WineTable) imageRevisionVisibleCounted(broker *Process, path, revision string, activity bool) bool {
+const (
+	wineImageUnavailable wineImageProof = iota
+	wineImageVerified
+	wineImageConflict
+)
+
+// A public Windows process path alone cannot establish the loaded revision.
+// Check the mapped image and reject deleted mappings even after path reuse.
+func (w *WineTable) imageRevisionProof(broker *Process, path, revision string) wineImageProof {
 	defer diagnostics.Begin(diagnostics.WineImageValidation).End()
-	if activity {
-		diagnostics.Count(diagnostics.ActivityImageRequests, 1)
-		diagnostics.Count(diagnostics.ActivityImageProcessPasses, 1)
-	}
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return false
+		return wineImageUnavailable
 	}
-	found := false
+	proof := wineImageUnavailable
+	conflict := false
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
 		if err != nil {
@@ -689,34 +729,25 @@ func (w *WineTable) imageRevisionVisibleCounted(broker *Process, path, revision 
 		if !mayBeWineProcess(pid) {
 			continue
 		}
-		if activity {
-			diagnostics.Count(diagnostics.ActivityImageInspections, 1)
-		}
 		p, err := Inspect(pid)
 		if err != nil || p.Application.Prefix != w.prefix || p.UID != broker.UID || p.NetNS != broker.NetNS {
 			continue
 		}
-		maps := readWineImageMaps(pid, activity)
+		maps := readWineImageMaps(pid, false)
 		if strings.Contains(maps, path+" (deleted)") {
-			return false
+			return wineImageConflict
+		}
+		if conflictingWineImage(p, path, revision, maps) {
+			conflict = true
 		}
 		if wineTableImageVisible(p, path, revision, maps) {
-			if activity {
-				diagnostics.Count(diagnostics.ActivityImageFDs, 1)
-			}
 			cf, err := socketFDs(p.PID)
 			if err != nil {
 				continue
 			}
-			if activity {
-				diagnostics.Count(diagnostics.ActivityImageFDs, 1)
-			}
 			bf, err := socketFDs(broker.PID)
 			if err != nil {
 				continue
-			}
-			if activity {
-				diagnostics.Count(diagnostics.ActivityImagePeers, 1)
 			}
 			peers, err := unixPeers()
 			if err != nil {
@@ -729,16 +760,16 @@ func (w *WineTable) imageRevisionVisibleCounted(broker *Process, path, revision 
 					break
 				}
 			}
-			if activity {
-				diagnostics.Count(diagnostics.ActivityImageInspections, 1)
-			}
 			current, err := Inspect(p.PID)
-			if err == nil && related && current.Start == p.Start && current.UID == p.UID && current.NetNS == p.NetNS && current.MountNS == p.MountNS && current.Application.Prefix == w.prefix && wineTableImageVisible(current, path, revision, readWineImageMaps(pid, activity)) {
-				found = true
+			if err == nil && related && current.Start == p.Start && current.UID == p.UID && current.NetNS == p.NetNS && current.MountNS == p.MountNS && current.Application.Prefix == w.prefix && wineTableImageVisible(current, path, revision, readWineImageMaps(pid, false)) {
+				proof = wineImageVerified
 			}
 		}
 	}
-	return found
+	if conflict && proof != wineImageVerified {
+		return wineImageConflict
+	}
+	return proof
 }
 
 func readWineImageMaps(pid int, activity bool) string {

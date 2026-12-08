@@ -10,6 +10,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// A known different inode or process revision is stronger evidence than an
+// unreadable mapping. A retry grant must never paper over that disagreement.
+func conflictingWineImage(p Process, path, revision, maps string) bool {
+	if p.Application.Executable == path && p.Application.Revision != "" && p.Application.Revision != revision {
+		return true
+	}
+	inode, _, _ := strings.Cut(revision, ":")
+	for _, line := range strings.Split(maps, "\n") {
+		if !strings.HasSuffix(line, path) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) >= 6 && fields[4] != "0" && fields[4] != inode && strings.Join(fields[5:], " ") == path {
+			return true
+		}
+	}
+	return false
+}
+
 // Only the independently validated Windows owner table supplies path here.
 // Some launchers retain their original argv[0] after loading a different main
 // image. That command line cannot corroborate the new image, but a mapped PE

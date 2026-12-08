@@ -332,7 +332,7 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 		}
 		action := map[string]string{"allowed": "allow", "blocked": "block"}[v.State]
 		source, scope := "rule", ""
-		if v.Rule == "unsafe-attribution" {
+		if v.Rule == "unsafe-attribution" || (v.Rule == policy.WineProcessConsentRequired && target.decided == nil) {
 			source = "attribution"
 		} else if strings.HasPrefix(v.Rule, wineRetryPrefix) {
 			source, scope = "temporary_wine_consent", wineRetriesScope

@@ -15,6 +15,9 @@ import (
 )
 
 type WineConnectionReport struct {
+	// The loaded image was not corroborated. Only an existing temporary grant
+	// for this Windows process generation may be consulted.
+	ExistingConsentOnly   bool `json:"existing_consent_only,omitempty"`
 	UnreadableHolderTable bool `json:"unreadable_holder_table,omitempty"`
 	TemporaryOnly         bool `json:"temporary_only,omitempty"`
 	// ConnectionOnly preserves older decision-log entries and their scope.
@@ -117,12 +120,28 @@ func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, server
 			}
 		}
 	}
-	if status != "one_matching_row" || snap.Rows[0].State != 3 || snap.Rows[0].PID == 0 ||
-		snap.Rows[0].Scope != 0 || snap.Rows[0].Family != family || s.State != 2 ||
-		directionKey(s) == "" || s.Inode == 0 || s.NetNS != f.NetNS || s.UID != broker.UID || w.generation == "" {
+	if status != "one_matching_row" {
 		return nil
 	}
-	win := strings.ReplaceAll(snap.Rows[0].Image, "\\", "/")
+	return w.reportTCPRow(f, s, broker, snap.Rows[0])
+}
+
+// Both observer paths require the exact initiating tuple and a current socket
+// cookie. The file resolved inside the broker's root supplies the on-disk
+// revision used by the process grant, independently of any loaded-image claim.
+func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsOwner) *WineConnectionReport {
+	local, err := netip.ParseAddr(row.Address)
+	remote, err2 := netip.ParseAddr(row.RemoteAddress)
+	if f.Protocol != "tcp" || f.Direction != "outgoing" || s.Protocol != "tcp" ||
+		err != nil || err2 != nil || local.Unmap() != f.Local.Addr().Unmap() || remote.Unmap() != f.Remote.Addr().Unmap() ||
+		row.Port != f.Local.Port() || row.RemotePort != f.Remote.Port() ||
+		row.State != 3 || row.DetailError != 0 || row.PID == 0 || row.Created == 0 || row.Scope != 0 ||
+		!((s.Family == unix.AF_INET && row.Family == 4) || (s.Family == unix.AF_INET6 && row.Family == 6)) ||
+		s.Local != netip.AddrPortFrom(f.Local.Addr().Unmap(), f.Local.Port()) || s.Remote != netip.AddrPortFrom(f.Remote.Addr().Unmap(), f.Remote.Port()) ||
+		s.State != 2 || directionKey(s) == "" || s.Inode == 0 || s.NetNS != f.NetNS || s.UID != broker.UID || w.generation == "" {
+		return nil
+	}
+	win := strings.ReplaceAll(row.Image, "\\", "/")
 	if len(win) < 4 || win[1:3] != ":/" || !((win[0] >= 'A' && win[0] <= 'Z') || (win[0] >= 'a' && win[0] <= 'z')) || strings.Contains("/"+win[3:]+"/", "/../") {
 		return nil
 	}
@@ -160,10 +179,10 @@ func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, server
 		return nil
 	}
 	matches := receivers(sockets, f)
-	if len(matches) != 1 || matches[0].Cookie != s.Cookie || matches[0].Inode != s.Inode || matches[0].State != 2 || matches[0].Local != s.Local || matches[0].Remote != s.Remote {
+	if len(matches) != 1 || matches[0].Cookie != s.Cookie || matches[0].Inode != s.Inode || matches[0].NetNS != s.NetNS || matches[0].UID != s.UID || matches[0].State != 2 || matches[0].Local != s.Local || matches[0].Remote != s.Remote {
 		return nil
 	}
-	return &WineConnectionReport{Application: app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: snap.Rows[0], Cookie: s.Cookie}
+	return &WineConnectionReport{Application: app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: row, Cookie: s.Cookie}
 }
 
 // Permit only the two specific incomplete-census outcomes for which the

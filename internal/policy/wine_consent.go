@@ -11,6 +11,8 @@ import (
 // visibility. Older ordinary application Allows never imply this consent.
 const WineConsentSchema = 8
 
+const WineProcessConsentRequired = "wine-process-consent-required"
+
 // WineHolderTableConsentSchema also covers a current Wine report when a Linux
 // descriptor table could not be enumerated. Existing rules keep their scope.
 const WineHolderTableConsentSchema = 9
@@ -48,7 +50,7 @@ func (r Rule) wineConsentApplies(f identity.Flow, a identity.Attribution, app *i
 		if report.UnreadableHolderTable && r.Schema != WineHolderTableConsentSchema {
 			return false
 		}
-		return !report.ConnectionOnly && !report.TemporaryOnly && report.Cookie != "" && report.Generation != "" && report.BrokerPID > 0 && report.BrokerStart != "" && report.Row.PID > 0 && report.Row.Created > 0
+		return !report.ExistingConsentOnly && !report.ConnectionOnly && !report.TemporaryOnly && report.Cookie != "" && report.Generation != "" && report.BrokerPID > 0 && report.BrokerStart != "" && report.Row.PID > 0 && report.Row.Created > 0
 	}
 	return a.VisibilityComplete && a.Application != nil
 }

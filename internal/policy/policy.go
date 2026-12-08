@@ -416,6 +416,9 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 	}
 	if len(matches) == 0 {
 		if report != nil {
+			if report.ExistingConsentOnly {
+				return "block", WineProcessConsentRequired, ids
+			}
 			return "ask", "reported-wine-connection", ids
 		}
 		if localhost {
