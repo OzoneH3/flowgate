@@ -19,6 +19,7 @@ import (
 )
 
 const MaxFDs = 131072
+const MaxCensusFDs = 4 * MaxFDs
 const rowSize = 16
 
 type Row struct {
@@ -61,17 +62,21 @@ func bpf(cmd int, attr unsafe.Pointer, size uintptr) (int, error) {
 // retry with /proc after any error, without double-counting partially read FDs.
 // The explicit TID selects that task's table, including unshared CLONE_FILES.
 func (r *Reader) Read(tid, limit int, deadline time.Time) (rows []Row, err error) {
-	return r.read(tid, false, limit, deadline)
+	return r.read(tid, false, limit, deadline, nil)
 }
 
-// ReadGroup walks the TGID, including workers with private descriptor tables.
-// Linux skips workers that currently share the leader's table. Returned rows
-// cannot establish which individual tasks share a descriptor.
-func (r *Reader) ReadGroup(tgid, limit int, deadline time.Time) ([]Row, error) {
-	return r.read(tgid, true, limit, deadline)
+// VisitGroup walks the TGID, including workers with private descriptor tables.
+// Linux skips workers that currently share the leader's table. The visitor must discard all
+// observations on error. Group rows cannot prove individual ownership.
+func (r *Reader) VisitGroup(tgid, limit int, deadline time.Time, visit func(Row)) error {
+	if visit == nil {
+		return fmt.Errorf("missing group visitor")
+	}
+	_, err := r.read(tgid, true, limit, deadline, visit)
+	return err
 }
 
-func (r *Reader) read(id int, group bool, limit int, deadline time.Time) (rows []Row, err error) {
+func (r *Reader) read(id int, group bool, limit int, deadline time.Time, visit func(Row)) (rows []Row, err error) {
 	defer func() {
 		if err == nil {
 			r.success.Add(1)
@@ -79,7 +84,11 @@ func (r *Reader) read(id int, group bool, limit int, deadline time.Time) (rows [
 			r.failure.Add(1)
 		}
 	}()
-	if id <= 0 || limit < 0 || limit > MaxFDs || deadline.IsZero() {
+	maxRows := MaxFDs
+	if group {
+		maxRows = MaxCensusFDs
+	}
+	if id <= 0 || limit < 0 || limit > maxRows || deadline.IsZero() {
 		return nil, fmt.Errorf("invalid iterator bounds")
 	}
 	r.mu.RLock()
@@ -125,16 +134,21 @@ func (r *Reader) read(id int, group bool, limit int, deadline time.Time) (rows [
 	}
 	f := os.NewFile(uintptr(fd), "task-file-iterator")
 	defer f.Close()
-	return decode(f, limit, deadline, time.Now, group)
+	return decode(f, limit, deadline, time.Now, group, visit)
 }
 
 var ErrBudget = errors.New("descriptor iterator budget exceeded")
 
-func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool) ([]Row, error) {
+func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool, visit func(Row)) ([]Row, error) {
 	// One read is at most 4096 records; memory and residence never grow with a
 	// hostile task beyond the existing descriptor/deadline budget.
 	buf := make([]byte, 4096*rowSize)
-	rows := make([]Row, 0, min(limit, 1024))
+	var rows []Row
+	if visit == nil {
+		rows = make([]Row, 0, min(limit, 1024))
+	}
+	count := 0
+	var lastFD uint32
 	ended := false
 	var table uint32
 	var visited map[uint32]bool
@@ -174,7 +188,7 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, 
 				ended = true
 				continue
 			}
-			if len(rows) >= limit {
+			if count >= limit {
 				return nil, ErrBudget
 			}
 			if tag != table {
@@ -185,10 +199,17 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, 
 				if group {
 					visited[tag] = true
 				}
-			} else if len(rows) > 0 && fd <= rows[len(rows)-1].FD {
+			} else if count > 0 && fd <= lastFD {
 				return nil, fmt.Errorf("iterator descriptor order changed")
 			}
-			rows = append(rows, Row{Inode: inode, FD: fd})
+			lastFD = fd
+			count++
+			row := Row{Inode: inode, FD: fd}
+			if visit != nil {
+				visit(row)
+			} else {
+				rows = append(rows, row)
+			}
 		}
 		pending = n - full
 		copy(buf, buf[full:n])

@@ -89,7 +89,9 @@ type holderLimits struct {
 	Time                                                                 time.Duration
 }
 
-var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks: 16384, FDs: 131072, HoldersPerSocket: 32, ClassesPerGroup: 64, Time: 2 * time.Second}
+// The cumulative limit pays for all groups, topology rechecks and retries.
+// Per-task reads have a smaller allocation bound. Group scans stream their rows.
+var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks: 16384, FDs: fditer.MaxCensusFDs, HoldersPerSocket: 32, ClassesPerGroup: 64, Time: 2 * time.Second}
 
 // holderProc is the /proc surface; tests substitute a model of it.
 type holderProc struct {
@@ -343,7 +345,6 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 			g.matchedGroupSocket = true
 			groupMatches = matches
 		} else if errors.Is(err, fditer.ErrBudget) {
-			*fdCount = lim.FDs
 			return g, "stop"
 		}
 	}

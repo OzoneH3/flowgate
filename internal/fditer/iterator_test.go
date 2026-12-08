@@ -49,7 +49,7 @@ func TestDecodeRequiresCompleteOrderedBoundedStream(t *testing.T) {
 		{"nonsockets-count", good, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows, err := decode(shortReader{bytes.NewReader(tc.b)}, tc.limit, time.Now().Add(time.Second), time.Now, false)
+			rows, err := decode(shortReader{bytes.NewReader(tc.b)}, tc.limit, time.Now().Add(time.Second), time.Now, false, nil)
 			if (err == nil) != tc.ok {
 				t.Fatalf("rows=%v err=%v", rows, err)
 			}
@@ -62,7 +62,7 @@ func TestDecodeRequiresCompleteOrderedBoundedStream(t *testing.T) {
 
 func TestDecodeDeadlineAndLargeSequence(t *testing.T) {
 	deadline := time.Now()
-	if _, err := decode(bytes.NewReader(nil), 1, deadline, time.Now, false); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err := decode(bytes.NewReader(nil), 1, deadline, time.Now, false, nil); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal(err)
 	}
 	var rows [][3]uint64
@@ -70,11 +70,11 @@ func TestDecodeDeadlineAndLargeSequence(t *testing.T) {
 		rows = append(rows, [3]uint64{uint64(i + 1), uint64(i), 0})
 	}
 	rows = append(rows, [3]uint64{0, 0, 1})
-	out, err := decode(bytes.NewReader(records(rows...)), 10000, time.Now().Add(time.Second), time.Now, false)
+	out, err := decode(bytes.NewReader(records(rows...)), 10000, time.Now().Add(time.Second), time.Now, false, nil)
 	if err != nil || len(out) != 10000 {
 		t.Fatalf("count=%d err=%v", len(out), err)
 	}
-	if out, err = decode(bytes.NewReader(records(rows...)), 9999, time.Now().Add(time.Second), time.Now, false); !errors.Is(err, ErrBudget) || out != nil {
+	if out, err = decode(bytes.NewReader(records(rows...)), 9999, time.Now().Add(time.Second), time.Now, false, nil); !errors.Is(err, ErrBudget) || out != nil {
 		t.Fatal(out, err)
 	}
 }
@@ -92,9 +92,43 @@ func TestGroupDecodeKeepsDistinctTables(t *testing.T) {
 			rows = append(rows, [3]uint64{uint64(i + 1), 3, tag})
 		}
 		rows = append(rows, [3]uint64{0, 0, 1})
-		got, e := decode(bytes.NewReader(records(rows...)), 8, time.Now().Add(time.Second), time.Now, true)
+		got, e := decode(bytes.NewReader(records(rows...)), 8, time.Now().Add(time.Second), time.Now, true, nil)
 		if (e == nil) != tc.ok || (e != nil && got != nil) {
 			t.Fatalf("%s: %v %v", tc.name, got, e)
 		}
+	}
+}
+
+func TestStreamLargeGroup(t *testing.T) {
+	const n = MaxFDs + 1
+	stream := make([]byte, (n+1)*rowSize)
+	for i := 0; i < n; i++ {
+		binary.NativeEndian.PutUint32(stream[i*rowSize+8:], uint32(i))
+		binary.NativeEndian.PutUint32(stream[i*rowSize+12:], 4)
+	}
+	binary.NativeEndian.PutUint64(stream[(n-1)*rowSize:], 42)
+	binary.NativeEndian.PutUint32(stream[n*rowSize+12:], 1)
+	for _, tc := range []struct {
+		name   string
+		stream []byte
+		limit  int
+		ok     bool
+	}{
+		{"late socket", stream, n, true},
+		{"exhausted", stream, n - 1, false},
+		{"missing trailer", stream[:n*rowSize], n, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			seen, sockets := 0, 0
+			rows, err := decode(bytes.NewReader(tc.stream), tc.limit, time.Now().Add(time.Second), time.Now, true, func(r Row) {
+				seen++
+				if r.Inode == 42 {
+					sockets++
+				}
+			})
+			if rows != nil || (err == nil) != tc.ok || seen != tc.limit || (tc.ok && sockets != 1) {
+				t.Fatalf("seen=%d sockets=%d rows=%d err=%v", seen, sockets, len(rows), err)
+			}
+		})
 	}
 }

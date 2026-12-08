@@ -673,3 +673,53 @@ func TestRepeatedUnreadableGroupBudget(t *testing.T) {
 		})
 	}
 }
+
+// Several individually bounded tables can exceed the old host-wide ceiling.
+// The later holder must be seen, even when an earlier group is unreadable.
+func TestLargeCensusFindsLateHolder(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		perTable  int
+		limit     int
+		exhausted bool
+	}{
+		{"old cumulative limit", 48000, 131072, true},
+		{"several large tables", 48000, defaultHolderLimits.FDs, false},
+		{"new cumulative limit", 90000, defaultHolderLimits.FDs, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := holderFixture()
+			f.fdErr[10] = syscall.EACCES
+			p := f.proc()
+			read := p.fds
+			p.fds = func(gid, tid int, visit func(string, string) bool) error {
+				if gid != 10 {
+					for i := 0; i < tc.perTable; i++ {
+						if !visit("", "") {
+							return nil
+						}
+					}
+				}
+				return read(gid, tid, visit)
+			}
+			lim := defaultHolderLimits
+			lim.FDs = tc.limit
+			c := p.census(map[string]bool{s3: true}, lim)
+			if c.Complete || !slices.Contains(c.Issues, "fd_table_unreadable") || slices.Contains(c.Issues, "fd_limit") != tc.exhausted {
+				t.Fatal(c.Issues)
+			}
+			if tc.exhausted {
+				if d := c.RecheckDetail(); d.singleUnreadableTable || d.Err == nil {
+					t.Fatal("partial scan treated as scoped", d)
+				}
+				return
+			}
+			if len(c.Holders) != 1 || c.Holders[0].TGID != 50 || c.Holders[0].Socket != s3 {
+				t.Fatal(c.Holders)
+			}
+			if d := c.RecheckDetail(); d.Err == nil || !d.singleUnreadableTable {
+				t.Fatal("lost the independent unreadable-table diagnosis", d)
+			}
+		})
+	}
+}

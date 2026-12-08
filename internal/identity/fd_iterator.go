@@ -155,15 +155,11 @@ func (p holderProc) scanFDTable(tgid, tid, remaining int, visit func(string, str
 // are suitable for exclusion only. Charge the same cumulative FD budget as
 // the per-task walk, including non-socket descriptors.
 func (p holderProc) scanGroupSockets(tgid int, wanted map[string]bool, limit int, used *int) (map[string]bool, error) {
-	rows, err := p.iterator.ReadGroup(tgid, min(max(limit-*used, 0), fditer.MaxFDs), p.deadline)
-	if err != nil {
-		return nil, err
-	}
-	*used += len(rows)
 	var matches map[string]bool
-	for _, row := range rows {
+	err := p.iterator.VisitGroup(tgid, min(max(limit-*used, 0), fditer.MaxCensusFDs), p.deadline, func(row fditer.Row) {
+		*used++
 		if row.Inode == 0 {
-			continue
+			return
 		}
 		socket := fmt.Sprintf("socket:[%d]", row.Inode)
 		if wanted[socket] {
@@ -172,6 +168,9 @@ func (p holderProc) scanGroupSockets(tgid int, wanted map[string]bool, limit int
 			}
 			matches[socket] = true
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return matches, nil
 }

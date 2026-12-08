@@ -384,7 +384,9 @@ returns an error without old rows. Initial collection reports unavailable until
 complete. Reconnect fetches current data; a new generation clears Activity state.
 
 Bounds: 2048 socket rows, 2048 process rows/cache entries, 32 visible holders per
-socket, 8192 process directories and 131072 descriptor entries per census. Descriptor
+socket, 8192 process directories and 524288 descriptor entries across a census
+and its rechecks. Per-task iterator reads retain at most 131072 entries. Group
+scans stream entries and retain only matches for the requested sockets. Descriptor
 iteration checks a two-second budget; scheduling/proc reads are not hard real-time.
 Host netlink dumping uses a 64 KiB buffer, finite receive/time budgets and bounded
 multipart accumulator (remaining row count and 3 MiB). Truncated/interrupted/error
