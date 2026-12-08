@@ -1,6 +1,9 @@
 package daemon
 
 import (
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 	"time"
@@ -310,5 +313,108 @@ func TestSavedWineConsentSurvivesRelaunch(t *testing.T) {
 	e.rules = e.rules[:1]
 	if v := observe("3007", "198.51.100.2:443", report); v.State != "awaiting-decision" {
 		t.Fatal("disabled", v.State)
+	}
+}
+
+func TestWineRetryChoiceSurvivesOriginalSocket(t *testing.T) {
+	for _, scope := range []string{wineRetriesScope, wineProcessScope} {
+		for _, expired := range []bool{false, true} {
+			name := "no-matching-row"
+			if expired {
+				name = "packet-timed-out"
+			}
+			t.Run(scope+"/"+name, func(t *testing.T) {
+				x := newQueueFixture(t)
+				e := x.e
+				e.Zones, _ = identity.NewNetworkZones(nil, []string{"198.51.100.0/24"})
+				f, _ := identity.ParseFlow("tcp", "outgoing", "192.0.2.1:3100", "198.51.100.3:443")
+				f.NetNS = "n"
+				report := identity.WineConnectionReport{TemporaryOnly: true, UnreadableHolderTable: true, UID: uint32(os.Getuid()), Generation: "gen", BrokerPID: 70, BrokerStart: "10", Cookie: "cookie1", Row: identity.WindowsOwner{PID: 4, Created: 111}, Application: identity.Application{Key: "alpha", Revision: "v1", Executable: "/games/a.exe", Kind: "wine", Prefix: "/a"}}
+				observe := func(f identity.Flow, r identity.WineConnectionReport) Event {
+					x.owners[f.Local.String()+">"+f.Remote.String()] = identity.Attribution{Fingerprint: r.Cookie, ReportedWine: &r}
+					return e.Observe(f, r.Cookie)
+				}
+				original := observe(f, report)
+				if original.WineRetryReviewUntil == nil {
+					t.Fatal("missing separate review deadline")
+				}
+				if expired {
+					*x.now = original.Deadline.Add(9 * time.Second)
+				}
+				// The original socket no longer has a Wine row.
+				delete(x.owners, f.Local.String()+">"+f.Remote.String())
+				if _, err := e.rememberWineRetries(e.Generation, original.ID, scope, uint32(os.Getuid())+1, false); err == nil {
+					t.Fatal("foreign user")
+				}
+				if _, err := e.rememberWineRetries("older", original.ID, scope, uint32(os.Getuid()), false); err == nil {
+					t.Fatal("foreign daemon generation")
+				}
+				block := policy.Rule{ID: "block", Action: "block", Filter: policy.Filter{UID: uint32(os.Getuid()), Application: "alpha", Revision: "v1", Direction: "outgoing", Protocol: "tcp"}}
+				e.rules = []policy.Rule{block}
+				if _, err := e.rememberWineRetries(e.Generation, original.ID, scope, uint32(os.Getuid()), false); err == nil {
+					t.Fatal("current block must take precedence")
+				}
+				e.rules = nil
+				dir, err := os.MkdirTemp("", "retry-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { os.RemoveAll(dir) })
+				endpoint := filepath.Join(dir, "api")
+				listener, err := Serve(endpoint, e, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				receipt, err := Call(endpoint, Request{Version: 1, Operation: "wine-retry-consent", Generation: e.Generation, ID: original.ID, Action: "allow", Scope: scope})
+				listener.Close()
+				if err != nil || receipt.Error != "" || receipt.WineRetryScope != scope || receipt.Decision == nil || receipt.Decision.ID != original.ID {
+					t.Fatalf("invalid consent receipt: %v %s", err, receipt.Error)
+				}
+				got := receipt.Decision
+				if (expired && got.State != "expired") || (!expired && got.State != "rechecking") {
+					t.Fatalf("unexpected packet state %s", got.State)
+				}
+				if got := e.RetainedState(original.ID, report.Cookie); got != "drop" {
+					t.Fatal("released original without a matching row", got)
+				}
+				if _, err := e.rememberWineRetries(e.Generation, original.ID, scope, uint32(os.Getuid()), false); err == nil {
+					t.Fatal("duplicate click")
+				}
+				f.Local = netip.AddrPortFrom(f.Local.Addr(), 3101)
+				report.Cookie = "cookie2"
+				if got := observe(f, report); got.State != "allowed" {
+					t.Fatal("fresh authenticated retry", got.State)
+				}
+				e.rules = []policy.Rule{block}
+				if got := observe(f, report); got.State != "blocked" {
+					t.Fatal("new Block lost", got.State)
+				}
+				e.rules = nil
+				for _, change := range []func(*identity.WineConnectionReport){func(r *identity.WineConnectionReport) {
+					r.Application.Key = "beta"
+					r.Application.Executable = "/games/b.exe"
+				}, func(r *identity.WineConnectionReport) { r.Application.Prefix = "/b" }, func(r *identity.WineConnectionReport) { r.Row.Created++ }} {
+					other := report
+					change(&other)
+					if got := observe(f, other); got.State != "awaiting-decision" {
+						t.Fatal("another program or prefix inherited approval", got.State)
+					}
+				}
+				if scope == wineRetriesScope {
+					*x.now = x.now.Add(5 * time.Minute)
+					if got := observe(f, report); got.State != "awaiting-decision" {
+						t.Fatal("lease outlived duration")
+					}
+				}
+				other := report
+				other.Application.Prefix = "/b"
+				other.Cookie = "late"
+				v := observe(f, other)
+				*x.now = v.WineRetryReviewUntil.Add(time.Second)
+				if _, err := e.rememberWineRetries(e.Generation, v.ID, scope, uint32(os.Getuid()), false); err == nil {
+					t.Fatal("expired review accepted")
+				}
+			})
+		}
 	}
 }

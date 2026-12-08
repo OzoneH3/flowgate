@@ -1,3 +1,4 @@
+import { wineRetryOffer } from './prompt-decision';
 import {
   canDecide,
   canManageRules,
@@ -171,6 +172,7 @@ export class AutomaticPrompts {
       if ((current.state === 'awaiting-decision' || current.state === 'expired') &&
           requestRuleAvailable(current, c.capabilities)) return ref;
     }
+    if (canDecide(c) && !current?.attempt && wineRetryOffer(current, 'wine-retries', c.serverNow || Date.now())) return ref;
     const next = this.follow(state, ref, reviewingRemember);
     if (next?.id === ref.id) return next;
     if (next && state.control.events.some((e) => e.id === next.id && e.remainingMs > minimumRemainingMs))

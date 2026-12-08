@@ -367,3 +367,15 @@ test('allowed request is held while its outcome is unknown, released once its re
   s.control.events[0].attempt = { phase: 'acknowledged', message: 'Backend confirmed allowed' };
   assert.equal(q.follow(s, ref), undefined);
 });
+
+test('only an already open Wine card stays for the bounded retry review', () => {
+  const q = new AutomaticPrompts(), s = state(['old']);
+  const ref = q.next(s, false);
+  Object.assign(s.control.events[0], {state:'expired', remainingMs:0, attribution:{reported_wine:{}},
+    scope_previews:{'wine-retries':'5 minutes'},wine_retry_review_until:new Date(10000).toISOString()});
+  s.control.serverNow = 9999;
+  assert.equal(q.continueVisible(s,ref,false,0),ref);
+  assert.equal(q.next(s,false),undefined);
+  s.control.serverNow = 10000;
+  assert.equal(q.continueVisible(s,ref,false,0),undefined);
+});

@@ -117,6 +117,7 @@ export interface PromptChoice {
   duration: number;
   // local-pair-v1: the backend-verified pair of this connection (outgoing id
   // first; the incoming id when it exists). Plain Allow/Deny answers exactly it.
+  serverNow?: number;
   wineScope?: 'wine-retries' | 'wine-process' | 'wine-remember';
   pairIds?: string[];
 }
@@ -131,13 +132,19 @@ const leaseSeconds = (c: PromptChoice) =>
 export function endedRequest(e: ViewEvent | undefined) {
   return !!e && !!reviewFailureOf(e);
 }
+export function wineRetryOffer(e: Pick<ViewEvent, 'state' | 'scope_previews' | 'attribution' | 'wine_retry_review_until'> | undefined, scope: string | undefined, now: number) {
+  return !!e?.wine_retry_review_until && !!e.attribution.reported_wine && (scope === 'wine-retries' || scope === 'wine-process') &&
+    !!e.scope_previews[scope] && (e.state === 'awaiting-decision' || e.state === 'expired') &&
+    Date.parse(e.wine_retry_review_until) > now;
+}
 export function promptPlan(
   e: ViewEvent,
   action: 'allow' | 'block',
   c: PromptChoice,
 ): PromptPlan {
   if (e.attribution.reported_wine) {
-    if (e.state !== 'awaiting-decision' || e.remainingMs <= 0 || !e.scope_previews.once)
+    if (!wineRetryOffer(e, c.wineScope, c.serverNow ?? Date.now()) &&
+        (e.state !== 'awaiting-decision' || e.remainingMs <= 0 || !e.scope_previews.once))
       return { kind: 'unavailable', note: 'This connection request has ended.' };
     if (c.wineScope && (action !== 'allow' || !e.scope_previews[c.wineScope]))
       return { kind: 'unavailable', note: 'This approval is unavailable for this request.' };

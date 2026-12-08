@@ -39,7 +39,7 @@ import {
   type RequestRulePreview,
 } from './request-rule';
 import { forAWhileDurations, forAWhileSupported, type ProcessLease } from './process-lease';
-import { endedLeaseAvailable, validateEndedLease, type EndedLeaseChoice } from './prompt-decision';
+import { wineRetryOffer, endedLeaseAvailable, validateEndedLease, type EndedLeaseChoice } from './prompt-decision';
 import { LOCAL_PAIR_CAPABILITY, pairResultText, validatePairChoice, type PairChoice, type PairSubmission } from './local-pair';
 export class BackendCallError extends Error {
  constructor(error:Error,readonly requestMayHaveBeenSent:boolean){super(error.message,{cause:error});this.name="BackendCallError";if("code" in error)Object.assign(this,{code:error.code});}
@@ -932,6 +932,7 @@ export class Backend {
     const c = this.state.control;
     const e = this.reply?.events.find((e) => e.id === d.id);
     const temporary = d.scope === 'for-a-while';
+    const retryChoice = !!c.capabilities?.includes('wine-retry-consent-v1') && (d.scope === 'wine-retries' || d.scope === 'wine-process');
     if (d.scope === 'wine-remember' && (!canManageRules(c) || c.permissions?.can_manage_rules !== true || !e?.attribution.reported_wine))
       throw Error('Saved Wine approval unavailable for this request');
     if (temporary && !forAWhileSupported(c.capabilities))
@@ -944,9 +945,8 @@ export class Backend {
       !canDecide(c) ||
       c.generation !== d.generation ||
       !e ||
-      this.reviewFailures.has(d.id) ||
-      e.state !== 'awaiting-decision' ||
-      Date.parse(e.deadline) <= this.now() ||
+      (retryChoice ? !wineRetryOffer(e, d.scope, this.now()) :
+        this.reviewFailures.has(d.id) || e.state !== 'awaiting-decision' || Date.parse(e.deadline) <= this.now()) ||
       // For a while decides like Once (plus a backend lease); same admission.
       !e.scope_previews[d.scope === 'for-a-while' ? 'once' : d.scope] ||
       this.attempts.has(d.id) ||
@@ -977,7 +977,7 @@ export class Backend {
     let result: Attempt;
     try {
       const r = await call(this.controller, {
-        operation: 'decide',
+        operation: retryChoice ? 'wine-retry-consent' : 'decide',
         ...(onceMutation ? { mutation_id: onceMutation } : {}),
         generation: d.generation,
         ...(zoned
@@ -1012,7 +1012,8 @@ export class Backend {
         this.reconcileAfter = this.listIssued;
       } else if (
         r.decision?.id !== d.id ||
-        r.decision.state !== (d.action === 'allow' ? 'allowed' : 'blocked') ||
+        (retryChoice ? r.wine_retry_scope !== d.scope || !['rechecking', 'expired'].includes(r.decision.state) :
+          r.decision.state !== (d.action === 'allow' ? 'allowed' : 'blocked')) ||
         (onceMutation && !confirmsOnce(r, onceMutation, d.id, r.decision.state)) ||
         (d.scope === 'wine-remember' && (!r.saved_rule || !isWineConsentSchema(r.saved_rule.schema) ||
           r.decision.rule !== r.saved_rule.id || r.saved_rule.filter.application !== e.attribution.reported_wine?.application.key ||
@@ -1024,7 +1025,7 @@ export class Backend {
       else {
         result = {
           phase: 'acknowledged',
-          message: `Backend acknowledged ${r.decision.state} · ${r.decision.reason}`,
+          message: retryChoice ? `Retry permission recorded. ${r.decision.reason}` : `Backend acknowledged ${r.decision.state} · ${r.decision.reason}`,
           rule: r.saved_rule,
           scope: d.scope,
           leaseUntil: temporary ? r.decision.lease?.until : undefined,

@@ -81,6 +81,7 @@ type EnforcementStatus struct {
 	StopsAt time.Time `json:"stops_at"`
 }
 type Response struct {
+	WineRetryScope   string                      `json:"wine_retry_scope,omitempty"`
 	MutationReceipt  *MutationReceipt            `json:"mutation_receipt,omitempty"`
 	DeletedRules     []DeletedRule               `json:"deleted_rules,omitempty"`
 	DecisionTimeout  *DecisionTimeoutSettings    `json:"decision_timeout,omitempty"`
@@ -321,7 +322,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					}
 					r.Permissions = &permissions
 					if !r.ReadOnly {
-						r.Capabilities = append(r.Capabilities, MutationReceiptCapability, OnceMutationReceiptCapability, ApplicationRuleDeleteCapability)
+						r.Capabilities = append(r.Capabilities, MutationReceiptCapability, OnceMutationReceiptCapability, ApplicationRuleDeleteCapability, "wine-retry-consent-v1")
 					}
 					if e.Traffic != nil {
 						s := trafficStatusFor(e.Traffic.Status(), admin)
@@ -1029,6 +1030,22 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									}
 									r.Pair, r.Settled, r.ScopePreview = &v, settled, v.Sentence
 								}
+							}
+						case "wine-retry-consent":
+							if r.ReadOnly || !permissions.CanDecide {
+								r.ErrorCode, r.Error = "unavailable", "Decision unavailable in read-only or non-enforcing mode"
+							} else if q.Action != "allow" || q.PreviewToken != "" || q.MutationID != "" || q.Remember != nil || q.DurationSeconds != 0 || q.ZoneRevision != "" || q.NetworkZone != "" {
+								r.ErrorCode, r.Error = "invalid_request", "Expected an explicit temporary Wine Allow"
+							} else if v, err := e.rememberWineRetries(q.Generation, q.ID, q.Scope, cred.Uid, admin); err != nil {
+								r.ErrorCode, r.Error = "invalid_request", err.Error()
+								var typed *RuleMutationError
+								if errors.As(err, &typed) {
+									r.ErrorCode = typed.Code
+								}
+							} else {
+								projected := eventFor(v, cred.Uid, admin)
+								r.Decision = &projected
+								r.WineRetryScope = q.Scope
 							}
 						case "decide":
 							if q.Generation != "" && q.Generation != e.Generation {

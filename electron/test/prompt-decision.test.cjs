@@ -532,3 +532,15 @@ for (const scope of ['wine-retries', 'wine-process', 'wine-remember']) {
     assert.throws(() => validateDecision({...plan.decision, duration_seconds: 300}));
   });
 }
+
+test('ended Wine socket keeps only an explicitly offered retry duration actionable through its review deadline', () => {
+  const e = { ...awaitingEvent(), state: 'expired', remainingMs: 0, wine_retry_review_until: new Date(5000).toISOString() };
+  e.attribution.reported_wine = { application: e.attribution.application };
+  for (const scope of ['wine-process','wine-retries']) {
+    e.scope_previews[scope] = 'Temporary consent';
+    assert.equal(promptPlan(e,'allow',choice({wineScope:scope,serverNow:4999})).decision.scope,scope);
+    assert.equal(promptPlan(e,'allow',choice({wineScope:scope,serverNow:5000})).kind,'unavailable');
+    assert.equal(promptPlan(e,'block',choice({wineScope:scope,serverNow:4999})).kind,'unavailable');
+  }
+  assert.equal(promptPlan(e,'allow',choice({serverNow:4999})).kind,'unavailable');
+});

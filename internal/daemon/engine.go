@@ -45,6 +45,9 @@ type Event struct {
 	AskRule *RuleVersionRef `json:"ask_rule,omitempty"`
 	Token   string          `json:"-"`
 
+	// Separate review deadline for a process-scoped choice. Never a packet lease.
+	WineRetryReviewUntil *time.Time `json:"wine_retry_review_until,omitempty"`
+
 	Revalidation *identity.PendingRevalidation `json:"revalidation,omitempty"`
 	// RequestRule reports whether an application rule for future connections
 	// can be saved from this request's retained identity (request-rule-*).
@@ -214,6 +217,9 @@ func (e *Engine) expire(now time.Time) {
 			// An ended request stays listed (state unchanged, never deliverable) while its
 			// retained record still offers a future rule or For a while, so the card keeps
 			// authoritative process state instead of vanishing 5 s after the deadline.
+			if v.WineRetryReviewUntil != nil && v.State == "expired" && now.Before(*v.WineRetryReviewUntil) {
+				continue
+			}
 			if r := e.requestRules[v.ID]; r != nil && now.Before(r.Until) {
 				continue
 			}
@@ -518,6 +524,10 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		v.State = "awaiting-decision"
 		v.Deadline = now.Add(e.decisionTimeoutLocked())
 		v.logDeadline = v.Deadline
+		if v.ScopePreviews[wineRetriesScope] != "" {
+			until := v.Deadline.Add(30 * time.Second)
+			v.WineRetryReviewUntil = &until
+		}
 		v.Reason = "initial packets retained within queue bounds until the decision deadline; excess packets drop"
 		if v.decided != nil && v.decided.Action == "ask" {
 			v.AskRule = &RuleVersionRef{v.decided.ID, v.decided.Version}

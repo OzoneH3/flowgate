@@ -69,6 +69,7 @@ import {
   endedRequest,
   endedSummary,
   promptPlan,
+  wineRetryOffer,
   shortError,
 } from './prompt-decision';
 import { buildRequestCard } from './prompt-card';
@@ -2221,6 +2222,11 @@ function actionable(e: ViewEvent | undefined, scope: Scope | 'for-a-while' = cho
     !!e.scope_previews[scope]
   );
 }
+function canReviewWineRetries(e: ViewEvent | undefined, scope?: string) {
+  return !!e && state.control.connected && canDecide(state.control) && !e.attempt &&
+    !localSubmitted.has(state.control.generation + ':' + e.id) &&
+    wineRetryOffer(e, scope, state.control.serverNow || Date.now());
+}
 function selectRequest(id: string) {
   selectedRequest = id;
   chosenScope = 'once';
@@ -2597,7 +2603,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     return;
   if (!e.attribution.reported_wine && promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
   if (e.attribution.reported_wine) {
-    if (!actionable(e, 'once')) return;
+    if (!actionable(e, 'once') && !canReviewWineRetries(e, wineScope)) return;
     rememberOn = false;
     forAWhileOn = false;
     chosenScope = 'once';
@@ -2610,6 +2616,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     zoneRevision: requestZoneRevision() || '',
     capabilities: state.control.capabilities,
     wineScope,
+    serverNow: state.control.serverNow,
     forAWhile: directLease || forAWhileOn,
     forAWhileSeconds,
     remember: !temporaryAction && rememberMode() && rememberOn,
@@ -2679,7 +2686,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
     }
     return;
   }
-  if (!actionable(e, scope)) return;
+  if (!actionable(e, scope) && !canReviewWineRetries(e, wineScope)) return;
   const reviewRequired = !wineScope && !temporaryAction && needsDecisionReview();
   const preview = decisionReviews[action];
   if (
@@ -3176,7 +3183,10 @@ function updateDecisions() {
     if (remember) remember.disabled = true;
     const wineScope = $<HTMLSelectElement>('wineAllowScope');
     const scope = wineScope?.value;
-    if (wineScope) wineScope.disabled = !actionable(e, 'once');
+    const retriesAvailable = canReviewWineRetries(e, 'wine-retries');
+    if (wineScope) wineScope.disabled = !actionable(e, 'once') && !retriesAvailable;
+    if (countdown && retriesAvailable && (e.state === 'expired' || e.remainingMs <= 0))
+      countdown.textContent = 'Connection ended · you can still allow retries';
     const scopeText = $('wineScopeText');
     if (scopeText) scopeText.textContent = scope === 'wine-remember' || scope === 'wine-process' || scope === 'wine-retries' ? e.scope_previews[scope] || '' : '';
     for (const action of ['allow', 'block'] as const) {
@@ -3185,7 +3195,7 @@ function updateDecisions() {
       button.hidden = false;
       button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
       button.title = button.textContent;
-      button.disabled = pacing || !actionable(e, 'once');
+      button.disabled = pacing || (!actionable(e, 'once') && !(action === 'allow' && canReviewWineRetries(e, scope)));
     }
     const target = $('permissionTarget');
     if (target) {

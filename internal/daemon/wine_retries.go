@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"fmt"
@@ -160,4 +161,54 @@ func (e *Engine) withWineConsentLocked(r policy.Rule) ([]policy.Rule, policy.Rul
 		return nil, r, mutationError("capacity", "Rule capacity reached")
 	}
 	return append(next, r), r, nil
+}
+
+// rememberWineRetries records consent for fresh, independently verified admissions.
+// The displayed socket can close while the user is choosing. Its packet verdict
+// remains the retained worker's responsibility, under its original deadline.
+func (e *Engine) rememberWineRetries(generation, id, scope string, uid uint32, admin bool) (Event, error) {
+	e.mu.Lock()
+	defer e.unlockAndSettle()
+	if generation == "" || generation != e.Generation {
+		return Event{}, mutationError("generation_conflict", "Daemon generation changed")
+	}
+	if !temporaryWineScope(scope) {
+		return Event{}, mutationError("invalid_scope", "Select a temporary Wine duration")
+	}
+	e.refreshZonesLocked()
+	now := e.Now()
+	e.expire(now)
+	for _, v := range e.events {
+		if v.ID != id {
+			continue
+		}
+		if !admin && !owned(v.Attribution, uid) {
+			return Event{}, mutationError("forbidden", "Not authorized")
+		}
+		if v.WineRetryReviewUntil == nil || !now.Before(*v.WineRetryReviewUntil) || v.ScopePreviews[scope] == "" ||
+			(v.State != "awaiting-decision" && v.State != "expired") || v.Rule != "reported-wine-connection" {
+			break
+		}
+		currentZone := e.Zones.ClassifyFlow(v.Flow)
+		if currentZone.State != "known" || currentZone.Zone != v.Flow.NetworkScope.Zone || currentZone.Revision != v.Flow.NetworkScope.Revision {
+			return Event{}, mutationError("scope_changed", "The reviewed network scope changed")
+		}
+		if action, rule, _ := e.evaluateLocked(e.rules, v.Flow, v.Attribution, now); action != "ask" || rule != "reported-wine-connection" {
+			return Event{}, mutationError("policy_conflict", "Current policy already covers this request")
+		}
+		if _, err := e.saveRetryConsent(v, v.Attribution, scope, now); err != nil {
+			return Event{}, err
+		}
+		v.WineRetryReviewUntil = nil
+		reason := retryDescription(v.Flow, scope)
+		if e.Decisions != nil {
+			record := e.baseRecord(v, decisionlog.KindFinal)
+			record.RelatedRequestID, record.RequestID = v.ID, ""
+			e.writeDecisionRecord(record, v, "allow", "user", scope, reason, nil, &uid, "none", "Temporary permission recorded for matching Wine connections; each socket requires its own live check.")
+		}
+		row := e.listEventLocked(v, now)
+		row.Reason = reason
+		return row, nil
+	}
+	return Event{}, mutationError("stale_decision", "The Wine retry choice is no longer available")
 }

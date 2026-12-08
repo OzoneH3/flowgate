@@ -230,6 +230,7 @@ export interface Activity {
   processes: Record<string, Process>;
 }
 export interface RequestEvent {
+  wine_retry_review_until?: string;
   rule?: string;
   revalidation?: {
     code: string; reason: string; checked_at: string;
@@ -326,6 +327,7 @@ export interface Permissions {
   can_decide: boolean;
 }
 export interface Reply {
+  wine_retry_scope?: string;
  connection_checks?:unknown;
   upload_shaping?: unknown;
   endpoint_preview?: EndpointPreview;
@@ -771,6 +773,7 @@ function event(v: unknown): RequestEvent {
     state: string(e.state),
     reason: string(e.reason),
     deadline: string(e.deadline),
+    wine_retry_review_until: string(e.wine_retry_review_until) || undefined,
     first_seen: string(e.first_seen),
     permission: string(e.permission),
     flow: {
@@ -928,6 +931,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     settled: settledList(r.settled),
     process_lease: r.process_lease ? parseProcessLeases([r.process_lease])?.[0] : undefined,
     request_ended: r.request_ended === true,
+    wine_retry_scope: string(r.wine_retry_scope) || undefined,
     for_a_while_durations: Array.isArray(r.for_a_while_durations)
       ? r.for_a_while_durations.slice(0, 16).filter((d): d is number => Number.isSafeInteger(d) && (d as number) > 0)
       : undefined,

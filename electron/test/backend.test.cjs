@@ -197,3 +197,31 @@ test('popup refresh joins policy in flight then obtains a corresponding Activity
   assert.deepEqual(await b.refreshRuleContext(), { ready: true });
   assert.deepEqual(trace, ['policy-start', 'policy-end', 'activity-after-policy']);
 });
+
+for (const scope of ['wine-retries', 'wine-process']) {
+  test(scope + ' records retry consent after the packet deadline', async t => {
+    const e = { ...event(), state: 'expired', deadline: new Date(Date.now() - 1000).toISOString(),
+      wine_retry_review_until: new Date(Date.now() + 29000).toISOString(),
+      attribution: { reported_wine: { application: { key: 'alpha', name: 'Alpha.exe', executable: '/a/Alpha.exe', revision: 'v1', kind: 'wine' } } },
+      scope_previews: { once: 'This connection', [scope]: 'This running process' } };
+    let choices = 0;
+    const endpoint = await fixture(t, (s, q) => {
+      const r = { ...response(e), capabilities: ['wine-retry-consent-v1'] };
+      if (q.operation === 'wine-retry-consent') {
+        choices++;
+        assert.deepEqual([q.generation, q.id, q.action, q.scope], ['gen-1', e.id, 'allow', scope]);
+        r.wine_retry_scope = scope;
+        r.decision = { ...e, state: 'expired' };
+      }
+      s.end(JSON.stringify(r) + '\n');
+    });
+    const b = new Backend(endpoint, endpoint, () => {});
+    await b.pollControl();
+    const result = await b.decide({ ...answer, scope });
+    assert.equal(result.phase, 'acknowledged');
+    assert.match(result.message, /Retry permission recorded/);
+    assert.equal(choices, 1);
+    b.stop();
+    await new Promise(resolve => setTimeout(resolve, 30));
+  });
+}
