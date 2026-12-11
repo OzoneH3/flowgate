@@ -198,6 +198,42 @@ test('popup refresh joins policy in flight then obtains a corresponding Activity
   assert.deepEqual(trace, ['policy-start', 'policy-end', 'activity-after-policy']);
 });
 
+test('a retained failed connection keeps its separate retry grant only for this generation', async t => {
+  const scope = 'wine-process';
+  const request = {
+    ...event(), wine_retry_review_until: new Date(Date.now() + 90000).toISOString(),
+    attribution: { reported_wine: { application: { key: 'alpha', name: 'Alpha.exe', executable: '/a/Alpha.exe', revision: 'v1', kind: 'wine' } } },
+    scope_previews: { [scope]: 'This running process' },
+  };
+  let generation = 'gen-1', events = [request], choices = 0;
+  const endpoint = await fixture(t, (s, q) => {
+    const r = { ...response(request), generation, events, capabilities: ['wine-retry-consent-v1'] };
+    if (q.operation === 'wine-retry-consent') {
+      choices++;
+      r.wine_retry_scope = scope;
+      r.decision = { ...request, state: 'rechecking', scope_previews: {} };
+      events = [{ ...request, state: 'expired', wine_retry_review_until: undefined,
+        revalidation: {code: 'identity_changed', reason: 'Binding changed', checked_at: r.server_time, changes: []} }];
+    }
+    s.end(JSON.stringify(r) + '\n');
+  });
+  const b = new Backend(endpoint, endpoint, () => {});
+  t.after(() => b.stop());
+  await b.pollControl();
+  const grant = await b.decide({ ...answer, scope });
+  assert.equal(grant.phase, 'acknowledged');
+  await b.pollControl();
+  assert.equal(b.view().control.events[0].reviewFailure.code, 'identity_changed');
+  events = [];
+  await b.pollControl();
+  assert.deepEqual(b.view().control.events[0].attempt, grant);
+  generation = 'gen-2';
+  events = [request];
+  await b.pollControl();
+  assert.equal(b.view().control.events[0].attempt, undefined);
+  assert.equal(choices, 1);
+});
+
 for (const scope of ['wine-retries', 'wine-process']) {
   test(scope + ' records retry consent after the packet deadline', async t => {
     const e = { ...event(), state: 'expired', deadline: new Date(Date.now() - 1000).toISOString(),

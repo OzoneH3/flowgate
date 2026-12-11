@@ -210,6 +210,27 @@ test('labels never claim delivery and keep historical scope wording', () => {
   assert.match(h.text, /3 records dropped/);
 });
 
+test('temporary Wine permission is separate from the held request and later verdicts', () => {
+  for (const [scope, duration] of [['wine-process', 'Until this program exits'], ['wine-retries', '5 minutes']]) {
+    const decision = { action: 'allow', source: 'user', scope, reason: 'Granted' };
+    const grant = L.parseRecord(record(2, {
+      request_id: undefined, related_request_id: 'q1', decision, verdict: { state: 'none' },
+    }));
+    assert.equal(L.outcomeLabel(grant), 'Retry grant');
+    assert.equal(L.scopeLabel(scope), duration);
+    assert.equal(L.verdictLabel(grant.verdict.state), 'No kernel verdict');
+    assert.equal(grant.decision.action, 'allow');
+    assert.equal(grant.related_request_id, 'q1');
+    const applied = L.parseRecord(record(3, {decision: {...decision, source: 'temporary_wine_consent'}}));
+    assert.equal(L.outcomeLabel(applied), 'Allowed');
+    assert.equal(L.sourceLabel(applied.decision.source), 'Retry permission');
+    assert.equal(L.outcomeLabel({...grant, decision: {action: 'block', source: 'identity_changed'}, verdict: {state: 'deferred'}}), 'Blocked');
+    assert.equal(L.outcomeLabel({...grant, decision: {...decision, scope: 'once'}}), 'Allowed');
+    assert.equal(L.outcomeLabel({...grant, verdict: {state: 'accept_submitted'}}), 'Allowed');
+    assert.equal(L.outcomeLabel({...grant, kind: 'pending'}), 'Pending record');
+  }
+});
+
 test('copy bridge permits only a loaded record id and a specific endpoint selector', () => {
   assert.deepEqual(L.logCopyRequest('r1'), { id: 'r1', endpoint: undefined });
   assert.deepEqual(L.logCopyRequest({ id: 'r1', endpoint: 'remote' }), {

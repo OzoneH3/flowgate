@@ -42,17 +42,27 @@ export function failureResult(error: unknown): Pick<PermissionResult, 'severity'
     : { severity: 'error', text: 'Not decided: ' + (detail.length > 120 ? detail.slice(0, 117) + '…' : detail), detail };
 }
 
+// A retry grant can outlive the displayed socket. Its acknowledgement says
+// nothing about the result of the separate check on that connection.
+export function acknowledgedRetryGrant(a?: Attempt) {
+  if (a?.phase !== 'acknowledged') return;
+  const { scope } = a;
+  if (scope !== 'wine-process' && scope !== 'wine-retries') return;
+  const duration = scope === 'wine-process' ? 'until this program exits' : 'for 5 minutes';
+  return { scope, text: `Retry permission recorded ${duration}` };
+}
+
 /** Single-request decision (Once, For a while, Remember). */
 export function attemptResult(a: Attempt, action: 'allow' | 'block'): Pick<PermissionResult, 'severity' | 'text' | 'detail'> {
   const verb = action === 'allow' ? 'Allowed' : 'Denied';
   if (a.phase === 'unknown') return { severity: 'unknown', text: 'Result unknown · no retry sent', detail: a.message };
   if (a.phase === 'rejected') return { severity: 'error', text: 'Not decided: ' + a.message.replace(/^Backend rejected: /, ''), detail: a.message };
   if (a.phase === 'submitting') return { severity: 'unknown', text: 'Submitting…', detail: a.message };
+  const grant = acknowledgedRetryGrant(a);
+  if (grant) return { severity: 'ok', text: grant.text, detail: `FlowGate checks each connection separately. ${a.message}` };
   return {
     severity: 'ok',
-    text: a.scope === 'wine-process' ? 'Allowed until this program exits' :
-      a.scope === 'wine-retries' ? 'Allowed for 5 minutes' :
-      a.scope === 'for-a-while' ? `${verb} for a while` : a.rule ? `${verb} · rule saved` : `${verb} once`,
+    text: a.scope === 'for-a-while' ? `${verb} for a while` : a.rule ? `${verb} · rule saved` : `${verb} once`,
     detail: a.message,
   };
 }

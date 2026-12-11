@@ -99,7 +99,7 @@ import { runtimeBadge, runtimeDegradation } from './runtime-checks';
 import { queueHealthNow, queueHealthWarning } from './queue-health';
 import { headerVersion, type GuiBuild } from './build-info';
 import type { Attempt, ClientState, ViewEvent, Scope } from './protocol';
-import { pairSubmissionOutcome } from './permission-results';
+import { acknowledgedRetryGrant, pairSubmissionOutcome } from './permission-results';
 import { recordDecisionResult, showsLocalResult, type CardResult } from './card-result';
 import { attributionReasonLabel } from './attribution-reason';
 import {
@@ -2586,8 +2586,8 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
   const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Denied' : 'Allowed';
   if (a.scope === 'wine-remember') return 'Allow saved for this Wine executable and prefix.';
-  if (a.scope === 'wine-process') return 'Allowed until this Wine process exits.';
-  if (a.scope === 'wine-retries') return 'Allowed for 5 minutes for this running Wine process.';
+  const grant = acknowledgedRetryGrant(a);
+  if (grant) return grant.text + '.';
   return a.scope === 'for-a-while'
     ? a.leaseUntil
       ? `${verdict} for a while (until ${new Date(a.leaseUntil).toLocaleTimeString()}).`
@@ -3173,6 +3173,7 @@ function updateDecisions() {
     countdown.textContent = text;
     countdown.hidden = !text;
   }
+  const retryGrant = acknowledgedRetryGrant(e?.attempt);
   if (e?.attribution.reported_wine) {
     for (const id of ['decisionOptions', 'rememberPanel', 'forAWhileDurationWrap', 'forAWhileNote',
       'allowForAWhile', 'blockForAWhile', 'futureApplicationRule', 'createRule']) {
@@ -3182,9 +3183,15 @@ function updateDecisions() {
     const remember = $<HTMLInputElement>('rememberToggle');
     if (remember) remember.disabled = true;
     const wineScope = $<HTMLSelectElement>('wineAllowScope');
-    const scope = wineScope?.value;
     const retriesAvailable = canReviewWineRetries(e, 'wine-retries');
-    if (wineScope) wineScope.disabled = !actionable(e, 'once') && !retriesAvailable;
+    if (wineScope) {
+      wineScope.disabled = !actionable(e, 'once') && !retriesAvailable;
+      // The other window may have submitted a different duration. Only reflect
+      // it on the read-only card for this acknowledged request.
+      if (wineScope.disabled && retryGrant && e.scope_previews[retryGrant.scope])
+        wineScope.value = retryGrant.scope;
+    }
+    const scope = wineScope?.value;
     if (countdown && retriesAvailable && (e.state === 'expired' || e.remainingMs <= 0))
       countdown.textContent = 'Connection ended · you can still allow retries';
     const scopeText = $('wineScopeText');
@@ -3208,7 +3215,9 @@ function updateDecisions() {
   const expiry = document.querySelector<HTMLElement>('.expiry');
   if (expiry && (!keepPresentation || promptID)) {
     const limited = !!e && (!e.attribution.visibility_complete || e.attribution.status !== 'directly-associated');
-    const endedLine = ended ? endedStatusLine($('decisionNote')?.textContent, $('requestResult')?.textContent) : '';
+    const endedLine = failure?.code === 'identity_changed' && retryGrant
+      ? 'Retry permission recorded. Connection check failed.'
+      : ended ? endedStatusLine($('decisionNote')?.textContent, $('requestResult')?.textContent) : '';
     expiry.classList.toggle('ended', !!endedLine);
     expiry.title = endedLine;
     expiry.textContent = !e

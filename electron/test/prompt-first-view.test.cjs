@@ -79,13 +79,29 @@ test('results: a conflicting rule on the other hook is a warning; lost acks are 
   assert.equal(pr.failureResult(Error('not_a_pair: tuples differ')).severity, 'error');
   assert.equal(pr.attemptResult({ phase: 'unknown', message: 'x' }, 'allow').severity, 'unknown');
   assert.equal(pr.attemptResult({ phase: 'acknowledged', message: 'x', scope: 'once' }, 'block').text, 'Denied once');
-  for (const [scope, label] of [['wine-process', 'Allowed until this program exits'], ['wine-retries', 'Allowed for 5 minutes']])
-    assert.equal(pr.attemptResult({ phase: 'acknowledged', message: '', scope }, 'allow').text, label);
   const list = [];
   for (let i = 0; i < 60; i++) pr.pushResult(list, { id: String(i), severity: i % 2 ? 'ok' : 'error' });
   assert.equal(list.length, pr.MAX_RESULTS);
   assert.equal(list[0].id, '59', 'newest first');
   assert.equal(pr.needsReview(list), 25);
+});
+
+test('a Wine retry grant confirms permission only, even when the displayed request has ended', () => {
+  for (const [scope, duration] of [['wine-process', 'until this program exits'], ['wine-retries', 'for 5 minutes']]) {
+    const attempt = { phase: 'acknowledged', message: 'Reviewed scope', scope };
+    const result = pr.attemptResult(attempt, 'allow');
+    assert.equal(result.text, 'Retry permission recorded ' + duration);
+    assert.deepEqual(pr.acknowledgedRetryGrant(attempt), { scope, text: result.text });
+    assert.match(result.detail, /each connection separately/i);
+    assert.match(result.detail, /Reviewed scope/);
+    for (const phase of ['unknown', 'rejected', 'submitting']) {
+      const unfinished = { ...attempt, phase };
+      assert.doesNotMatch(pr.attemptResult(unfinished, 'allow').text, /recorded|allowed/i);
+      assert.equal(pr.acknowledgedRetryGrant(unfinished), undefined);
+    }
+  }
+  assert.equal(pr.attemptResult({phase: 'acknowledged', scope: 'once'}, 'allow').text, 'Allowed once');
+  assert.equal(pr.attemptResult({phase: 'acknowledged', scope: 'wine-remember', rule: {}}, 'allow').text, 'Allowed · rule saved');
 });
 
 test('main: temporary submissions hide immediately; remembered saves wait for acknowledgement', () => {

@@ -565,11 +565,18 @@ export class DecisionLogStore {
   }
 }
 
-// Presentation labels. Allow is a policy decision plus a kernel verdict submission, never
-// proof of delivery.
+// The user grants retry permission separately from any per-connection verdict.
+export function isRetryGrant(r: LogRecord) {
+  return r.kind === 'final' && !!r.related_request_id && !r.request_id &&
+    r.decision?.source === 'user' && r.decision.action === 'allow' &&
+    (r.decision.scope === 'wine-process' || r.decision.scope === 'wine-retries') &&
+    r.verdict?.state === 'none';
+}
+
 const SOURCE_LABELS: Record<string, string> = {
   rule: 'Rule',
   user: 'User decision',
+  temporary_wine_consent: 'Retry permission',
   timeout: 'No answer (timeout)',
   attribution: 'Attribution failure',
   capacity: 'Capacity limit',
@@ -583,6 +590,7 @@ export const sourceLabel = (s: string) => SOURCE_LABELS[s] || s || '—';
 export function outcomeLabel(r: LogRecord) {
   if (r.kind === 'gap') return 'Records lost';
   if (r.kind === 'pending') return 'Pending record';
+  if (isRetryGrant(r)) return 'Retry grant';
   const a = r.decision?.action;
   return a === 'allow' ? 'Allowed' : a === 'block' ? 'Blocked' : a || 'Unknown';
 }
@@ -591,6 +599,8 @@ export function scopeLabel(s: string | null | undefined) {
   return (
     {
       once: 'Once',
+      'wine-process': 'Until this program exits',
+      'wine-retries': '5 minutes',
       application: 'Remembered for application',
       persistent: 'Remembered (saved rule)',
     }[s] || s

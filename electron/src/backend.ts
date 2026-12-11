@@ -1,4 +1,4 @@
-import { attemptResult, eventLabel, pushResult, type PermissionResult } from './permission-results';
+import { acknowledgedRetryGrant, attemptResult, eventLabel, pushResult, type PermissionResult } from './permission-results';
 import { inventoryStamp } from './inventory-coherence';
 import {
   REMEMBER_ZONE_CAPABILITY,
@@ -478,9 +478,13 @@ export class Backend {
           this.reviewFailures.set(event.id, {generation: r.generation, event, failure, until: this.now()+300000});
         }
       }
-      for (const [id, attempt] of this.attempts)
+      for (const [id, attempt] of this.attempts) {
+        // The ended card outlives the list entry. Keep its separate grant for
+        // the same bounded review period, or it would say nothing was submitted.
+        if (this.reviewFailures.has(id) && acknowledgedRetryGrant(attempt)) continue;
         if (!r.events.some((e) => e.id === id) && !(attempt.scope === 'once' && attempt.reconcile && this.receiptChecks.has(attempt.reconcile)))
           this.attempts.delete(id);
+      }
       this.state.control = {
         snapshotStarted,
         runtimeChecks: r.runtime_checks,

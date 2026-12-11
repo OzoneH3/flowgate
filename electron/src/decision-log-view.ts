@@ -4,6 +4,7 @@ import {
   LOG_SOURCES,
   directionLabel,
   healthSummary,
+  isRetryGrant,
   outcomeLabel,
   reasonSummary,
   scopeLabel,
@@ -65,7 +66,7 @@ export function setupDecisionLog(
 <span id="logOutcomeAction"></span>
 <select id="logRange" aria-label="Time range">${RANGES.map(([v, t]) => option(v, t)).join('')}</select>
 <select id="logDirection" aria-label="Direction">${option('', 'Any direction')}${option('incoming', 'Incoming')}${option('outgoing', 'Outgoing')}</select>
-<select id="logAction" aria-label="Outcome">${option('', 'Any outcome')}${option('allow', 'Allowed')}${option('block', 'Blocked')}${option('pending', 'Pending records')}</select>
+<select id="logAction" aria-label="Outcome">${option('', 'Any outcome')}${option('allow', 'Allow or grant')}${option('block', 'Blocked')}${option('pending', 'Pending records')}</select>
 <select id="logSource" aria-label="Decision source">${option('', 'Any source')}${LOG_SOURCES.map((s) => option(s, sourceLabel(s))).join('')}</select>
 <button id="logApplication" hidden title="Remove application filter"></button>
 <button id="logClear" hidden>Clear filters</button>
@@ -302,7 +303,7 @@ function row(r: LogRecord) {
   const outcome = el(
     'td',
     outcomeLabel(r),
-    'log-outcome ' + (r.kind === 'pending' ? 'pending' : r.decision?.action || ''),
+    'log-outcome ' + (r.kind === 'pending' ? 'pending' : isRetryGrant(r) ? 'grant' : r.decision?.action || ''),
   );
   const reason = el('td', sourceLabel(r.decision?.source || ''));
   reason.title = r.decision ? reasonSummary(r) : '';
@@ -499,7 +500,7 @@ function renderDetail(r: LogRecord, note: string, outcomeOf?: string) {
       'Record type',
       r.kind === 'pending'
         ? 'Historical pending request; not an actionable prompt'
-        : 'Final disposition',
+        : isRetryGrant(r) ? 'Temporary permission. FlowGate checks each connection separately.' : 'Final disposition',
     );
     if (r.kind === 'pending') {
       if (current?.supported && !current.outcomeLookup) {
