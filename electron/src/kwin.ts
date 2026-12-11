@@ -4,10 +4,39 @@ import path from 'node:path';
 
 export const kwin = (args: string[]) =>
   new Promise<string>((resolve, reject) =>
-    execFile('qdbus6', ['org.kde.KWin', ...args], { timeout: 1500, maxBuffer: 4096 }, (err, out) =>
+    execFile('qdbus6', ['org.kde.KWin', ...args], { timeout: 1500, maxBuffer: 65536 }, (err, out) =>
       err ? reject(err) : resolve(out.trim()),
     ),
   );
+
+export const unloadKWinScript = (name: string) =>
+  kwin(['/Scripting', 'org.kde.kwin.Scripting.unloadScript', name]).catch(() => {});
+
+// KWin can reuse an occupied numeric D-Bus path after another script exits.
+// Never invoke that path. Hold conflicting registrations only until a free
+// path is obtained, and release scripts exclusively by their own random name.
+export async function runKWinScript(file: string, base: string, source: (name: string) => string) {
+  const operation = file.endsWith('.qml') ? 'loadDeclarativeScript' : 'loadScript';
+  const registrations: string[] = [];
+  try {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const name = attempt ? base + '-' + attempt : base;
+      await fs.writeFile(file, source(name), { mode: 0o600 });
+      const objects = await kwin(['/Scripting', 'org.freedesktop.DBus.Introspectable.Introspect']);
+      const occupied = new Set(Array.from(objects.matchAll(/<node name="Script(\d+)"/g), (m) => m[1]));
+      registrations.push(name);
+      const id = await kwin(['/Scripting', 'org.kde.kwin.Scripting.' + operation, file, name]);
+      if (!/^\d+$/.test(id)) throw Error('KWin script unavailable');
+      if (occupied.has(id)) continue;
+      await kwin([`/Scripting/Script${id}`, 'org.kde.kwin.Script.run']);
+      registrations.pop();
+      return name;
+    }
+    throw Error('KWin script paths unavailable');
+  } finally {
+    for (const name of registrations) await unloadKWinScript(name);
+  }
+}
 
 export function mainActivationScript(pid: number, title: string) {
   if (!Number.isSafeInteger(pid) || pid <= 0) throw Error('Invalid window owner');
@@ -25,17 +54,11 @@ export function mainActivationScript(pid: number, title: string) {
 export async function activateKDEMain(profile: string, pid: number, title: string) {
   const dir = await fs.mkdtemp(path.join(profile, 'main-activation-'));
   const name = `flowgate-main-${pid}-${path.basename(dir)}`;
-  let id: string | undefined;
   try {
     const file = path.join(dir, 'activate.js');
-    await fs.writeFile(file, mainActivationScript(pid, title), { mode: 0o600 });
-    const loaded = await kwin(['/Scripting', 'org.kde.kwin.Scripting.loadScript', file, name]);
-    if (!/^\d+$/.test(loaded)) throw Error('KWin activation unavailable');
-    id = loaded;
-    await kwin([`/Scripting/Script${id}`, 'org.kde.kwin.Script.run']);
+    const registration = await runKWinScript(file, name, () => mainActivationScript(pid, title));
+    await unloadKWinScript(registration);
   } finally {
-    if (id) await kwin([`/Scripting/Script${id}`, 'org.kde.kwin.Script.stop']).catch(() => {});
-    await kwin(['/Scripting', 'org.kde.kwin.Scripting.unloadScript', name]).catch(() => {});
     await fs.rm(dir, { recursive: true, force: true });
   }
 }

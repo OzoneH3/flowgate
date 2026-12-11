@@ -391,3 +391,122 @@ test('warm KDE resize fits both frames before Wayland commits the new size', () 
     assert(stopped);
   }
 });
+
+test('a late fullscreen transition reroutes only a live bound prompt, including a covered secondary', () => {
+  const { promptVisibilityQML } = require('../dist/test/prompt-placement.cjs');
+  const qml = promptVisibilityQML(42, 7, 'private-guard');
+  const route = qml.slice(qml.indexOf('  function route(review)'), qml.indexOf('  title: "FlowGate review"'));
+  const primary = { name: 'DP-1', geometry: { x: 0, y: 0, width: 1440, height: 900 } };
+  const secondary = { name: 'DP-2', geometry: { x: 1440, y: 0, width: 1024, height: 700 } };
+  const prompt = {
+    pid: 42, caption: promptTitle(7), internalId: 'native', output: primary,
+    frameGeometry: { x: 940, y: 450, width: 500, height: 450 },
+  };
+  const game = { pid: 23, output: primary, fullScreen: false };
+  const workspace = {
+    screens: [primary, secondary], stackingOrder: [prompt, game], currentDesktop: 1,
+    clientArea: (_kind, output) => output.geometry,
+    sendClientToScreen(w, output) { assert.equal(w, prompt); w.output = output; },
+    set activeWindow(_w) { assert.fail('Automatic routing must preserve typing focus'); },
+  };
+  const notice = { visible: false, width: 286 };
+  const ctx = vm.createContext({ workspace, notice, target: prompt, nativeID: 'native', live: true, KWin: { PlacementArea: 0 } });
+  vm.runInContext(route, ctx);
+  ctx.route(false);
+  assert.equal(prompt.output, primary);
+  game.fullScreen = true;
+  ctx.route(false);
+  assert.equal(prompt.output, secondary);
+  assert.deepEqual({ ...prompt.frameGeometry }, { x: 1964, y: 250, width: 500, height: 450 });
+  game.fullScreen = false;
+  ctx.route(false);
+  assert.equal(prompt.output, secondary, 'Do not jump back when the game leaves fullscreen');
+  game.fullScreen = true;
+  game.output = secondary;
+  ctx.live = false;
+  ctx.route(false);
+  assert.equal(prompt.output, secondary);
+  ctx.live = true;
+  prompt.internalId = 'replacement';
+  ctx.route(false);
+  assert.equal(prompt.output, secondary, 'A replacement with the same caption is not the bound window');
+  prompt.internalId = 'native';
+  ctx.route(false);
+  assert.equal(prompt.output, primary, 'A covered secondary is not sticky');
+  assert.equal(notice.visible, false);
+  assert.equal(game.frameGeometry, undefined);
+});
+
+test('the fullscreen review control requires real occlusion, rechecks identity and only activates on demand', () => {
+  const { promptVisibilityQML } = require('../dist/test/prompt-placement.cjs');
+  const qml = promptVisibilityQML(42, 7, 'guard');
+  const route = qml.slice(qml.indexOf('  function route(review)'), qml.indexOf('  title: "FlowGate review"'));
+  const output = { name: 'primary', geometry: { x: 10, y: 0, width: 1280, height: 720 } };
+  const prompt = { pid: 42, caption: promptTitle(7), internalId: 'bound', output };
+  const game = { pid: 55, fullScreen: true, output, desktops: [1] };
+  const workspace = {
+    screens: [output], stackingOrder: [game, prompt], currentDesktopForScreen: () => 1,
+    clientArea: () => output.geometry, activeWindow: game,
+  };
+  const notice = { visible: false, width: 286 };
+  const ctx = vm.createContext({ workspace, notice, target: prompt, nativeID: 'bound', live: true, KWin: { PlacementArea: 0 } });
+  vm.runInContext(route, ctx);
+  ctx.route(false);
+  assert.equal(notice.visible, false, 'A fullscreen application beneath the prompt needs no banner');
+  workspace.stackingOrder = [prompt, game];
+  game.desktops = [2];
+  ctx.route(false);
+  assert.equal(notice.visible, false, 'Other desktops do not count');
+  game.desktops = [1];
+  ctx.route(false);
+  assert.equal(notice.visible, true);
+  assert.equal(workspace.activeWindow, game);
+  prompt.caption = 'FlowGate';
+  ctx.route(true);
+  assert.equal(workspace.activeWindow, game);
+  assert.equal(notice.visible, false);
+  prompt.caption = promptTitle(7);
+  ctx.route(false);
+  ctx.route(true);
+  assert.equal(workspace.activeWindow, prompt);
+  assert.equal(notice.visible, false);
+  assert.equal(game.fullScreen, true, 'Keep the application in fullscreen');
+  assert.throws(() => promptVisibilityQML(-1, 7, 'invalid'));
+});
+
+test('KWin acknowledges only after the actual reveal even when fullscreen starts during configure', () => {
+  const { placementQML } = require('../dist/test/prompt-placement.cjs');
+  const qml = placementQML(42, 7, { x: 0, y: 0, width: 520, height: 460 }, 'first', true, true, false, 'opening');
+  const body = qml.slice(qml.indexOf('  function tick() {') + '  function tick() {'.length, qml.lastIndexOf('\n  }'));
+  const first = { name: 'first', geometry: { x: 0, y: 0, width: 1440, height: 900 } };
+  const second = { name: 'second', geometry: { x: 1440, y: 0, width: 1024, height: 768 } };
+  const prompt = {
+    pid: 42, caption: promptTitle(7), internalId: 'native', output: first, opacity: 0, minimized: true,
+    frameGeometry: { x: 840, y: 400, width: 600, height: 500 },
+  };
+  const game = { pid: 17, fullScreen: false, output: first };
+  const workspace = {
+    screens: [first, second], stackingOrder: [prompt, game], currentDesktop: 1,
+    sendClientToScreen: (w, screen) => { w.output = screen; }, clientArea: (_kind, screen) => screen.geometry,
+  };
+  let acknowledged = 0;
+  const ctx = vm.createContext({
+    workspace, KWin: { PlacementArea: 0 }, console: { log() {} },
+    state: { ticks: 0, nativeID: null, applied: 0, output: null }, clock: { stop() {} },
+    unload: { call() {
+      assert.equal(prompt.output, second);
+      assert.equal(prompt.opacity, 1);
+      assert.equal(prompt.minimized, false);
+      assert.equal(prompt.keepAbove, true);
+      acknowledged++;
+    } },
+  });
+  const tick = () => vm.runInContext(`(function(){${body}})()`, ctx);
+  tick(); tick();
+  assert.equal(acknowledged, 0);
+  assert.equal(prompt.opacity, 0);
+  game.fullScreen = true;
+  for (let i = 0; i < 10 && !acknowledged; i++) tick();
+  assert.equal(acknowledged, 1);
+  assert.deepEqual({ ...prompt.frameGeometry }, { x: 1944, y: 308, width: 520, height: 460 });
+});

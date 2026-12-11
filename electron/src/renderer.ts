@@ -799,11 +799,15 @@ const scopeLabels: Record<Scope, string> = {
   persistent: 'Remember · persistent',
 };
 let pointerDown = false;
+let pressedWhileBlocked = false;
 const promptKeysDown = new Set<string>();
 let promptLayoutReady = false;
 let layoutFrame: number | undefined;
 let layoutFallback: ReturnType<typeof setTimeout> | undefined;
 let lastPromptLayout = '';
+let layoutSequence = 0;
+let layoutRetry: ReturnType<typeof setTimeout> | undefined;
+let layoutRetryMs = 100;
 function measurePrompt() {
   if (!promptID || layoutFrame !== undefined) return;
   const measure = () => {
@@ -828,12 +832,33 @@ function measurePrompt() {
     const signature = height + ':' + pointerDown + ':' + keysDown.join(',') + ':' + reviewingRule;
     if (signature === lastPromptLayout) return;
     lastPromptLayout = signature;
+    const sequence = ++layoutSequence;
+    clearTimeout(layoutRetry);
+    // A refused or lost first acknowledgement must not leave the same layout
+    // suppressed until a pointer/key event happens to change its signature.
+    // Remeasure the live card, never replay input or unlock it on a timeout.
+    const retry = (delay = layoutRetryMs) => {
+      if (height === null || promptLayoutReady || sequence !== layoutSequence) return;
+      clearTimeout(layoutRetry);
+      layoutRetry = setTimeout(() => {
+        if (promptLayoutReady || sequence !== layoutSequence) return;
+        lastPromptLayout = '';
+        measurePrompt();
+      }, delay);
+      if (delay === layoutRetryMs) layoutRetryMs = Math.min(1000, layoutRetryMs * 2);
+    };
+    // The reply itself may be lost during a native restore. Identical reports
+    // are serialized and deduplicated by the main process.
+    retry(1500);
     void window.flowgate.promptLayout({ height, pointerDown, keysDown, remember: reviewingRule }).then((ready) => {
-      if (ready && !promptLayoutReady) {
+      if (sequence !== layoutSequence) return;
+      if (!ready) return retry();
+      if (height !== null && !promptLayoutReady) {
+        clearTimeout(layoutRetry);
         promptLayoutReady = true;
         if (state) updateDecisions();
       }
-    });
+    }, () => retry());
   };
   layoutFrame = requestAnimationFrame(measure);
   // A retargeted Wayland window may have a visible document without frames.
@@ -867,7 +892,7 @@ if (promptID) {
   document.addEventListener(
     'click',
     (event) => {
-      if (event.detail > 1) {
+      if (event.detail > 1 || (event.detail > 0 && pressedWhileBlocked)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -876,7 +901,11 @@ if (promptID) {
   );
   document.addEventListener(
     'pointerdown',
-    () => {
+    (event) => {
+      // Chromium can dispatch a click if the control becomes enabled between
+      // down and up, including a press during KWin's transparent configure.
+      pressedWhileBlocked = !promptLayoutReady ||
+        (event.target instanceof Element && !!event.target.closest('button:disabled'));
       pointerDown = true;
       measurePrompt();
     },
@@ -2782,14 +2811,18 @@ function updateDecisions() {
     const other = state.prompt?.nextGroups ?? groups.filter(
       (g) => !g.representative.attempt && (!e || g.key !== groupKey(e)),
     ).length;
-    $('dismiss').dataset.nextRequest = String(other > 0);
-    if (!keepPresentation)
-      $('dismiss').textContent = other ? `Next request (${other})`
+    // The expired card can still offer a future rule. Preserve its wording,
+    // but keep navigation in sync when a different live request arrives.
+    const dismiss = $('dismiss');
+    const hadNext = dismiss.dataset.nextRequest === 'true';
+    dismiss.dataset.nextRequest = String(other > 0);
+    if (!keepPresentation || other || hadNext)
+      dismiss.textContent = other ? `Next request (${other})`
         : e && awaiting(e) ? 'Decide later' : 'Close';
-    $('dismiss').title =
+    dismiss.title =
       'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
   }
-  if (!keepPresentation && $('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingGroups ?? groups.length})`;
+  if ($('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingGroups ?? groups.length})`;
   if (!promptID) {
     const leases = activeLeases(state.control.processLeases, now);
     renderLeases($('leaseRows'), leases);
