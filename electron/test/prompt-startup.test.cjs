@@ -19,11 +19,13 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   ].join('\n');
   const { code } = transformSync(functions, { loader: 'ts' });
   const calls = [];
+  const ignoreMouse = [];
   const bounds = { x: 535, y: 151, width: 745, height: 590 };
   const ref = { id: 'early', generation: 'session', group: 'g:early' };
   let finishStartup;
   let releaseResize;
   let holdResize = false;
+  let resizeSucceeds = true;
   const startup = new Promise((resolve) => {
     finishStartup = resolve;
   });
@@ -42,6 +44,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
     });
     setTitle() {}
     setMenu() {}
+    setIgnoreMouseEvents(ignore) { ignoreMouse.push(ignore); }
     setBounds() { calls.push(['electron-set-bounds']); }
     getBounds() {
       return bounds;
@@ -126,6 +129,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
       assert.equal(visible, true);
       calls.push(['reveal', pid, id, requested.height, retainOutput]);
       if (holdResize) await new Promise(resolve => { releaseResize = resolve; });
+      return resizeSucceeds;
     },
     ref,
   });
@@ -154,12 +158,14 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   finishStartup();
   assert.equal(await layout, true);
   assert.equal(context.measuredPrompts.has(ref), true, 'Can decide as soon as native layout is acknowledged');
+  assert.deepEqual(ignoreMouse, [true, false], 'Ignore pointer input only through the invisible restore');
   assert.deepEqual(calls.slice(-2), [['cleanup'], ['reveal', 42, 2, 730, false]]);
 
   holdResize = true;
   const oldLayout = report('early', 740);
   await new Promise(setImmediate);
   assert.deepEqual(calls.at(-1), ['reveal', 42, 2, 740, true]);
+  assert.deepEqual(ignoreMouse, [true, false], 'A visible resize never disables pointer input');
   const next = { ...ref, id: 'next' };
   context.retarget(next);
   assert.equal(context.measuredPrompts.has(next), false);
@@ -175,8 +181,13 @@ test('an early request waits for native startup cleanup without ready-to-show', 
 
   const reopened = { ...ref, id: 'reopened' };
   context.retarget(reopened, true);
+  resizeSucceeds = false;
+  assert.equal(await report('reopened', 740), false);
+  assert.equal(context.measuredPrompts.has(reopened), false, 'A failed reveal cannot enable hidden actions');
+  resizeSucceeds = true;
   assert.equal(await report('reopened', 740), true);
   assert.deepEqual(calls.at(-1), ['reveal', 42, 2, 740, false]);
+  assert.deepEqual(ignoreMouse, [true, false, true, false, true, false]);
 });
 
 test('a live permission card keeps receiving state and clock while Electron reports it minimized', () => {

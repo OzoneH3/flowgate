@@ -1453,18 +1453,29 @@ app.whenReady().then(async () => {
       // Without compositor placement, Wayland can grow the window in place
       // while ignoring the requested move. Keep the opening size and let the
       // body scroll so the fixed footer stays inside the original frame.
-      if (!promptIdle && !background?.reviewingQuit && contentChanged && (!nativeWayland || promptKDEReady)) {
+      const opening = promptKDEReady && promptOutputRefresh.has(currentRef);
+      if (!promptIdle && !background?.reviewingQuit && (contentChanged || opening) && (!nativeWayland || promptKDEReady)) {
         // KWin owns the combined move and resize. An Electron resize first
         // would grow the popup at its old origin, temporarily below the edge.
-        if (promptKDEReady)
-          await resizeKDEPrompt(profile, process.pid, w.id, bounds, true, !promptOutputRefresh.delete(currentRef));
-        else if (w.getBounds().height !== bounds.height || w.getBounds().width !== bounds.width)
+        if (promptKDEReady) {
+          // A transparent restore is still a native input surface. Leave the
+          // pointer with the underlying window until the first visible frame.
+          if (opening) w.setIgnoreMouseEvents(true);
+          try {
+            const placed = await resizeKDEPrompt(profile, process.pid, w.id, bounds, true, !opening);
+            // A failed reveal must be retried even when the height is unchanged.
+            if (placed && opening) promptOutputRefresh.delete(currentRef);
+          } finally {
+            if (opening && !w.isDestroyed()) w.setIgnoreMouseEvents(false);
+          }
+        } else if (w.getBounds().height !== bounds.height || w.getBounds().width !== bounds.width)
           w.setBounds(bounds);
       }
     });
     promptLayouts.set(e.sender.id, resize);
     await resize;
     if (w.isDestroyed() || w !== prompt || promptIdle || promptDismissed ||
+        (promptKDEReady && promptOutputRefresh.has(currentRef)) ||
         promptRefs.get(e.sender.id) !== currentRef) return false;
     measuredPrompts.add(currentRef);
     return true;

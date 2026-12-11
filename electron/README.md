@@ -38,8 +38,17 @@ XDG_CACHE_HOME="$PWD/build/cache" TMPDIR="$PWD/build/tmp" python3 electron/launc
 
 `--interval 1s` configures an owned observer; accepted backend range is 500ms–30s.
 With an authorized controller attached, an actionable request can open a permission
-window automatically on X11 or through the KWin placement hook. On native Wayland
-without this hook, FlowGate asks the desktop to show a notification when Activity
+window automatically on X11 or through the KWin placement hook. You can click an
+enabled Allow or Deny button directly, without first focusing the window.
+
+On KDE Plasma, FlowGate moves the permission window to a free display if a
+fullscreen application covers its display, even if the application enters
+fullscreen later. If every display is occupied and the prompt is underneath,
+click **Review request** on the FlowGate banner above the application. This brings
+the request forward without answering it. The game keeps keyboard focus until
+you choose to review. The temporary KWin script ends with the permission window.
+
+On native Wayland without this hook, FlowGate asks the desktop to show a notification when Activity
 is in the background. Activate the notification to review the request. A summary
 opens the Pending requests list. If the desktop suppresses notifications, lacks a
 notification service, or offers no notification action, open **Pending requests**
