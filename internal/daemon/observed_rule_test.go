@@ -608,23 +608,25 @@ func TestObservedExplicitScopesAndPrincipalBinding(t *testing.T) {
 }
 
 func TestObservedPreviewSnapshotEligibility(t *testing.T) {
-	a, snapshot, live, _ := observedAPI(t)
-	request := previewRequest(a, observedDraft("outgoing"))
 	// Publish a new sequence on every read so a second diagnostic sample
-	// cannot accidentally pass as the one that decided the preview.
-	var sampled uint64
-	a.e.Activity = func() identity.ActivitySnapshot {
-		sampled++
-		s := *snapshot
-		s.Sequence = sampled
-		return s
-	}
+	// cannot accidentally pass as the one that decided the preview. Install
+	// the callback before Serve starts reading the engine's capabilities.
+	var sampled atomic.Uint64
+	a, snapshot, live, _ := observedAPI(t, func(e *Engine, _ *store.Store) {
+		current := e.Activity
+		e.Activity = func() identity.ActivitySnapshot {
+			s := current()
+			s.Sequence = sampled.Add(1)
+			return s
+		}
+	})
+	request := previewRequest(a, observedDraft("outgoing"))
 	check := func(reason, code string) {
 		t.Helper()
 		response := callResponse(a.path, request)
 		info := response.ObservedEligibility
-		if info == nil || info.Reason != reason || info.Sequence != sampled || !info.Collected.Equal(snapshot.Collected) || response.ErrorCode != code {
-			t.Fatalf("eligibility=%+v code=%s, sampled=%d", info, response.ErrorCode, sampled)
+		if info == nil || info.Reason != reason || info.Sequence != sampled.Load() || !info.Collected.Equal(snapshot.Collected) || response.ErrorCode != code {
+			t.Fatalf("eligibility=%+v code=%s, sampled=%d", info, response.ErrorCode, sampled.Load())
 		}
 	}
 	check("eligible", "")
