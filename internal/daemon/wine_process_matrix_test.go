@@ -9,16 +9,9 @@ import (
 // Malformed observations must be rejected both before a prompt and on a
 // subsequent connection following an explicit approval.
 func TestWineProcessReviewEvidence(t *testing.T) {
-	x := newQueueFixture(t)
+	x, f, r := alwaysFixture(t)
 	e := x.e
-	e.Zones, _ = identity.NewNetworkZones(nil, []string{"198.51.100.0/24"})
-	f, _ := identity.ParseFlow("tcp", "outgoing", "192.0.2.1:3100", "198.51.100.1:443")
-	f.NetNS = "n"
-	f.NetworkScope = e.Zones.ClassifyFlow(f)
-	app := identity.Application{Kind: "wine", Executable: "/games/alpha.exe", Revision: "v1", Prefix: "/a"}
-	app.Key = identity.ApplicationKey(1000, app)
-	r := identity.WineConnectionReport{Application: app, UID: 1000, Generation: "generation", BrokerPID: 70, BrokerStart: "10", Row: identity.WindowsOwner{PID: 4, Created: 111}, ExistingConsentOnly: true}
-	for _, phase := range []string{"before", "after"} {
+	for _, phase := range []string{"before", "after temporary consent", "after Always allow"} {
 		for name, change := range map[string]func(*identity.Attribution){
 			"no-table":        func(a *identity.Attribution) { a.Table = nil },
 			"no-socket":       func(a *identity.Attribution) { a.Sockets = nil },
@@ -47,6 +40,17 @@ func TestWineProcessReviewEvidence(t *testing.T) {
 			change(&a)
 			if action, _, _ := e.evaluateLocked(e.rules, f, a, *x.now); action != "block" {
 				t.Errorf("%s %s: %s", phase, name, action)
+			}
+		}
+		if phase == "after temporary consent" {
+			x, f, r = alwaysFixture(t)
+			e = x.e
+			v := x.wineRequest(f, r)
+			if _, err := e.Decide(v.ID, "allow", wineAlwaysScope, r.UID, false); err != nil {
+				t.Fatal(err)
+			}
+			if action, _, _ := e.evaluateLocked(e.rules, f, wineProcessObservation(f, r), *x.now); action != "allow" {
+				t.Fatal("valid saved control", action)
 			}
 		}
 		if phase == "before" {

@@ -19,6 +19,8 @@ import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import {
   isWineConsentSchema,
+  isSavedWineScope,
+  isWineAllowScope,
   parseReply,
   canDecide,
   validateDecision,
@@ -41,6 +43,19 @@ import {
 import { forAWhileDurations, forAWhileSupported, type ProcessLease } from './process-lease';
 import { wineRetryOffer, endedLeaseAvailable, validateEndedLease, type EndedLeaseChoice } from './prompt-decision';
 import { LOCAL_PAIR_CAPABILITY, pairResultText, validatePairChoice, type PairChoice, type PairSubmission } from './local-pair';
+// The exact saved scope must be acknowledged. An unrelated or narrower
+// permission is not confirmation of the user's Always allow choice.
+function matchesWineAlways(e: RequestEvent, rule: Rule) {
+  const report = e.attribution.reported_wine;
+  const zone = e.flow.network_scope;
+  return !!report && !!rule.id && !rule.disabled && !!rule.version && rule.action === 'allow' &&
+    (!rule.expires || rule.expires === '0001-01-01T00:00:00Z') &&
+    rule.executable === report.application.executable && rule.filter.uid === report.uid &&
+    rule.filter.direction === e.flow.direction && rule.filter.protocol === e.flow.protocol &&
+    zone?.state === 'known' && rule.filter.network_zone === zone.zone &&
+    rule.filter.zone_model === (zone.source === 'automatic-peer-v1' ? zone.source : undefined) &&
+    e.flow.remote.endsWith(':' + rule.filter.remote_port);
+}
 export class BackendCallError extends Error {
  constructor(error:Error,readonly requestMayHaveBeenSent:boolean){super(error.message,{cause:error});this.name="BackendCallError";if("code" in error)Object.assign(this,{code:error.code});}
 }
@@ -937,7 +952,7 @@ export class Backend {
     const e = this.reply?.events.find((e) => e.id === d.id);
     const temporary = d.scope === 'for-a-while';
     const retryChoice = !!c.capabilities?.includes('wine-retry-consent-v1') && (d.scope === 'wine-retries' || d.scope === 'wine-process');
-    if (d.scope === 'wine-remember' && (!canManageRules(c) || c.permissions?.can_manage_rules !== true || !e?.attribution.reported_wine))
+    if (isSavedWineScope(d.scope) && (!canManageRules(c) || c.permissions?.can_manage_rules !== true || !e?.attribution.reported_wine))
       throw Error('Saved Wine approval unavailable for this request');
     if (temporary && !forAWhileSupported(c.capabilities))
       throw Error('For a while unsupported by this backend');
@@ -958,7 +973,7 @@ export class Backend {
     )
       throw Error('Request is no longer actionable; refresh authoritative state');
     const zoned =
-      d.scope !== 'once' && d.scope !== 'wine-retries' && d.scope !== 'wine-process' && d.scope !== 'wine-remember' &&
+      d.scope !== 'once' && !isWineAllowScope(d.scope) &&
       !temporary &&
       (c.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) ||
         c.capabilities?.includes(REMEMBER_FIELDS_CAPABILITY));
@@ -1000,7 +1015,7 @@ export class Backend {
         scope: d.scope,
       });
       if (r.generation !== d.generation) throw Error('Backend generation changed');
-      if (onceMutation && r.error_code === 'snapshot_unavailable') throw Error(r.error);
+      if ((onceMutation || isSavedWineScope(d.scope)) && r.error_code === 'snapshot_unavailable') throw Error(r.error);
       if (r.error && temporary && r.error_code === 'process_scope_unavailable') {
         // Nothing was decided: the request stays answerable (Once/Remember).
         this.attempts.delete(d.id);
@@ -1019,7 +1034,9 @@ export class Backend {
         (retryChoice ? r.wine_retry_scope !== d.scope || !['rechecking', 'expired'].includes(r.decision.state) :
           r.decision.state !== (d.action === 'allow' ? 'allowed' : 'blocked')) ||
         (onceMutation && !confirmsOnce(r, onceMutation, d.id, r.decision.state)) ||
-        (d.scope === 'wine-remember' && (!r.saved_rule || !isWineConsentSchema(r.saved_rule.schema) ||
+        (isSavedWineScope(d.scope) && (!r.saved_rule || !isWineConsentSchema(r.saved_rule.schema) ||
+          (d.scope === 'wine-always') !== (r.saved_rule.schema === 10) ||
+          (d.scope === 'wine-always' && !matchesWineAlways(e, r.saved_rule)) ||
           r.decision.rule !== r.saved_rule.id || r.saved_rule.filter.application !== e.attribution.reported_wine?.application.key ||
           r.saved_rule.filter.wine_reported_prefix !== e.attribution.reported_wine?.application.prefix ||
           r.saved_rule.filter.revision !== e.attribution.reported_wine?.application.revision)) ||
@@ -1036,7 +1053,7 @@ export class Backend {
         };
         // A saved Wine rule may cover other held sockets. Get their current
         // prompt states before advancing to another card from the old list.
-        if (d.scope === 'wine-remember' || d.scope === 'wine-retries' || d.scope === 'wine-process') this.reconcileAfter = this.listIssued;
+        if (isWineAllowScope(d.scope)) this.reconcileAfter = this.listIssued;
         this.settle(d.generation, [{ id: d.id, state: r.decision.state, event: r.decision }, ...(r.settled ?? [])], r.server_time, r.snapshot_revision);
       }
     } catch (e) {

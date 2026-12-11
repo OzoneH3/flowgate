@@ -68,3 +68,46 @@ func TestReportedWineBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestWineAlwaysIncompleteHolderEvidence(t *testing.T) {
+	f, _ := ParseFlow("tcp", "outgoing", "192.0.2.1:2345", "198.51.100.2:443")
+	f.NetNS = "n"
+	b := Process{PID: 7, Start: "10", UID: 1000, NetNS: "n", MountNS: "m", Application: Application{Prefix: "/a"}}
+	app := Application{Kind: "wine", Executable: "/path/alpha.exe", Revision: "v1", Prefix: "/a"}
+	app.Key = ApplicationKey(b.UID, app)
+	s := Socket{Family: syscall.AF_INET, Protocol: "tcp", Local: f.Local, Remote: f.Remote, UID: b.UID, State: 2, Cookie: "1234567890abcdef", NetNS: f.NetNS, Inode: 50}
+	row := WindowsOwner{PID: 9, Created: 600, Image: "Z:/path/alpha.exe", State: 3, Family: 4, Address: f.Local.Addr().String(), Port: f.Local.Port(), RemoteAddress: f.Remote.Addr().String(), RemotePort: f.Remote.Port()}
+	report := WineConnectionReport{Application: app, Generation: "one", Cookie: s.Cookie, UID: b.UID, BrokerPID: b.PID, BrokerStart: b.Start, Row: row}
+	for _, issue := range []string{"descriptor_unreadable", "fd_table_unreadable"} {
+		a := Attribution{Fingerprint: "native-bookends", ReasonCode: ReasonProcessVisibilityIncomplete, Owners: []Process{b}, Sockets: []Socket{s}, diagnosticIssues: []string{issue, "holder_census_incomplete"}}
+		if issue == "descriptor_unreadable" {
+			a.DescriptorReadFailure = &DescriptorReadFailure{Errno: syscall.EACCES}
+		} else {
+			a.singleUnreadableTable = true
+		}
+		a.bindWineReport(f, &report, &b)
+		if !a.ValidWineAlwaysReport(f) {
+			t.Fatal("expected current report", issue)
+		}
+		for name, edit := range map[string]func(*Attribution){
+			"partial":              func(x *Attribution) { x.diagnosticIssues = nil },
+			"extra holder":         func(x *Attribution) { x.Owners = append(x.Owners, Process{PID: 8}) },
+			"wrong cookie":         func(x *Attribution) { x.ReportedWine.Cookie = "other" },
+			"broker":               func(x *Attribution) { x.ReportedWine.BrokerStart = "different" },
+			"scope":                func(x *Attribution) { x.ReportedWine.TemporaryOnly = true },
+			"connection only":      func(x *Attribution) { x.ReportedWine.ConnectionOnly = true },
+			"wrong tuple":          func(x *Attribution) { x.ReportedWine.Row.Port++ },
+			"lost observer":        func(x *Attribution) { x.ReportedWine.Generation = "" },
+			"more than one socket": func(x *Attribution) { x.Sockets = append(x.Sockets, s) },
+			"changed table":        func(x *Attribution) { x.ReportedWine.UnreadableHolderTable = !x.ReportedWine.UnreadableHolderTable },
+		} {
+			bad := a
+			copy := *a.ReportedWine
+			bad.ReportedWine = &copy
+			edit(&bad)
+			if bad.ValidWineAlwaysReport(f) {
+				t.Errorf("%s: accepted %s", issue, name)
+			}
+		}
+	}
+}

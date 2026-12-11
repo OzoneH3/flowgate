@@ -15,9 +15,9 @@ import (
 )
 
 type WineConnectionReport struct {
-	// The loaded image was not corroborated. Only an explicit temporary
-	// grant for this Windows process generation can cover the socket.
-	// This flag alone never offers a decision or establishes ownership.
+	// The loaded image was not corroborated. Only explicit consent that
+	// includes this evidence class can cover the socket. The flag alone
+	// never offers a decision or establishes ownership.
 	ExistingConsentOnly   bool `json:"existing_consent_only,omitempty"`
 	UnreadableHolderTable bool `json:"unreadable_holder_table,omitempty"`
 	TemporaryOnly         bool `json:"temporary_only,omitempty"`
@@ -144,11 +144,9 @@ func (row WindowsOwner) matchesOpeningTCP(f Flow, s Socket, uid uint32) bool {
 	return true
 }
 
-// ValidWineProcessReport checks the binding for a temporary offer or grant.
-// Only the single-broker case with an authenticated, bookended report is
-// reviewable if the loaded image was unavailable. Each new connection
-// still needs its own live checks and explicit process consent. This never
-// creates an application principal or a persistent scope.
+// ValidWineProcessReport checks the current binding when the loaded image
+// was unavailable. A single broker and a bookended owner row are required.
+// The report never creates an ordinary application principal.
 func (a *Attribution) ValidWineProcessReport(f Flow) bool {
 	r, table := a.ReportedWine, a.Table
 	if r == nil || !r.ExistingConsentOnly || r.ConnectionOnly || r.TemporaryOnly || r.UnreadableHolderTable ||
@@ -166,6 +164,35 @@ func (a *Attribution) ValidWineProcessReport(f Flow) bool {
 		table.Prefix == r.Application.Prefix && b.Application.Prefix == table.Prefix &&
 		s.Cookie == r.Cookie && table.SocketCookie == s.Cookie &&
 		r.Row.Image != "" && table.Owners[0] == r.Row && r.Row.matchesOpeningTCP(f, s, r.UID)
+}
+
+// ValidWineAlwaysReport rechecks the evidence class on every admission.
+// A saved choice carries no socket, process, or observer authority forward.
+func (a *Attribution) ValidWineAlwaysReport(f Flow) bool {
+	r := a.ReportedWine
+	if r == nil || r.TemporaryOnly || r.ConnectionOnly || r.Cookie == "" || r.Generation == "" ||
+		r.BrokerPID <= 0 || r.BrokerStart == "" || f.NetNS == "" || f.Remote.Port() == 0 || a.Application != nil {
+		return false
+	}
+	if r.ExistingConsentOnly {
+		return a.ValidWineProcessReport(f)
+	}
+	// The incomplete-holder path has no full table snapshot. Require the
+	// original resolver diagnostics, selected socket and authenticated row.
+	if !a.wineReportEligible() || len(a.Sockets) != 1 || r.Cookie != a.Sockets[0].Cookie ||
+		r.UnreadableHolderTable != (a.DescriptorReadFailure == nil) || (r.UnreadableHolderTable && !a.singleUnreadableTable) ||
+		r.Row.Image == "" || !r.Row.matchesOpeningTCP(f, a.Sockets[0], r.UID) ||
+		r.Application.Kind != "wine" || r.Application.Revision == "" || r.Application.Executable == "" ||
+		r.Application.Prefix == "" || r.Application.Key != ApplicationKey(r.UID, r.Application) {
+		return false
+	}
+	for _, b := range a.Owners {
+		if b.PID == r.BrokerPID {
+			return b.Start == r.BrokerStart && b.NetNS == f.NetNS && b.UID == r.UID &&
+				b.Application.Prefix == r.Application.Prefix && consistentWineHolders(a.Owners, b, r.Application)
+		}
+	}
+	return false
 }
 
 // Both observer paths require the exact initiating tuple and a current socket

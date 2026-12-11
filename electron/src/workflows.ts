@@ -915,7 +915,7 @@ export function updateWorkflows(next: ClientState) {
         r.network_endpoint ? 'Network endpoint · all users/programs' : r.preset
           ? `Essential · ${r.preset.component} · ${r.executable || (r.filter.all_programs ? 'All programs' : r.filter.application)}`
           : r.executable || r.filter.application,
-        r.action,
+        r.schema === 10 ? 'Always allow' : r.action,
         r.filter.direction,
         r.filter.protocol,
         `${zoneRuleLabel(r)} · ${r.filter.remote_address || r.filter.remote || '*'} · local ${r.filter.local_port || '*'} / remote ${r.filter.remote_port || '*'}`,
@@ -1024,7 +1024,9 @@ function selectRule() {
                 : 'Exact application'
             : targetLabel(r.filter.process),
         ],
-        ...(r.filter.wine_reported_prefix ? [['Wine prefix', r.filter.wine_reported_prefix], ['Rule scope', 'This executable revision, account, network zone and TCP service. A program sharing an admitted socket can use it. Delete the rule to ask again.']] : []),
+        ...(r.filter.wine_reported_prefix ? [['Wine prefix', r.filter.wine_reported_prefix], ['Rule scope', r.schema === 10
+            ? 'Always allow this on-disk version for this account, Wine prefix, network zone and TCP service. Includes Wine reports when the loaded version or all socket holders cannot be verified. Delete to revoke. Other saved rules remain in effect.'
+            : 'This executable revision, account, network zone and TCP service. A program sharing an admitted socket can use it. Delete to revoke this rule.']] : []),
         ...(r.network_endpoint ? [['Scope', ENDPOINT_SCOPE], ['Precedence', ENDPOINT_PRECEDENCE], ['Removal / expiry', ENDPOINT_LIFETIME], ['Changes', 'Delete and recreate; generic edit and enable/disable are unavailable.']] : []),
         ...(r.preset
           ? [

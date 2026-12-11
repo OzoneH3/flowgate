@@ -599,6 +599,8 @@ export function scopeLabel(s: string | null | undefined) {
   return (
     {
       once: 'Once',
+      'wine-always': 'Always allow (Wine)',
+      'wine-remember': 'Remember for holder checks (Wine)',
       'wine-process': 'Until this program exits',
       'wine-retries': '5 minutes',
       application: 'Remembered for application',

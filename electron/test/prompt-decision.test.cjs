@@ -517,7 +517,7 @@ test('reported Wine choices address one pending connection regardless of previou
   assert.equal(promptPlan({ ...e, remainingMs: 0 }, 'allow', choice()).kind, 'unavailable');
 });
 
-for (const scope of ['wine-retries', 'wine-process', 'wine-remember']) {
+for (const scope of ['wine-retries', 'wine-process', 'wine-remember', 'wine-always']) {
   test(`reported Wine ${scope} requires its own live offer and Allow click`, () => {
     const e = awaitingEvent();
     e.attribution.reported_wine = { application: e.attribution.application };
@@ -543,4 +543,22 @@ test('ended Wine socket keeps only an explicitly offered retry duration actionab
     assert.equal(promptPlan(e,'block',choice({wineScope:scope,serverNow:4999})).kind,'unavailable');
   }
   assert.equal(promptPlan(e,'allow',choice({serverNow:4999})).kind,'unavailable');
+});
+
+test('Wine defaults to Always only on a live, explicitly offered, writable review', () => {
+  const {wineChoices} = require('../dist/test/prompt-decision.cjs');
+  const e = awaitingEvent({scope_previews:{once:'This connection', 'wine-process':'This process',
+    'wine-remember':'Narrower', 'wine-retries':'5 minutes', 'wine-always':'Future launches'}});
+  assert.deepEqual(wineChoices(e, true), []);
+  e.attribution.reported_wine = {application:e.attribution.application};
+  const temporary = ['wine-retries','wine-process'];
+  assert.deepEqual(wineChoices(e, true), ['wine-always', ...temporary, 'wine-remember']);
+  assert.deepEqual(wineChoices(e, false), temporary);
+  assert.deepEqual(wineChoices({...e, state:'expired'}, true), temporary);
+  assert.deepEqual(wineChoices({...e, remainingMs:0}, true), temporary);
+  assert.equal(promptPlan(e, 'block', choice()).decision.scope, 'once');
+  delete e.scope_previews['wine-always'];
+  assert.deepEqual(wineChoices(e, true), [...temporary, 'wine-remember']);
+  delete e.scope_previews['wine-remember'];
+  assert.deepEqual(wineChoices(e, true), temporary);
 });

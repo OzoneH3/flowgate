@@ -17,8 +17,13 @@ const WineProcessConsentRequired = "wine-process-consent-required"
 // descriptor table could not be enumerated. Existing rules keep their scope.
 const WineHolderTableConsentSchema = 9
 
+// WineAlwaysConsentSchema additionally permits a fresh single-broker report
+// when the executable revision on disk is known but the loaded image is not.
+// Never infer that consent from an existing rule.
+const WineAlwaysConsentSchema = 10
+
 func (r Rule) IsWineConsent() bool {
-	return r.Schema == WineConsentSchema || r.Schema == WineHolderTableConsentSchema
+	return r.Schema == WineConsentSchema || r.Schema == WineHolderTableConsentSchema || r.Schema == WineAlwaysConsentSchema
 }
 
 func (r Rule) validateWineConsent() error {
@@ -47,6 +52,9 @@ func (r Rule) wineConsentApplies(f identity.Flow, a identity.Attribution, app *i
 		return false
 	}
 	if report := a.ReportedWine; report != nil {
+		if r.Schema == WineAlwaysConsentSchema {
+			return a.ValidWineAlwaysReport(f)
+		}
 		if report.UnreadableHolderTable && r.Schema != WineHolderTableConsentSchema {
 			return false
 		}

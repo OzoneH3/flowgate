@@ -89,7 +89,7 @@ import {
   authoritativeProcessPolicy,
 } from './policy';
 import { ruleStatus, ruleState, ruleDescription, ownConfigured, zoneConfigured, runningRuleInventory } from './rule-status';
-import { canDecide, canManageRules } from './protocol';
+import { canDecide, canManageRules, isWineAllowScope, isSavedWineScope, type WineAllowScope } from './protocol';
 import type { Application } from './protocol';
 import { verifiedLaunch } from './provenance';
 import { TrafficGraph } from './graph';
@@ -2447,7 +2447,7 @@ function renderRequests() {
     for (const action of ['allow', 'block'] as const) {
       $<HTMLButtonElement>(action).onclick = () => {
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
-        void decideFromCard(e.id, action, false, action === 'allow' && (scope === 'wine-remember' || scope === 'wine-process' || scope === 'wine-retries') ? scope : undefined);
+        void decideFromCard(e.id, action, false, action === 'allow' && isWineAllowScope(scope) ? scope : undefined);
       };
       const temporary = $<HTMLButtonElement>(action + 'ForAWhile');
       if (temporary) temporary.onclick = () => void decideFromCard(e.id, action, true);
@@ -2614,6 +2614,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
     return a.reconcile ? 'Result unknown · no retry sent. Use Check result.' : 'Result unknown · no retry sent.';
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
   const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Denied' : 'Allowed';
+  if (a.scope === 'wine-always') return 'Always allow saved for this version and Wine prefix.';
   if (a.scope === 'wine-remember') return 'Allow saved for this Wine executable and prefix.';
   const grant = acknowledgedRetryGrant(a);
   if (grant) return grant.text + '.';
@@ -2625,7 +2626,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
       ? `${verdict} · rule saved.`
       : `${verdict} once.`;
 }
-async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: 'wine-retries' | 'wine-process' | 'wine-remember') {
+async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: WineAllowScope) {
   syncRememberScope();
   const e = currentEvent();
   if (!e || e.id !== id || (Boolean(promptID) && !promptLayoutReady))
@@ -3226,16 +3227,18 @@ function updateDecisions() {
     }
     const scope = wineScope?.value;
     if (countdown && retriesAvailable && (e.state === 'expired' || e.remainingMs <= 0))
-      countdown.textContent = 'Connection ended · you can still allow retries';
+      countdown.textContent = isSavedWineScope(scope) ? 'Connection ended · choose a temporary permission for retries' : 'Connection ended · you can still allow retries';
     const scopeText = $('wineScopeText');
-    if (scopeText) scopeText.textContent = scope === 'wine-remember' || scope === 'wine-process' || scope === 'wine-retries' ? e.scope_previews[scope] || '' : '';
+    if (scopeText) scopeText.textContent = isWineAllowScope(scope) ? e.scope_previews[scope] || '' : '';
     for (const action of ['allow', 'block'] as const) {
       const button = $<HTMLButtonElement>(action);
       if (!button) continue;
       button.hidden = false;
-      button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
+      button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-always' ? 'Always allow' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
       button.title = button.textContent;
-      button.disabled = pacing || (!actionable(e, 'once') && !(action === 'allow' && canReviewWineRetries(e, scope)));
+      const saveUnavailable = action === 'allow' && isSavedWineScope(scope) &&
+        (!state.control.permissions?.can_manage_rules || !canManageRules(state.control) || !e.scope_previews[scope]);
+      button.disabled = pacing || saveUnavailable || (!actionable(e, 'once') && !(action === 'allow' && canReviewWineRetries(e, scope)));
     }
     const target = $('permissionTarget');
     if (target) {

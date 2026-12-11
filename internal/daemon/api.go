@@ -1060,7 +1060,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							} else {
 								var v Event
 								var err error
-								if q.Scope == wineRememberScope && (!permissions.CanManageRules || q.Generation != e.Generation || q.PreviewToken != "") {
+								if savedWineScope(q.Scope) && (!permissions.CanManageRules || q.Generation != e.Generation || q.PreviewToken != "") {
 									err = mutationError("forbidden", "Saving Wine consent requires current rule-management authority")
 								} else if q.PreviewToken != "" {
 									var rule policy.Rule
@@ -1085,7 +1085,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								} else {
 									projected := eventFor(v, cred.Uid, admin)
 									r.Decision = &projected
-									if q.Scope == wineRememberScope {
+									if savedWineScope(q.Scope) {
 										r.SavedRule = v.decided
 									}
 								}

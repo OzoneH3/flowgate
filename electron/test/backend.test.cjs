@@ -261,3 +261,50 @@ for (const scope of ['wine-retries', 'wine-process']) {
     await new Promise(resolve => setTimeout(resolve, 30));
   });
 }
+
+for (const mode of ['saved', 'read-only', 'not offered', 'lost reply', 'old generation', 'wrong scope', 'wrong prefix', 'wrong port', 'wrong uid', 'wrong zone', 'publication error']) {
+  test('Always allow Wine · ' + mode, async t => {
+    const app = { name:'alpha.exe', executable:'/apps/alpha.exe', key:'key', revision:'v1', kind:'wine', prefix:'/prefix-a' };
+    const e = {...event(), attribution:{reported_wine:{application:app, uid:1000}},
+      flow:{protocol:'tcp',direction:'outgoing',local:'192.0.2.1:3100',remote:'198.51.100.2:443',
+        network_scope:{state:'known',zone:'internet',source:'automatic-peer-v1',revision:'zone1'}}};
+    if (mode !== 'not offered') e.scope_previews['wine-always'] = 'Future launches';
+    const permissions = {role:'user',observation_scope:'self',policy_scope:'self',can_manage_rules:mode!=='read-only',can_decide:true};
+    const request = {...answer, scope:'wine-always'};
+    let sends = 0;
+    const endpoint = await fixture(t, (s,q) => {
+      const r = {...response(e),permissions};
+      if (q.operation === 'decide') {
+        sends++;
+        assert.deepEqual([q.id,q.generation,q.action,q.scope],[request.id,request.generation,'allow','wine-always']);
+        if (mode === 'lost reply') return s.end();
+        const rule = {schema:10,id:'user:'+e.id,priority:100,version:1,action:'allow',executable:app.executable,
+          filter:{uid:1000,application:app.key,revision:app.revision,direction:'outgoing',protocol:'tcp',remote_port:443,
+            network_zone:'internet',zone_model:'automatic-peer-v1',wine_reported_prefix:app.prefix}};
+        if (mode === 'wrong scope') rule.schema = 9;
+        if (mode === 'wrong prefix') rule.filter.wine_reported_prefix='/prefix-b';
+        if (mode === 'wrong port') rule.filter.remote_port=8443;
+        if (mode === 'wrong uid') rule.filter.uid=1001;
+        if (mode === 'wrong zone') rule.filter.network_zone='local';
+        if (mode === 'old generation') r.generation='old';
+        if (mode === 'publication error') Object.assign(r, {error_code:'snapshot_unavailable',error:'Refresh to verify'});
+        r.decision = {...e,state:'allowed',rule:rule.id};
+        r.saved_rule = rule;
+      }
+      s.end(JSON.stringify(r)+'\n');
+    });
+    const b = new Backend(endpoint,endpoint,()=>{});
+    t.after(()=>b.stop());
+    await b.pollControl();
+    assert.equal(sends,0);
+    if (mode === 'read-only' || mode === 'not offered') {
+      await assert.rejects(() => b.decide(request));
+      assert.equal(sends,0);
+      return;
+    }
+    const result = await b.decide(request);
+    assert.equal(result.phase, mode==='saved'?'acknowledged':'unknown', result.message);
+    await b.pollControl();
+    assert.equal(sends,1);
+  });
+}

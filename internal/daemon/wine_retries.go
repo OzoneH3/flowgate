@@ -111,6 +111,11 @@ func retryDescription(f identity.Flow, scope string) string {
 }
 
 const wineRememberScope = "wine-remember"
+const wineAlwaysScope = "wine-always"
+
+func savedWineScope(scope string) bool {
+	return scope == wineRememberScope || scope == wineAlwaysScope
+}
 
 func (e *Engine) waitingWineRuleLocked(v *Event, now time.Time) string {
 	if v.State != "awaiting-decision" || v.Attribution.ReportedWine == nil || v.queuePolicyEpoch == e.queuePolicyEpoch.Load() {
@@ -128,22 +133,32 @@ func (e *Engine) waitingWineRuleLocked(v *Event, now time.Time) string {
 	return ""
 }
 
-func persistentWineRule(v *Event, a identity.Attribution, now time.Time) (policy.Rule, error) {
+func persistentWineRule(v *Event, a identity.Attribution, now time.Time, scope string) (policy.Rule, error) {
 	k, ok := reportedRetryKey(v.Flow, a)
-	if !ok || a.ReportedWine.TemporaryOnly || a.ReportedWine.ExistingConsentOnly {
+	schema := policy.WineHolderTableConsentSchema
+	if scope == wineAlwaysScope {
+		schema = policy.WineAlwaysConsentSchema
+		ok = ok && a.ValidWineAlwaysReport(v.Flow)
+	} else {
+		ok = ok && scope == wineRememberScope && !a.ReportedWine.ExistingConsentOnly
+	}
+	if !ok || a.ReportedWine.TemporaryOnly {
 		return policy.Rule{}, mutationError("invalid_scope", "A current Wine report and known network zone are required")
 	}
 	zoneModel := ""
 	if v.Flow.NetworkScope.Source == identity.AutomaticZoneModel {
 		zoneModel = identity.AutomaticZoneModel
 	}
-	r := policy.Rule{ID: "user:" + v.ID, Schema: policy.WineHolderTableConsentSchema, Priority: 100, Version: 1, Action: "allow",
+	r := policy.Rule{ID: "user:" + v.ID, Schema: schema, Priority: 100, Version: 1, Action: "allow",
 		Created: now, Executable: k.Executable, Filter: policy.Filter{WineReportedPrefix: k.Prefix, Application: k.Key, Revision: k.Revision,
 			UID: k.UID, Direction: "outgoing", Protocol: "tcp", RemotePort: k.Port, NetworkZone: k.Zone, ZoneModel: zoneModel}}
 	return r, r.Validate()
 }
 
-func persistentWineDescription(f identity.Flow) string {
+func persistentWineDescription(f identity.Flow, scope string) string {
+	if scope == wineAlwaysScope {
+		return fmt.Sprintf("Allow future launches for your account, this executable version on disk and this Wine prefix. Any %s address on TCP port %d. Trust Wine’s report even if the loaded version or all socket holders cannot be verified. Other programs sharing the socket can use it. Revoke in Rules.", f.NetworkScope.Zone, f.Remote.Port())
+	}
 	return fmt.Sprintf("Save an Allow for this executable version in this Wine prefix for your user, including future launches, to any %s address on TCP port %d. This includes connections where FlowGate cannot read a process’s open socket list. Other programs sharing an admitted socket can use it. Remove this permission in Rules.", f.NetworkScope.Zone, f.Remote.Port())
 }
 
@@ -151,7 +166,9 @@ func persistentWineDescription(f identity.Flow) string {
 func (e *Engine) withWineConsentLocked(r policy.Rule) ([]policy.Rule, policy.Rule, error) {
 	next := append([]policy.Rule(nil), e.rules...)
 	for i, old := range next {
-		if old.IsWineConsent() && old.Filter == r.Filter {
+		// Keep narrower consent intact so deleting Always restores the
+		// prior permission, including its enabled state and expiry.
+		if old.IsWineConsent() && old.Filter == r.Filter && (old.Schema == policy.WineAlwaysConsentSchema) == (r.Schema == policy.WineAlwaysConsentSchema) {
 			if old.Version == ^uint64(0) {
 				return nil, r, mutationError("version_conflict", "Delete the exhausted rule before saving a new choice")
 			}

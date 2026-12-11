@@ -1,5 +1,5 @@
 import { rememberDecision, reviewFailureOf, type RememberFields } from './decision-remember';
-import type { Decision } from './protocol';
+import { wineAllowScopes, isSavedWineScope, type Decision, type WineAllowScope } from './protocol';
 import type { PairChoice } from './local-pair';
 import {
   processInstanceEnded,
@@ -118,7 +118,7 @@ export interface PromptChoice {
   // local-pair-v1: the backend-verified pair of this connection (outgoing id
   // first; the incoming id when it exists). Plain Allow/Deny answers exactly it.
   serverNow?: number;
-  wineScope?: 'wine-retries' | 'wine-process' | 'wine-remember';
+  wineScope?: WineAllowScope;
   pairIds?: string[];
 }
 export type PromptPlan =
@@ -131,6 +131,13 @@ const leaseSeconds = (c: PromptChoice) =>
   c.forAWhileSeconds && c.forAWhileSeconds !== 15 ? { duration_seconds: c.forAWhileSeconds } : {};
 export function endedRequest(e: ViewEvent | undefined) {
   return !!e && !!reviewFailureOf(e);
+}
+// Only choose a default from the daemon's offer. Selection itself never
+// submits a decision. A closed connection only supports temporary retries.
+export function wineChoices(e: ViewEvent, canSave: boolean) {
+  const live = e.state === 'awaiting-decision' && e.remainingMs > 0;
+  return wineAllowScopes.filter(scope => e.attribution.reported_wine && e.scope_previews[scope] &&
+    (!isSavedWineScope(scope) || (canSave && live)));
 }
 export function wineRetryOffer(e: Pick<ViewEvent, 'state' | 'scope_previews' | 'attribution' | 'wine_retry_review_until'> | undefined, scope: string | undefined, now: number) {
   return !!e?.wine_retry_review_until && !!e.attribution.reported_wine && (scope === 'wine-retries' || scope === 'wine-process') &&

@@ -366,23 +366,35 @@ For a deliberately reviewed network-wide exception, see
 [Network endpoint permissions](NETWORK-ENDPOINTS.md); its scope includes all
 matching programs and users, not only kernel traffic.
 
-## Temporary review for a Wine TCP connection
+## Remember a Wine TCP permission
 
-A complete socket census may identify only the Wine broker. When the current
-Wine owner report identifies a single Windows process opening that exact
-outbound connection, FlowGate can still lack proof of the loaded executable.
-In this case a saved Allow cannot answer the request. The card explains the
-missing check and offers **5 minutes**, **Until this program exits** and
-**Block connection**. An applicable Block takes precedence.
+On an eligible live request, the permission window and Pending preselect
+**Always allow**. Click the button to save it. Opening the request, closing
+the window or letting the request expire saves nothing. You can instead
+select **5 minutes**, **Until this program exits** or **Block connection**.
 
-Temporary approval covers other destinations on the same TCP port, interface
-and network zone for that running program. It is bound to the user, executable
-path and revision on disk, prefix, Windows process creation time and PID,
+Always allow covers outgoing TCP to any address in the displayed network zone
+on the displayed service port. It applies to your user, the Windows executable
+and its current version on disk, and the exact Wine prefix. It survives a
+relaunch and a daemon restart. A changed version needs a new review. To
+revoke it, select **Always allow** for that executable in **Rules** and delete
+the rule. Other saved permissions remain in effect.
+
+This choice trusts a current authenticated Wine report even when FlowGate
+cannot independently confirm the loaded executable or read every socket
+holder. A program already sharing an admitted socket can use it. Each new
+connection still needs fresh socket and process evidence. Missing or
+conflicting evidence, a report limited to temporary consent, or an applicable
+Block cannot use this permission.
+
+The daemon saves this choice separately as schema 10. Existing schema 8 and
+9 permissions keep their narrower scope. Neither covers a socket held only
+by the Wine broker when the loaded image is unconfirmed. Remove schema 10
+rules before returning to a build that cannot read them.
+
+Temporary approval covers the same TCP service, interface and network zone
+for one running process. It also checks the Windows PID and creation time,
 broker and observer generations, network namespace and zone revision. It
-creates no saved rule. A new launch needs its own approval for this type of
-request. Each new socket still needs a current, unambiguous report and a
-policy check. A missing or contradictory report cannot use the approval.
-
-Granting approval does not prove that the original connection succeeded.
-If it has ended, retry the connection in the same process while consent
-remains valid.
+creates no saved rule. After the original connection closes, the card may
+still offer temporary approval for retries. Saving a permission does not
+prove that any packet was delivered.

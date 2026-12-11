@@ -4,7 +4,7 @@ import { attributionReasonLabel } from './attribution-reason';
 import { connectionPresentation } from './connection-presentation';
 import { REMEMBER_DURATIONS, type RememberOption } from './decision-remember';
 import { FOR_A_WHILE_NOTE, FOR_A_WHILE_TOOLTIP, durationLabel } from './process-lease';
-import { PREVIOUS_REVISION_NOTICE, previousRevisionTitle } from './prompt-decision';
+import { PREVIOUS_REVISION_NOTICE, previousRevisionTitle, wineChoices } from './prompt-decision';
 import type { Application, ViewEvent } from './protocol';
 import { gameIconApplication, provenanceDetails, targetLines } from './provenance';
 import { pairDetailRows, type LocalPairView } from './local-pair';
@@ -216,19 +216,21 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   if (reported) {
     card.classList.add('reported-wine-request');
     const note = el('div', '', 'reported-consent-note');
-    const savedScope = o.canSaveRules && e.scope_previews['wine-remember'];
-    const retryScope = e.scope_previews['wine-retries'];
-    const processScope = e.scope_previews['wine-process'];
-    if (savedScope || retryScope || processScope) {
-      const label = el('label', 'Allow for ', 'reported-choice');
+    const choices = wineChoices(e, !!o.canSaveRules);
+    if (choices.length) {
+      const label = el('label', 'Permission ', 'reported-choice');
       const select = el('select', '', '', 'wineAllowScope');
-      if (retryScope) select.append(new Option('5 minutes', 'wine-retries'));
-      if (processScope) select.append(new Option('Until this program exits', 'wine-process'));
-      if (savedScope) select.append(new Option('This and future launches', 'wine-remember'));
+      const labels = {
+        'wine-always': 'Always allow',
+        'wine-retries': '5 minutes',
+        'wine-process': 'Until this program exits',
+        'wine-remember': 'Remember for holder checks only',
+      };
+      for (const scope of choices) select.append(new Option(labels[scope], scope));
       label.append(select);
       note.append(label);
     }
-    note.append(el('p', e.permission), el('p', retryScope || processScope || savedScope || '', 'reported-scope', 'wineScopeText'));
+    note.append(el('p', e.permission), el('p', e.scope_previews[choices[0]] || '', 'reported-scope', 'wineScopeText'));
     const paths = el('dl', '', 'reported-wine-paths');
     row(paths, 'Wine prefix', reported.prefix || '');
     note.append(paths);
