@@ -241,3 +241,38 @@ test('automatic Wayland presentation waits for a verified passive reveal', () =>
   ctx.automaticDecision();
   assert.deepEqual(opened, ['target', 'target']);
 });
+
+test('KWin confirmation is the only minimize for a reused permission window', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
+  const { code } = transformSync(source.slice(
+    source.indexOf('function hidePrompt('), source.indexOf('// Temporary Allow/Deny'),
+  ), { loader: 'ts' });
+  for (const result of ['confirmed', 'failed', 'error', 'superseded', 'non-kde']) {
+    const calls = [];
+    const w = {
+      id: 2, webContents: { id: 8 }, isDestroyed: () => false,
+      isMinimized: () => false, getBounds: () => ({}),
+      minimize: () => calls.push('second-minimize'),
+      destroy: () => calls.push('retire'),
+      hide: () => calls.push('hide'),
+    };
+    const context = vm.createContext({
+      prompt: w, promptIdle: true, promptKDEReady: result !== 'non-kde',
+      promptAutoClosing: false, promptLayouts: new Map(), promptPlacement: new Map(),
+      profile: '', process: {pid: 42}, console: {info() {}},
+      resizeKDEPrompt: async (_profile, pid, id, _bounds, visible) => {
+        calls.push([pid, id, visible]);
+        if (result === 'superseded') context.prompt = {};
+        if (result === 'error') throw Error('compositor gone');
+        return result === 'confirmed';
+      },
+    });
+    vm.runInContext(code, context);
+    context.hidePrompt(w);
+    await context.promptLayouts.get(w.webContents.id);
+    const retire = result === 'failed' || result === 'error';
+    assert.deepEqual(calls, result === 'non-kde' ? ['hide'] :
+      retire ? [[42, 2, false], 'retire'] : [[42, 2, false]], result);
+    assert.equal(context.promptAutoClosing, retire);
+  }
+});

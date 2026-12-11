@@ -510,3 +510,32 @@ test('KWin acknowledges only after the actual reveal even when fullscreen starts
   assert.equal(acknowledged, 1);
   assert.deepEqual({ ...prompt.frameGeometry }, { x: 1944, y: 308, width: 520, height: 460 });
 });
+
+test('hide acknowledgement requires one exact permission window and confirmed compositor state', () => {
+  const { hidePromptQML } = require('../dist/test/prompt-placement.cjs');
+  const qml = hidePromptQML(42, 7, 'one-hide');
+  const body = qml.split('Component.onCompleted: {')[1].split('\n  }')[0];
+  const hide = vm.runInNewContext('(function (Workspace, unload) {' + body + '})');
+  const own = () => ({pid: 42, caption: promptTitle(7), opacity: 1, minimized: false});
+  const other = { ...own(), pid: 43 };
+  const main = { ...own(), caption: 'FlowGate' };
+  const run = (...windows) => {
+    let count = 0;
+    hide({ stackingOrder: [main, other, ...windows] }, { call: () => count++ });
+    assert.equal(main.opacity, 1);
+    assert.equal(other.opacity, 1);
+    return count;
+  };
+  const target = own();
+  assert.equal(run(target), 1);
+  assert.deepEqual(target, { ...own(), opacity: 0, minimized: true, skipTaskbar: true, skipSwitcher: true });
+  assert.equal(run(), 0);
+  const a = own(), b = own();
+  assert.equal(run(a, b), 0);
+  assert.equal(a.opacity, 1);
+  assert.equal(b.opacity, 1);
+  assert.equal(run(Object.defineProperty(own(), 'minimized', {get: () => false, set() {}})), 0);
+  assert.equal(run(Object.defineProperty(own(), 'opacity', {get: () => 1, set() {}})), 0);
+  assert.throws(() => hidePromptQML(-1, 7, 'a'));
+  assert.throws(() => hidePromptQML(42, 0, 'a'));
+});

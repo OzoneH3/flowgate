@@ -301,11 +301,19 @@ function hidePrompt(w: BrowserWindow) {
   const prior = promptLayouts.get(id) ?? promptPlacement.get(id) ?? Promise.resolve();
   const hidden = prior.then(async () => {
     if (w.isDestroyed() || w !== prompt) return;
-    await resizeKDEPrompt(profile, process.pid, w.id, w.getBounds(), false);
-  }).catch((error) => console.info('FlowGate: prompt hide unavailable', String(error)))
-    .finally(() => {
-      if (!w.isDestroyed() && w === prompt && promptIdle && !w.isMinimized()) w.minimize();
-    });
+    // KWin owns both ends of this hide/restore. Minimizing again through
+    // Electron can leave Chromium presenting the old frame after the next
+    // document has already bound the controls to a different request.
+    if (!await resizeKDEPrompt(profile, process.pid, w.id, w.getBounds(), false))
+      throw Error('KWin did not confirm the permission window was hidden');
+  }).catch((error) => {
+    console.info('FlowGate: prompt hide unavailable', String(error));
+    if (w.isDestroyed() || w !== prompt) return;
+    // Never reuse a surface whose visibility is unknown. The closed handler
+    // rechecks the live queue without treating this as a user dismissal.
+    promptAutoClosing = true;
+    w.destroy();
+  });
   promptLayouts.set(id, hidden);
 }
 // Temporary Allow/Deny hides at once; remembered saves hide after acknowledgement.

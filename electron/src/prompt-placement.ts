@@ -385,6 +385,24 @@ export async function placeKDEPrompt(
   }
 }
 
+// A successful Script.run alone does not establish that a matching window
+// existed. Acknowledge only after the compositor has hidden our exact prompt.
+export function hidePromptQML(pid: number, windowID: number, registration: string) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) throw Error('Invalid permission window owner');
+  return `import QtQuick
+import org.kde.kwin
+QtObject {
+  ${unloadCall(registration)}
+  Component.onCompleted: {
+    const matches=Workspace.stackingOrder.filter(w=>w.pid===${pid} && w.caption===${JSON.stringify(promptTitle(windowID))});
+    if(matches.length!==1) return;
+    const w=matches[0];
+    w.opacity=0; w.minimized=true; w.skipTaskbar=true; w.skipSwitcher=true;
+    if(w.minimized && w.opacity===0) unload.call();
+  }
+}`;
+}
+
 // In-place resizes keep a connected secondary output. Opening a new request
 // rechecks fullscreen routing before revealing the reused native window.
 export async function resizeKDEPrompt(
@@ -399,23 +417,16 @@ export async function resizeKDEPrompt(
   const dir = await fs.mkdtemp(path.join(profile, 'prompt-resize-'));
   const name = `flowgate-resize-${pid}-${path.basename(dir)}`;
   try {
-    const file = path.join(dir, visible ? 'resize.qml' : 'hide.js');
+    const file = path.join(dir, visible ? 'resize.qml' : 'hide.qml');
     const output = visible ? await configuredPrimaryOutput() : undefined;
     const registration = await runKWinScript(file, name, (key) =>
       visible
         ? placementQML(pid, windowID, bounds, output, true, true, retainOutput, key)
-        : `for(const w of workspace.windowList()) {
-             if(w.pid===${pid} && w.caption===${JSON.stringify(promptTitle(windowID))}) {
-               w.opacity=0; w.minimized=true; w.skipTaskbar=true; w.skipSwitcher=true;
-             }
-           }`,
+        : hidePromptQML(pid, windowID, key),
     );
-    if (visible) {
-      const maxTicks = retainOutput ? WARM_TICKS : OPEN_TICKS;
-      return await waitForPlacement(registration, (maxTicks + 1) * 50 + 250, retainOutput ? 80 : 155);
-    }
-    await unloadKWinScript(registration);
-    return true;
+    if (!visible) return await waitForPlacement(registration, 600, 40);
+    const maxTicks = retainOutput ? WARM_TICKS : OPEN_TICKS;
+    return await waitForPlacement(registration, (maxTicks + 1) * 50 + 250, retainOutput ? 80 : 155);
   } catch (error) {
     console.info('FlowGate: compositor resize unavailable:', String(error));
     return false;
