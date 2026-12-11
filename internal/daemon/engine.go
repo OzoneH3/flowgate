@@ -487,19 +487,21 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 			v.ScopePreviews[ForAWhileScope] = forAWhilePreview(f, p, ForAWhileDuration)
 		}
 	}
-	if a.ReportedWine != nil && a.ReportedWine.ExistingConsentOnly {
-		v.Permission = "Wine reported this running program on the socket. Its loaded image could not be corroborated. Only an existing temporary approval for this process can apply."
+	if r := a.ReportedWine; r != nil && r.ExistingConsentOnly {
+		v.Permission = "Wine reported this running program, but FlowGate could not verify the loaded executable. A saved Allow cannot cover this connection."
 	}
-	if a.ReportedWine != nil && !a.ReportedWine.ExistingConsentOnly {
+	if r := a.ReportedWine; r != nil && (!r.ExistingConsentOnly || action == "ask") {
 		v.RequestGroup = v.ID
-		v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
-		if a.ReportedWine.UnreadableHolderTable {
-			v.Permission += " FlowGate could not read a process’s open socket list."
+		if !r.ExistingConsentOnly {
+			v.Permission = "FlowGate could not verify all socket holders. Allowing this connection also allows any program already sharing it to use it."
+			if r.UnreadableHolderTable {
+				v.Permission += " FlowGate could not read a process’s open socket list."
+			}
 		}
 		v.ScopePreviews = map[string]string{"once": v.Permission}
 		if k, ok := reportedRetryKey(f, a); ok {
 			if action == "ask" {
-				v.RequestGroup = e.pendingWineGroup(k, v.ID, now)
+				v.RequestGroup = e.pendingWineGroup(k, r.ExistingConsentOnly, v.ID, now)
 			}
 			v.ScopePreviews[wineRetriesScope] = retryDescription(f, wineRetriesScope)
 			v.ScopePreviews[wineProcessScope] = retryDescription(f, wineProcessScope)
@@ -682,6 +684,9 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		}
 		if (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != v.Attribution.Fingerprint {
 			return Event{}, e.rejectPendingBindingLocked(v, a)
+		}
+		if r := v.Attribution.ReportedWine; r != nil && r.ExistingConsentOnly && action == "allow" && !temporaryWineScope(scope) {
+			return Event{}, mutationError("invalid_scope", "This Wine request requires explicit temporary process approval")
 		}
 		if scope == wineRememberScope && (action != "allow" || e.SaveRules == nil || v.ScopePreviews[wineRememberScope] == "") {
 			return Event{}, mutationError("invalid_scope", "Saved Wine consent is unavailable for this request")

@@ -92,12 +92,16 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 	x := newQueueFixture(t)
 	e := x.e
 	e.Zones, _ = identity.NewNetworkZones(nil, []string{"198.51.100.0/24"})
-	report := identity.WineConnectionReport{UnreadableHolderTable: true, TemporaryOnly: true, Application: identity.Application{Key: "alpha", Revision: "v1", Executable: "/games/alpha.exe", Kind: "wine", Prefix: "/a"}, UID: 1000, Generation: "wine-a", BrokerPID: 70, BrokerStart: "10", Cookie: "first", Row: identity.WindowsOwner{PID: 4, Created: 111}}
+	report := identity.WineConnectionReport{UnreadableHolderTable: true, TemporaryOnly: true, Application: identity.Application{Revision: "v1", Executable: "/games/alpha.exe", Kind: "wine", Prefix: "/a"}, UID: 1000, Generation: "wine-a", BrokerPID: 70, BrokerStart: "10", Cookie: "first", Row: identity.WindowsOwner{PID: 4, Created: 111}}
+	report.Application.Key = identity.ApplicationKey(report.UID, report.Application)
 	observe := func(local, remote string, r identity.WineConnectionReport) Event {
 		f, _ := identity.ParseFlow("tcp", "outgoing", "192.0.2.1:"+local, remote)
 		f.NetNS = "test-net"
 		r.Cookie = local
 		a := identity.Attribution{Fingerprint: local, ReportedWine: &r, ReasonCode: identity.ReasonProcessVisibilityIncomplete}
+		if r.ExistingConsentOnly {
+			a = wineProcessObservation(f, r)
+		}
 		x.owners[f.Local.String()+">"+f.Remote.String()] = a
 		return e.Observe(f, local)
 	}
@@ -105,7 +109,7 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 	// An existing process grant is the only permission these reports may consume.
 	login := report
 	login.TemporaryOnly, login.UnreadableHolderTable, login.ExistingConsentOnly = false, false, true
-	if got := observe("2999", "198.51.100.2:443", login); got.State != "blocked" || len(got.ScopePreviews) != 0 {
+	if got := observe("2999", "198.51.100.2:443", login); got.State != "awaiting-decision" || got.ScopePreviews[wineProcessScope] == "" || got.ScopePreviews[wineRememberScope] != "" {
 		t.Fatal("missing explicit process consent", got.State, got.ScopePreviews)
 	}
 	first := observe("3000", "198.51.100.2:443", report)
@@ -161,7 +165,7 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 	} {
 		separate := login
 		change(&separate)
-		if got := observe("3031", "198.51.100.2:443", separate); got.State != "blocked" {
+		if got := observe("3031", "198.51.100.2:443", separate); got.State != "blocked" && got.State != "awaiting-decision" {
 			t.Fatal("login permission transferred", separate, got.State)
 		}
 		different := report
@@ -173,7 +177,7 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 	if v := observe("3004", "198.51.100.2:8443", report); v.State != "awaiting-decision" {
 		t.Fatal("different service", v.State)
 	}
-	e.rules = []policy.Rule{{ID: "block", Action: "block", Filter: policy.Filter{UID: 1000, Application: "alpha", Revision: "v1", Direction: "outgoing", Protocol: "tcp"}}}
+	e.rules = []policy.Rule{{ID: "block", Action: "block", Filter: policy.Filter{UID: 1000, Application: report.Application.Key, Revision: "v1", Direction: "outgoing", Protocol: "tcp"}}}
 	if got := observe("3032", "198.51.100.2:443", login); got.State != "blocked" || got.Rule != "block" {
 		t.Fatal("configured Block lost on login connection", got)
 	}
@@ -191,7 +195,7 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 			t.Fatal("live login process lost its grant", v.State)
 		}
 		login.Row.Created++
-		if v := observe("3034", "198.51.100.2:443", login); v.State != "blocked" {
+		if v := observe("3034", "198.51.100.2:443", login); v.State != "awaiting-decision" {
 			t.Fatal("relaunched login process inherited the grant", v.State)
 		}
 		if v := observe("3006", "198.51.100.2:443", report); v.State != "allowed" {
@@ -203,7 +207,7 @@ func testTemporaryReportedWineConsent(t *testing.T, scope string) {
 		}
 		return
 	}
-	if v := observe("3033", "198.51.100.2:443", login); v.State != "blocked" {
+	if v := observe("3033", "198.51.100.2:443", login); v.State != "awaiting-decision" {
 		t.Fatal("login approval outlived five minutes", v.State)
 	}
 	if v := observe("3006", "198.51.100.2:443", report); v.State != "awaiting-decision" || v.RequestGroup == first.RequestGroup {

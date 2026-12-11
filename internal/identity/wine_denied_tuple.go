@@ -15,8 +15,9 @@ import (
 )
 
 type WineConnectionReport struct {
-	// The loaded image was not corroborated. Only an existing temporary grant
-	// for this Windows process generation may be consulted.
+	// The loaded image was not corroborated. Only an explicit temporary
+	// grant for this Windows process generation can cover the socket.
+	// This flag alone never offers a decision or establishes ownership.
 	ExistingConsentOnly   bool `json:"existing_consent_only,omitempty"`
 	UnreadableHolderTable bool `json:"unreadable_holder_table,omitempty"`
 	TemporaryOnly         bool `json:"temporary_only,omitempty"`
@@ -126,10 +127,9 @@ func (w *WineTable) observeDeniedTuple(f Flow, s Socket, broker *Process, server
 	return w.reportTCPRow(f, s, broker, snap.Rows[0])
 }
 
-// Both observer paths require the exact initiating tuple and a current socket
-// cookie. The file resolved inside the broker's root supplies the on-disk
-// revision used by the process grant, independently of any loaded-image claim.
-func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsOwner) *WineConnectionReport {
+// A fresh Linux SYN and its Wine owner row must name the same connection.
+// Neither the TCP row nor a matching cookie by itself proves an application.
+func (row WindowsOwner) matchesOpeningTCP(f Flow, s Socket, uid uint32) bool {
 	local, err := netip.ParseAddr(row.Address)
 	remote, err2 := netip.ParseAddr(row.RemoteAddress)
 	if f.Protocol != "tcp" || f.Direction != "outgoing" || s.Protocol != "tcp" ||
@@ -138,7 +138,41 @@ func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsO
 		row.State != 3 || row.DetailError != 0 || row.PID == 0 || row.Created == 0 || row.Scope != 0 ||
 		!((s.Family == unix.AF_INET && row.Family == 4) || (s.Family == unix.AF_INET6 && row.Family == 6)) ||
 		s.Local != netip.AddrPortFrom(f.Local.Addr().Unmap(), f.Local.Port()) || s.Remote != netip.AddrPortFrom(f.Remote.Addr().Unmap(), f.Remote.Port()) ||
-		s.State != 2 || directionKey(s) == "" || s.Inode == 0 || s.NetNS != f.NetNS || s.UID != broker.UID || w.generation == "" {
+		s.State != 2 || directionKey(s) == "" || s.Inode == 0 || s.NetNS != f.NetNS || s.UID != uid {
+		return false
+	}
+	return true
+}
+
+// ValidWineProcessReport checks the binding for a temporary offer or grant.
+// Only the single-broker case with an authenticated, bookended report is
+// reviewable if the loaded image was unavailable. Each new connection
+// still needs its own live checks and explicit process consent. This never
+// creates an application principal or a persistent scope.
+func (a *Attribution) ValidWineProcessReport(f Flow) bool {
+	r, table := a.ReportedWine, a.Table
+	if r == nil || !r.ExistingConsentOnly || r.ConnectionOnly || r.TemporaryOnly || r.UnreadableHolderTable ||
+		!a.VisibilityComplete || a.DescriptorReadFailure != nil || a.Application != nil || a.Fingerprint == "" ||
+		len(a.Sockets) != 1 || len(a.Owners) != 1 || table == nil || len(table.Owners) != 1 {
+		return false
+	}
+	b, s := a.Owners[0], a.Sockets[0]
+	return r.BrokerPID > 0 && b.PID == r.BrokerPID && table.BrokerPID == b.PID &&
+		b.Start != "" && b.Start == r.BrokerStart && table.BrokerStart == b.Start &&
+		b.UID == r.UID && table.UID == b.UID && b.NetNS == f.NetNS &&
+		r.Generation != "" && table.Generation == r.Generation &&
+		r.Application.Kind == "wine" && r.Application.Prefix != "" && r.Application.Revision != "" &&
+		r.Application.Executable != "" && r.Application.Key == ApplicationKey(r.UID, r.Application) &&
+		table.Prefix == r.Application.Prefix && b.Application.Prefix == table.Prefix &&
+		s.Cookie == r.Cookie && table.SocketCookie == s.Cookie &&
+		r.Row.Image != "" && table.Owners[0] == r.Row && r.Row.matchesOpeningTCP(f, s, r.UID)
+}
+
+// Both observer paths require the exact initiating tuple and a current socket
+// cookie. The file resolved inside the broker's root supplies the on-disk
+// revision used by the process grant, independently of any loaded-image claim.
+func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsOwner) *WineConnectionReport {
+	if w.generation == "" || !row.matchesOpeningTCP(f, s, broker.UID) {
 		return nil
 	}
 	win := strings.ReplaceAll(row.Image, "\\", "/")

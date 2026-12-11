@@ -224,7 +224,7 @@ func TestWineUnverifiedImageRetryEvidence(t *testing.T) {
 				}
 				return
 			}
-			if r == nil || !r.ExistingConsentOnly || r.Row.PID != row.PID || r.Row.Created != row.Created || r.Application.Revision != stamp(path) || r.Application.Executable != path || r.Application.Prefix != prefix || r.Cookie != sock.Cookie {
+			if !got.ValidWineProcessReport(f) || r.Row.PID != row.PID || r.Row.Created != row.Created || r.Application.Revision != stamp(path) || r.Application.Executable != path || r.Application.Prefix != prefix || r.Cookie != sock.Cookie {
 				t.Fatalf("missing process-bound report: %+v", r)
 			}
 		})

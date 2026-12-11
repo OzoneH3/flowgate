@@ -247,6 +247,15 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 		if c, ok := e.retryConsent(f, a, now); ok {
 			return "allow", wineRetryPrefix + c.Request, conflicts, nonLoopback
 		}
+		// A saved Wine permission cannot cover an uncorroborated loaded
+		// image. With a complete broker-only observation, let the user
+		// grant this process temporary consent instead of silently dropping
+		// every connection. A matching Block always wins above.
+		if action == "block" {
+			if _, ok := reportedRetryKey(f, a); ok {
+				return "ask", "reported-wine-connection", conflicts, nonLoopback
+			}
+		}
 	}
 	return action, rule, conflicts, nonLoopback
 }

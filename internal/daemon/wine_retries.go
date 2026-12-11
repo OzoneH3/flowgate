@@ -40,7 +40,8 @@ type wineRetryConsent struct {
 
 func reportedRetryKey(f identity.Flow, a identity.Attribution) (wineRetryKey, bool) {
 	r := a.ReportedWine
-	if r == nil || r.ConnectionOnly || f.Direction != "outgoing" || f.Protocol != "tcp" || f.NetNS == "" || f.Remote.Port() == 0 ||
+	if r == nil || r.ConnectionOnly || (r.ExistingConsentOnly && !a.ValidWineProcessReport(f)) ||
+		f.Direction != "outgoing" || f.Protocol != "tcp" || f.NetNS == "" || f.Remote.Port() == 0 ||
 		f.NetworkScope.State != "known" || f.NetworkScope.Zone == "" || f.NetworkScope.Revision == "" ||
 		r.Application.Key == "" || r.Application.Revision == "" || r.Application.Prefix == "" || r.Application.Executable == "" ||
 		r.BrokerPID <= 0 || r.BrokerStart == "" || r.Generation == "" || r.Row.PID == 0 || r.Row.Created == 0 || r.Cookie == "" {
@@ -53,12 +54,14 @@ func reportedRetryKey(f identity.Flow, a identity.Attribution) (wineRetryKey, bo
 
 // A burst has a presentation group only while an equivalent prompt is live.
 // The request ID and socket fingerprint still govern each packet decision.
-func (e *Engine) pendingWineGroup(key wineRetryKey, id string, now time.Time) string {
+func (e *Engine) pendingWineGroup(key wineRetryKey, processOnly bool, id string, now time.Time) string {
 	for _, v := range e.events {
 		if v.State != "awaiting-decision" || !now.Before(v.Deadline) || v.ScopePreviews[wineRetriesScope] == "" {
 			continue
 		}
-		if other, ok := reportedRetryKey(v.Flow, v.Attribution); ok && other == key {
+		// Do not hide a process-only review behind a request whose saved
+		// permission cannot settle it, even when both share a retry key.
+		if other, ok := reportedRetryKey(v.Flow, v.Attribution); ok && other == key && v.Attribution.ReportedWine.ExistingConsentOnly == processOnly {
 			return v.RequestGroup
 		}
 	}

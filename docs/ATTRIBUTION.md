@@ -365,3 +365,24 @@ identify a kernel service or grant a shell/mount helper's application identity.
 For a deliberately reviewed network-wide exception, see
 [Network endpoint permissions](NETWORK-ENDPOINTS.md); its scope includes all
 matching programs and users, not only kernel traffic.
+
+## Temporary review for a Wine TCP connection
+
+A complete socket census may identify only the Wine broker. When the current
+Wine owner report identifies a single Windows process opening that exact
+outbound connection, FlowGate can still lack proof of the loaded executable.
+In this case a saved Allow cannot answer the request. The card explains the
+missing check and offers **5 minutes**, **Until this program exits** and
+**Block connection**. An applicable Block takes precedence.
+
+Temporary approval covers other destinations on the same TCP port, interface
+and network zone for that running program. It is bound to the user, executable
+path and revision on disk, prefix, Windows process creation time and PID,
+broker and observer generations, network namespace and zone revision. It
+creates no saved rule. A new launch needs its own approval for this type of
+request. Each new socket still needs a current, unambiguous report and a
+policy check. A missing or contradictory report cannot use the approval.
+
+Granting approval does not prove that the original connection succeeded.
+If it has ended, retry the connection in the same process while consent
+remains valid.
