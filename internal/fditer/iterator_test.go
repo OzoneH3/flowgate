@@ -132,3 +132,32 @@ func TestStreamLargeGroup(t *testing.T) {
 		})
 	}
 }
+
+func TestSharingRequiresExactlyOneComparisonAndTrailer(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		b        []byte
+		same, ok bool
+	}{
+		{"shared", []byte{1, 0}, true, true},
+		{"private", []byte{2, 0}, false, true},
+		{"disappeared", []byte{0}, false, false},
+		{"unavailable", []byte{3, 0}, false, false},
+		{"unknown", []byte{255, 0}, false, false},
+		{"truncated", []byte{1}, false, false},
+		{"missing", nil, false, false},
+		{"multiple", []byte{1, 1, 0}, false, false},
+		{"trailing", []byte{1, 0, 1}, false, false},
+		{"missing-trailer", []byte{1, 2}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := decodeSharing(bytes.NewReader(tc.b))
+			if got != tc.same || (err == nil) != tc.ok {
+				t.Fatalf("shared %t, err %v", got, err)
+			}
+		})
+	}
+	if same, err := New(nil).SharesLeader(1, time.Now().Add(time.Second)); same || !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("closed reader: shared %t, err %v", same, err)
+	}
+}

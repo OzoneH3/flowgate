@@ -40,4 +40,23 @@ int fds(struct bpf_iter__task_file *ctx) {
   bpf_seq_write(ctx->meta->seq, &r, sizeof(r));
   return 0;
 }
+
+// TID-selected, one observation followed by a trailer. Only the relationship
+// leaves the kernel. A null/unreadable table is never evidence of sharing.
+// The task is held by the iterator and its group leader survives the task.
+SEC("iter/task")
+int leader_files(struct bpf_iter__task *ctx) {
+  struct task_struct *task = ctx->task, *leader = 0;
+  struct files_struct *files = 0, *other = 0;
+  __u8 result = 0; // trailer
+  if (task) {
+    result = 3; // unavailable
+    if (!bpf_core_read(&leader, sizeof(leader), &task->group_leader) && leader &&
+        !bpf_core_read(&files, sizeof(files), &task->files) && files &&
+        !bpf_core_read(&other, sizeof(other), &leader->files) && other)
+      result = files == other ? 1 : 2;
+  }
+  bpf_seq_write(ctx->meta->seq, &result, sizeof(result));
+  return 0;
+}
 char LICENSE[] SEC("license") = "GPL";

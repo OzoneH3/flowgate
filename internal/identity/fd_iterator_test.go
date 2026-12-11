@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flowgate/internal/fditer"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -35,6 +36,93 @@ func TestIteratorFallbackDoesNotExtendExpiredCensus(t *testing.T) {
 	p := holderProc{iterator: fditer.New(nil), now: time.Now, deadline: time.Now().Add(-time.Second),
 		fds: func(int, int, func(string, string) bool) error { t.Fatal("expired census retried"); return nil }}
 	if err := p.scanFDTable(7, 9, 1, func(string, string) bool { t.Fatal("published rows"); return true }); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+// A leader-only comparison does not imply any relationship between two
+// workers with private tables, even if they happen to have identical FDs.
+func TestLeaderPartitionProofAndRechecks(t *testing.T) {
+	f := holderFixture()
+	f.groups[10][13] = &censusTask{start: "1003", table: 3}
+	f.groups[10][14] = &censusTask{start: "1004", table: 3}
+	live := []int{10, 11, 12, 13, 14}
+	makeGroup := func() *holderGroup {
+		g := &holderGroup{start: "1000", tasks: map[int]holderTask{}, paths: map[string]string{
+			"/proc/10/task/10/fd/3": s1,
+			"/proc/10/task/13/fd/6": s2,
+			"/proc/10/task/14/fd/6": s2,
+		}}
+		for _, tid := range live {
+			g.tasks[tid] = holderTask{start: f.task(tid).start, rep: tid}
+		}
+		return g
+	}
+	p := f.proc()
+	p.deadline = f.now.Add(time.Second)
+	p.sharesLeader = func(tid int, deadline time.Time) (bool, error) {
+		if deadline != p.deadline {
+			t.Fatal("extended deadline")
+		}
+		return f.task(tid).table == f.task(10).table, nil
+	}
+	g := makeGroup()
+	if got := p.partitionLeader(g, live); !slices.Equal(got, []int{10, 13, 14}) || g.proven || !g.leaderClass {
+		t.Fatal(got, g)
+	}
+	holders := g.holders(10)
+	if len(holders) != 3 {
+		t.Fatalf("lost a private holder: %+v", holders)
+	}
+	for _, h := range holders {
+		if h.Socket == s1 {
+			if !h.Proven || holderMembers(h) != "10@1000,11@1001,12@1002" {
+				t.Fatal(h)
+			}
+		} else if h.Proven || len(h.Members) != 1 || h.Members[0].TID < 13 {
+			t.Fatal(h)
+		}
+	}
+	if err := p.recheckGroup(10, g); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		tid, table int
+	}{
+		{"split", 11, 3}, {"join", 14, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			was := f.task(tc.tid).table
+			f.task(tc.tid).table = tc.table
+			defer func() { f.task(tc.tid).table = was }()
+			if err := p.recheckGroup(10, g); err == nil || err.Error() != "table_changed" {
+				t.Fatal(err)
+			}
+		})
+	}
+	f.task(11).start = "another generation"
+	if err := p.recheckGroup(10, g); err == nil || err.Error() != "membership_changed" {
+		t.Fatal(err)
+	}
+	f.task(11).start = "1001"
+	compare := p.sharesLeader
+	p.sharesLeader = func(tid int, d time.Time) (bool, error) {
+		if tid == 14 {
+			return true, os.ErrPermission
+		}
+		return compare(tid, d)
+	}
+	if err := p.recheckGroup(10, g); err == nil || err.Error() != "table_unreadable" {
+		t.Fatal(err)
+	}
+	partial := makeGroup()
+	if got := p.partitionLeader(partial, live); !slices.Equal(got, live) || partial.leaderClass || partial.tasks[11].rep != 11 {
+		t.Fatalf("partial comparison merged members: %v %+v", got, partial)
+	}
+	p.sharesLeader = compare
+	p.readlink = func(string) (string, error) { return "", os.ErrPermission }
+	if err := p.recheckGroup(10, g); err == nil || err.Error() != "descriptor_unreadable" {
 		t.Fatal(err)
 	}
 }

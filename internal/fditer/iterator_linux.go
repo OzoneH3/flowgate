@@ -27,10 +27,11 @@ type Row struct {
 	FD    uint32
 }
 
-// Reader owns the program FD. A close waits for bounded outstanding reads.
+// Reader owns the program FDs. A close waits for bounded outstanding reads.
 type Reader struct {
 	mu      sync.RWMutex
 	program *os.File
+	sharing *os.File
 	slots   chan struct{}
 	success atomic.Uint64
 	failure atomic.Uint64
@@ -47,6 +48,10 @@ func (r *Reader) Close() error {
 	}
 	err := r.program.Close()
 	r.program = nil
+	if r.sharing != nil {
+		err = errors.Join(err, r.sharing.Close())
+		r.sharing = nil
+	}
 	return err
 }
 
@@ -91,18 +96,72 @@ func (r *Reader) read(id int, group bool, limit int, deadline time.Time, visit f
 	if id <= 0 || limit < 0 || limit > maxRows || deadline.IsZero() {
 		return nil, fmt.Errorf("invalid iterator bounds")
 	}
+	err = r.iterate(id, group, false, deadline, func(f io.Reader) error {
+		var e error
+		rows, e = decode(f, limit, deadline, time.Now, group, visit)
+		return e
+	})
+	return rows, err
+}
+
+// SharesLeader uses a TID selector in the caller's PID namespace. It returns
+// no task identifiers or kernel addresses, only an instantaneous comparison.
+// A fresh comparison is required at every topology recheck.
+func (r *Reader) SharesLeader(tid int, deadline time.Time) (bool, error) {
+	if tid <= 0 || deadline.IsZero() {
+		return false, fmt.Errorf("invalid task iterator bounds")
+	}
+	var same bool
+	err := r.iterate(tid, false, true, deadline, func(f io.Reader) error {
+		var e error
+		same, e = decodeSharing(f)
+		return e
+	})
+	if err != nil {
+		return false, err
+	}
+	if !time.Now().Before(deadline) {
+		return false, os.ErrDeadlineExceeded
+	}
+	return same, nil
+}
+
+func decodeSharing(f io.Reader) (bool, error) {
+	// Exactly one task, one trailer, then EOF. A disappeared TID yields
+	// only the trailer. No table is assumed equal on an empty/error read.
+	b, err := io.ReadAll(io.LimitReader(f, 3))
+	if err != nil {
+		return false, err
+	}
+	if len(b) != 2 || b[1] != 0 || (b[0] != 1 && b[0] != 2) {
+		return false, errors.New("missing or ambiguous task file-table comparison")
+	}
+	return b[0] == 1, nil
+}
+
+func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consume func(io.Reader) error) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.program == nil {
-		return nil, os.ErrClosed
+		return os.ErrClosed
+	}
+	program := r.program
+	if sharing {
+		program = r.sharing
+		if program == nil {
+			return errors.ErrUnsupported
+		}
 	}
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case r.slots <- struct{}{}:
 		defer func() { <-r.slots }()
+		if !time.Now().Before(deadline) {
+			return os.ErrDeadlineExceeded
+		}
 	case <-timer.C:
-		return nil, os.ErrDeadlineExceeded
+		return os.ErrDeadlineExceeded
 	}
 	info := &[3]uint32{uint32(id), 0, 0}
 	if group {
@@ -118,23 +177,23 @@ func (r *Reader) read(id int, group bool, limit int, deadline time.Time, visit f
 		Info                           uint64
 		InfoLen, Pad                   uint32
 	}{
-		Program: uint32(r.program.Fd()), Attach: unix.BPF_TRACE_ITER,
+		Program: uint32(program.Fd()), Attach: unix.BPF_TRACE_ITER,
 		Info: uint64(uintptr(unsafe.Pointer(info))), InfoLen: uint32(unsafe.Sizeof(*info)),
 	}
 	link, err := bpf(unix.BPF_LINK_CREATE, unsafe.Pointer(&attr), unsafe.Sizeof(attr))
 	runtime.KeepAlive(info)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer unix.Close(link)
 	create := [2]uint32{uint32(link), 0}
 	fd, err := bpf(unix.BPF_ITER_CREATE, unsafe.Pointer(&create), unsafe.Sizeof(create))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	f := os.NewFile(uintptr(fd), "task-file-iterator")
 	defer f.Close()
-	return decode(f, limit, deadline, time.Now, group, visit)
+	return consume(f)
 }
 
 var ErrBudget = errors.New("descriptor iterator budget exceeded")

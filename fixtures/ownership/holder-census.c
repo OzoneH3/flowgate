@@ -73,6 +73,13 @@ static void *worker(void *arg) {
     pause();
   return NULL;
 }
+#ifdef LARGE_HOLDER_GROUP
+static void *idle_worker(void *arg) {
+  (void)arg;
+  for (;;) pause();
+  return NULL;
+}
+#endif
 int main(int argc, char **argv) {
   if (argc != 4)
     return 2;
@@ -81,6 +88,15 @@ int main(int argc, char **argv) {
   type = strcmp(argv[3], "tcp") ? SOCK_DGRAM : SOCK_STREAM;
   if (strcmp(mode, "private-live"))
     open_socket();
+#ifdef LARGE_HOLDER_GROUP
+  // Fill the shared table before the last worker takes a private copy.
+  for (int i = 0; i < 7300; i++)
+    if (dup(STDIN_FILENO) < 0) die("dup");
+  for (int i = 0; i < 127; i++) {
+    pthread_t extra;
+    if (pthread_create(&extra, NULL, idle_worker, NULL)) die("extra worker");
+  }
+#endif
   pthread_barrier_init(&ready, NULL, 3);
   pthread_t t[2];
   for (long i = 0; i < 2; i++)

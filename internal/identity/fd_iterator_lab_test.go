@@ -45,6 +45,7 @@ func TestFDIteratorRealHolderMatrix(t *testing.T) {
 	}{
 		{"topology", TestHolderCensusRealTopologies},
 		{"group-negative-and-private-worker", checkIteratorGroupExclusion},
+		{"large-shared-and-private", checkLargeIteratorGroups},
 		{"identity", TestHolderIdentityRealTopologies},
 		{"transfers-and-churn", TestHolderChurnRealTopologies},
 	} {
@@ -58,6 +59,39 @@ func TestFDIteratorRealHolderMatrix(t *testing.T) {
 	if failures != 0 {
 		t.Fatalf("matrix used %d fallback requests; cannot claim iterator-only coverage", failures)
 	}
+}
+
+func checkLargeIteratorGroups(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "large-holder")
+	if b, err := exec.Command("cc", "-Wall", "-O2", "-DLARGE_HOLDER_GROUP", "-pthread", "../../fixtures/ownership/holder-census.c", "-o", bin).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
+	shared := startHolderFixture(t, bin, "control", "4", "tcp")
+	private := startHolderFixture(t, bin, "private-live", "6", "udp")
+	p := procHolders()
+	p.sameFiles = func(int, int) (bool, error) { return false, syscall.EPERM }
+	c := p.census(map[string]bool{shared.socket: true, private.socket: true}, defaultHolderLimits)
+	if !c.Complete || len(c.Holders) != 2 {
+		t.Fatalf("holders=%d issues=%v fds=%d", len(c.Holders), c.Issues, c.budget.fds)
+	}
+	for _, h := range c.Holders {
+		switch h.Socket {
+		case shared.socket:
+			if h.TGID != shared.tgid || !h.Proven || len(h.Members) != 130 {
+				t.Fatalf("shared class: %+v", h)
+			}
+		case private.socket:
+			if h.TGID != private.tgid || h.Proven || len(h.Members) != 1 || h.Members[0].TID != private.worker0 {
+				t.Fatalf("private worker: %+v", h)
+			}
+		default:
+			t.Fatalf("unexpected socket: %+v", h)
+		}
+	}
+	if err := c.Recheck(); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("shared and private sockets verified with %d charged descriptors", c.budget.fds)
 }
 
 func checkIteratorGroupExclusion(t *testing.T) {

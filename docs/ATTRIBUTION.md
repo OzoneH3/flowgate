@@ -22,11 +22,27 @@ No endpoint-based ownership workaround was needed.
 
 Activity and packet attribution now use the same bounded descriptor-holder
 census. It inspects visible task groups, including workers after a leader exits
-and workers with a private FD table while their leader is alive. `KCMP_FILES`
-can establish that tasks share a table; it does not establish their application
-identity. Every member still needs fresh generation, credential, executable and
-namespace checks. Without this table evidence, separate observations stay
-ambiguous rather than being merged.
+and workers with a private FD table while their leader is alive. The usual
+sharing check is `KCMP_FILES`. When the first comparison is unavailable and
+the kernel's group scan finds a requested socket, the matched helper can ask
+the kernel whether each live worker shares the live leader's file table.
+The TID-selected task iterator returns just that comparison. It exports no
+kernel addresses and retains no state. A complete answer for every worker
+lets the census read the leader's table once. Workers outside that table
+remain separate, even when their descriptor numbers and inodes coincide.
+
+An unavailable comparison discards the entire proposed grouping. The ordinary
+per-task fallback and existing time and descriptor limits still apply. The
+observer rechecks sharing along with the group and task generations. A changed
+or unavailable comparison invalidates the earlier observation. Every holder
+still needs the ordinary descriptor, credential, executable and namespace
+checks. A large group can still exceed the budget if the leader exited or
+many workers have tables separate from their leader.
+
+An inaccessible descriptor remains an incomplete Linux observation. For the
+separate Wine consent path, identical access errors on two different holder
+tables or generations cannot stand in for one refused table. This restriction
+does not change user, executable, revision, prefix or connection scope.
 
 For a native executable, equivalent tables within the same verified process
 generation may have one representative. Different thread groups, credentials or

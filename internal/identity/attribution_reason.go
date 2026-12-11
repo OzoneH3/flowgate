@@ -37,5 +37,8 @@ func (a *Attribution) setReason(code, reason string) {
 	a.ReasonCode, a.Reason = code, reason
 	if failure := a.DescriptorReadFailure; failure != nil && code == ReasonProcessVisibilityIncomplete {
 		a.Reason += fmt.Sprintf(" (descriptor_unreadable: errno %d)", failure.Errno)
+		if failure.conflictingHolders {
+			a.Reason += " (multiple or changing socket holders)"
+		}
 	}
 }

@@ -187,3 +187,47 @@ func TestDescriptorReadFailureScopedToSelectedSocket(t *testing.T) {
 		})
 	}
 }
+
+func TestDeniedDescriptorsRequireOneStableTable(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		extra    func(*censusProc)
+		eligible bool
+	}{
+		{"one shared table", func(*censusProc) {}, true},
+		{"same table duplicate", func(f *censusProc) { f.tables[1][10] = s1 }, true},
+		{"second private table", func(f *censusProc) { f.groups[10][12].table = 2 }, false},
+		{"second process", func(f *censusProc) { f.groups[20] = map[int]*censusTask{20: {"2000", false, 2}} }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := holderFixture()
+			f.groups = map[int]map[int]*censusTask{10: f.groups[10]}
+			tc.extra(f)
+			p := f.proc()
+			p.readlink = func(path string) (string, error) { return "", syscall.EACCES }
+			c := p.census(map[string]bool{s1: true}, defaultHolderLimits)
+			if c.Complete || c.Recheck() == nil {
+				t.Fatal("unreadable group accepted")
+			}
+			a := Attribution{Fingerprint: "checked socket", Sockets: []Socket{{Inode: 101}}, diagnosticIssues: append(c.Issues, "holder_census_incomplete")}
+			a.recordDescriptorReadFailure(c)
+			a.setReason(ReasonProcessVisibilityIncomplete, "incomplete")
+			if a.DescriptorReadFailure == nil || a.DescriptorReadFailure.Errno != syscall.EACCES || a.wineReportEligible() != tc.eligible {
+				t.Fatalf("eligible=%v wanted=%v failure=%+v issues=%v", a.wineReportEligible(), tc.eligible, a.DescriptorReadFailure, a.diagnosticIssues)
+			}
+			if !tc.eligible && !strings.Contains(a.Reason, "multiple or changing") {
+				t.Fatal(a.Reason)
+			}
+			if tc.eligible {
+				// A repeated read of the same table is harmless. A replacement
+				// generation at the same numeric PID cannot inherit that result.
+				f.groups[10][10].start = "new"
+				c.RecheckDetail()
+				a.recordDescriptorReadFailure(c)
+				if a.wineReportEligible() {
+					t.Fatal("replaced holder treated as the same refusal")
+				}
+			}
+		})
+	}
+}

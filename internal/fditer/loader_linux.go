@@ -19,8 +19,8 @@ import (
 )
 
 // Load executes one explicitly configured, root-owned, non-writable helper
-// through its already-open file descriptor. It receives an unattached program
-// FD; the helper exits immediately. No executable path is reopened after check.
+// through its already-open file descriptor. It receives unattached programs.
+// The helper exits immediately. No executable path is reopened after check.
 func Load(path, expectedSHA256 string) (*Reader, error) {
 	expected, err := hex.DecodeString(expectedSHA256)
 	if err != nil || len(expected) != sha256.Size {
@@ -72,7 +72,7 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 	child.Close()
 	// Receiving is bounded independently of helper exit/exec failures.
 	unix.SetsockoptTimeval(pair[0], unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 3})
-	data := make([]byte, 16)
+	data := make([]byte, 21)
 	control := make([]byte, unix.CmsgSpace(4*4))
 	n, oob, flags, _, recvErr := unix.Recvmsg(pair[0], data, control, unix.MSG_CMSG_CLOEXEC)
 	if recvErr != nil {
@@ -89,20 +89,29 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 			fds = append(fds, rights...)
 		}
 	}
-	if recvErr != nil || waitErr != nil || parseErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || n != 13 || string(data[:5]) != "FGFI3" || len(fds) != 1 {
+	if recvErr != nil || waitErr != nil || parseErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(fds) < 1 || len(fds) > 2 || n != 5+8*len(fds) || string(data[:5]) != "FGFI4" {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
 		return nil, fmt.Errorf("iterator loader handoff failed: receive=%v exit=%v control=%v", recvErr, waitErr, parseErr)
 	}
-	if err = verifyProgram(fds[0], data[5:13]); err != nil {
-		unix.Close(fds[0])
-		return nil, err
+	names := []string{"fds", "leader_files"}
+	for i, fd := range fds {
+		if err = verifyProgram(fd, data[5+8*i:13+8*i], names[i]); err != nil {
+			for _, f := range fds {
+				unix.Close(f)
+			}
+			return nil, err
+		}
 	}
-	return New(os.NewFile(uintptr(fds[0]), "holder-iterator-program")), nil
+	reader := New(os.NewFile(uintptr(fds[0]), "holder-iterator-program"))
+	if len(fds) == 2 {
+		reader.sharing = os.NewFile(uintptr(fds[1]), "holder-leader-files")
+	}
+	return reader, nil
 }
 
-func verifyProgram(fd int, tag []byte) error {
+func verifyProgram(fd int, tag []byte, name string) error {
 	// Stable prefix of linux bpf_prog_info through name[16]. Other optional
 	// fields are not requested. Program type/name/tag are kernel-returned values.
 	info := new(struct {
@@ -125,7 +134,7 @@ func verifyProgram(fd int, tag []byte) error {
 	if err != nil {
 		return fmt.Errorf("iterator program info: %w", err)
 	}
-	if info.Type != unix.BPF_PROG_TYPE_TRACING || string(bytes.TrimRight(info.Name[:], "\x00")) != "fds" || !bytes.Equal(tag, info.Tag[:]) {
+	if info.Type != unix.BPF_PROG_TYPE_TRACING || string(bytes.TrimRight(info.Name[:], "\x00")) != name || !bytes.Equal(tag, info.Tag[:]) {
 		return fmt.Errorf("iterator received program does not match embedded loader object")
 	}
 	// The startup self-TID probe also proves TRACE_ITER/task_file attachment.

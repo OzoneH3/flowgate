@@ -31,8 +31,9 @@ import (
 // Cost: one kcmp per live task per distinct table already seen in its group
 // (649 groups / 3,288 tasks on the reference host), plus one readlink per
 // descriptor of each distinct table. Without kcmp (EPERM/ENOSYS) a group falls
-// back to reading every task's table; holders are then Proven=false and tasks
-// sharing one table appear as separate holders, so ambiguity is preserved.
+// back to individual reads. On a positive group scan the optional task
+// iterator can still prove which workers share the live leader's table.
+// All other tasks remain separate and unproven, even with identical FDs.
 // Every visible group is scanned; there is no early stop once sockets are found.
 
 // Recheck validates a snapshot; it does not establish continuous ownership. A
@@ -59,7 +60,15 @@ type Holder struct {
 // DescriptorReadFailure identifies one failed verification of a previously
 // observed socket FD. The earlier inode match is not a current owner proof.
 type DescriptorReadFailure struct {
-	Errno syscall.Errno `json:"errno,omitempty"`
+	Errno              syscall.Errno `json:"errno,omitempty"`
+	conflictingHolders bool
+}
+
+// Internal, census-local only. Two refused holders of the same socket must
+// not collapse to one refusal merely because the error numbers matched.
+type refusedTable struct {
+	group, rep      int
+	start, repStart string
 }
 
 type HolderCensus struct {
@@ -95,16 +104,18 @@ var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks:
 
 // holderProc is the /proc surface; tests substitute a model of it.
 type holderProc struct {
-	readFailures map[string]*DescriptorReadFailure
-	iterator     *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
-	groups       func() ([]int, error)
-	tasks        func(tgid, max int) ([]int, error)
-	stat         func(tgid, tid int) (start string, zombie bool, err error)
-	fds          func(tgid, tid int, visit func(path, target string) bool) error
-	readlink     func(path string) (string, error)
-	sameFiles    func(a, b int) (bool, error)
-	now          func() time.Time
-	deadline     time.Time // fixed at census start; bounds Recheck as well
+	readFailures  map[string]*DescriptorReadFailure
+	refusedTables map[string]refusedTable
+	iterator      *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
+	groups        func() ([]int, error)
+	tasks         func(tgid, max int) ([]int, error)
+	stat          func(tgid, tid int) (start string, zombie bool, err error)
+	fds           func(tgid, tid int, visit func(path, target string) bool) error
+	readlink      func(path string) (string, error)
+	sameFiles     func(a, b int) (bool, error)
+	sharesLeader  func(tid int, deadline time.Time) (bool, error)
+	now           func() time.Time
+	deadline      time.Time // fixed at census start; bounds Recheck as well
 }
 
 func (p holderProc) late() bool { return !p.deadline.IsZero() && p.now().After(p.deadline) }
@@ -117,6 +128,7 @@ type holderTask struct {
 type holderGroup struct {
 	excludedByGroupScan bool
 	matchedGroupSocket  bool
+	leaderClass         bool // only the live leader's class has a sharing proof
 	start               string
 	leaderExited        bool
 	proven              bool
@@ -150,6 +162,7 @@ func (p holderProc) censusBudget(wanted map[string]bool, lim holderLimits, budge
 	defer diagnostics.Begin(diagnostics.HolderCensus).End()
 	p.deadline = budget.deadline
 	p.readFailures = make(map[string]*DescriptorReadFailure)
+	p.refusedTables = make(map[string]refusedTable)
 	c := HolderCensus{Complete: true, SocketIssues: map[string][]string{}, src: p, wanted: wanted, lim: lim, deadline: p.deadline, budget: budget, groups: map[int]*holderGroup{}}
 	omitted := func(socket, code string) {
 		if !slices.Contains(c.SocketIssues[socket], code) {
@@ -291,7 +304,8 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 		return nil, "group_changed"
 	}
 	var reps []int
-	for _, tid := range live {
+	compareLeader := false
+	for i, tid := range live {
 		rep := 0
 		if g.proven {
 			for _, r := range reps {
@@ -303,6 +317,10 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 					return nil, "membership_changed"
 				}
 				if err != nil {
+					// Never override a prior KCMP observation with a second
+					// source, or infer sharing from a permission error.
+					compareLeader = i == 1 && (errors.Is(err, syscall.EPERM) ||
+						errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.ENOSYS))
 					g.proven = false // capability unavailable: every task is its own table
 					break
 				}
@@ -344,6 +362,9 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 			}
 			g.matchedGroupSocket = true
 			groupMatches = matches
+			if compareLeader && p.sharesLeader != nil {
+				reps = p.partitionLeader(g, live)
+			}
 		} else if errors.Is(err, fditer.ErrBudget) {
 			return g, "stop"
 		}
@@ -385,6 +406,38 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 	return g, ""
 }
 
+// partitionLeader is called only for live, leader-first groups with no
+// KCMP proof. Commit the partition atomically. A false comparison says
+// nothing about the relationship between two non-leader workers.
+func (p holderProc) partitionLeader(g *holderGroup, live []int) []int {
+	reps := []int{live[0]}
+	var shared []int
+	for _, tid := range live[1:] {
+		if p.late() {
+			return live
+		}
+		same, err := p.sharesLeader(tid, p.deadline)
+		if err != nil {
+			return live
+		}
+		if same {
+			shared = append(shared, tid)
+		} else {
+			reps = append(reps, tid)
+		}
+	}
+	if len(shared) == 0 {
+		return live
+	}
+	for _, tid := range shared {
+		task := g.tasks[tid]
+		task.rep = live[0]
+		g.tasks[tid] = task
+	}
+	g.leaderClass = true
+	return reps
+}
+
 // holders lists one Holder per (table, socket); members are every live task
 // recorded as using that table, sorted by TID.
 func (g *holderGroup) holders(tgid int) []Holder {
@@ -397,7 +450,7 @@ func (g *holderGroup) holders(tgid int) []Holder {
 			continue
 		}
 		seen[key] = true
-		h := Holder{TGID: tgid, GroupStart: g.start, LeaderExited: g.leaderExited, Proven: g.proven, Socket: socket, FDPath: path}
+		h := Holder{TGID: tgid, GroupStart: g.start, LeaderExited: g.leaderExited, Proven: g.proven || (g.leaderClass && rep == tgid), Socket: socket, FDPath: path}
 		for tid, t := range g.tasks {
 			if !t.zombie && t.rep == rep {
 				h.Members = append(h.Members, HolderMember{tid, t.start})
@@ -453,11 +506,7 @@ func (p holderProc) recheckGroup(tgid int, g *holderGroup) error {
 		checked++
 		target, err := p.readlink(path)
 		if err != nil && !holderGone(err) {
-			if p.readFailures != nil && (p.readFailures[socket] == nil || p.readFailures[socket].Errno == syscall.EACCES) {
-				var errno syscall.Errno
-				errors.As(err, &errno)
-				p.readFailures[socket] = &DescriptorReadFailure{Errno: errno}
-			}
+			p.recordRefusal(tgid, g, socket, err)
 			return errors.New("descriptor_unreadable")
 		}
 		if err != nil || target != socket {
@@ -468,6 +517,36 @@ func (p holderProc) recheckGroup(tgid int, g *holderGroup) error {
 		return errors.New("time_limit")
 	}
 	return nil
+}
+
+func (p holderProc) recordRefusal(tgid int, g *holderGroup, socket string, err error) {
+	if p.readFailures == nil {
+		return
+	}
+	failure := p.readFailures[socket]
+	if failure == nil || failure.Errno == syscall.EACCES {
+		var errno syscall.Errno
+		errors.As(err, &errno)
+		failure = &DescriptorReadFailure{Errno: errno, conflictingHolders: failure != nil && failure.conflictingHolders}
+		p.readFailures[socket] = failure
+	}
+	for path, matched := range g.paths {
+		if matched != socket {
+			continue
+		}
+		rep, ok := holderRep(Holder{TGID: tgid, FDPath: path})
+		t, present := g.tasks[rep]
+		if !ok || !present || t.rep != rep || p.refusedTables == nil {
+			failure.conflictingHolders = true
+			return
+		}
+		key := refusedTable{tgid, rep, g.start, t.start}
+		if old, seen := p.refusedTables[socket]; seen && old != key {
+			failure.conflictingHolders = true
+			return
+		}
+		p.refusedTables[socket] = key
+	}
 }
 
 func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
@@ -499,6 +578,15 @@ func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 		}
 		if err != nil || s != old.start || z != old.zombie {
 			return errors.New("membership_changed")
+		}
+		if g.leaderClass && !z && tid != tgid {
+			same, err := p.sharesLeader(tid, p.deadline)
+			if err != nil {
+				return errors.New("table_unreadable")
+			}
+			if same != (old.rep == tgid) {
+				return errors.New("table_changed")
+			}
 		}
 		if g.proven && !z && old.rep != tid {
 			same, err := p.sameFiles(old.rep, tid)
@@ -568,8 +656,14 @@ func readFDTable(base string, readlink func(string) (string, error), visit func(
 }
 
 func procHolders() holderProc {
+	reader := holderIterator.Load()
+	var sharesLeader func(int, time.Time) (bool, error)
+	if reader != nil {
+		sharesLeader = reader.SharesLeader
+	}
 	return holderProc{
-		iterator: holderIterator.Load(),
+		iterator:     reader,
+		sharesLeader: sharesLeader,
 		groups: func() ([]int, error) {
 			entries, err := os.ReadDir("/proc")
 			if err != nil {

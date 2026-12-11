@@ -194,7 +194,7 @@ func (a *Attribution) wineReportEligible() bool {
 	selectedDenied := a.DescriptorReadFailure != nil
 	cause := "fd_table_unreadable"
 	if selectedDenied {
-		if a.DescriptorReadFailure.Errno != unix.EACCES {
+		if a.DescriptorReadFailure.Errno != unix.EACCES || a.DescriptorReadFailure.conflictingHolders {
 			return false
 		}
 		cause = "descriptor_unreadable"
