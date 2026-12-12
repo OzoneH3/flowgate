@@ -367,6 +367,11 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 			groupMatches = matches
 			if compareLeader && p.sharesLeader != nil {
 				reps = p.partitionLeader(g, live)
+				if reps == nil {
+					// No representative has been used. Discard the whole
+					// partition and let the bounded group scan start over.
+					return nil, "membership_changed"
+				}
 			}
 		} else if errors.Is(err, fditer.ErrBudget) {
 			return g, "stop"
@@ -409,6 +414,14 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 	return g, ""
 }
 
+// A failed sharing comparison is never positive evidence. If the task
+// independently disappeared, a per-worker fallback would walk an obsolete
+// task list and may spend the entire FD budget on copies of the same table.
+func (p holderProc) memberDeparted(tgid, tid int) bool {
+	_, zombie, err := p.stat(tgid, tid)
+	return holderGone(err) || (err == nil && zombie)
+}
+
 // partitionLeader is called only for live, leader-first groups with no
 // KCMP proof. Commit the partition atomically. A false comparison says
 // nothing about the relationship between two non-leader workers.
@@ -421,6 +434,9 @@ func (p holderProc) partitionLeader(g *holderGroup, live []int) []int {
 		}
 		same, err := p.sharesLeader(tid, p.deadline)
 		if err != nil {
+			if !p.late() && p.memberDeparted(live[0], tid) {
+				return nil
+			}
 			return live
 		}
 		if same {
@@ -591,6 +607,9 @@ func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 		if g.leaderClass && !z && tid != tgid {
 			same, err := p.sharesLeader(tid, p.deadline)
 			if err != nil {
+				if !p.late() && p.memberDeparted(tgid, tid) {
+					return errors.New("membership_changed")
+				}
 				return errors.New("table_unreadable")
 			}
 			if same != (old.rep == tgid) {

@@ -126,3 +126,42 @@ func TestLeaderPartitionProofAndRechecks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLeaderPartitionDepartingWorker(t *testing.T) {
+	for _, kind := range []string{"exit", "zombie", "denied", "unknown"} {
+		t.Run(kind, func(t *testing.T) {
+			f := holderFixture()
+			p := f.proc()
+			g := &holderGroup{start: "1000", tasks: map[int]holderTask{}}
+			live := []int{10, 11, 12}
+			for _, tid := range live {
+				g.tasks[tid] = holderTask{start: f.task(tid).start, rep: tid}
+			}
+			p.sharesLeader = func(tid int, _ time.Time) (bool, error) {
+				if tid == 11 {
+					return true, nil
+				}
+				switch kind {
+				case "exit":
+					delete(f.groups[10], tid)
+				case "zombie":
+					f.task(tid).zombie = true
+				case "unknown":
+					f.statErr[tid] = os.ErrPermission
+				}
+				return false, os.ErrPermission
+			}
+			got := p.partitionLeader(g, live)
+			if g.leaderClass || g.tasks[11].rep != 11 {
+				t.Fatal("partial sharing result escaped")
+			}
+			if kind == "exit" || kind == "zombie" {
+				if got != nil {
+					t.Fatal("walked obsolete tasks")
+				}
+			} else if !slices.Equal(got, live) {
+				t.Fatal("unreadable task dropped")
+			}
+		})
+	}
+}
