@@ -621,7 +621,7 @@ func (w *WineTable) helperPeers(broker *Process) int {
 
 func (w *WineTable) helperPeersCounted(broker *Process, activity bool) int {
 	defer diagnostics.Begin(diagnostics.WineHelperValidation).End()
-	bf, err := socketFDs(broker.PID)
+	bf, err := winePeerSockets(broker.PID, false)
 	if err != nil {
 		return -1
 	}
@@ -648,7 +648,7 @@ func (w *WineTable) helperPeersCounted(broker *Process, activity bool) int {
 		if !mayHaveWinePrefix(pid, w.prefix) || !mayShareWineScope(pid, broker, true) || !mayShareWinePrefix(pid, w.prefix) {
 			continue
 		}
-		fds, scanErr := readSocketFDs(pid, true)
+		fds, scanErr := winePeerSockets(pid, true)
 		if !mayBeHelperPeer(bf, peers, fds, scanErr) {
 			continue
 		}
@@ -659,7 +659,7 @@ func (w *WineTable) helperPeersCounted(broker *Process, activity bool) int {
 		if p.Application.Executable != w.helper && !w.mappedObserver(p) {
 			continue
 		}
-		fds, err = socketFDs(pid)
+		fds, err = winePeerSockets(pid, false)
 		if err != nil {
 			continue
 		}
