@@ -6,6 +6,7 @@ import (
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -13,7 +14,9 @@ import (
 func TestZonePreviewAuthorityReplayAndFailure(t *testing.T) {
 	e := New(time.Second)
 	now := time.Now()
-	e.Now = func() time.Time { return now }
+	// A deferred settle after DeleteRule can still be reading the test clock.
+	var elapsed atomic.Int64
+	e.Now = func() time.Time { return now.Add(time.Duration(elapsed.Load())) }
 	e.SaveRules = func([]policy.Rule) error { return nil }
 	d := observedDraft("incoming")
 	d.Protocol = "*"
@@ -70,7 +73,7 @@ func TestZonePreviewAuthorityReplayAndFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	now = now.Add(31 * time.Second)
+	elapsed.Store(int64(31 * time.Second))
 	if _, _, _, err = e.SaveZoneRule(e.Generation, e.Zones.Revision, v.Token, target, d, 1000, false); err == nil {
 		t.Fatal("expired preview")
 	}
