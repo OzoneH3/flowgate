@@ -37,6 +37,20 @@ func TestExplicitAdministratorPermissions(t *testing.T) {
 		t.Fatal("grant persisted after removal")
 	}
 }
+func TestWineOpeningProjectionNeedsCurrentAndReportedUser(t *testing.T) {
+	s := identity.ActivitySnapshot{Processes: map[string]identity.ActivityProcess{"self": {UID: 1000}, "other": {UID: 1001}}}
+	for _, owners := range [][]string{{"self"}, {"other"}, {"self", "other"}, nil} {
+		for _, reported := range []uint32{1000, 1001} {
+			s.Rows = []identity.ActivityRow{{Owners: owners, Socket: identity.Socket{UID: 1000}, WineOpening: &identity.WineOpening{UID: reported}}}
+			view := activityFor(s, 1000, false)
+			got := len(view.Rows) == 1 && view.Rows[0].WineOpening != nil
+			if got != (len(owners) == 1 && owners[0] == "self" && reported == 1000) || s.Rows[0].WineOpening == nil {
+				t.Fatal("opening evidence leaked or collector mutated", owners, reported)
+			}
+		}
+	}
+}
+
 func TestRootActivityProjection(t *testing.T) {
 	s := identity.ActivitySnapshot{Processes: map[string]identity.ActivityProcess{"self": {UID: 1000}, "service": {UID: 0}}, Rows: []identity.ActivityRow{
 		{ID: "mine", Owners: []string{"self"}, Socket: identity.Socket{UID: 1000}},

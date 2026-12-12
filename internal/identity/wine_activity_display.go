@@ -18,9 +18,10 @@ type retainedWineActivity struct {
 	holders  map[string]string
 }
 type wineActivityDisplay struct {
-	mu     sync.Mutex
-	closed bool
-	rows   map[string]retainedWineActivity
+	mu       sync.Mutex
+	closed   bool
+	rows     map[string]retainedWineActivity
+	openings map[string]wineOpeningStamp
 }
 
 // Socket identity is independent of the observation's holder completeness.

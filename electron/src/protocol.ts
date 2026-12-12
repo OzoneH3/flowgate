@@ -157,6 +157,11 @@ export interface Traffic {
 export interface RuntimeApplication { display_verified_at?: string; display_source?: string; application: Application; uid: number; evidence: RuntimeTable; }
 export interface RuntimeTable { runtime: string; prefix: string; broker_pid: number; broker_start_ticks: string; socket_cookie: string; uid: number; method: string; windows_handle_holders: {pid:number; creation_time:string; image:string}[]; }
 export interface SocketRow {
+  // Display only. Never pass an opening observation to runtimeWitness.
+  wine_opening?: {
+    name: string; executable: string; prefix: string; revision: string;
+    uid: number; pid: number; creation_time: string; observed_at: string; corroborated: boolean;
+  };
   fast_path?: { state: 'in_use' | 'authorized' | 'inactive' | 'unsupported' | 'unknown'; code: string; reason: string; sampled_at: string };
 
   // Server evidence restricting process scope, never an application identity.
@@ -855,6 +860,23 @@ function askRule(v: unknown): RequestEvent['ask_rule'] {
     ? { id: string(r.id), version: Number(r.version) }
     : undefined;
 }
+function wineOpening(row: Record<string, unknown>, socket: Record<string, unknown>, processes: Record<string, Process>): SocketRow['wine_opening'] {
+  if (!row.wine_opening || row.runtime_application || row.display_application) return;
+  const o = object(row.wine_opening);
+  if (socket.protocol !== 'tcp' || ![1, 2, 8].includes(number(socket.state)) ||
+      !string(socket.cookie) || !string(socket.netns) || !Number.isSafeInteger(socket.inode) || number(socket.inode) <= 0 ||
+      !Number.isSafeInteger(o.uid) || number(o.uid) < 0 || o.uid !== socket.uid ||
+      !Array.isArray(row.owners) || !row.owners.length || row.owners.length > 32 ||
+      !row.owners.every(id => typeof id === 'string' && processes[id]?.uid === o.uid) ||
+      !Number.isSafeInteger(o.pid) || number(o.pid) <= 0 || !/^[1-9]\d{0,19}$/.test(string(o.creation_time)) ||
+      !Number.isFinite(Date.parse(string(o.observed_at))) || typeof o.corroborated !== 'boolean' ||
+      ![o.name, o.executable, o.prefix, o.revision].every(v => string(v) && string(v).length <= 4096)) return;
+  return {
+    name: string(o.name), executable: string(o.executable), prefix: string(o.prefix), revision: string(o.revision),
+    uid: number(o.uid), pid: number(o.pid), creation_time: string(o.creation_time),
+    observed_at: string(o.observed_at), corroborated: o.corroborated,
+  };
+}
 export function parseReply(raw: unknown, operation?: string): Reply {
   const r = object(raw);
   if (
@@ -1124,6 +1146,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
         if (!string(row.id)) throw Error('Invalid socket identity');
         return {
           id: string(row.id),
+          wine_opening: wineOpening(row, s, processes),
           fast_path: row.fast_path ? (() => { const h=object(row.fast_path); if(!['in_use','authorized','inactive','unsupported','unknown'].includes(string(h.state)) || !string(h.code) || !string(h.reason) || string(h.reason).length>1024) throw Error('Invalid fast-path presentation'); return {state:h.state as 'in_use'|'authorized'|'inactive'|'unsupported'|'unknown',code:string(h.code),reason:string(h.reason),sampled_at:string(h.sampled_at)}; })() : undefined,
           runtime_application: row.runtime_application ? (()=> {const r=object(row.runtime_application), evidence=parseRuntimeTable(r.evidence); if(!evidence)throw Error("Invalid runtime evidence");return {application:application(r.application),uid:number(r.uid),evidence,display_verified_at:r.display_verified_at===undefined?undefined:string(r.display_verified_at),display_source:r.display_source===undefined?undefined:string(r.display_source)};})() : undefined,
           ownership: string(row.ownership),

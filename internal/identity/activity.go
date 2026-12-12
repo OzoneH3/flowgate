@@ -49,6 +49,7 @@ type FastPathPresentation struct {
 }
 
 type ActivityRow struct {
+	WineOpening           *WineOpening           `json:"wine_opening,omitempty"`
 	DescriptorReadFailure *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
 	FastPath              *FastPathPresentation  `json:"fast_path,omitempty"`
 	// Per-socket snapshot witness; never a permission key. A process may also
@@ -83,6 +84,10 @@ type ActivitySnapshot struct {
 	Processes       map[string]ActivityProcess `json:"processes"`
 	Inaccessible    int                        `json:"inaccessible_processes"`
 	OwnershipCounts map[string]int             `json:"ownership_counts"`
+
+	// A kernel row with no visible holder makes the whole snapshot partial.
+	// Preserve whether the descriptor scan itself finished for other rows.
+	holderScanComplete bool
 }
 type cachedActivityProcess struct {
 	process Process
@@ -275,6 +280,7 @@ func (c *ActivityCollector) collect(localPort uint16) ActivitySnapshot {
 			delete(c.cache, pid)
 		}
 	}
+	out.holderScanComplete = out.Complete
 	for i := range out.Rows {
 		row := &out.Rows[i]
 		sort.Strings(row.Owners)

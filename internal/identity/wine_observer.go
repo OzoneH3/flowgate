@@ -145,6 +145,7 @@ func (m *WineObservers) Close() {
 	m.activityDisplay.mu.Lock()
 	m.activityDisplay.closed = true
 	m.activityDisplay.rows = nil
+	m.activityDisplay.openings = nil
 	m.activityDisplay.mu.Unlock()
 }
 
@@ -237,6 +238,9 @@ func (m *WineObservers) resolveDispatch(f Flow, wait bool, resolveNative func(Fl
 	}
 	defer func() {
 		result.renewalPhase = nil
+		if done && f.Protocol == "tcp" && f.Direction == "outgoing" {
+			m.noteWineOpening(f, &result)
+		}
 		if phase != nil {
 			phase.Finished = renewalBootNow()
 			phase.Status = result.Status

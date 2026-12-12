@@ -27,6 +27,7 @@ func activityTable(s Socket) activityTableKey {
 func (m *WineObservers) AnnotateActivity(s *ActivitySnapshot) {
 	m.annotateActivityFresh(s, true)
 	m.retainWineActivityAnnotations(s, time.Now())
+	m.annotateWineOpenings(s)
 }
 
 // AnnotateConnectionAnalysis uses fresh runtime evidence without reading or
@@ -36,7 +37,7 @@ func (m *WineObservers) AnnotateConnectionAnalysis(s *ActivitySnapshot) {
 }
 
 func (m *WineObservers) annotateActivityFresh(s *ActivitySnapshot, useDispatch bool) {
-	if !s.Complete || m.admissionDemand.Load() != 0 {
+	if (!s.Complete && !(useDispatch && s.holderScanComplete)) || m.admissionDemand.Load() != 0 {
 		return
 	}
 	groups := map[string][]int{}
@@ -106,7 +107,7 @@ func (m *WineObservers) annotateActivityFresh(s *ActivitySnapshot, useDispatch b
 		m.mu.Unlock()
 		var result map[int]*RuntimeApplication
 		if record.table != nil {
-			result = record.table.activityBatch(s, indices, &record.broker, func() bool {
+			result = record.table.activityBatch(s, indices, &record.broker, useDispatch, func() bool {
 				return m.admissionDemand.Load() == 0
 			})
 		}
@@ -124,7 +125,7 @@ func (m *WineObservers) annotateActivityFresh(s *ActivitySnapshot, useDispatch b
 // amortizes the expensive work across every socket in this broker (<=2048
 // activity rows). Socket cookies and complete owner identities must also match
 // the displayed snapshot and the final kernel socket census.
-func (w *WineTable) activityBatch(s *ActivitySnapshot, indices []int, broker *Process, proceed func() bool) map[int]*RuntimeApplication {
+func (w *WineTable) activityBatch(s *ActivitySnapshot, indices []int, broker *Process, display bool, proceed func() bool) map[int]*RuntimeApplication {
 	if !proceed() || !w.mu.TryLock() {
 		return nil
 	}
@@ -159,7 +160,7 @@ func (w *WineTable) activityBatch(s *ActivitySnapshot, indices []int, broker *Pr
 	if !acquired {
 		return nil
 	}
-	if !fresh.Complete || w.dead || w.lost.Load() || w.generation != generation || w.session == nil || !w.session.current() || w.helperPeersCounted(broker, true) != 1 {
+	if (!fresh.Complete && !(display && fresh.holderScanComplete)) || w.dead || w.lost.Load() || w.generation != generation || w.session == nil || !w.session.current() || w.helperPeersCounted(broker, true) != 1 {
 		return nil
 	}
 	for key := range first {
@@ -202,7 +203,8 @@ func (w *WineTable) activityBatch(s *ActivitySnapshot, indices []int, broker *Pr
 }
 
 func activityAttribution(s *ActivitySnapshot, r ActivityRow) Attribution {
-	a := Attribution{Status: "unidentified", VisibilityComplete: s.Complete && len(r.Owners) > 0, Sockets: []Socket{r.Socket}}
+	scanned := s.Complete || (s.holderScanComplete && (r.OwnershipCategory == "visible-holder" || r.OwnershipCategory == "shared"))
+	a := Attribution{Status: "unidentified", VisibilityComplete: scanned && len(r.Owners) > 0, Sockets: []Socket{r.Socket}}
 	for _, id := range r.Owners {
 		p, ok := s.Processes[id]
 		if !ok {

@@ -70,7 +70,22 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 	}
 	// Cap serialized API retention as well as row/process counts. Never return an
 	// old success as current after a failure or oversized snapshot.
-	if b, err := json.Marshal(snapshot); err != nil || len(b) > 3*1024*1024 {
+	const maxSnapshot = 3 * 1024 * 1024
+	b, err := json.Marshal(snapshot)
+	if len(b) > maxSnapshot {
+		// Optional opening history must never displace live socket evidence.
+		trimmed := false
+		for i := range snapshot.Rows {
+			if snapshot.Rows[i].WineOpening != nil {
+				snapshot.Rows[i].WineOpening = nil
+				trimmed = true
+			}
+		}
+		if trimmed {
+			b, err = json.Marshal(snapshot)
+		}
+	}
+	if err != nil || len(b) > maxSnapshot {
 		snapshot.Rows = nil
 		snapshot.Processes = nil
 		snapshot.Complete = false

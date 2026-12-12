@@ -109,6 +109,9 @@ func activityFor(s identity.ActivitySnapshot, uid uint32, admin bool) identity.A
 		if foreign || (!own && r.Socket.UID != uid) {
 			continue
 		}
+		if hint := r.WineOpening; hint != nil && (!own || hint.UID != uid || r.Socket.UID != uid) {
+			r.WineOpening = nil
+		}
 		if r.Socket.Protocol == "udp" && s.UDP != nil && s.UDP.Machine {
 			if !own || len(r.Owners) == 0 || (r.OwnershipCategory != "visible-holder" && r.OwnershipCategory != "shared") {
 				r.Traffic = identity.Traffic{State: "unavailable", Reason: "UDP ownership unresolved; machine counters withheld from ordinary peer"}

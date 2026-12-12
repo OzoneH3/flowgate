@@ -178,6 +178,52 @@ test('reconnect continues the persistent log; a replaced log or invalid cursor r
   assert.match(s.view().notice, /no longer valid/);
 });
 
+test('historical Wine evidence names the exact reported connection without a rule target', () => {
+  for (const [prefix, name] of [['/p1', 'alpha.exe'], ['/p2', 'beta.exe'], ['/p2', 'alpha.exe']]) {
+    const report = {
+      uid: 1000, broker_pid: 30, broker_start: '120', generation: '7', cookie: '0011223344556677',
+      application: {key: prefix + name, kind: 'wine', name, prefix, executable: '/bin/' + name, revision: 'v1'},
+      row: {family: 4, address: '10.0.0.1', port: 1, remote_address: '10.0.0.2', remote_port: 2,
+        pid: 24, created: 132110000000000000, image: 'C:\\' + name, scope_id: 0, state: 3},
+    };
+    const raw = record(2, { application: null, attribution: {status: 'unidentified', reported_wine: report} });
+    const parsed = L.parseRecord(raw);
+    assert.equal(parsed.application, null);
+    assert.equal(parsed.attribution.status, 'unidentified');
+    assert.equal(parsed.attribution.wineReport.key, undefined);
+    assert.equal(parsed.attribution.wineReport.prefix, prefix);
+    assert.equal(L.logApplicationName(parsed), 'Wine · ' + name);
+    for (const patch of [{uid: 44}, {application: {}}, {generation: ''}, {cookie: ''}, {broker_start: ''},
+      ...[{remote_port: 4}, {port: 2}, {pid: 0}, {state: 5}, {created: 0}, {scope_id: 4},
+        {address: '10.0.0.3'}, {remote_address: '10.0.0.4'}, {detail_error: 5}]
+        .map(fields => ({row: {...report.row, ...fields}}))]) {
+      const bad = L.parseRecord({...raw, attribution: {reported_wine: {...report, ...patch}}});
+      assert.equal(L.logApplicationName(bad), 'Unidentified');
+      assert.equal(bad.attribution.wineReport, undefined);
+    }
+    const verified = L.parseRecord({...raw, application: record(2).application});
+    assert.equal(L.logApplicationName(verified), 'App');
+    assert.equal(verified.attribution.wineReport, undefined);
+    for (const patch of [{direction: 'incoming'}, {protocol: 'udp'}]) {
+      assert.equal(L.parseRecord({...raw, flow:{...raw.flow, ...patch}}).attribution.wineReport, undefined);
+    }
+    report.row = {...report.row, family: 6, address: '::ffff:10.0.0.1', remote_address: '::ffff:a00:2'};
+    assert.equal(L.logApplicationName(L.parseRecord(raw)), 'Wine · ' + name);
+    report.row = {...report.row, address: '2001:0db8::1', remote_address: '2001:db8::2'};
+    raw.flow = {...raw.flow, family: 'ipv6', local: '[2001:db8::1]:1', remote: '[2001:db8::2]:2'};
+    assert.equal(L.logApplicationName(L.parseRecord(raw)), 'Wine · ' + name);
+  }
+});
+
+test('the kernel drop remains visible when policy allowed the connection', () => {
+  const parsed = L.parseRecord(record(2, {verdict:{state:'drop_submitted'}}));
+  assert.equal(parsed.decision.action, 'allow');
+  assert.equal(L.outcomeLabel(parsed), 'Drop submitted');
+  assert.equal(L.dropAfterAllow(parsed), true);
+  assert.equal(L.outcomeLabel({...parsed, kind:'pending'}), 'Pending record');
+  assert.equal(L.outcomeLabel({...parsed, decision:{action:'block'}}), 'Blocked');
+});
+
 test('permission errors are reported, not shown as an empty log', async () => {
   const b = backend(3),
     s = new L.DecisionLogStore(b.request);

@@ -12,6 +12,15 @@ export interface LogApplication {
   executable: string;
   revision: string;
 }
+// Display evidence only. In particular there is no application key to feed to
+// a rule, an application filter or an icon lookup.
+interface LogWineReport {
+  name: string;
+  executable: string;
+  prefix: string;
+  revision: string;
+  pid: number;
+}
 export interface LogRuleSnapshot {
   target_scope?: string;
   id: string;
@@ -47,7 +56,7 @@ export interface LogRecord {
   };
   application: LogApplication | null;
   principal_uid: number | null;
-  attribution?: { status: string; reason: string; reason_code?: string };
+  attribution?: { status: string; reason: string; reason_code?: string; wineReport?: LogWineReport };
   decision?: {
     action: string;
     source: string;
@@ -111,6 +120,46 @@ export const compareSequence = (a: string, b: string) => {
   return x === y ? 0 : x > y ? 1 : -1;
 };
 
+// The daemon serializes IPv4-mapped IPv6 sockets with unmapped endpoints.
+// Compare the recorded addresses only. Never resolve a name or use the latest
+// process with the same PID to fill in a historical record.
+function rowEndpoint(address: unknown, port: unknown, family: unknown) {
+  if (typeof address !== 'string' || address.length > 45 ||
+      typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) return '';
+  if (family === 4 && /^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) &&
+      address.split('.').every(n => Number(n) <= 255 && String(Number(n)) === n))
+    return address + ':' + port;
+  if (family !== 6 || !/^[0-9a-fA-F:.]+$/.test(address)) return '';
+  try {
+    const host = new URL('http://[' + address + ']').hostname;
+    const mapped = /^\[::ffff:([a-f0-9]+):([a-f0-9]+)\]$/.exec(host);
+    if (!mapped) return host + ':' + port;
+    const words = mapped.slice(1).map(s => parseInt(s, 16));
+    return words.flatMap(n => [n >> 8, n & 255]).join('.') + ':' + port;
+  } catch {
+    return '';
+  }
+}
+
+function logWineReport(r: LogRecord, raw: unknown): LogWineReport | undefined {
+  const f = r.flow, w = obj(raw), a = obj(w.application), row = obj(w.row);
+  if (r.application || !f || f.direction !== 'outgoing' || f.protocol !== 'tcp' ||
+      !f.local || !f.remote || r.principal_uid === null || r.principal_uid !== w.uid ||
+      !count(w.broker_pid) || !str(w.broker_start) || !str(w.generation) ||
+      !/^[a-f0-9]{16}$/i.test(str(w.cookie)) || !count(row.pid) ||
+      !Number.isInteger(row.created) || num(row.created) <= 0 || !str(row.image) ||
+      row.state !== 3 || row.scope_id !== 0 || (row.detail_error ?? 0) !== 0 ||
+      rowEndpoint(row.address, row.port, row.family) !== f.local ||
+      rowEndpoint(row.remote_address, row.remote_port, row.family) !== f.remote ||
+      a.kind !== 'wine' || !str(a.key) || !str(a.prefix) || !str(a.revision) || !str(a.executable))
+    return undefined;
+  return {
+    name: str(a.name, 256) || str(a.executable).split('/').pop() || 'Wine program',
+    executable: str(a.executable), prefix: str(a.prefix), revision: str(a.revision, 256),
+    pid: num(row.pid),
+  };
+}
+
 export function parseRecord(raw: unknown): LogRecord {
   const r = obj(raw);
   const id = str(r.id, 256),
@@ -167,6 +216,8 @@ export function parseRecord(raw: unknown): LogRecord {
   if (r.attribution) {
     const a = obj(r.attribution);
     record.attribution = { status: str(a.status, 64), reason: str(a.reason), reason_code: parseAttributionReasonCode(a.reason_code) };
+    const report = logWineReport(record, a.reported_wine);
+    if (report) record.attribution.wineReport = report;
   }
   if (r.decision) {
     const d = obj(r.decision);
@@ -587,10 +638,18 @@ const SOURCE_LABELS: Record<string, string> = {
   shutdown: 'Daemon stopped while pending',
 };
 export const sourceLabel = (s: string) => SOURCE_LABELS[s] || s || '—';
+export function logApplicationName(r: LogRecord) {
+  const report = r.attribution?.wineReport;
+  return r.application?.name || r.application?.executable.split('/').pop() ||
+    (report ? 'Wine · ' + report.name : 'Unidentified');
+}
+export const dropAfterAllow = (r: LogRecord) =>
+  r.kind === 'final' && r.decision?.action === 'allow' && r.verdict?.state === 'drop_submitted';
 export function outcomeLabel(r: LogRecord) {
   if (r.kind === 'gap') return 'Records lost';
   if (r.kind === 'pending') return 'Pending record';
   if (isRetryGrant(r)) return 'Retry grant';
+  if (dropAfterAllow(r)) return 'Drop submitted';
   const a = r.decision?.action;
   return a === 'allow' ? 'Allowed' : a === 'block' ? 'Blocked' : a || 'Unknown';
 }

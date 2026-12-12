@@ -2,9 +2,21 @@ package monitor
 
 import (
 	"flowgate/internal/identity"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestLargeOpeningEvidenceYieldsToSocketInventory(t *testing.T) {
+	o := New(time.Second)
+	o.publish(identity.ActivitySnapshot{Collected: time.Now(), Complete: true, Rows: []identity.ActivityRow{
+		{ID: "one", WineOpening: &identity.WineOpening{Prefix: strings.Repeat("x", 3<<20)}},
+		{ID: "two"},
+	}})
+	if s := o.Snapshot(); !s.Complete || len(s.Rows) != 2 || s.Rows[0].WineOpening != nil {
+		t.Fatal("opening label displaced the socket census")
+	}
+}
 
 func TestSnapshotFailureAndFreshness(t *testing.T) {
 	o := New(time.Second)

@@ -9,7 +9,7 @@ export interface Row {
   parent?: string;
   // 'launch': display-only group of processes from one verified game launch
   // (backend provenance). Never a firewall target; rules stay per process/application.
-  kind: 'inactive-group' | 'overview' | 'network' | 'application' | 'program' | 'launch' | 'process' | 'socket' | 'unidentified' | 'kernel-lifecycle';
+  kind: 'inactive-group' | 'overview' | 'network' | 'application' | 'program' | 'launch' | 'process' | 'socket' | 'unidentified' | 'kernel-lifecycle' | 'wine-opening';
   label: string;
   program?: { executable: string; inactive: boolean };
   presentationLabel?: string;
@@ -18,6 +18,7 @@ export interface Row {
   rows: SocketRow[];
   children: Row[];
   runtimeApplication?: SocketRow["runtime_application"];
+  wineOpening?: SocketRow['wine_opening'];
   process?: Process;
   displayApplication?: Application;
   socket?: SocketRow;
@@ -178,6 +179,13 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       s.state,
       s.display_application?.name || '',
       s.display_application?.executable || '',
+      s.runtime_application?.application.name || '',
+      s.runtime_application?.application.executable || '',
+      s.runtime_application?.application.prefix || '',
+      s.wine_opening?.name || '',
+      s.wine_opening?.executable || '',
+      s.wine_opening?.prefix || '',
+      String(s.wine_opening?.pid || ''),
       ...owners.flatMap((p) => [
         p.executable,
         p.process_name || '',
@@ -211,6 +219,19 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       if(!a){ a={id:'app:'+key,kind:'application',label:display.name,children:[],rows:[]}; apps.set(key,a);roots.push(a); }
       a.runtimeApplication=runtime; a.label=display.name||display.executable.split('/').pop()||'Windows application';
       a.rows.push(s);parent=a;
+    } else if (s.wine_opening && !s.display_application) {
+      // Keep opening evidence separate from live application rows and their controls.
+      const o = s.wine_opening;
+      const key = 'opening:' + JSON.stringify([o.uid, o.prefix, o.executable, o.revision, o.pid, o.creation_time, o.corroborated]);
+      let a = apps.get(key);
+      if (!a) {
+        a = { id: key, kind: 'wine-opening', label: o.name, wineOpening: o, children: [], rows: [],
+          identityNote: o.corroborated ? 'Verified at open' : 'Wine report at open' };
+        apps.set(key, a);
+        roots.push(a);
+      }
+      a.rows.push(s);
+      parent = a;
     } else if (s.display_application?.key && s.owners.length > 1 && owners.length === s.owners.length) {
       // Trust only the explicit backend display association; never infer a policy identity.
       const display = s.display_application,
@@ -328,7 +349,7 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
     parent.children.push({
       id: s.id,
       parent: parent.id,
-      identityNote: parent === unknown && owners.length
+      identityNote: (parent === unknown || parent.kind === 'wine-opening') && owners.length
         ? 'Visible holders: ' + owners.map(holderLabel).join(', ')
         : undefined,
       kind: 'socket',
@@ -337,6 +358,7 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       rows: [s],
       socket: s,
       runtimeApplication:s.runtime_application,
+      wineOpening: parent.kind === 'wine-opening' ? s.wine_opening : undefined,
       pid: owners.length === 1 ? owners[0].pid : undefined,
     });
   }

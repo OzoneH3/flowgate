@@ -16,6 +16,52 @@ const process = (key, uid = 1000) => ({ id: key, pid: uid + key.length, uid, exe
 const reply = (rows) => ({ version: 1, generation: 'fixture', read_only: true, server_time: '2026-10-23T19:00:00Z',
   activity: { complete: true, rows, processes: {} } });
 
+test('opening reports stay separate by user, program, prefix and Windows process', () => {
+  const raw = reply([]);
+  const broker = process('broker');
+  broker.application = { kind: 'wine-unresolved', key: '', name: 'Wine broker', executable: '', revision: '' };
+  raw.activity.processes = {broker};
+  const make = (name, prefix, id, creation = '134415000000000033') => row(id, {
+    owners: ['broker'], ownership_category: 'holder-metadata-unavailable', state: 'Established',
+    wine_opening: { name, executable: '/opt/' + name, revision: 'v1', prefix, pid: 40, uid: 1000,
+      creation_time: creation, observed_at: raw.server_time, corroborated: false },
+  }, {state: 1, inode: 20});
+  raw.activity.rows = [
+    make('alpha.exe', '/a', 's1'), make('alpha.exe', '/a', 's2'),
+    make('alpha.exe', '/prefix-b', 's3'), make('beta.exe', '/prefix-b', 's4'),
+    make('alpha.exe', '/a', 's5', '134415000000000034'),
+  ];
+  const parsed = parseReply(raw).activity;
+  const tree = activityTree(parsed, []);
+  const groups = tree.filter(r => r.kind === 'wine-opening');
+  assert.equal(groups.length, 4);
+  assert.equal(groups.find(r => r.rows.length === 2).wineOpening.creation_time, '134415000000000033');
+  assert.equal(hierarchy(parsed,'/prefix-b').filter(r => r.kind === 'wine-opening').length, 2);
+  assert.equal(tree.some(r => r.kind === 'unidentified'), false);
+  for (const r of allRows(groups)) {
+    assert.ok(r.wineOpening);
+    assert.equal(r.process, undefined);
+    assert.equal(r.runtimeApplication, undefined);
+    assert.equal(r.displayApplication, undefined);
+    for (const capabilities of [[], [POLICY_CAPABILITY, 'process-instance-rules-v1']]) {
+      const state = {observation:{connected:true,activity:parsed},
+        control:{connected:true,rules:[],serverNow:Date.now(),capabilities}};
+      const inventory = selectionInventory(r,state);
+      assert.equal(inventory.app, undefined);
+      assert.equal(inventory.processPolicy, undefined);
+      assert.equal(inventory.candidate, undefined);
+      assert.equal(inventory.fallback.available, false);
+    }
+    if (r.socket) assert.equal(require('../dist/test/protocol.cjs').runtimeWitness(r.socket, parsed.processes), undefined);
+  }
+  for (const patch of [{pid:0}, {uid:1001}, {prefix:''}, {creation_time:133}, {observed_at:''}]) {
+    const r = make('alpha.exe', '/a', 's');
+    Object.assign(r.wine_opening, patch);
+    raw.activity.rows = [r];
+    assert.equal(parseReply(raw).activity.rows[0].wine_opening, undefined);
+  }
+});
+
 test('inode evidence preserves zero but never invents it for missing or malformed metadata', () => {
   for (const inode of [0, 1, 0xffffffff]) {
     const parsed = parseReply(reply([row('one', {}, { inode })])).activity.rows[0];

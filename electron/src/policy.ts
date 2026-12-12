@@ -366,6 +366,8 @@ export function authoritativePolicy(
   row: Row,
   state: ClientState,
 ): { application?: ApplicationPolicy; reason: string } {
+  if (row.wineOpening || row.socket?.wine_opening)
+    return { reason: 'Opening evidence cannot establish current application policy.' };
   const c = state.control,
     v = c.policy;
   if (
@@ -437,6 +439,7 @@ export function authoritativeProcessPolicy(
   row: Row,
   state: ClientState,
 ): ProcessPolicy | undefined {
+  if (row.wineOpening || row.socket?.wine_opening) return;
   if (row.kind !== 'process' && row.kind !== 'socket') return;
   const c = state.control,
     v = c.policy,

@@ -654,6 +654,7 @@ function statusStrip(r: Row) {
       r.kind === 'overview' ||
       r.kind === 'program' ||
       r.kind === 'launch' ||
+      r.kind === 'wine-opening' ||
       r.kind === 'socket' ||
       (r.kind === 'network' && !state.control.capabilities?.includes(ZONE_CAPABILITY));
     let chip: RuleChip = { glyph: '', text: 'Not set', tone: 'none', detail: '' };
@@ -669,6 +670,9 @@ function statusStrip(r: Row) {
     } else if (r.kind === 'overview' || r.kind === 'network') {
       chip = { glyph: '', text: '', tone: 'none', detail: '' };
       title = r.kind === 'network' ? NETWORK_UNAVAILABLE : 'Machine: no rules at this level.';
+    } else if (r.wineOpening) {
+      chip = { glyph: '', text: '', tone: 'none', detail: '' };
+      title = 'Wine opening evidence only. Current ownership is unverified.';
     } else if (r.kind === 'socket') {
       chip = { glyph: '', text: '', tone: 'none', detail: '' };
       title = `${slot.label}: View rules on the owning process.`;
@@ -2027,6 +2031,16 @@ function renderInfo() {
   if(r.kind==='application'&&!r.applicationZone) {
     const details=appFastPathDetails(r.rows);
     field(info,'Fast path',details?.title||'No UDP fast-path evidence for this application. The dot describes an observed connected peer, not permission or delivery.');
+  }
+  if (r.wineOpening) {
+    const o = r.wineOpening;
+    field(info, 'At connection open', o.corroborated ? 'Wine and Linux identified this program.' : 'Wine reported this program for the opening connection.');
+    field(info, 'Current ownership', 'Unverified. This label cannot grant permissions.');
+    field(info, 'Program', o.executable);
+    field(info, 'Wine prefix', o.prefix);
+    field(info, 'Windows process', 'PID ' + o.pid + ' · creation ' + o.creation_time);
+    field(info, 'User', accountLabel(o.uid));
+    if (r.socket) field(info, 'Observed at', o.observed_at);
   }
   if (r.runtimeApplication) {
     const a=r.runtimeApplication;

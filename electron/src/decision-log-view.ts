@@ -3,8 +3,10 @@ import { ENDPOINT_SCOPE, ENDPOINT_PRECEDENCE } from './endpoint-policy';
 import {
   LOG_SOURCES,
   directionLabel,
+  dropAfterAllow,
   healthSummary,
   isRetryGrant,
+  logApplicationName as appName,
   outcomeLabel,
   reasonSummary,
   scopeLabel,
@@ -258,8 +260,6 @@ const protocolLabel = (r: LogRecord) =>
   r.flow
     ? `${r.flow.protocol.toUpperCase()}${r.flow.family === 'ipv6' ? '6' : r.flow.family === 'ipv4' ? '4' : ''}`
     : '—';
-const appName = (r: LogRecord) =>
-  r.application?.name || r.application?.executable.split('/').pop() || 'Unidentified';
 
 function row(r: LogRecord) {
   const tr = el('tr');
@@ -298,13 +298,15 @@ function row(r: LogRecord) {
       }),
     );
   name.append(document.createTextNode(appName(r)));
-  name.title =
-    r.application?.executable || r.attribution?.reason || 'No application attribution recorded';
+  const reported = r.attribution?.wineReport;
+  name.title = reported ? ['Reported by Wine at connection time', reported.executable, reported.prefix].join('\n')
+    : r.application?.executable || r.attribution?.reason || 'No application attribution recorded';
   const outcome = el(
     'td',
     outcomeLabel(r),
-    'log-outcome ' + (r.kind === 'pending' ? 'pending' : isRetryGrant(r) ? 'grant' : r.decision?.action || ''),
+    'log-outcome ' + (r.kind === 'pending' ? 'pending' : isRetryGrant(r) ? 'grant' : dropAfterAllow(r) ? 'block' : r.decision?.action || ''),
   );
+  if (dropAfterAllow(r)) outcome.title = 'Policy allowed this request. FlowGate submitted a drop to the kernel.';
   const reason = el('td', sourceLabel(r.decision?.source || ''));
   reason.title = r.decision ? reasonSummary(r) : '';
   const endpoint = (value: string | undefined) => {
@@ -487,6 +489,10 @@ function renderDetail(r: LogRecord, note: string, outcomeOf?: string) {
   } else {
     const d = section('Decision (recorded at decision time)');
     field(d, 'Outcome', outcomeLabel(r));
+    if (dropAfterAllow(r)) {
+      field(d, 'Policy decision', 'Allow');
+      field(d, 'Packet result', 'FlowGate submitted a drop for this packet. A later retry can still connect.');
+    }
     field(
       d,
       'Source',
@@ -542,9 +548,15 @@ function renderDetail(r: LogRecord, note: string, outcomeOf?: string) {
     }
     parts.push(endpoints);
     const a = section('Application at decision time');
-    field(a, 'Name', r.application?.name || 'Unidentified');
-    field(a, 'Executable', r.application?.executable);
-    field(a, 'Revision', r.application?.revision);
+    const report = r.attribution?.wineReport;
+    field(a, 'Name', appName(r));
+    if (report) {
+      field(a, 'Evidence', 'Wine reported this program for the opening connection. Exclusive ownership was unverified.');
+      field(a, 'Wine prefix', report.prefix);
+      field(a, 'Windows PID', String(report.pid));
+    }
+    field(a, 'Executable', r.application?.executable || report?.executable);
+    field(a, 'Revision', r.application?.revision || report?.revision);
     if (r.attribution?.reason_code)
       field(a, 'Attribution category', attributionReasonLabel(r.attribution.reason_code), r.attribution.reason_code);
     field(
