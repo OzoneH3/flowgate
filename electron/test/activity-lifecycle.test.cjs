@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { parseReply } = require('../dist/test/protocol.cjs');
-const { hierarchy, activityTree, activityRowCounts, isKernelTimeWait, allRows, flatten, overview, sum } = require('../dist/test/model.cjs');
+const { hierarchy, activityTree, activityRowCounts, isKernelLifecycle, allRows, flatten, overview, sum } = require('../dist/test/model.cjs');
 const { selectionInventory } = require('../dist/test/activity-policy.cjs');
 const { POLICY_CAPABILITY, authoritativePolicy } = require('../dist/test/policy.cjs');
 
@@ -102,25 +102,43 @@ test('inode evidence preserves zero but never invents it for missing or malforme
   for (const inode of [0, 1, 0xffffffff]) {
     const parsed = parseReply(reply([row('one', {}, { inode })])).activity.rows[0];
     assert.equal(parsed.socket.inode, inode);
-    assert.equal(isKernelTimeWait(parsed), inode === 0);
+    assert.equal(isKernelLifecycle(parsed), inode === 0);
   }
   for (const inode of [undefined, null, '0', -1, .1, 0x100000000, NaN, Infinity, {}, false]) {
     const parsed = parseReply(reply([row('one', {}, { inode })])).activity.rows[0];
     assert.equal(parsed.socket.inode, undefined);
-    assert.equal(isKernelTimeWait(parsed), false);
+    assert.equal(isKernelLifecycle(parsed), false);
     assert.equal(hierarchy({ rows: [parsed], processes: {} })[0].kind, 'unidentified');
   }
 });
 
-test('only exact unowned TCP TIME_WAIT with consistent evidence is lifecycle', () => {
-  assert(isKernelTimeWait(row('positive')));
-  for (const state of [1, 2, 3, 7, 8, 10, 12]) assert.equal(isKernelTimeWait(row('state', {}, { state })), false);
+test('only unowned TCP teardown states with consistent evidence count as lifecycle', () => {
+  for (const state of [4, 5, 6, 9, 11]) {
+    assert(isKernelLifecycle(row('closing', {}, {state})));
+    assert.equal(isKernelLifecycle(row('half-open', {}, {state, inode:19})), false);
+    assert.equal(isKernelLifecycle(row('no-inode-field', {}, {state, inode:undefined})), false);
+    assert.equal(isKernelLifecycle(row('held', {owners:['worker']}, {state})), false);
+  }
+  for (const state of [1, 2, 3, 7, 8, 10, 12]) assert.equal(isKernelLifecycle(row('state', {}, { state })), false);
   for (const [extra, socket] of [
     [{}, { protocol: 'udp' }], [{}, { inode: 1 }], [{}, { inode: undefined }],
     [{ owners: ['gone'] }, {}], [{ owners: ['a', 'b'], ownership_category: 'shared' }, {}],
     [{ ownership_category: undefined }, {}], [{ ownership_category: 'holder-changed' }, {}],
     [{ runtime_application: {} }, {}], [{ display_application: {} }, {}],
-  ]) assert.equal(isKernelTimeWait(row('negative', extra, socket)), false);
+    [{ wine_opening: {} }, {}], [{ shared_executable: '/worker' }, {}],
+  ]) assert.equal(isKernelLifecycle(row('negative', extra, socket)), false);
+});
+
+test('moving an ownerless connection into teardown preserves the row and its measurements exactly once', () => {
+  const rows = [4, 5, 6, 9, 11, 8, 3].map(state => row('s'+state, {}, {state}));
+  const roots = hierarchy({rows:[...rows, ...rows], processes:{}});
+  assert.deepEqual(activityRowCounts(roots), {displayed:7, lifecycle:5, unresolved:2});
+  assert.deepEqual(roots.find(r => r.kind === 'unidentified').rows.map(s => s.id), ['s8','s3']);
+  const closing = roots.find(r => r.kind === 'kernel-lifecycle');
+  for (const r of closing.children) {
+    assert.equal(r.socket, rows.find(s => s.id === r.id));
+    assert.equal(r.process, undefined);
+  }
 });
 
 test('mixed live, lifecycle, shared and unknown-direction rows retain identities and counts', () => {

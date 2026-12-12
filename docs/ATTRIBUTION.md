@@ -250,7 +250,7 @@ they do not make an Activity association a firewall permission target.
 
 ## Closed TCP lifecycle rows in Activity
 
-Electron groups exact ownerless TCP `TIME_WAIT` records separately from unresolved
+Electron groups inode-zero TCP teardown records separately from unresolved
 live sockets. See [lifecycle groups and ownership evidence](TRAFFIC.md#lifecycle-groups-and-ownership-evidence)
 for the strict classification, count and filtering rules. This presentation change
 uses existing observation fields and infers no previous application. Ownership,

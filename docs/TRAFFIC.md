@@ -88,15 +88,16 @@ and sums. Expanded/collapsed state survives refresh/filter and disappearance/ree
 within the window. Stable socket IDs retain selection as ownership becomes known;
 measurements are not duplicated or reset by that presentation move.
 
-Electron separates confirmed ownerless TCP TIME_WAIT rows into **Kernel TCP
-lifecycle (N)**. Classification requires TCP state 6, explicit inode zero, the
+Electron groups TCP teardown records under **Kernel TCP lifecycle (N)**.
+Classification requires FIN_WAIT1, FIN_WAIT2, TIME_WAIT, LAST_ACK or CLOSING
+(Linux states 4, 5, 6, 9 and 11), explicit inode zero, the
 `no-userspace-inode` category, no owners and no runtime or display application.
 Missing or invalid inode metadata remains unknown; inode zero in another TCP state
 does not qualify. The group retains the original rows, evidence and measurements,
 and does not infer a previous application. Its children remain available in the
 All sockets view; active/listening filters retain their existing meaning.
 
-The summary distinguishes displayed rows, observed rows, kernel TIME_WAIT and
+The summary distinguishes displayed rows, observed rows, kernel TCP teardown and
 unresolved/shared rows. These counts describe the endpoint's projected snapshot
 and current search/socket filter, not an attribution success rate. An identified
 owner with unknown initiation direction remains under its application or process;

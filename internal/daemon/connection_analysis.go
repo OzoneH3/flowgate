@@ -106,7 +106,7 @@ type AnalysisApplication struct {
 }
 
 // Keep the same grouping as Activity, including the separate kernel lifecycle
-// group for inode-zero TIME_WAIT. A single visible process has its own group.
+// group for inode-zero TCP teardown. A single visible process has its own group.
 func analysisUnidentified(row identity.ActivityRow) bool {
 	return !analysisLifecycle(row) && row.RuntimeApplication == nil && row.WineOpening == nil && row.SharedExecutable == "" &&
 		(row.DisplayApplication == nil || row.DisplayApplication.Key == "" || len(row.Owners) <= 1) &&
@@ -114,9 +114,14 @@ func analysisUnidentified(row identity.ActivityRow) bool {
 }
 
 func analysisLifecycle(row identity.ActivityRow) bool {
-	return row.Socket.Protocol == "tcp" && row.Socket.State == 6 && row.Socket.Inode == 0 &&
+	switch row.Socket.State {
+	case 4, 5, 6, 9, 11: // FIN_WAIT1/2, TIME_WAIT, LAST_ACK, CLOSING
+	default:
+		return false
+	}
+	return row.Socket.Protocol == "tcp" && row.Socket.Inode == 0 &&
 		len(row.Owners) == 0 && row.OwnershipCategory == "no-userspace-inode" &&
-		row.RuntimeApplication == nil && row.DisplayApplication == nil
+		row.RuntimeApplication == nil && row.DisplayApplication == nil && row.WineOpening == nil && row.SharedExecutable == ""
 }
 
 func analysisHolders(s identity.ActivitySnapshot, row identity.ActivityRow, sample *identity.ConnectionSample) ([]AnalysisHolder, bool) {

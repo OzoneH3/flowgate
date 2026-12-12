@@ -74,15 +74,15 @@ export const sourceRows = (rows: SocketRow[], source?: MeasurementSource) => [
   ).values(),
 ];
 export const KERNEL_LIFECYCLE_EXPLANATION =
-  'TCP TIME_WAIT records retained by the kernel after closure. No current userspace owner is identified; no previous application is inferred. These rows are not permission targets.';
+  'TCP connections in FIN_WAIT, CLOSING, LAST_ACK or TIME_WAIT with no userspace inode. The kernel is finishing the connection. No current application or permission target is available.';
 
 // Presentation only. Inode zero alone also occurs in active handshake records.
 // Require explicit, consistent evidence; older/incomplete metadata stays unresolved.
-export function isKernelTimeWait(row: SocketRow): boolean {
-  return row.socket.protocol === 'tcp' && row.socket.state === 6 &&
+export function isKernelLifecycle(row: SocketRow): boolean {
+  return row.socket.protocol === 'tcp' && [4, 5, 6, 9, 11].includes(row.socket.state) &&
     row.socket.inode === 0 && row.owners.length === 0 &&
     row.ownership_category === 'no-userspace-inode' &&
-    !row.runtime_application && !row.display_application;
+    !row.runtime_application && !row.display_application && !row.wine_opening && !row.shared_executable;
 }
 
 /** Counts the displayed socket leaves, independent of grouping and expansion. */
@@ -90,7 +90,7 @@ export function activityRowCounts(roots: Row[]) {
   const all = allRows(roots);
   const sockets = sourceRows(all.flatMap(r => r.kind === 'socket' && r.socket ? [r.socket] : []));
   const unresolved = sourceRows(all.filter(r => r.kind === 'unidentified').flatMap(r => r.rows));
-  return { displayed: sockets.length, lifecycle: sockets.filter(isKernelTimeWait).length, unresolved: unresolved.length };
+  return { displayed: sockets.length, lifecycle: sockets.filter(isKernelLifecycle).length, unresolved: unresolved.length };
 }
 export const NETWORK_UNAVAILABLE =
   'Classification unavailable: the daemon supplies no configured network-zone attribution. These totals are unknown, not zero; this is not a firewall target.';
@@ -206,7 +206,7 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       s.socket.protocol === 'udp' ? !listening : [1, 2, 3, 12].includes(s.socket.state);
     if ((filter === 'active' && !active) || (filter === 'listening' && !listening)) continue;
     let parent: Row;
-    if (isKernelTimeWait(s)) {
+    if (isKernelLifecycle(s)) {
       if (!lifecycle) {
         lifecycle = { id: 'kernel-lifecycle', kind: 'kernel-lifecycle', label: 'Kernel TCP lifecycle', children: [], rows: [] };
         roots.push(lifecycle);

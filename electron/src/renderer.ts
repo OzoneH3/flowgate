@@ -104,7 +104,7 @@ import { recordDecisionResult, showsLocalResult, type CardResult } from './card-
 import { attributionReasonLabel } from './attribution-reason';
 import {
   hasObservedConnection,
-  isKernelTimeWait,
+  isKernelLifecycle,
   KERNEL_LIFECYCLE_EXPLANATION,
   activityRowCounts,
   overview,
@@ -1181,9 +1181,9 @@ function buildTree() {
   renderTree();
   renderInfo();
   const counts = activityRowCounts(roots);
-  const detailedSummary = a ? `${counts.displayed} displayed / ${a.rows.length} observed sockets · ${counts.lifecycle} kernel TIME_WAIT · ${counts.unresolved} unresolved/shared · ${a.complete ? 'Complete census' : 'Partial visibility'}` : state.observation.message;
+  const detailedSummary = a ? `${counts.displayed} displayed / ${a.rows.length} observed sockets · ${counts.lifecycle} closing TCP · ${counts.unresolved} unresolved/shared · ${a.complete ? 'Complete census' : 'Partial visibility'}` : state.observation.message;
   $('footerSummary').textContent = $('activitySummary').textContent = a
-    ? `${counts.displayed}/${a.rows.length} sockets · ${counts.lifecycle} TIME_WAIT · ${counts.unresolved} unresolved · ${a.complete ? 'Complete' : 'Partial visibility'}`
+    ? `${counts.displayed}/${a.rows.length} sockets · ${counts.lifecycle} closing · ${counts.unresolved} unresolved · ${a.complete ? 'Complete' : 'Partial visibility'}`
     : state.observation.message;
   $('activitySummary').title = $('footerSummary').title = [detailedSummary, a?.collected, ...new Set(a?.issues)]
     .filter(Boolean)
@@ -2172,7 +2172,7 @@ function renderInfo() {
   }
   if (r.socket) {
     const s = r.socket;
-    if (isKernelTimeWait(s)) field(info, 'Lifecycle', KERNEL_LIFECYCLE_EXPLANATION);
+    if (isKernelLifecycle(s)) field(info, 'Lifecycle', KERNEL_LIFECYCLE_EXPLANATION);
     for (const [label, value] of [
       ['Protocol', s.socket.protocol],
       ['Fast path', fastPathIndicator(s).label+' · '+fastPathIndicator(s).title],

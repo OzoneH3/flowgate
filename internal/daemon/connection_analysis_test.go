@@ -10,6 +10,18 @@ import (
 )
 
 func TestAnalysisUnidentifiedMatchesActivityDisplayGroups(t *testing.T) {
+	closing := identity.ActivityRow{OwnershipCategory: "no-userspace-inode", Socket: identity.Socket{Protocol: "tcp"}}
+	for state := uint8(0); state <= 13; state++ {
+		closing.Socket.State = state
+		want := state == 4 || state == 5 || state == 6 || state == 9 || state == 11
+		if analysisLifecycle(closing) != want || analysisUnidentified(closing) == want {
+			t.Fatalf("unexpected lifecycle for TCP state %d", state)
+		}
+	}
+	closing.Socket.State, closing.Socket.Inode = 5, 42
+	if !analysisUnidentified(closing) {
+		t.Fatal("an unresolved descriptor must remain visible during a half-close")
+	}
 	row := identity.ActivityRow{Owners: []string{"a", "b"}, OwnershipCategory: "shared"}
 	if !analysisUnidentified(row) {
 		t.Fatal("unresolved holders should be rechecked")
