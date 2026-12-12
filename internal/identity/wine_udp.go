@@ -125,7 +125,23 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		clientSockets = fds
 		return socketName, nil
 	}
-	c := p.censusBudget(map[string]bool{socketName: true}, defaultHolderLimits, budget)
+	// Inspect the restricted client last to minimize the age of its member
+	// list. Never remove an entry, and do not assume the client still exists.
+	groups := p.groups
+	p.groups = func() ([]int, error) {
+		ids, err := groups()
+		if i := slices.Index(ids, pid); i >= 0 {
+			last := len(ids) - 1
+			ids[i], ids[last] = ids[last], ids[i]
+		}
+		return ids, err
+	}
+	wanted := map[string]bool{socketName: true}
+	c := p.censusBudget(wanted, defaultHolderLimits, budget)
+	if !c.Complete && slices.Equal(c.Issues, []string{"membership_changed"}) && !p.now().After(budget.deadline) {
+		clientSockets = nil
+		c = p.censusBudget(wanted, defaultHolderLimits, budget)
+	}
 	if !c.Complete || len(c.Holders) != 2 {
 		return Attribution{}, "holder census (" + strings.Join(c.Issues, ", ") + ")"
 	}
@@ -197,6 +213,21 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 	return Attribution{Owners: owners, Sockets: current, VisibilityComplete: true}, ""
 }
 
+// A membership change is only a reason to run an independent, complete
+// observation. The initial result stays incomplete, and cannot be used as
+// a connection report or an owner. The new scan must prove every holder.
+func (a Attribution) canRecheckUDP() bool {
+	if a.DescriptorReadFailure == nil || a.DescriptorReadFailure.candidate == nil {
+		return false
+	}
+	if slices.Contains(a.diagnosticIssues, "membership_changed") {
+		a.diagnosticIssues = slices.DeleteFunc(slices.Clone(a.diagnosticIssues), func(code string) bool {
+			return code == "membership_changed"
+		})
+	}
+	return a.wineReportEligible()
+}
+
 func (w *WineTable) resolveDeniedUDP(f Flow, a Attribution, b *Process, serverValid func(*Process) bool) Attribution {
 	// Only fixed stage labels are published. Retain the native refusal and
 	// never include a descriptor, path, process or raw observer error.
@@ -204,11 +235,8 @@ func (w *WineTable) resolveDeniedUDP(f Flow, a Attribution, b *Process, serverVa
 		a.Reason += "; UDP verification failed at " + stage
 		return a
 	}
-	if !a.wineReportEligible() {
+	if !a.canRecheckUDP() {
 		return reject("native census (" + strings.Join(a.diagnosticIssues, ", ") + ")")
-	}
-	if a.DescriptorReadFailure == nil || a.DescriptorReadFailure.candidate == nil {
-		return reject("client descriptor")
 	}
 	if len(a.Sockets) != 1 || len(a.Owners) != 1 || b.PID != a.Owners[0].PID || w.session == nil ||
 		w.prefix == "" || b.Application.Prefix != w.prefix || w.generation == "" || !serverValid(b) {

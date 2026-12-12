@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -151,6 +152,34 @@ func brokerImageFD(b *Process, app *Application, start string, section []uint64)
 // and namespace links are restricted. In that case the Windows/Linux PID
 // join, image section, broker file and live Unix peer must all corroborate.
 func udpTaskProof(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bool) {
+	// Keep the window between the thread snapshot and its recheck short.
+	// Every member is still inspected. Only reads on disjoint slices overlap.
+	if len(h.Members) < 64 {
+		return udpTaskRange(h, b, deadline)
+	}
+	const parts = 4
+	var results [parts]holderTaskFacts
+	var valid [parts]bool
+	var wg sync.WaitGroup
+	for i := range parts {
+		part := h
+		part.Members = h.Members[i*len(h.Members)/parts : (i+1)*len(h.Members)/parts]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i], valid[i] = udpTaskRange(part, b, deadline)
+		}()
+	}
+	wg.Wait()
+	for i := range parts {
+		if !valid[i] || !results[0].sameIdentity(results[i]) {
+			return holderTaskFacts{}, false
+		}
+	}
+	return results[0], !time.Now().After(deadline)
+}
+
+func udpTaskRange(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bool) {
 	var first holderTaskFacts
 	for i, m := range h.Members {
 		if time.Now().After(deadline) {

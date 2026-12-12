@@ -130,11 +130,14 @@ func (p holderProc) scanFDTable(tgid, tid, remaining int, visit func(string, str
 			iteratorTableCount.Add(1)
 			diagnostics.Count(diagnostics.HolderIteratorTables, 1)
 			for _, row := range rows {
-				target := ""
+				// Charge non-socket FDs too, without constructing thousands
+				// of unused proc paths during a live thread-group scan.
+				var path, target string
 				if row.Inode != 0 {
 					target = fmt.Sprintf("socket:[%d]", row.Inode)
+					path = fmt.Sprintf("/proc/%d/task/%d/fd/%d", tgid, tid, row.FD)
 				}
-				if !visit(fmt.Sprintf("/proc/%d/task/%d/fd/%d", tgid, tid, row.FD), target) {
+				if !visit(path, target) {
 					break
 				}
 			}
