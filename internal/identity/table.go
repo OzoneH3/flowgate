@@ -491,6 +491,10 @@ func (w *WineTable) completeCensusLocked(p *preparedWineCensus, again Attributio
 // selectTableRows coalesces identical handles for fully verified process rules.
 // The reported-only retry contract requires exactly one raw row in both reads.
 func (s tableSnapshot) singleCopyOf(row WindowsOwner) bool {
+	return s.copiesOf(row) == 1
+}
+
+func (s tableSnapshot) copiesOf(row WindowsOwner) int {
 	count := 0
 	for _, r := range s.Rows {
 		r.CreationTime = row.CreationTime // display string derived from Created
@@ -498,7 +502,7 @@ func (s tableSnapshot) singleCopyOf(row WindowsOwner) bool {
 			count++
 		}
 	}
-	return count == 1
+	return count
 }
 
 func (w *WineTable) finishAdmissionCensus(p *preparedWineCensus, again Attribution, second tableSnapshot, imageProof func(*Process, string, string) wineImageProof, sessionCurrent func() bool) Attribution {

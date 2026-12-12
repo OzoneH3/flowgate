@@ -76,6 +76,7 @@ func TestUDPSocketProcessJoin(t *testing.T) {
 			case "foreign process":
 				p.Rows[0].UnixPID++
 			case "duplicate":
+				want = true
 				u.Rows = append(u.Rows, row)
 			case "shared":
 				other := row
@@ -219,5 +220,31 @@ func TestUDPProcessBuildPin(t *testing.T) {
 	}
 	if processPIDContract("11.0", udpWine11Build) {
 		t.Fatal("UDP socket capability leaked into direct client attribution")
+	}
+}
+
+func TestStableUDPHandles(t *testing.T) {
+	r := WindowsOwner{PID: 20, Created: 102, Image: "A.exe", Port: 42345, CreationTime: "102"}
+	raw := r
+	raw.CreationTime = ""
+	other := raw
+	other.PID++
+	for _, tc := range []struct {
+		name string
+		a, b []WindowsOwner
+		want bool
+	}{
+		{"steady", []WindowsOwner{raw}, []WindowsOwner{raw}, true},
+		{"aliases", []WindowsOwner{raw, raw}, []WindowsOwner{raw, raw}, true},
+		{"added", []WindowsOwner{raw}, []WindowsOwner{raw, raw}, false},
+		{"closed", []WindowsOwner{raw, raw}, []WindowsOwner{raw}, false},
+		{"replaced", []WindowsOwner{raw, raw}, []WindowsOwner{raw, other}, false},
+		{"missing", nil, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if stableUDPHandles(tableSnapshot{Rows: tc.a}, tableSnapshot{Rows: tc.b}, r) != tc.want {
+				t.Fatal("unexpected handle stability")
+			}
+		})
 	}
 }
