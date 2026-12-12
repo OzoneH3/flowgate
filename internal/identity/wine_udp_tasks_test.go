@@ -10,7 +10,7 @@ import (
 func TestUDPClientMembership(t *testing.T) {
 	for _, change := range []string{
 		"steady", "joined", "left", "private", "copied", "unproven", "reused tid", "reused leader",
-		"lost leader", "replaced fd", "moved fd", "new alias", "added during inspection",
+		"lost leader", "replaced fd", "moved fd", "new alias", "added during inspection", "late copy", "late credentials",
 		"credential disagreement", "unreadable member", "inaccessible group",
 		"fd budget", "task budget", "deadline",
 	} {
@@ -26,7 +26,7 @@ func TestUDPClientMembership(t *testing.T) {
 			group := f.groups[10]
 			add := func() { group[13] = &censusTask{"1003", false, 1} }
 			switch change {
-			case "steady", "added during inspection":
+			case "steady", "added during inspection", "late copy", "late credentials":
 			case "left":
 				delete(group, 12)
 			default:
@@ -67,10 +67,13 @@ func TestUDPClientMembership(t *testing.T) {
 				if !until.Equal(c.deadline) || current.FDPath != d.path || current.Socket != s1 {
 					t.Fatal("proof target changed")
 				}
-				if change == "added during inspection" && calls == 1 {
+				if (change == "added during inspection" || change == "late copy" || change == "late credentials") && calls == 1 {
 					add()
+					if change == "late copy" {
+						group[13].table = 2
+					}
 				}
-				if change == "joined" || change == "left" {
+				if change == "joined" || change == "left" || change == "added during inspection" && calls > 1 {
 					if len(current.Members) != len(group) {
 						t.Fatal("stale members")
 					}
@@ -81,14 +84,18 @@ func TestUDPClientMembership(t *testing.T) {
 					}
 				}
 				facts := holderTaskFacts{Group: 10, Start: "1000", UID: 1000}
-				if change == "credential disagreement" && calls > 1 {
+				if (change == "credential disagreement" || change == "late credentials") && calls > 1 {
 					facts.UID++
 				}
 				return facts, change != "unreadable member"
 			}
 			stage := d.checkTasks(c, h, &Process{}, proof)
 			want := change == "steady" || change == "joined" || change == "left"
-			if (stage == "") != want || want && calls != 2 {
+			wantCalls := 2
+			if change == "added during inspection" {
+				want, wantCalls = true, 3
+			}
+			if (stage == "") != want || want && calls != wantCalls {
 				t.Fatalf("failure stage %q calls %d", stage, calls)
 			}
 		})

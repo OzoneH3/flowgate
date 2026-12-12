@@ -1,8 +1,6 @@
 package identity
 
-import (
-	"time"
-)
+import "time"
 
 // Only a live, single, positively proven leader table may be refreshed after
 // membership churn. Never infer sharing from equal FD numbers. A private
@@ -38,27 +36,38 @@ func (d udpDescriptor) checkTasks(c HolderCensus, client Holder, broker *Process
 	if g == nil || c.budget == nil {
 		return "missing client"
 	}
-	if err := p.sameTopology(pid, g); err != nil {
-		if err.Error() != "membership_changed" {
-			return "client topology"
+	// One refresh at most. A membership change can be observed just
+	// before or just after reading the task credentials. In either case
+	// discard the old member list and bookend the whole new set.
+	topology := p.sameTopology(pid, g)
+	var previous holderTaskFacts
+	for attempt := 0; attempt < 2; attempt++ {
+		if topology != nil {
+			if topology.Error() != "membership_changed" {
+				return "client topology"
+			}
+			fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
+			if code != "" || !d.sameLiveTable(g, fresh, client.Socket) {
+				return "client membership"
+			}
+			g = fresh
+			client = g.holders(pid)[0]
+			attempt = 1
 		}
-		fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
-		if code != "" || !d.sameLiveTable(g, fresh, client.Socket) {
-			return "client membership"
+		before, ok := proof(client, broker, c.deadline)
+		if !ok || (previous.Group != 0 && !previous.sameIdentity(before)) {
+			return "initial task identity"
 		}
-		g = fresh
-		client = g.holders(pid)[0]
+		topology = p.recheckGroup(pid, g)
+		if topology != nil {
+			previous = before
+			continue
+		}
+		after, ok := proof(client, broker, c.deadline)
+		if !ok || before != after || p.late() {
+			return "final task identity"
+		}
+		return ""
 	}
-	before, ok := proof(client, broker, c.deadline)
-	if !ok {
-		return "initial task identity"
-	}
-	if err := p.recheckGroup(pid, g); err != nil {
-		return "client recheck"
-	}
-	after, ok := proof(client, broker, c.deadline)
-	if !ok || before != after || p.late() {
-		return "final task identity"
-	}
-	return ""
+	return "client recheck"
 }
