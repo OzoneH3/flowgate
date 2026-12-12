@@ -8,7 +8,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -169,23 +168,16 @@ func udpTaskReadError(base string, leader bool) error {
 func udpTaskProof(h Holder, b *Process, deadline time.Time) (holderTaskFacts, error) {
 	// Keep the window between the thread snapshot and its recheck short.
 	// Every member is still inspected. Only reads on disjoint slices overlap.
-	if len(h.Members) < 64 {
+	if len(h.Members) < parallelTaskThreshold {
 		return udpTaskRange(h, b, deadline)
 	}
-	const parts = 4
-	var results [parts]holderTaskFacts
-	var failures [parts]error
-	var wg sync.WaitGroup
-	for i := range parts {
+	var results [taskParts]holderTaskFacts
+	var failures [taskParts]error
+	checkTaskRanges(h.Members, func(i int, batch []HolderMember) {
 		part := h
-		part.Members = h.Members[i*len(h.Members)/parts : (i+1)*len(h.Members)/parts]
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i], failures[i] = udpTaskRange(part, b, deadline)
-		}()
-	}
-	wg.Wait()
+		part.Members = batch
+		results[i], failures[i] = udpTaskRange(part, b, deadline)
+	})
 	// A disappearing worker must not mask a disagreement in a different
 	// part of the task list. Check all completed reads before retrying.
 	var first holderTaskFacts

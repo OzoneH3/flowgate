@@ -72,16 +72,29 @@ func (d udpDescriptor) checkTasks(c HolderCensus, client Holder, broker *Process
 	} else if stage := check(); stage != "membership_changed" {
 		return stage
 	}
-	// A second exit can race the first rescan. Repeat only this client,
-	// charging every read to the same census. Keep the original and the
-	// immediately preceding group as constraints on any replacement.
-	original := g
-	for range 2 {
-		fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
-		if code != "" || !d.sameLiveTable(g, fresh, client.Socket) ||
-			(g != original && !d.sameLiveTable(original, fresh, client.Socket)) {
+	// The check above already bookends recheckGroup with credential
+	// reads. For a fresh scan do this once, immediately after scanGroup,
+	// instead of requiring a second stable interval before starting the
+	// same verification. No result from scanGroup is usable on its own.
+	seen := []*holderGroup{g}
+	for range 3 {
+		if p.late() {
+			return "time_limit"
+		}
+		fresh, code := p.scanGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
+		if code == "membership_changed" && fresh == nil {
+			continue // exited before a representative could be read
+		}
+		if code != "" {
 			return "client membership"
 		}
+		// A reused TID remains a conflict if it skipped an intermediate scan.
+		for _, prior := range seen {
+			if !d.sameLiveTable(prior, fresh, client.Socket) {
+				return "client membership"
+			}
+		}
+		seen = append(seen, fresh)
 		g = fresh
 		client = fresh.holders(pid)[0]
 		if stage := check(); stage != "membership_changed" {

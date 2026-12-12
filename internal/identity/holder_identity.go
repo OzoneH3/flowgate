@@ -45,12 +45,18 @@ func readHolderFacts(h Holder, m HolderMember) (holderTaskFacts, error) {
 }
 
 func holderCredentials(base string, tgid int, f holderTaskFacts) (holderTaskFacts, error) {
-	status := readBound(base+"/status", 65537)
-	if len(status) == 0 || len(status) > 65536 || strings.Contains(string(status), "State:\tZ") {
+	status := string(readBound(base+"/status", 65537))
+	if len(status) == 0 || len(status) > 65536 || strings.Contains(status, "State:\tZ") {
 		return f, fmt.Errorf("holder status unavailable")
 	}
 	var uid, gid, groups string
-	for _, line := range strings.Split(string(status), "\n") {
+	// Do not split unrelated memory, capability and signal fields for
+	// every task. Still scan the entire bounded record for credentials.
+	for line := range strings.SplitSeq(status, "\n") {
+		line = strings.TrimSpace(line)
+		if len(line) == 0 || (line[0] != 'T' && line[0] != 'U' && line[0] != 'G') {
+			continue
+		}
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue

@@ -87,6 +87,7 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		return Attribution{}, "client generation"
 	}
 	pid := d.table.group
+	p.parallelTGID = pid
 	budget := &holderBudget{deadline: p.now().Add(defaultHolderLimits.Time)}
 	socketName := fmt.Sprintf("socket:[%d]", socket.Inode)
 	var clientSockets map[uint32]bool

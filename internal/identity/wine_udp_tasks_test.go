@@ -265,9 +265,10 @@ func TestUDPClientRepeatedExit(t *testing.T) {
 					if change == "credential" {
 						r.UID++
 					}
-					if change == "repeated" {
-						return r, errHolderGone
-					}
+
+				}
+				if change == "repeated" {
+					return r, errHolderGone
 				}
 				if len(current.Members) != 1 {
 					t.Fatal("stale worker")
@@ -278,5 +279,87 @@ func TestUDPClientRepeatedExit(t *testing.T) {
 				t.Fatalf("stage %q calls %d", stage, calls)
 			}
 		})
+	}
+}
+
+func TestUDPRefreshBookends(t *testing.T) {
+	for _, change := range []string{"descriptor", "closed", "private", "credential", "reused tid", "unchanged"} {
+		t.Run(change, func(t *testing.T) {
+			f := holderFixture()
+			f.groups = map[int]map[int]*censusTask{10: f.groups[10]}
+			c := f.proc().census(map[string]bool{s1: true}, defaultHolderLimits)
+			h := c.Holders[0]
+			d := udpDescriptor{refusedTable{10, 10, "1000", "1000"}, h.FDPath}
+			add := func(start string) { f.groups[10][13] = &censusTask{start, false, 1} }
+			add("1003")
+			count := 0
+			stage := d.checkTasks(c, h, &Process{}, func(_ Holder, _ *Process, _ time.Time) (holderTaskFacts, error) {
+				count++
+				r := holderTaskFacts{Group: 10, UID: 1000}
+				switch change {
+				case "descriptor":
+					f.tables[1][3] = s2
+				case "private":
+					f.groups[10][13].table = 5
+				case "closed":
+					delete(f.tables[1], 3)
+				case "credential":
+					if count == 2 {
+						r.UID++
+					}
+				case "reused tid":
+					if count == 1 {
+						delete(f.groups[10], 13)
+					} else if count == 2 {
+						add("555")
+					}
+				}
+				return r, nil
+			})
+			if (stage == "") != (change == "unchanged") || change == "unchanged" && count != 2 {
+				t.Fatalf("stage %q calls %d", stage, count)
+			}
+		})
+	}
+}
+
+func TestUDPClientParallelMembership(t *testing.T) {
+	// Use independent readers. The ordinary census fixture's counters
+	// are deliberately single-threaded.
+	for _, n := range []int{63, 64, 131} {
+		tids := make([]int, n)
+		g := &holderGroup{start: "1", tasks: map[int]holderTask{}, leaderClass: true}
+		for i := range tids {
+			tids[i] = 10 + i
+			g.tasks[10+i] = holderTask{start: "1", rep: 10}
+		}
+		p := holderProc{parallelTGID: 10, now: time.Now, deadline: time.Now().Add(time.Second)}
+		p.tasks = func(int, int) ([]int, error) { return tids, nil }
+		p.stat = func(int, int) (string, bool, error) { return "1", false, nil }
+		read := make([]int, n)
+		p.sharesLeader = func(id int, _ time.Time) (bool, error) { read[id-10]++; return true, nil }
+		if err := p.sameTopology(10, g); err != nil {
+			t.Fatal(err)
+		}
+		for i, x := range read[1:] {
+			if x != 1 {
+				t.Fatalf("%d: worker %d checked %d times", n, i+11, x)
+			}
+		}
+		p.sharesLeader = func(id int, _ time.Time) (bool, error) { return id != 9+n, nil }
+		if err := p.sameTopology(10, g); err == nil || err.Error() != "table_changed" {
+			t.Fatal("missed private worker", err)
+		}
+		if n >= parallelTaskThreshold {
+			p.stat = func(_ int, id int) (string, bool, error) {
+				if id == 11 {
+					return "", false, syscall.ESRCH
+				}
+				return "1", false, nil
+			}
+			if err := p.sameTopology(10, g); err == nil || err.Error() != "table_changed" {
+				t.Fatal("exit hid a split", err)
+			}
+		}
 	}
 }

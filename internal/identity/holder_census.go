@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -107,6 +108,7 @@ var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks:
 
 // holderProc is the /proc surface; tests substitute a model of it.
 type holderProc struct {
+	parallelTGID  int // only concurrent-safe live readers opt in, for one selected group
 	readFailures  map[string]*DescriptorReadFailure
 	refusedTables map[string]refusedTable
 	iterator      *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
@@ -588,6 +590,26 @@ func (p holderProc) recordRefusal(tgid int, g *holderGroup, socket string, err e
 	}
 }
 
+const (
+	parallelTaskThreshold = 64
+	taskParts             = 4
+)
+
+// Each reader owns one range and one result slot. Wait for every range,
+// including after a task exit, so an error in another part is not lost.
+func checkTaskRanges[T any](tasks []T, read func(int, []T)) {
+	var wg sync.WaitGroup
+	for i := range taskParts {
+		batch := tasks[i*len(tasks)/taskParts : (i+1)*len(tasks)/taskParts]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			read(i, batch)
+		}()
+	}
+	wg.Wait()
+}
+
 func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 	start, zombie, err := p.stat(tgid, tgid)
 	if err != nil && !holderGone(err) {
@@ -603,6 +625,56 @@ func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 	if err != nil || len(tids) != len(g.tasks) {
 		return errors.New("membership_changed")
 	}
+	if tgid == p.parallelTGID && len(tids) >= parallelTaskThreshold {
+		// Avoid serializing a slow reader per thread on a busy table. No
+		// slices overlap, and a hard failure outranks a concurrent exit.
+		var results [taskParts]error
+		checkTaskRanges(tids, func(i int, batch []int) {
+			results[i] = p.checkMembers(tgid, g, batch)
+		})
+		var churn error
+		for _, err := range results {
+			if err != nil {
+				if err.Error() != "membership_changed" {
+					return err
+				}
+				churn = err
+			}
+		}
+		if churn != nil {
+			return churn
+		}
+	} else if err := p.checkMembers(tgid, g, tids); err != nil {
+		return err
+	}
+	if g.proven {
+		// Representatives must still be distinct tables (a split never merges,
+		// but a replaced task could reuse a representative's TID).
+		var reps []int
+		for _, t := range g.tasks {
+			if !t.zombie && !slices.Contains(reps, t.rep) {
+				reps = append(reps, t.rep)
+			}
+		}
+		for i := range reps {
+			for j := i + 1; j < len(reps); j++ {
+				if p.late() {
+					return errors.New("time_limit")
+				}
+				same, err := p.sameFiles(reps[i], reps[j])
+				if err != nil && !holderGone(err) {
+					return errors.New("table_unreadable")
+				}
+				if err != nil || same {
+					return errors.New("table_changed")
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (p holderProc) checkMembers(tgid int, g *holderGroup, tids []int) error {
 	for _, tid := range tids {
 		if p.late() {
 			return errors.New("time_limit")
@@ -637,30 +709,6 @@ func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 			}
 			if err != nil || !same {
 				return errors.New("table_changed")
-			}
-		}
-	}
-	if g.proven {
-		// Representatives must still be distinct tables (a split never merges,
-		// but a replaced task could reuse a representative's TID).
-		var reps []int
-		for _, t := range g.tasks {
-			if !t.zombie && !slices.Contains(reps, t.rep) {
-				reps = append(reps, t.rep)
-			}
-		}
-		for i := range reps {
-			for j := i + 1; j < len(reps); j++ {
-				if p.late() {
-					return errors.New("time_limit")
-				}
-				same, err := p.sameFiles(reps[i], reps[j])
-				if err != nil && !holderGone(err) {
-					return errors.New("table_unreadable")
-				}
-				if err != nil || same {
-					return errors.New("table_changed")
-				}
 			}
 		}
 	}
