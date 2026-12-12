@@ -42,6 +42,44 @@ func TestDisplayApplicationKeepsSharedOwners(t *testing.T) {
 		t.Fatal("incomplete ownership grouped")
 	}
 }
+
+func TestSharedFileDoesNotMergeAccountIdentities(t *testing.T) {
+	first := ActivityProcess{PID: 1, Start: "10", UID: 0, MountNS: "mount", NetNS: "net", BootID: "boot", PIDNS: "pid",
+		Executable: "/opt/worker", ExecutableRevision: "one", Application: Application{Kind: "native", Executable: "/opt/worker", Revision: "one"}}
+	first.Application.Key = ApplicationKey(first.UID, first.Application)
+	second := first
+	second.UID, second.PID = 1000, 2
+	second.Application.Key = ApplicationKey(second.UID, second.Application)
+	r := ActivityRow{Owners: []string{"1:10", "2:10"}, OwnershipCategory: "shared", Ownership: "Shared socket", Socket: Socket{Cookie: "0500000000000000", Inode: 7, NetNS: "net"}}
+	holders := map[string]ActivityProcess{"1:10": first, "2:10": second}
+	if sharedNativeExecutable(r, holders) != first.Executable || activityDisplayApplication(r, holders) != nil || first.Application.Key == second.Application.Key {
+		t.Fatal("expected a common binary and separate application identities")
+	}
+	for _, edit := range []func(*ActivityProcess){
+		func(p *ActivityProcess) { p.Start = "20" },
+		func(p *ActivityProcess) { p.MountNS = "other" },
+		func(p *ActivityProcess) { p.BootID = "" },
+		func(p *ActivityProcess) { p.PIDNS = "other" },
+		func(p *ActivityProcess) { p.Application.Kind = "wine" },
+		func(p *ActivityProcess) { p.Executable, p.Application.Executable = "/other/worker", "/other/worker" },
+		func(p *ActivityProcess) { p.ExecutableRevision, p.Application.Revision = "two", "two" },
+		func(p *ActivityProcess) { p.UID = first.UID },
+	} {
+		p := second
+		edit(&p)
+		p.Application.Key = ApplicationKey(p.UID, p.Application)
+		holders["2:10"] = p
+		if sharedNativeExecutable(r, holders) != "" {
+			t.Fatal("merged incompatible holders")
+		}
+	}
+	holders["2:10"] = second
+	r.OwnershipCategory = "holder-metadata-unavailable"
+	if sharedNativeExecutable(r, holders) != "" {
+		t.Fatal("merged incomplete holders")
+	}
+}
+
 func TestDescriptorCloseAndNumericReuse(t *testing.T) {
 	old, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
 	if err != nil {

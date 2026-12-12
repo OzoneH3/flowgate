@@ -9,6 +9,21 @@ import (
 	"time"
 )
 
+func TestAnalysisUnidentifiedMatchesActivityDisplayGroups(t *testing.T) {
+	row := identity.ActivityRow{Owners: []string{"a", "b"}, OwnershipCategory: "shared"}
+	if !analysisUnidentified(row) {
+		t.Fatal("unresolved holders should be rechecked")
+	}
+	row.SharedExecutable = "/opt/worker"
+	if analysisUnidentified(row) {
+		t.Fatal("shared program is already displayed separately")
+	}
+	row = identity.ActivityRow{WineOpening: &identity.WineOpening{}}
+	if analysisUnidentified(row) {
+		t.Fatal("opening report is already displayed separately")
+	}
+}
+
 func TestConnectionAnalysisOnAuthenticatedReadOnlyAPI(t *testing.T) {
 	now := time.Now()
 	original := identity.ActivityRow{OwnershipCategory: "unknown", Evidence: "No visible descriptor",

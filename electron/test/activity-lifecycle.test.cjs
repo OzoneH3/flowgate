@@ -62,6 +62,42 @@ test('opening reports stay separate by user, program, prefix and Windows process
   }
 });
 
+test('one visible shared native file never becomes a permission for two accounts', () => {
+  const raw = reply([row('shared', {owners:['a','b'], ownership_category:'shared', state:'Established',
+    shared_executable:'/opt/worker'}, {state:1, inode:11})]);
+  const a = process('a'), b = process('b', 1001);
+  raw.activity.processes = {a,b};
+  for (const p of [a,b]) {
+    p.start_ticks = '1';
+    p.executable = p.application.executable = '/opt/worker';
+  }
+  const parsed = parseReply(raw).activity;
+  const groups = activityTree(parsed, []).filter(r => r.kind === 'shared-program');
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].label, 'worker');
+  assert.match(groups[0].identityNote, /2 accounts/);
+  assert.equal(groups[0].children.length, 1);
+  assert.deepEqual(groups[0].children[0].socket.owners, ['a','b']);
+  const state = {observation:{connected:true,activity:parsed},
+    control:{connected:true,rules:[],serverNow:Date.now(),capabilities:[POLICY_CAPABILITY,'process-instance-rules-v1']}};
+  for (const r of allRows(groups)) {
+    assert.equal(r.sharedExecutable, '/opt/worker');
+    assert.equal(r.process, undefined);
+    assert.equal(r.runtimeApplication, undefined);
+    assert.equal(r.displayApplication, undefined);
+    const inventory = selectionInventory(r,state);
+    assert.equal(inventory.app, undefined);
+    assert.equal(inventory.processPolicy, undefined);
+    assert.equal(inventory.candidate, undefined);
+    assert.equal(inventory.fallback.available, false);
+  }
+  for (const holder of [undefined, {...b,uid:1000}, {...b,executable:'/opt/other'},
+    {...b,application:{...b.application,revision:'changed'}}, {...b,application:{...b.application,kind:'wine-unresolved'}}]) {
+    raw.activity.processes = holder ? {a,b:holder} : {a};
+    assert.equal(parseReply(raw).activity.rows[0].shared_executable, undefined);
+  }
+});
+
 test('inode evidence preserves zero but never invents it for missing or malformed metadata', () => {
   for (const inode of [0, 1, 0xffffffff]) {
     const parsed = parseReply(reply([row('one', {}, { inode })])).activity.rows[0];

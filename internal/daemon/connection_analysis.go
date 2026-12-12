@@ -108,7 +108,7 @@ type AnalysisApplication struct {
 // Keep the same grouping as Activity, including the separate kernel lifecycle
 // group for inode-zero TIME_WAIT. A single visible process has its own group.
 func analysisUnidentified(row identity.ActivityRow) bool {
-	return !analysisLifecycle(row) && row.RuntimeApplication == nil &&
+	return !analysisLifecycle(row) && row.RuntimeApplication == nil && row.WineOpening == nil && row.SharedExecutable == "" &&
 		(row.DisplayApplication == nil || row.DisplayApplication.Key == "" || len(row.Owners) <= 1) &&
 		len(row.Owners) != 1
 }

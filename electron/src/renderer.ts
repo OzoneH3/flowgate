@@ -655,6 +655,7 @@ function statusStrip(r: Row) {
       r.kind === 'program' ||
       r.kind === 'launch' ||
       r.kind === 'wine-opening' ||
+      r.kind === 'shared-program' ||
       r.kind === 'socket' ||
       (r.kind === 'network' && !state.control.capabilities?.includes(ZONE_CAPABILITY));
     let chip: RuleChip = { glyph: '', text: 'Not set', tone: 'none', detail: '' };
@@ -670,6 +671,9 @@ function statusStrip(r: Row) {
     } else if (r.kind === 'overview' || r.kind === 'network') {
       chip = { glyph: '', text: '', tone: 'none', detail: '' };
       title = r.kind === 'network' ? NETWORK_UNAVAILABLE : 'Machine: no rules at this level.';
+    } else if (r.sharedExecutable) {
+      chip = { glyph: '', text: '', tone: 'none', detail: '' };
+      title = 'Shared socket. Each account keeps its own rules.';
     } else if (r.wineOpening) {
       chip = { glyph: '', text: '', tone: 'none', detail: '' };
       title = 'Wine opening evidence only. Current ownership is unverified.';
@@ -2031,6 +2035,12 @@ function renderInfo() {
   if(r.kind==='application'&&!r.applicationZone) {
     const details=appFastPathDetails(r.rows);
     field(info,'Fast path',details?.title||'No UDP fast-path evidence for this application. The dot describes an observed connected peer, not permission or delivery.');
+  }
+  if (r.sharedExecutable) {
+    field(info, 'Shared executable', r.sharedExecutable);
+    field(info, 'Ownership', 'The same executable holds this socket under multiple accounts. Each account keeps its own rules.');
+    const accounts = r.rows.flatMap(s => s.owners.map(id => state.observation.activity?.processes[id]?.uid));
+    field(info, 'Accounts', [...new Set(accounts)].map(accountLabel).join(', '));
   }
   if (r.wineOpening) {
     const o = r.wineOpening;

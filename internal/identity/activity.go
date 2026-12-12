@@ -49,6 +49,8 @@ type FastPathPresentation struct {
 }
 
 type ActivityRow struct {
+	// SharedExecutable names a common file, never a shared principal.
+	SharedExecutable      string                 `json:"shared_executable,omitempty"`
 	WineOpening           *WineOpening           `json:"wine_opening,omitempty"`
 	DescriptorReadFailure *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
 	FastPath              *FastPathPresentation  `json:"fast_path,omitempty"`
@@ -321,6 +323,9 @@ func (c *ActivityCollector) collect(localPort uint16) ActivitySnapshot {
 		row.OwnershipCategory = activityOwnershipCategory(*row)
 		out.OwnershipCounts[row.OwnershipCategory]++
 		row.DisplayApplication = activityDisplayApplication(*row, out.Processes)
+		if out.holderScanComplete && row.DisplayApplication == nil {
+			row.SharedExecutable = sharedNativeExecutable(*row, out.Processes)
+		}
 		if row.DisplayApplication != nil && len(row.Owners) > 1 {
 			row.Evidence += "; all observed holders share one native application key/revision/UID (display only; not exclusive authority)"
 		}

@@ -157,6 +157,7 @@ export interface Traffic {
 export interface RuntimeApplication { display_verified_at?: string; display_source?: string; application: Application; uid: number; evidence: RuntimeTable; }
 export interface RuntimeTable { runtime: string; prefix: string; broker_pid: number; broker_start_ticks: string; socket_cookie: string; uid: number; method: string; windows_handle_holders: {pid:number; creation_time:string; image:string}[]; }
 export interface SocketRow {
+  shared_executable?: string;
   // Display only. Never pass an opening observation to runtimeWitness.
   wine_opening?: {
     name: string; executable: string; prefix: string; revision: string;
@@ -877,6 +878,17 @@ function wineOpening(row: Record<string, unknown>, socket: Record<string, unknow
     observed_at: string(o.observed_at), corroborated: o.corroborated,
   };
 }
+function sharedExecutable(row: Record<string, unknown>, processes: Record<string, Process>) {
+  const path = string(row.shared_executable);
+  if (!path.startsWith('/') || path.length > 4096 || row.ownership_category !== 'shared' ||
+      row.runtime_application || row.wine_opening || row.display_application ||
+      !Array.isArray(row.owners) || row.owners.length < 2 || row.owners.length > 32) return;
+  const holders = row.owners.map(id => processes[string(id)]);
+  if (holders.every(p => p && p.executable === path && p.application.kind === 'native' &&
+      p.application.key && p.application.executable === path && p.application.revision &&
+      p.application.revision === holders[0].application.revision) && new Set(holders.map(p => p.uid)).size > 1)
+    return path;
+}
 export function parseReply(raw: unknown, operation?: string): Reply {
   const r = object(raw);
   if (
@@ -1147,6 +1159,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
         return {
           id: string(row.id),
           wine_opening: wineOpening(row, s, processes),
+          shared_executable: sharedExecutable(row, processes),
           fast_path: row.fast_path ? (() => { const h=object(row.fast_path); if(!['in_use','authorized','inactive','unsupported','unknown'].includes(string(h.state)) || !string(h.code) || !string(h.reason) || string(h.reason).length>1024) throw Error('Invalid fast-path presentation'); return {state:h.state as 'in_use'|'authorized'|'inactive'|'unsupported'|'unknown',code:string(h.code),reason:string(h.reason),sampled_at:string(h.sampled_at)}; })() : undefined,
           runtime_application: row.runtime_application ? (()=> {const r=object(row.runtime_application), evidence=parseRuntimeTable(r.evidence); if(!evidence)throw Error("Invalid runtime evidence");return {application:application(r.application),uid:number(r.uid),evidence,display_verified_at:r.display_verified_at===undefined?undefined:string(r.display_verified_at),display_source:r.display_source===undefined?undefined:string(r.display_source)};})() : undefined,
           ownership: string(row.ownership),

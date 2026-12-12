@@ -9,7 +9,7 @@ export interface Row {
   parent?: string;
   // 'launch': display-only group of processes from one verified game launch
   // (backend provenance). Never a firewall target; rules stay per process/application.
-  kind: 'inactive-group' | 'overview' | 'network' | 'application' | 'program' | 'launch' | 'process' | 'socket' | 'unidentified' | 'kernel-lifecycle' | 'wine-opening';
+  kind: 'inactive-group' | 'overview' | 'network' | 'application' | 'program' | 'launch' | 'process' | 'socket' | 'unidentified' | 'kernel-lifecycle' | 'wine-opening' | 'shared-program';
   label: string;
   program?: { executable: string; inactive: boolean };
   presentationLabel?: string;
@@ -19,6 +19,7 @@ export interface Row {
   children: Row[];
   runtimeApplication?: SocketRow["runtime_application"];
   wineOpening?: SocketRow['wine_opening'];
+  sharedExecutable?: string;
   process?: Process;
   displayApplication?: Application;
   socket?: SocketRow;
@@ -232,6 +233,18 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       }
       a.rows.push(s);
       parent = a;
+    } else if (s.shared_executable && owners.length > 1 && owners.length === s.owners.length) {
+      const users = [...new Set(owners.map(p => p.uid))].sort((a,b) => a-b);
+      const key = 'shared:' + JSON.stringify([s.shared_executable, owners[0].application.revision, users]);
+      let a = apps.get(key);
+      if (!a) {
+        a = { id: key, kind: 'shared-program', label: s.shared_executable.split('/').pop() || s.shared_executable,
+          sharedExecutable: s.shared_executable, children: [], rows: [], identityNote: 'Shared across ' + users.length + ' accounts' };
+        apps.set(key, a);
+        roots.push(a);
+      }
+      a.rows.push(s);
+      parent = a;
     } else if (s.display_application?.key && s.owners.length > 1 && owners.length === s.owners.length) {
       // Trust only the explicit backend display association; never infer a policy identity.
       const display = s.display_application,
@@ -349,7 +362,7 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
     parent.children.push({
       id: s.id,
       parent: parent.id,
-      identityNote: (parent === unknown || parent.kind === 'wine-opening') && owners.length
+      identityNote: (parent === unknown || parent.kind === 'wine-opening' || parent.kind === 'shared-program') && owners.length
         ? 'Visible holders: ' + owners.map(holderLabel).join(', ')
         : undefined,
       kind: 'socket',
@@ -359,6 +372,7 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       socket: s,
       runtimeApplication:s.runtime_application,
       wineOpening: parent.kind === 'wine-opening' ? s.wine_opening : undefined,
+      sharedExecutable: parent.sharedExecutable,
       pid: owners.length === 1 ? owners[0].pid : undefined,
     });
   }
