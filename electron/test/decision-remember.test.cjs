@@ -832,3 +832,22 @@ test('direct Once acknowledgement matches the mutation and needs no status read'
   assert.equal(result.phase, 'acknowledged');
   assert.deepEqual(counts(), { commits: 1, previews: 0, queries: 0 });
 });
+
+test('verified UDP request uses the Windows PID and never offers the broker as a process target', () => {
+  const { connectionFields } = require('../dist/test/prompt-summary.cjs');
+  const e = {
+    flow: {direction:'outgoing',protocol:'udp',local:'192.0.2.1:35010',remote:'198.51.100.1:8000'},
+    attribution: {owners:[{pid:42}], visibility_complete:true,
+      runtime_table:{broker_pid:42,windows_handle_holders:[{pid:236}]}},
+  };
+  const entry = () => rememberOptions(e,'Alpha.exe').find(o => o.field === 'process');
+  assert.equal(connectionFields(e).process, 'Windows PID 236');
+  assert.equal(entry().value, 'Windows PID 236');
+  assert.equal(entry().available,false);
+  e.attribution.runtime_table.windows_handle_holders.push({pid:240});
+  assert.equal(connectionFields(e).process, 'Windows PID unavailable');
+  assert.equal(entry().value, 'Windows PID unavailable');
+  delete e.attribution.runtime_table;
+  assert.equal(connectionFields(e).process,'Process 42');
+  assert.equal(entry().value,'42');
+});

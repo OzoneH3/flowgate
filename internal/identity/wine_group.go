@@ -58,6 +58,12 @@ func (m *WineObservers) ResolveFrozenRuntime(flows []Flow, emit func(int, *Attri
 			continue
 		}
 		if !a.VisibilityComplete {
+			// A union census cannot attribute a refusal to this flow. Start
+			// the ordinary, per-flow proof with an independent holder scan.
+			if flows[i].Direction == "outgoing" && a.DescriptorReadFailure != nil {
+				emit(i, nil)
+				continue
+			}
 			a.Application = nil
 			a.Association = nil
 			a.Status = "unidentified"

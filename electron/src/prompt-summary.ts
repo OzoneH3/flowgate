@@ -218,6 +218,16 @@ export function fromTo(e: Ev, s: PromptSummary): { from: ProgramSide | PeerSide;
   return e.flow.direction === 'incoming' ? { from: peer, to: program } : { from: program, to: peer };
 }
 
+// A Linux broker can be the sole visible FD holder. Its PID does not
+// identify the Windows program that is requesting permission.
+export function runtimeProcessLabel(e: Pick<RequestEvent, 'attribution'>): string | undefined {
+  const table = e.attribution.runtime_table;
+  if (!table) return undefined;
+  const rows = table.windows_handle_holders;
+  const pid = rows?.length === 1 ? rows[0].pid : 0;
+  return Number.isSafeInteger(pid) && pid > 0 ? 'Windows PID ' + pid : 'Windows PID unavailable';
+}
+
 /** The four field rows under the From/To box, from backend values only. */
 export function connectionFields(e: Ev) {
   const owners = e.attribution.owners;
@@ -229,7 +239,7 @@ export function connectionFields(e: Ev) {
   return {
     application: application || 'Unavailable',
     executable,
-    process: owners.length ? 'Process ' + owners.map((o) => o.pid).join(', ') : 'Unavailable',
+    process: runtimeProcessLabel(e) ?? (owners.length ? 'Process ' + owners.map((o) => o.pid).join(', ') : 'Unavailable'),
     local: splitEndpoint(e.flow.local),
     remote: splitEndpoint(e.flow.remote),
   };

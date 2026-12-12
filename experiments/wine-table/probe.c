@@ -2,6 +2,7 @@
  * Uses runtime APIs; never touches target socket handles or application memory. */
 #include <winsock2.h>
 #include <windows.h>
+#include <winternl.h>
 #include <iphlpapi.h>
 #include <tlhelp32.h>
 static unsigned char table[262144];
@@ -80,17 +81,30 @@ static ULONGLONG process_created[4096];
 _Static_assert(sizeof(FG_PROCESS)==40,"Wine process ABI");
 _Static_assert(sizeof(FG_THREAD)==40,"Wine thread ABI");
 _Static_assert(__builtin_offsetof(FG_REQUEST,reply_data)==72,"Wine request ABI");
-static int match_process(DWORD pid,ULONGLONG started,const WCHAR *name,unsigned length,char *image){
+static int match_process(DWORD pid,ULONGLONG started,const WCHAR *name,unsigned length,char *image,SECTION_IMAGE_INFORMATION *info){
  HANDLE p=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);if(!p)return 0;
  static WCHAR wide[2048];DWORD size=2048;FILETIME created,exit,kernel,user;
  BOOL ok=QueryFullProcessImageNameW(p,0,wide,&size)&&GetProcessTimes(p,&created,&exit,&kernel,&user);
+ if(ok&&info){
+  /* ProcessImageInformation describes the image recorded by the server.
+   * Keep the same limited query handle. No target memory is opened. */
+  typedef LONG (WINAPI *query_fn)(HANDLE,PROCESSINFOCLASS,void*,ULONG,ULONG*);
+  query_fn query=(query_fn)GetProcAddress(GetModuleHandleA("ntdll.dll"),"NtQueryInformationProcess");
+  ULONG got=0;
+  if(!query||query(p,ProcessImageInformation,info,sizeof(*info),&got)!=0||got!=sizeof(*info))info->ImageFileSize=0;
+ }
  CloseHandle(p);if(!ok||(((ULONGLONG)created.dwHighDateTime<<32)|created.dwLowDateTime)!=started)return 0;
  if(length>=4&&name[0]=='\\'&&name[1]=='?'&&name[2]=='?'&&name[3]=='\\'){name+=4;length-=4;}
  if(CompareStringOrdinal(name,length,wide,size,TRUE)!=CSTR_EQUAL)return 0;
  if(image){int bytes=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide,size,image,8191,0,0);if(!bytes)return 0;image[bytes]=0;}
  return 1;
 }
-static void processes(void){
+/* For a single socket, independently require the same unique pair of
+ * Windows and Unix PIDs. An inaccessible unrelated process must never
+ * supply the selected application's executable or disable TCP observation. */
+static void processes(DWORD wanted, DWORD unix_id){
+ SECTION_IMAGE_INFORMATION info;
+ for(unsigned k=0;k<sizeof(info);k++)((volatile unsigned char*)&info)[k]=0;
  used=0;failed=0;DWORD err=0;unsigned count=0,pos=0,total_threads=0,total_names=0;
  typedef const char *(__cdecl *version_fn)(void);
  typedef unsigned int (__cdecl *server_fn)(void*);
@@ -100,7 +114,7 @@ static void processes(void){
  version_fn build=(version_fn)GetProcAddress(ntdll,"wine_get_build_id");
  const char *build_id=build?build():"unknown";
  const char *v=version?version():"unknown";int request=-1;
- if(lstrcmpA(v,"11.0")==0&&lstrcmpA(build_id,"wine-11.0 (Staging)")==0)request=76;
+ if(lstrcmpA(v,"11.0")==0&&(lstrcmpA(build_id,"wine-11.0 (Staging)")==0||(wanted&&lstrcmpA(build_id,"wine-11.0 (CachyOS)")==0)))request=76;
  if(lstrcmpA(v,"11.20")==0&&lstrcmpA(build_id,"wine-11.20")==0)request=77;
  str("{\"schema\":3,\"kind\":\"process-images\",\"version\":");quoted(v);str(",\"build_id\":");quoted(build_id);str(",\"family\":4,\"rows\":[");
  static FG_REQUEST req;unsigned char *zero=(unsigned char*)&req;for(unsigned i=0;i<sizeof(req);i++)zero[i]=0;
@@ -117,8 +131,12 @@ static void processes(void){
   total_threads+=pinfo->threads;total_names+=pinfo->name_len;unsigned name_pos=pos;pos+=pinfo->name_len;pos=(pos+7)&~7u;
   if(pos>req.u.reply.reply_size||(unsigned)pinfo->threads>(req.u.reply.reply_size-pos)/sizeof(FG_THREAD)){failed=1;break;}
   pos+=pinfo->threads*sizeof(FG_THREAD);
+  if(wanted){
+   if(pinfo->pid!=wanted && pinfo->unix_pid!=(int)unix_id)continue;
+   if(pinfo->pid!=wanted || pinfo->unix_pid!=(int)unix_id || count!=0){failed=1;break;}
+  }
   static char image[8192];
-  if(!match_process(pinfo->pid,pinfo->started,(WCHAR*)(process_data+name_pos),pinfo->name_len/2,image)){err=ERROR_INVALID_DATA;failed=1;break;}
+  if(!match_process(pinfo->pid,pinfo->started,(WCHAR*)(process_data+name_pos),pinfo->name_len/2,image,wanted?&info:0)){err=ERROR_INVALID_DATA;failed=1;break;}
   for(unsigned j=0;j<count;j++)if(process_ids[j]==pinfo->pid){failed=1;break;}
   if(failed)break;
   process_ids[count]=pinfo->pid;process_created[count]=pinfo->started;process_names[count]=name_pos;process_lengths[count]=pinfo->name_len/2;
@@ -130,13 +148,19 @@ static void processes(void){
   HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);PROCESSENTRY32W entry;entry.dwSize=sizeof(entry);unsigned seen=0;
   if(snap==INVALID_HANDLE_VALUE||!Process32FirstW(snap,&entry))failed=1;
   else do{
-   if(!entry.th32ProcessID)continue;
+   if(!entry.th32ProcessID||(wanted&&entry.th32ProcessID!=wanted))continue;
    unsigned index=0;while(index<count&&process_ids[index]!=entry.th32ProcessID)index++;
-   if(index==count||!match_process(entry.th32ProcessID,process_created[index],(WCHAR*)(process_data+process_names[index]),process_lengths[index],0)){failed=1;break;}
+   if(index==count||!match_process(entry.th32ProcessID,process_created[index],(WCHAR*)(process_data+process_names[index]),process_lengths[index],0,0)){failed=1;break;}
    seen++;
   }while(Process32NextW(snap,&entry));
   if(!failed&&(GetLastError()!=ERROR_NO_MORE_FILES||seen!=count))failed=1;
   if(snap!=INVALID_HANDLE_VALUE)CloseHandle(snap);
+ }
+ if(wanted){
+  if(count!=1)failed=1;
+  str("],\"section\":[");num(info.ImageFileSize);ch(',');num(info.CheckSum);ch(',');
+  num(info.Machine);ch(',');num(info.ImageCharacteristics);ch(',');num(info.DllCharacteristics);ch(',');
+  num(info.MaximumStackSize);ch(',');num(info.CommittedStackSize);ch(',');num(info.SubSystemType);
  }
  str("],\"error\":");num(err);str(",\"complete\":");str(failed?"false":"true");str("}\n");DWORD done;WriteFile(GetStdHandle(STD_OUTPUT_HANDLE),out,used,&done,0);if(done!=used)ExitProcess(3);
 }
@@ -170,4 +194,8 @@ void mainCRTStartup(void){if(!background_lifetime())ExitProcess(4);char c;DWORD 
    unsigned char fam, end;
    if(!read_exact(&fam,1)||(fam!='4'&&fam!='6')||!read_exact(tuple,fam=='4'?12:36)||!read_exact(&end,1)||end!='\n')ExitProcess(5);
    scan(0,fam=='4'?4:6,1);
-  }else if(c=='u')mode=1;else if(c=='t')mode=0;else if(c=='p')mode=2;else if(c=='6')family=6;else if(c=='4')family=4;else if(c=='\n'){if(mode==2)processes();else scan(mode,family,0);}}ExitProcess(0);}
+  }else if(c=='j'){
+   DWORD pid,unix_id;unsigned char end;
+   if(!read_exact(&pid,4)||!read_exact(&unix_id,4)||!pid||!unix_id||!read_exact(&end,1)||end!='\n')ExitProcess(5);
+   processes(pid,unix_id);
+  }else if(c=='u')mode=1;else if(c=='t')mode=0;else if(c=='p')mode=2;else if(c=='6')family=6;else if(c=='4')family=4;else if(c=='\n'){if(mode==2)processes(0,0);else scan(mode,family,0);}}ExitProcess(0);}

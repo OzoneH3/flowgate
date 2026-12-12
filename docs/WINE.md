@@ -358,6 +358,32 @@ application separately from its Unix FD-holder evidence.
 Schema 3 additionally exposes a complete runtime process-image census. This is used only when a sole Linux socket owner is an unresolved Wine client, such as a launcher handoff making native-library DNS requests. The socket need not be a Windows handle: identity instead requires two matching runtime Unix PID/process image/creation-time bindings, the exact mapped PE file in the direct Linux owner, fresh kernel cookie/FD ownership, and the pinned broker Unix peer. A missing, changing or ambiguous candidate remains unidentified. Schema-2 helpers continue ordinary owner-table attribution but do not provide this additional capability. The private read-only `list_processes` ABI is gated to exact tested wineserver SHA256 builds (GE-Proton11-11 Wine 11.0 and native Wine 11.20), plus the exact version and helper build identifier; its rows must agree one-to-one with public Toolhelp process enumeration, image names and creation times. Unknown versions or foreign PID namespaces refuse this optional direct-client capability.
 
 
+## Outgoing UDP with a restricted descriptor
+
+When Linux denies a descriptor link read, FlowGate can still identify a
+single outgoing IPv4 socket on supported Wine builds. The observer checks
+the Windows UDP bind and the Windows/Linux process pair twice. It requires
+the exact server digest and matching observer build for Wine 11.0 Staging,
+11.0 CachyOS or 11.20. The CachyOS pin applies only to this UDP check.
+
+The kernel iterator must independently confirm the exact client descriptor.
+The complete holder scan must find only that client and the matching broker.
+The socket cookie, process generations, credentials, prefix and broker
+connection must agree. The image check uses the mapped executable revision
+when available. If mapping information is restricted, the process image
+section must match a file the broker still has open at the same path,
+unchanged since before process creation. This uses the existing same-user
+snapshot model. Shared ports, replacement, incomplete evidence or conflicting
+observations cannot satisfy this check.
+
+To remember only outgoing UDP for a verified Windows application across
+server changes, select **Protocol** and leave remote address and port
+unchecked before clicking **Allow always**. This rule remains specific to
+the user, executable and Wine prefix. Existing TCP rules keep their scope.
+A saved Allow can start socket acceleration after fresh checks of ownership
+and policy, including on the first approved socket. Allow once does not
+create a fast-path grant.
+
 ## Observer lifetime
 
 The owner observer marks only itself as a Wine system process using the named

@@ -202,6 +202,25 @@ func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsO
 	if w.generation == "" || !row.matchesOpeningTCP(f, s, broker.UID) {
 		return nil
 	}
+	app := w.runtimeImageFile(broker, row)
+	if app == nil {
+		return nil
+	}
+	dump, _ := resolveDump(f)
+	sockets, err := dump()
+	if err != nil {
+		return nil
+	}
+	matches := receivers(sockets, f)
+	if len(matches) != 1 || matches[0].Cookie != s.Cookie || matches[0].Inode != s.Inode || matches[0].NetNS != s.NetNS || matches[0].UID != s.UID || matches[0].State != 2 || matches[0].Local != s.Local || matches[0].Remote != s.Remote {
+		return nil
+	}
+	return &WineConnectionReport{Application: *app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: row, Cookie: s.Cookie}
+}
+
+// Resolve a DOS image inside both filesystem views. A path or file stamp
+// alone is not evidence that the program holds a socket or is running.
+func (w *WineTable) runtimeImageFile(broker *Process, row WindowsOwner) *Application {
 	win := strings.ReplaceAll(row.Image, "\\", "/")
 	if len(win) < 4 || win[1:3] != ":/" || !((win[0] >= 'A' && win[0] <= 'Z') || (win[0] >= 'a' && win[0] <= 'z')) || strings.Contains("/"+win[3:]+"/", "/../") {
 		return nil
@@ -234,16 +253,7 @@ func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsO
 		return nil
 	}
 	app.Key = ApplicationKey(broker.UID, app)
-	dump, _ := resolveDump(f)
-	sockets, err := dump()
-	if err != nil {
-		return nil
-	}
-	matches := receivers(sockets, f)
-	if len(matches) != 1 || matches[0].Cookie != s.Cookie || matches[0].Inode != s.Inode || matches[0].NetNS != s.NetNS || matches[0].UID != s.UID || matches[0].State != 2 || matches[0].Local != s.Local || matches[0].Remote != s.Remote {
-		return nil
-	}
-	return &WineConnectionReport{Application: app, UID: broker.UID, BrokerPID: broker.PID, BrokerStart: broker.Start, Generation: w.generation, Row: row, Cookie: s.Cookie}
+	return &app
 }
 
 // Permit only the two specific incomplete-census outcomes for which the

@@ -1,3 +1,4 @@
+import { runtimeProcessLabel } from './prompt-summary';
 import { parseConnectionZone } from './connection-presentation';
 import { canManageRules, parseRule, type ClientState, type Decision, type ObservedSource, type RequestEvent, type Rule } from './protocol';
 import { authoritativePolicy } from './policy';
@@ -80,6 +81,7 @@ export interface RememberOption {
 export function rememberOptions(e: RequestEvent, applicationName: string): RememberOption[] {
   const incoming = e.flow.direction === 'incoming',
     f = e.remembered_filter,
+    runtimeOwner = runtimeProcessLabel(e),
     owner = e.attribution.owners.length === 1 ? e.attribution.owners[0] : undefined,
     address = f?.remote_address || hostOf(e.flow.remote),
     port = incoming
@@ -90,8 +92,8 @@ export function rememberOptions(e: RequestEvent, applicationName: string): Remem
     { field: 'protocol', label: e.flow.protocol.toUpperCase() || 'Protocol', caption: 'Protocol', value: e.flow.protocol.toUpperCase(), available: true },
     {
       field: 'process',
-      caption: 'Process', value: owner ? String(owner.pid) : '',
-      label: owner ? `Process ${owner.pid}` : 'Process',
+      caption: 'Process', value: runtimeOwner ?? (owner ? String(owner.pid) : ''),
+      label: runtimeOwner ?? (owner ? 'Process ' + owner.pid : 'Process'),
       available: !!owner && e.attribution.visibility_complete && !e.attribution.runtime_table,
       reason:
         owner && e.attribution.visibility_complete && !e.attribution.runtime_table

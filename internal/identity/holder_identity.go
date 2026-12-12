@@ -38,6 +38,13 @@ func readHolderFacts(h Holder, m HolderMember) (holderTaskFacts, error) {
 	if st, err := executableStat(base + "/exe"); err == nil {
 		f.Revision = statStamp(st)
 	}
+	if f.Exe == "" || f.Revision == "" || f.NetNS == "" || f.MountNS == "" || f.PIDNS == "" {
+		return f, fmt.Errorf("holder identity incomplete")
+	}
+	return holderCredentials(base, h.TGID, f)
+}
+
+func holderCredentials(base string, tgid int, f holderTaskFacts) (holderTaskFacts, error) {
 	status := readBound(base+"/status", 65537)
 	if len(status) == 0 || len(status) > 65536 || strings.Contains(string(status), "State:\tZ") {
 		return f, fmt.Errorf("holder status unavailable")
@@ -81,11 +88,11 @@ func readHolderFacts(h Holder, m HolderMember) (holderTaskFacts, error) {
 		}
 	}
 	f.Credentials = uid + "/" + gid + "/" + groups
-	if f.Group != h.TGID || uid == "" || gid == "" || groups == "" || f.Exe == "" || f.Revision == "" || f.NetNS == "" || f.MountNS == "" || f.PIDNS == "" {
+	if f.Group != tgid || uid == "" || gid == "" || groups == "" {
 		return f, fmt.Errorf("holder identity incomplete")
 	}
 	end, _, e := processStat(base)
-	if e != nil || end != start {
+	if e != nil || end != f.Start {
 		return f, fmt.Errorf("holder generation changed")
 	}
 	return f, nil

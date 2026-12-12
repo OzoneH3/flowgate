@@ -62,6 +62,9 @@ type Holder struct {
 type DescriptorReadFailure struct {
 	Errno              syscall.Errno `json:"errno,omitempty"`
 	conflictingHolders bool
+	// A refused link is only a target for a new census. Never deserialize
+	// it from a record, use it as an owner, or expose the proc path.
+	candidate *udpDescriptor
 }
 
 // Internal, census-local only. Two refused holders of the same socket must
@@ -527,7 +530,10 @@ func (p holderProc) recordRefusal(tgid int, g *holderGroup, socket string, err e
 	if failure == nil || failure.Errno == syscall.EACCES {
 		var errno syscall.Errno
 		errors.As(err, &errno)
-		failure = &DescriptorReadFailure{Errno: errno, conflictingHolders: failure != nil && failure.conflictingHolders}
+		if failure == nil {
+			failure = &DescriptorReadFailure{}
+		}
+		failure.Errno = errno
 		p.readFailures[socket] = failure
 	}
 	for path, matched := range g.paths {
@@ -546,6 +552,9 @@ func (p holderProc) recordRefusal(tgid int, g *holderGroup, socket string, err e
 			return
 		}
 		p.refusedTables[socket] = key
+		if p.iterator != nil && rep == tgid && !g.leaderExited && !t.zombie && (g.proven || g.leaderClass) {
+			failure.candidate = &udpDescriptor{key, path}
+		}
 	}
 }
 

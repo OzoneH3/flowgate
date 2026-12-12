@@ -376,10 +376,19 @@ func (e *Engine) ObserveResolved(f identity.Flow, token string, a identity.Attri
 	e.peerPrefetched = peers
 	defer func() { e.peerPrefetched = nil; e.mu.Unlock() }()
 	v := e.observeResolvedWithLinkLocked(f, token, a, &packetLinkObservation{device, known})
+	if v.State == "allowed" {
+		e.trackConfiguredSocketLocked(f, a, v.decided)
+	}
+	return v
+}
+
+// Called under the policy lock only after a fresh decision or retained-packet
+// recheck. The user's click, preview and original request never seed a grant.
+func (e *Engine) trackConfiguredSocketLocked(f identity.Flow, a identity.Attribution, rule *policy.Rule) {
 	// Deny/Ask/Once traffic must not create background census work. Only a
 	// configured application Allow is a candidate; publication still requires
 	// its own fresh observation and current policy check.
-	if v.State == "allowed" && v.decided != nil && v.decided.Action == "allow" && v.decided.Filter.Application != "" {
+	if rule != nil && rule.Action == "allow" && rule.Filter.Application != "" {
 		e.trackSocketFlowLocked(f)
 		// The first complete identity proof and current Allow are enough for a
 		// connection grant. Do not force a second ownership scan to authorize
@@ -394,7 +403,6 @@ func (e *Engine) ObserveResolved(f identity.Flow, token string, a identity.Attri
 			}
 		}
 	}
-	return v
 }
 
 // Caller holds e.mu. Shared by ordinary fresh attribution and explicit network
@@ -847,6 +855,7 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		}
 		if remembered != nil {
 			v.Rule = remembered.ID
+			v.decided = remembered
 			v.Permission = v.ScopePreviews[scope]
 			if reviewed != nil {
 				v.Permission = sentence
@@ -998,6 +1007,9 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 		act, rule, _, _ := e.policyLocked(v.Flow, a, e.Now())
 		if act != "allow" || rule != v.Rule {
 			return "drop"
+		}
+		if flow.Protocol == "udp" && flow.Direction == "outgoing" {
+			e.trackConfiguredSocketLocked(flow, a, e.ruleLocked(rule))
 		}
 	}
 	return "allow"
