@@ -29,45 +29,52 @@ func (d udpDescriptor) sameLiveTable(old, fresh *holderGroup, socket string) boo
 // Reinspect every member in a fresh group on a membership change. A rescan
 // shares the original deadline and task/FD limits. Never retry a credential,
 // process, descriptor or sharing disagreement.
-func (d udpDescriptor) checkTasks(c HolderCensus, client Holder, broker *Process, proof func(Holder, *Process, time.Time) (holderTaskFacts, bool)) string {
+func (d udpDescriptor) checkTasks(c HolderCensus, client Holder, broker *Process, proof func(Holder, *Process, time.Time) (holderTaskFacts, error)) string {
 	pid := d.table.group
 	g := c.groups[pid]
 	p := c.src
 	if g == nil || c.budget == nil {
 		return "missing client"
 	}
-	// One refresh at most. A membership change can be observed just
-	// before or just after reading the task credentials. In either case
-	// discard the old member list and bookend the whole new set.
-	topology := p.sameTopology(pid, g)
+	// Only a confirmed worker exit or changed membership can trigger the
+	// one fresh scan. A readable disagreement always terminates the check.
 	var previous holderTaskFacts
-	for attempt := 0; attempt < 2; attempt++ {
-		if topology != nil {
-			if topology.Error() != "membership_changed" {
-				return "client topology"
-			}
-			fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
-			if code != "" || !d.sameLiveTable(g, fresh, client.Socket) {
-				return "client membership"
-			}
-			g = fresh
-			client = g.holders(pid)[0]
-			attempt = 1
+	check := func() string {
+		before, err := proof(client, broker, c.deadline)
+		if previous.Group != 0 && before.Group != 0 && !previous.sameIdentity(before) {
+			return "client identity changed"
 		}
-		before, ok := proof(client, broker, c.deadline)
-		if !ok || (previous.Group != 0 && !previous.sameIdentity(before)) {
+		previous = before
+		if err == errHolderGone {
+			return "membership_changed"
+		}
+		if err != nil {
 			return "initial task identity"
 		}
-		topology = p.recheckGroup(pid, g)
-		if topology != nil {
-			previous = before
-			continue
+		if err := p.recheckGroup(pid, g); err != nil {
+			return err.Error()
 		}
-		after, ok := proof(client, broker, c.deadline)
-		if !ok || before != after || p.late() {
+		after, err := proof(client, broker, c.deadline)
+		if err == errHolderGone && (after.Group == 0 || before.sameIdentity(after)) {
+			return "membership_changed"
+		}
+		if err != nil || before != after || p.late() {
 			return "final task identity"
 		}
 		return ""
 	}
-	return "client recheck"
+	if err := p.sameTopology(pid, g); err != nil {
+		if err.Error() != "membership_changed" {
+			return "client topology"
+		}
+	} else if stage := check(); stage != "membership_changed" {
+		return stage
+	}
+	fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
+	if code != "" || !d.sameLiveTable(g, fresh, client.Socket) {
+		return "client membership"
+	}
+	g = fresh
+	client = fresh.holders(pid)[0]
+	return check()
 }

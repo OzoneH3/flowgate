@@ -3,6 +3,7 @@ package identity
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -147,11 +148,25 @@ func brokerImageFD(b *Process, app *Application, start string, section []uint64)
 	return ""
 }
 
+var errUDPTaskIdentity = errors.New("unverified client task")
+
+// A failed metadata read alone cannot establish that a task exited. Only
+// a missing worker directory permits a fresh observation. A missing leader
+// or a readable contradiction always refuses this attempt.
+func udpTaskReadError(base string, leader bool) error {
+	if !leader {
+		if _, err := os.Stat(base); holderGone(err) {
+			return errHolderGone
+		}
+	}
+	return errUDPTaskIdentity
+}
+
 // Bookend every task in the selected shared table. A readable disagreement
 // is terminal. Credentials, PID/start and TGID are mandatory even when exe
 // and namespace links are restricted. In that case the Windows/Linux PID
 // join, image section, broker file and live Unix peer must all corroborate.
-func udpTaskProof(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bool) {
+func udpTaskProof(h Holder, b *Process, deadline time.Time) (holderTaskFacts, error) {
 	// Keep the window between the thread snapshot and its recheck short.
 	// Every member is still inspected. Only reads on disjoint slices overlap.
 	if len(h.Members) < 64 {
@@ -159,7 +174,7 @@ func udpTaskProof(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bo
 	}
 	const parts = 4
 	var results [parts]holderTaskFacts
-	var valid [parts]bool
+	var failures [parts]error
 	var wg sync.WaitGroup
 	for i := range parts {
 		part := h
@@ -167,23 +182,44 @@ func udpTaskProof(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bo
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], valid[i] = udpTaskRange(part, b, deadline)
+			results[i], failures[i] = udpTaskRange(part, b, deadline)
 		}()
 	}
 	wg.Wait()
-	for i := range parts {
-		if !valid[i] || !results[0].sameIdentity(results[i]) {
-			return holderTaskFacts{}, false
+	// A disappearing worker must not mask a disagreement in a different
+	// part of the task list. Check all completed reads before retrying.
+	var first holderTaskFacts
+	var missing bool
+	for i, err := range failures {
+		if err != nil {
+			if err != errHolderGone {
+				return holderTaskFacts{}, err
+			}
+			missing = true
+		}
+		if results[i].Group != 0 {
+			if first.Group != 0 && !first.sameIdentity(results[i]) {
+				return holderTaskFacts{}, errUDPTaskIdentity
+			}
+			if first.Group == 0 {
+				first = results[i]
+			}
 		}
 	}
-	return results[0], !time.Now().After(deadline)
+	if time.Now().After(deadline) {
+		return first, errUDPTaskIdentity
+	}
+	if missing {
+		return first, errHolderGone
+	}
+	return results[0], nil
 }
 
-func udpTaskRange(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bool) {
+func udpTaskRange(h Holder, b *Process, deadline time.Time) (holderTaskFacts, error) {
 	var first holderTaskFacts
 	for i, m := range h.Members {
 		if time.Now().After(deadline) {
-			return first, false
+			return first, errUDPTaskIdentity
 		}
 		base := fmt.Sprintf("/proc/%d/task/%d", h.TGID, m.TID)
 		facts := holderTaskFacts{Start: m.Start}
@@ -198,26 +234,38 @@ func udpTaskRange(h Holder, b *Process, deadline time.Time) (holderTaskFacts, bo
 			if os.IsPermission(err) {
 				continue
 			}
-			if err != nil || value == "" || (part.expected != "" && value != part.expected) {
-				return first, false
+			if err != nil {
+				if holderGone(err) {
+					return first, udpTaskReadError(base, m.TID == h.TGID)
+				}
+				return first, errUDPTaskIdentity
+			}
+			if value == "" || (part.expected != "" && value != part.expected) {
+				return first, errUDPTaskIdentity
 			}
 			*part.value = value
 		}
 		if facts.Exe != "" {
 			facts.Revision = stamp(base + "/exe")
 			if facts.Revision == "" {
-				return first, false
+				return first, udpTaskReadError(base, m.TID == h.TGID)
 			}
 		}
 		current, err := holderCredentials(base, h.TGID, facts)
 		uid := b.UID
-		if err != nil || current.UID != uid || !strings.HasPrefix(current.Credentials, fmt.Sprintf("%d:%d:%d:%d/", uid, uid, uid, uid)) ||
+		if err != nil {
+			return first, udpTaskReadError(base, m.TID == h.TGID)
+		}
+		if current.UID != uid || !strings.HasPrefix(current.Credentials, fmt.Sprintf("%d:%d:%d:%d/", uid, uid, uid, uid)) ||
 			i > 0 && !first.sameIdentity(current) {
-			return first, false
+			return first, errUDPTaskIdentity
 		}
 		if i == 0 {
 			first = current
 		}
 	}
-	return first, len(h.Members) > 0
+	if len(h.Members) == 0 {
+		return first, errUDPTaskIdentity
+	}
+	return first, nil
 }

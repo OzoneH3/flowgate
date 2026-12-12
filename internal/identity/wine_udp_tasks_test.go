@@ -9,7 +9,7 @@ import (
 
 func TestUDPClientMembership(t *testing.T) {
 	for _, change := range []string{
-		"steady", "joined", "left", "private", "copied", "unproven", "reused tid", "reused leader",
+		"steady", "exit before", "exit after", "exit with conflict", "joined", "left", "private", "copied", "unproven", "reused tid", "reused leader",
 		"lost leader", "replaced fd", "moved fd", "new alias", "added during inspection", "late copy", "late credentials",
 		"credential disagreement", "unreadable member", "inaccessible group",
 		"fd budget", "task budget", "deadline",
@@ -26,7 +26,7 @@ func TestUDPClientMembership(t *testing.T) {
 			group := f.groups[10]
 			add := func() { group[13] = &censusTask{"1003", false, 1} }
 			switch change {
-			case "steady", "added during inspection", "late copy", "late credentials":
+			case "steady", "exit before", "exit after", "exit with conflict", "added during inspection", "late copy", "late credentials":
 			case "left":
 				delete(group, 12)
 			default:
@@ -62,7 +62,7 @@ func TestUDPClientMembership(t *testing.T) {
 				f.now = c.deadline.Add(time.Second)
 			}
 			var calls int
-			proof := func(current Holder, _ *Process, until time.Time) (holderTaskFacts, bool) {
+			proof := func(current Holder, _ *Process, until time.Time) (holderTaskFacts, error) {
 				calls++
 				if !until.Equal(c.deadline) || current.FDPath != d.path || current.Socket != s1 {
 					t.Fatal("proof target changed")
@@ -87,13 +87,29 @@ func TestUDPClientMembership(t *testing.T) {
 				if (change == "credential disagreement" || change == "late credentials") && calls > 1 {
 					facts.UID++
 				}
-				return facts, change != "unreadable member"
+				if change == "unreadable member" {
+					return facts, errUDPTaskIdentity
+				}
+				if change == "exit before" && calls == 1 || (change == "exit after" || change == "exit with conflict") && calls == 2 {
+					delete(group, 12)
+					if change == "exit with conflict" {
+						facts.UID++
+					}
+					return facts, errHolderGone
+				}
+				if (change == "exit before" && calls > 1 || change == "exit after" && calls > 2) && len(current.Members) != 2 {
+					t.Fatal("kept the exited worker")
+				}
+				return facts, nil
 			}
 			stage := d.checkTasks(c, h, &Process{}, proof)
 			want := change == "steady" || change == "joined" || change == "left"
 			wantCalls := 2
-			if change == "added during inspection" {
+			if change == "added during inspection" || change == "exit before" {
 				want, wantCalls = true, 3
+			}
+			if change == "exit after" {
+				want, wantCalls = true, 4
 			}
 			if (stage == "") != want || want && calls != wantCalls {
 				t.Fatalf("failure stage %q calls %d", stage, calls)
