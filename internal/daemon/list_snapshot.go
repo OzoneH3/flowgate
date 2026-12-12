@@ -34,6 +34,10 @@ type ListSnapshot struct {
 }
 
 type publishedList struct {
+	// First published revision of each continuously pending request. A waiter
+	// can catch an arrival even if it reconnects after that publication.
+	pending       map[string]uint64
+	next          chan struct{}
 	targets       map[string]identity.PermissionTarget // presentation only, immutable after publish
 	data          []byte
 	socketHints   socketFastPathHints
@@ -44,6 +48,8 @@ type publishedList struct {
 	at            time.Time
 }
 type listReadState struct {
+	promptWake  chan struct{} // nonblocking, coalesced, initialized before use
+	waiters     atomic.Int32
 	published   atomic.Pointer[publishedList]
 	publishMu   sync.Mutex // serializes capture through publication, including ack barriers
 	revision    uint64
@@ -70,7 +76,14 @@ func (e *Engine) listEventLocked(v *Event, now time.Time) Event {
 func (s *listReadState) publish(e *Engine) error {
 	s.publishMu.Lock()
 	defer s.publishMu.Unlock()
+	previous := s.published.Load()
+	var pending map[string]uint64
 	e.mu.Lock()
+	// This snapshot includes every arrival that has signalled so far.
+	select {
+	case <-s.promptWake:
+	default:
+	}
 	now := e.Now()
 	e.refreshZonesLocked()
 	e.expire(now)
@@ -84,7 +97,18 @@ func (s *listReadState) publish(e *Engine) error {
 		if target := identity.DescribePermissionTarget(event.Attribution); target != nil {
 			targets[event.ID] = *target
 		}
-		view.Events = append(view.Events, e.listEventLocked(event, now))
+		row := e.listEventLocked(event, now)
+		view.Events = append(view.Events, row)
+		if row.State == "awaiting-decision" {
+			if pending == nil {
+				pending = make(map[string]uint64)
+			}
+			since := s.revision + 1
+			if previous != nil && previous.pending[row.ID] != 0 {
+				since = previous.pending[row.ID]
+			}
+			pending[row.ID] = since
+		}
 	}
 	for _, rule := range e.rules {
 		view.Rules = append(view.Rules, rule)
@@ -119,12 +143,18 @@ func (s *listReadState) publish(e *Engine) error {
 		return fmt.Errorf("publish request snapshot: %w", err)
 	}
 	s.revision++
-	s.published.Store(&publishedList{socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
+	s.published.Store(&publishedList{pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
+	if previous != nil && previous.next != nil {
+		close(previous.next)
+	}
 	return nil
 }
 
 func (s *listReadState) read(uid uint32, admin bool, now time.Time) (ListSnapshot, error) {
-	p := s.published.Load()
+	return s.published.Load().read(uid, admin, now)
+}
+
+func (p *publishedList) read(uid uint32, admin bool, now time.Time) (ListSnapshot, error) {
 	if p == nil {
 		return ListSnapshot{}, fmt.Errorf("request snapshot unavailable")
 	}
@@ -189,14 +219,20 @@ func (s *listReadState) acquire(e *Engine) (func(), error) {
 			defer close(done)
 			ticker := time.NewTicker(listSnapshotInterval)
 			defer ticker.Stop()
+			wake := s.promptWake
 			for {
 				select {
 				case <-stop:
 					return
+				case <-wake:
+					// At most one extra publication per normal interval, even
+					// during a burst. Never publish from the packet worker.
+					wake = nil
 				case <-ticker.C:
-					if err := s.publish(e); err != nil {
-						log.Print(err)
-					}
+					wake = s.promptWake
+				}
+				if err := s.publish(e); err != nil {
+					log.Print(err)
 				}
 			}
 		}()

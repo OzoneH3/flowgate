@@ -468,6 +468,18 @@ Readers project elapsed deadlines and lease expiry on their own copies. These
 copies never authorize decisions: live mutation handlers validate authority,
 identity, generation, deadlines and the selected scope.
 
+When a control `list` advertises `pending-wakeup-v1`, the desktop can additionally
+send one read-only `pending-wait` with that list's `generation` and decimal
+`after_snapshot` revision. The daemon waits up to two seconds. A new pending
+request visible to the peer returns a newer `snapshot_revision` and `snapshot_at`.
+An idle timeout omits both fields. The hint contains no request or rule data.
+The desktop fetches the ordinary list before it shows or changes a card.
+It keeps polling every 750 ms even when the wait is unavailable or interrupted.
+
+Up to four waits can be active per engine. Additional waits return `busy`.
+While a client waits, a new pending request can wake the publisher once per
+250 ms interval. Packet processing never waits for a client to read the hint.
+
 Mutations and revalidating previews publish before their acknowledgement; pure
 status, log and policy queries reuse the last publication. Clients
 ignore older snapshots and lists that were already in flight when a decision

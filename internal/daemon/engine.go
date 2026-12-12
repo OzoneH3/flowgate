@@ -197,7 +197,12 @@ type Engine struct {
 }
 
 func New(timeout time.Duration) *Engine {
-	return &Engine{Zones: identity.DefaultNetworkZones(), Generation: randomID(), events: map[string]*Event{}, Resolve: identity.NewUDPAttributionReuse(identity.Resolve).Resolve, LocalPeer: identity.ResolveLocalPeer, Now: time.Now, Timeout: timeout, Max: 256}
+	return &Engine{
+		Zones: identity.DefaultNetworkZones(), Generation: randomID(), events: map[string]*Event{},
+		Resolve: identity.NewUDPAttributionReuse(identity.Resolve).Resolve, LocalPeer: identity.ResolveLocalPeer,
+		Now: time.Now, Timeout: timeout, Max: 256,
+		listReads: listReadState{promptWake: make(chan struct{}, 1)},
+	}
 }
 func randomID() string {
 	var b [16]byte
@@ -618,6 +623,12 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	}
 	e.events[key] = &v
 	e.retainRequestLocked(&v, a)
+	if v.State == "awaiting-decision" && e.listReads.waiters.Load() > 0 {
+		select {
+		case e.listReads.promptWake <- struct{}{}:
+		default:
+		}
+	}
 	return v
 }
 func (e *Engine) List(uid uint32, admin bool) []Event {

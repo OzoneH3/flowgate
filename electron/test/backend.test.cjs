@@ -34,6 +34,104 @@ const response = (e) => ({
   events: [e],
 });
 const answer = { generation: 'gen-1', id: 'request-1', action: 'allow', scope: 'once' };
+
+// Keep the regular list timer under test control. Any extra list below must
+// have come from the hint or an explicit refresh.
+async function wakeFixture(t, capable = true) {
+  const requests = [];
+  const until = async (fn) => {
+    for (let i = 0; i < 200; i++) {
+      if (fn()) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.fail('Timed out waiting for control request');
+  };
+  const endpoint = await fixture(t, (socket, q) => {
+    assert(['list', 'pending-wait'].includes(q.operation), 'no decision from a hint');
+    requests.push({socket, q});
+  });
+  const b = new Backend(endpoint + '-offline', endpoint, () => {});
+  const next = async (operation) => {
+    await until(() => requests.length);
+    const {socket, q} = requests.shift();
+    assert.equal(q.operation, operation);
+    return {
+      q, socket,
+      reply(revision, override = {}) {
+        socket.end(JSON.stringify({
+          ...response(event()), events: [], read_only: operation === 'pending-wait',
+          capabilities: capable ? ['pending-wakeup-v1'] : [],
+          snapshot_revision: String(revision), snapshot_at: new Date().toISOString(),
+          ...override,
+        }) + '\n');
+      },
+    };
+  };
+  t.mock.timers.enable({apis: ['setInterval']});
+  t.after(() => b.stop());
+  b.start();
+  (await next('list')).reply(1);
+  await until(() => b.view().control.connected);
+  return {b, next, requests, until};
+}
+
+test('a pending wake only reads the list, which owns the request and its generation', async (t) => {
+  const {b, next, until} = await wakeFixture(t);
+  const first = await next('pending-wait');
+  assert.equal(first.q.after_snapshot, '1');
+  assert.equal(first.q.generation, 'gen-1');
+  first.reply(2, {events: [{...event(), id: 'hint-only'}]});
+  const list = await next('list');
+  assert.equal(b.view().control.events.length, 0);
+  list.reply(2, {events: [event()]});
+  const second = await next('pending-wait');
+  assert.equal(second.q.after_snapshot, '2');
+  assert.deepEqual(b.view().control.events.map(e => e.id), ['request-1']);
+  b.stop();
+  await until(() => second.socket.destroyed);
+});
+
+for (const fresh of [false, true]) {
+  test('pending wake during a ' + (fresh ? 'fresh' : 'stale') + ' list coalesces correctly', async (t) => {
+    const {b, next} = await wakeFixture(t);
+    const waiting = await next('pending-wait');
+    const refresh = b.pollControl();
+    const running = await next('list');
+    waiting.reply(3);
+    running.reply(fresh ? 3 : 2);
+    await refresh;
+    if (!fresh) (await next('list')).reply(3);
+    assert.equal((await next('pending-wait')).q.after_snapshot, '3');
+  });
+}
+
+test('lost and wrong-generation hints leave regular polling and the pending list intact', async (t) => {
+  const {b, next, until} = await wakeFixture(t);
+  (await next('pending-wait')).socket.destroy();
+  await until(() => !b.pendingWait);
+  t.mock.timers.tick(750);
+  (await next('list')).reply(2, {events: [event()]});
+  (await next('pending-wait')).reply(3, {generation: 'wrong'});
+  await until(() => !b.pendingWait);
+  assert.equal(b.view().control.events[0].id, 'request-1');
+  assert.equal(b.view().control.generation, 'gen-1');
+  assert.equal(b.view().control.connected, true);
+  t.mock.timers.tick(750);
+  (await next('list')).reply(1, {generation: 'gen-2'});
+  const nextWait = await next('pending-wait');
+  assert.equal(nextWait.q.after_snapshot, '1');
+  assert.equal(nextWait.q.generation, 'gen-2');
+});
+
+test('a daemon without the pending capability receives only regular lists', async (t) => {
+  const {b, next, requests} = await wakeFixture(t, false);
+  t.mock.timers.tick(750);
+  (await next('list')).reply(2, {events: [event()]});
+  await b.pollControl();
+  assert.equal(b.view().control.events.length, 1);
+  assert.equal(requests.length, 0);
+});
+
 test('ambiguous acknowledgement locks request, reconnect never replays', async (t) => {
   let decisions = 0;
   const e = event();

@@ -63,11 +63,12 @@ export function call(
   path: string,
   request: { operation: string; [key: string]: unknown },
   timeoutMs = 3500,
+  signal?: AbortSignal,
 ): Promise<Reply> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 24000)
     throw Error('Invalid backend timeout');
   return new Promise((resolve, reject) => {
-    const socket = net.createConnection({ path });
+    const socket = net.createConnection({ path, signal });
     let chunks: Buffer[] = [];
     let size = 0;
     let finished = false;
@@ -227,6 +228,7 @@ export class Backend {
   }
   stop() {
     this.stopped = true;
+    this.pendingWait?.abort();
     for (const t of this.timers) clearInterval(t);
     // Pending receipt-check delays end now; no timer keeps the process alive.
     for (const cancel of [...this.receiptWaits]) cancel();
@@ -402,6 +404,43 @@ export class Backend {
       this.emit();
     }
   }
+  private pendingWait?: AbortController;
+  // Keep the 750 ms list as the fallback and sole source of request data.
+  // A hint cannot settle a request, advance a revision or submit a decision.
+  private watchPending() {
+    const endpoint = this.controller, generation = this.snapshotGeneration, after = this.snapshotRevision;
+    if (this.pendingWait || this.stopped || !this.timers.length || !endpoint || !after ||
+        !this.state.control.connected || !this.state.control.capabilities?.includes('pending-wakeup-v1')) return;
+    const wait = this.pendingWait = new AbortController();
+    const current = () => !this.stopped && this.controller === endpoint &&
+      this.snapshotGeneration === generation && this.state.control.connected;
+    const start = performance.now();
+    void call(endpoint, {
+      operation: 'pending-wait', generation, after_snapshot: after.toString(),
+    }, 2750, wait.signal).then(async (hint) => {
+      if (!current() || hint.error || !hint.read_only || hint.generation !== generation ||
+          !hint.capabilities?.includes('pending-wakeup-v1')) return;
+      if (hint.snapshot_revision) {
+        const revision = BigInt(hint.snapshot_revision);
+        if (revision <= after) return;
+        // A regular list may already be carrying this request, or may have
+        // been issued just before it. Wait for it before deciding to refresh.
+        await this.controlFlight;
+        if (!current()) return;
+        if (this.snapshotRevision < revision) await this.pollControl();
+        if (!current() || this.snapshotRevision < revision) return;
+      } else if (performance.now() - start < 1000) {
+        // A healthy idle wait takes two seconds. Avoid a tight reconnect loop.
+        return;
+      }
+      this.pendingWait = undefined;
+      this.watchPending();
+    }).catch(() => {
+      // Older/restarting or saturated daemon. The next list retries if supported.
+    }).finally(() => {
+      if (this.pendingWait === wait) this.pendingWait = undefined;
+    });
+  }
   pollControl(): Promise<void> {
     if (this.controlFlight) {
       if (this.controlEpoch === this.mutationEpoch) return this.controlFlight;
@@ -554,7 +593,10 @@ export class Backend {
       if (readEpoch !== this.mutationEpoch || this.controller !== endpoint || this.stopped) return;
       this.emit();
       if (!this.state.control.connected) this.policyEpoch++;
-      else void this.pollPolicy();
+      else {
+        this.watchPending();
+        void this.pollPolicy();
+      }
     }
   }
   // One bounded batch, driven by the existing control loop. Pending requests do not

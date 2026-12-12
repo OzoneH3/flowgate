@@ -29,7 +29,10 @@ function outputSelection(pid: number, outputName?: string, retainOutput = false)
     const output=current || (primary && fullscreenOn(primary) ? (workspace.screens.find(o=>o!==primary && !fullscreenOn(o)) || primary) : primary);`;
 }
 const WARM_TICKS = 10;
-const OPEN_TICKS = 20;
+// Restore the already mapped surface immediately and check its first frames
+// at display cadence. Give slow Wayland configures the same full second.
+const OPEN_INTERVAL = 16;
+const OPEN_TICKS = Math.ceil(1000 / OPEN_INTERVAL);
 // Signal completion through KWin's own, uniquely named script registration.
 // The renderer must wait for the real reveal. A zero-opacity Wayland surface
 // can still receive input.
@@ -81,7 +84,7 @@ QtObject {
   ${warm ? '' : `Component.onCompleted: { workspace.windowAdded.connect(root.added); for(const w of workspace.stackingOrder) added(w); }
   Component.onDestruction: { workspace.windowAdded.disconnect(root.added); if(target) target.opacity=${reveal ? 1 : 0}; }`}
   property var state: ({ticks:0, nativeID:null, previous:"", stable:0, applied:0, waited:0, confirmed:0, output:null})
-  property Timer clock: Timer { interval:50; repeat:true; running:true; onTriggered:root.tick() }
+  property Timer clock: Timer { interval:${opening ? OPEN_INTERVAL : 50}; ${opening ? 'triggeredOnStart:true; ' : ''}repeat:true; running:true; onTriggered:root.tick() }
   function tick() {
     const s=state;
     if (++s.ticks>${maxTicks}) {
@@ -127,9 +130,9 @@ QtObject {
     }
     const sized=Math.abs(g.width-width)<=1 && Math.abs(g.height-height)<=1;
     ${opening ? `
-    if(!sized && s.ticks<${OPEN_TICKS - 2}) {
+    if(!sized && s.ticks<${Math.ceil(900 / OPEN_INTERVAL) + 1}) {
       s.confirmed=0;
-      if(++s.waited===8) w.frameGeometry={x:x,y:y,width:width,height:height};
+      if(++s.waited===${Math.ceil(400 / OPEN_INTERVAL)}) w.frameGeometry={x:x,y:y,width:width,height:height};
       return;
     }
     ` : 'if(!sized && s.ticks<8) return;'}
@@ -425,8 +428,8 @@ export async function resizeKDEPrompt(
         : hidePromptQML(pid, windowID, key),
     );
     if (!visible) return await waitForPlacement(registration, 600, 40);
-    const maxTicks = retainOutput ? WARM_TICKS : OPEN_TICKS;
-    return await waitForPlacement(registration, (maxTicks + 1) * 50 + 250, retainOutput ? 80 : 155);
+    if (retainOutput) return await waitForPlacement(registration, (WARM_TICKS + 1) * 50 + 250, 80);
+    return await waitForPlacement(registration, OPEN_TICKS * OPEN_INTERVAL + 250, 3 * OPEN_INTERVAL);
   } catch (error) {
     console.info('FlowGate: compositor resize unavailable:', String(error));
     return false;

@@ -31,6 +31,7 @@ const DaemonProfileCapability = "daemon-profile-v1"
 var apiProfileContext = pprof.WithLabels(context.Background(), pprof.Labels("flowgate_work", "api"))
 
 type Request struct {
+	AfterSnapshot         string                 `json:"after_snapshot,omitempty"`
 	MutationID            string                 `json:"mutation_id,omitempty"`
 	ApplicationRuleDelete *ApplicationRuleDelete `json:"application_rule_delete,omitempty"`
 
@@ -228,6 +229,23 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						return
 					}
 					r := Response{Build: e.Build, Capabilities: []string{ConditionalDeleteCapability, ConditionalMutationCapability, "explicit-administrator-v1"}, Version: 1, Generation: e.Generation, ReadOnly: readonly, Mode: e.Mode, ServerTime: time.Now(), PeerUID: cred.Uid}
+					if e.APIUID != nil && cred.Uid != *e.APIUID && cred.Uid != 0 {
+						continueResponse(c, r)
+						return
+					}
+					var q Request
+					scanner := bufio.NewScanner(c)
+					scanner.Buffer(make([]byte, 1024), 16384)
+					if !scanner.Scan() {
+						return
+					}
+					valid := json.Unmarshal(scanner.Bytes(), &q) == nil && q.Version == 1
+					if valid && q.Operation == "pending-wait" {
+						// No activity, policy, health or runtime queries on an idle wait.
+						hint := e.pendingHint(q, cred.Uid, e.administrator(cred.Uid), readonly)
+						json.NewEncoder(c).Encode(hint)
+						return
+					}
 					holders := identity.HolderEnumeration()
 					r.HolderEnumeration = &holders
 					r.SocketAuthorization = e.PublishedSocketAuthorizationStatus()
@@ -284,10 +302,6 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						r.Capabilities = append(r.Capabilities, ConnectionAnalysisCapability)
 					}
 					stopAfterResponse := false
-					if e.APIUID != nil && cred.Uid != *e.APIUID && cred.Uid != 0 {
-						continueResponse(c, r)
-						return
-					}
 					if e.Evaluation != nil {
 						v := e.Evaluation.Status()
 						r.Evaluation = &v
@@ -328,13 +342,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						s := trafficStatusFor(e.Traffic.Status(), admin)
 						r.TrafficMonitor = &s
 					}
-					var q Request
-					scanner := bufio.NewScanner(c)
-					scanner.Buffer(make([]byte, 1024), 16384)
-					if !scanner.Scan() {
-						return
-					}
-					if err = json.Unmarshal(scanner.Bytes(), &q); err != nil || q.Version != 1 {
+					if !valid {
 						r.Error = "invalid v1 request"
 						r.ErrorCode = "invalid_request"
 					} else {
@@ -834,6 +842,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								r.Error = "not authorized"
 								r.ErrorCode = "forbidden"
 							} else {
+								if !readonly && e.Mode != "host-monitor" {
+									r.Capabilities = append(r.Capabilities, PendingWakeCapability)
+								}
 								if e.Activity != nil {
 									snapshot := ClassifyActivity(e.Activity(), *r.NetworkZones)
 									projected := e.activityForPeer(snapshot, cred.Uid, admin)

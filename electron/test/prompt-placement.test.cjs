@@ -301,6 +301,22 @@ test('a new popup returns to primary after fullscreen ends on the reused window'
   assert.deepEqual({ ...permission.frameGeometry }, { x: 3320, y: 620, width: 520, height: 460 });
 });
 
+test('only a warm opening starts immediately and probes at frame cadence', () => {
+  const { placementQML } = require('../dist/test/prompt-placement.cjs');
+  const qml = (warm, retain) => placementQML(
+    42, 7, {x: 0, y: 0, width: 745, height: 686}, 'DP-1', true, warm, retain,
+  );
+  const opening = qml(true, false);
+  const interval = Number(opening.match(/Timer \{ interval:(\d+); triggeredOnStart:true/)[1]);
+  const ticks = Number(opening.match(/\+\+s\.ticks>(\d+)/)[1]);
+  assert(interval > 0 && interval <= 17);
+  assert(ticks * interval >= 1000, 'retain the slow-configure budget');
+  for (const other of [qml(false, false), qml(true, true)]) {
+    assert.match(other, /Timer \{ interval:50; repeat:true/);
+    assert.doesNotMatch(other, /triggeredOnStart:true/);
+  }
+});
+
 test('a newly opened KDE popup waits invisibly for its measured height', () => {
   const { placementQML } = require('../dist/test/prompt-placement.cjs');
   const area = { x: 0, y: 30, width: 1920, height: 1050 };
