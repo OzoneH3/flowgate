@@ -127,7 +127,7 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 	}
 	c := p.censusBudget(map[string]bool{socketName: true}, defaultHolderLimits, budget)
 	if !c.Complete || len(c.Holders) != 2 {
-		return Attribution{}, "holder census"
+		return Attribution{}, "holder census (" + strings.Join(c.Issues, ", ") + ")"
 	}
 	// The broker is inspected normally. The second (and only other)
 	// table must belong to the independently identified Wine client.
@@ -139,24 +139,34 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		client.LeaderExited || !client.Proven || client.GroupStart != d.table.start || client.FDPath != d.path {
 		return Attribution{}, "holder set"
 	}
-	before, ok := udpTaskProof(client, broker, budget.deadline)
-	if !ok {
-		return Attribution{}, "initial task identity"
-	}
-	// Keep the full set of groups for RecheckDetail, including the client.
+	// Only the server uses ordinary process inspection. Check the client
+	// immediately around its own descriptor read, rather than holding an
+	// old thread list while scanning every other process on the machine.
 	serverCensus := c
 	serverCensus.Holders = []Holder{server}
+	clientStage := "client group missing"
+	recheck := func() HolderRecheck {
+		return c.recheckWith(func(tgid int, group *holderGroup) error {
+			if tgid != pid {
+				return c.src.recheckGroup(tgid, group)
+			}
+			clientStage = d.checkTasks(c, client, broker, udpTaskProof)
+			if clientStage != "" {
+				return errors.New("client_identity_unverified")
+			}
+			return nil
+		})
+	}
 	ids := inspectHolderIdentitiesWith(serverCensus, Inspect, readHolderFacts, func(path, target string) bool {
 		actual, err := p.readlink(path)
 		return err == nil && actual == target
-	}, c.RecheckDetail)
+	}, recheck)
+	if clientStage != "" {
+		return Attribution{}, clientStage
+	}
 	owners := ids.Owners[socketName]
 	if !ids.Complete || len(owners) != 1 || !sameBrokerGeneration(*broker, owners) || clientSockets == nil {
 		return Attribution{}, "holder recheck"
-	}
-	after, ok := udpTaskProof(client, broker, budget.deadline)
-	if !ok || before != after {
-		return Attribution{}, "final task identity"
 	}
 	bf, err := socketFDs(broker.PID)
 	if err != nil {
@@ -194,8 +204,13 @@ func (w *WineTable) resolveDeniedUDP(f Flow, a Attribution, b *Process, serverVa
 		a.Reason += "; UDP verification failed at " + stage
 		return a
 	}
-	if !a.wineReportEligible() || a.DescriptorReadFailure == nil || a.DescriptorReadFailure.candidate == nil ||
-		len(a.Sockets) != 1 || len(a.Owners) != 1 || b.PID != a.Owners[0].PID || w.session == nil ||
+	if !a.wineReportEligible() {
+		return reject("native census (" + strings.Join(a.diagnosticIssues, ", ") + ")")
+	}
+	if a.DescriptorReadFailure == nil || a.DescriptorReadFailure.candidate == nil {
+		return reject("client descriptor")
+	}
+	if len(a.Sockets) != 1 || len(a.Owners) != 1 || b.PID != a.Owners[0].PID || w.session == nil ||
 		w.prefix == "" || b.Application.Prefix != w.prefix || w.generation == "" || !serverValid(b) {
 		return reject("initial holder or session")
 	}

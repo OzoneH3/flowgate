@@ -139,6 +139,13 @@ func holderSet(g *holderGroup, tgid int) []string {
 // difference (new or lost tables, lost sockets, exited leader, unproven group)
 // refuses the group.
 func (c HolderCensus) RecheckDetail() HolderRecheck {
+	return c.recheckWith(c.src.recheckGroup)
+}
+
+// The restricted UDP observer also verifies client task facts immediately
+// around that group's descriptor recheck. Keep the whole census, including
+// the independent search for new holders, common to both paths.
+func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) HolderRecheck {
 	d := HolderRecheck{Groups: map[int]string{}}
 	if !c.Complete {
 		d.Err = errors.New("census_incomplete")
@@ -177,7 +184,7 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 			global("time_limit")
 			return d
 		}
-		err := p.recheckGroup(tgid, old)
+		err := checkGroup(tgid, old)
 		if err == nil {
 			continue
 		}
