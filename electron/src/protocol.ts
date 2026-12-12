@@ -157,6 +157,7 @@ export interface Traffic {
 export interface RuntimeApplication { display_verified_at?: string; display_source?: string; application: Application; uid: number; evidence: RuntimeTable; }
 export interface RuntimeTable { runtime: string; prefix: string; broker_pid: number; broker_start_ticks: string; socket_cookie: string; uid: number; method: string; windows_handle_holders: {pid:number; creation_time:string; image:string}[]; }
 export interface SocketRow {
+  checked_holder?: { pid: number; start_ticks: string; uid: number; executable: string; revision: string };
   shared_executable?: string;
   // Display only. Never pass an opening observation to runtimeWitness.
   wine_opening?: {
@@ -889,6 +890,19 @@ function sharedExecutable(row: Record<string, unknown>, processes: Record<string
       p.application.revision === holders[0].application.revision) && new Set(holders.map(p => p.uid)).size > 1)
     return path;
 }
+function checkedHolder(row: Record<string, unknown>, socket: Record<string, unknown>): SocketRow['checked_holder'] {
+  if (!row.checked_holder || row.ownership_category !== 'holder-metadata-unavailable' ||
+      row.display_application || row.runtime_application || row.wine_opening || row.shared_executable ||
+      !Array.isArray(row.owners) || row.owners.length || !Number.isSafeInteger(socket.inode) || number(socket.inode) <= 0 ||
+      !string(socket.netns) || !/^[0-9a-f]{16}$/.test(string(socket.cookie)) || /^(0{16}|f{16})$/.test(string(socket.cookie))) return;
+  const p = object(row.checked_holder);
+  if (p.uid !== socket.uid || !Number.isSafeInteger(p.uid) || number(p.uid) < 0 ||
+      !Number.isSafeInteger(p.pid) || number(p.pid) <= 0 || !/^[1-9]\d{0,19}$/.test(string(p.start_ticks)) ||
+      !string(p.executable).startsWith('/') || string(p.executable).length > 4096 ||
+      !string(p.revision) || string(p.revision).length > 4096) return;
+  return {uid: number(p.uid), pid: number(p.pid), start_ticks: string(p.start_ticks),
+    executable: string(p.executable), revision: string(p.revision)};
+}
 export function parseReply(raw: unknown, operation?: string): Reply {
   const r = object(raw);
   if (
@@ -1158,6 +1172,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
         if (!string(row.id)) throw Error('Invalid socket identity');
         return {
           id: string(row.id),
+          checked_holder: checkedHolder(row, s),
           wine_opening: wineOpening(row, s, processes),
           shared_executable: sharedExecutable(row, processes),
           fast_path: row.fast_path ? (() => { const h=object(row.fast_path); if(!['in_use','authorized','inactive','unsupported','unknown'].includes(string(h.state)) || !string(h.code) || !string(h.reason) || string(h.reason).length>1024) throw Error('Invalid fast-path presentation'); return {state:h.state as 'in_use'|'authorized'|'inactive'|'unsupported'|'unknown',code:string(h.code),reason:string(h.reason),sampled_at:string(h.sampled_at)}; })() : undefined,

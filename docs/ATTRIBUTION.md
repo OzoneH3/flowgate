@@ -248,6 +248,39 @@ Primary kernel sources consulted for this concrete distinction:
 These distinguish kernel observation from a guessed port/process relationship;
 they do not make an Activity association a firewall permission target.
 
+## Program names when Activity has partial evidence
+
+A program name can describe one observation without establishing exclusive
+ownership. Activity keeps the following observations separate from live
+application and process permission targets. Selecting these labels cannot
+create a rule or transfer an existing permission.
+
+* **Wine report at open** identifies what Wine reported for an outgoing TCP
+  connection. **Verified at open** also had Linux corroboration. Both labels
+  are historical. The live socket must still match its original cookie, inode,
+  endpoints, user and network namespace. The same observer and broker generation
+  must still be present. Contrary holder evidence invalidates the association.
+  The map is bounded to 2,048 sockets and loses entries when sockets disappear.
+  A current Windows attribution takes precedence. Info shows the executable,
+  prefix and Windows process generation. Decision Log distinguishes a Wine
+  report from an independently verified application and shows the submitted
+  verdict separately from the rule choice.
+* **Shared across accounts** identifies a common native executable when the
+  holder scan succeeded and all holders match that file, revision and namespaces.
+  Each account still has its own identity and permissions.
+* **Holder rechecked** means that a descriptor changed during the scan, and one
+  surviving native holder was independently observed again. Activity checks the
+  process generation and executable, the descriptor link and the kernel socket
+  including its cookie and endpoints. The full set of holders remains unknown.
+  This optional pass checks up to 128 sockets from at most eight processes and
+  discards results outside its 50 ms budget or the original census deadline.
+  Only administrators see this partial holder label.
+
+The collector can omit these labels to fit its response budget. Neither traffic
+accounting nor packet authorization uses the labels. The connection analyzer
+uses the same grouping for its initial Unidentified count and makes its own
+fresh measurements.
+
 ## Closed TCP lifecycle rows in Activity
 
 Electron groups inode-zero TCP teardown records separately from unresolved
@@ -257,8 +290,7 @@ uses existing observation fields and infers no previous application. Ownership,
 authorization, firewall rules and accounting attribution are unchanged.
 
 Parser and model regressions are in `electron/test/activity-lifecycle.test.cjs`.
-Native checks use isolated synthetic API responses; they do not establish live
-attribution coverage across workloads.
+These cases do not establish live attribution coverage across workloads.
 
 ## Attribution reason categories
 

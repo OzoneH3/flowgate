@@ -49,6 +49,7 @@ type FastPathPresentation struct {
 }
 
 type ActivityRow struct {
+	CheckedHolder *CheckedHolder `json:"checked_holder,omitempty"`
 	// SharedExecutable names a common file, never a shared principal.
 	SharedExecutable      string                 `json:"shared_executable,omitempty"`
 	WineOpening           *WineOpening           `json:"wine_opening,omitempty"`
@@ -161,11 +162,11 @@ func (c *ActivityCollector) inspect(pid int, now time.Time) (Process, error) {
 	return p, err
 }
 func (c *ActivityCollector) Collect() ActivitySnapshot {
-	return c.collect(0)
+	return c.collect(0, true)
 }
 
 // collect can limit process inspection to rows at a selected local port.
-func (c *ActivityCollector) collect(localPort uint16) ActivitySnapshot {
+func (c *ActivityCollector) collect(localPort uint16, display bool) ActivitySnapshot {
 	c.sequence++
 	out := ActivitySnapshot{Sequence: c.sequence, Started: time.Now(), Complete: true, Rows: []ActivityRow{}, Processes: map[string]ActivityProcess{}}
 	finish := func() ActivitySnapshot {
@@ -275,6 +276,9 @@ func (c *ActivityCollector) collect(localPort uint16) ActivitySnapshot {
 					}
 				}
 			}
+		}
+		if display && !resolved.Complete && census.Complete && !census.src.late() {
+			c.recheckNativeDescriptors(out.Rows, wanted, census, resolved, SocketsLimited)
 		}
 	}
 	for pid := range c.cache {

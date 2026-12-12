@@ -98,6 +98,39 @@ test('one visible shared native file never becomes a permission for two accounts
   }
 });
 
+test('a rechecked descriptor identifies a holder without becoming an application or a process target', () => {
+  const h = {executable:'/opt/client', revision:'one', uid:1000, pid:33, start_ticks:'42'};
+  const raw = reply([row('s', {ownership_category:'holder-metadata-unavailable', checked_holder:h,
+    state:'Established'}, {state:1, inode:33, cookie:'1234567890abcdef'})]);
+  raw.activity.complete = false;
+  const activity = parseReply(raw).activity;
+  const roots = hierarchy(activity, 'client');
+  assert.equal(roots.length, 1);
+  assert.equal(roots[0].kind, 'checked-holder');
+  assert.equal(roots[0].label,'client');
+  assert.match(roots[0].identityNote,/partial/);
+  assert.equal(roots[0].children.length, 1);
+  for (const r of allRows(roots)) {
+    assert.deepEqual(r.checkedHolder, h);
+    for (const capabilities of [[],[POLICY_CAPABILITY,'process-instance-rules-v1']]) {
+      const state = {observation:{connected:true,activity},
+        control:{connected:true,rules:[],serverNow:Date.now(),capabilities}};
+      const inventory = selectionInventory(r,state);
+      assert.equal(inventory.app, undefined);
+      assert.equal(inventory.candidate, undefined);
+      assert.equal(inventory.processPolicy, undefined);
+      assert.equal(inventory.fallback.available, false);
+    }
+  }
+  const original = raw.activity.rows[0];
+  for (const patch of [{owners:['another']}, {display_application:process('a').application},
+    {ownership_category:'shared'}, {socket:{...original.socket,cookie:'0000000000000000'}},
+    ...[{uid:1}, {revision:''}, {start_ticks:42}, {pid:0}, {executable:'relative'}].map(p=>({checked_holder:{...h,...p}}))]) {
+    raw.activity.rows = [{...original,...patch}];
+    assert.equal(parseReply(raw).activity.rows[0].checked_holder, undefined);
+  }
+});
+
 test('inode evidence preserves zero but never invents it for missing or malformed metadata', () => {
   for (const inode of [0, 1, 0xffffffff]) {
     const parsed = parseReply(reply([row('one', {}, { inode })])).activity.rows[0];

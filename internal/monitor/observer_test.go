@@ -11,9 +11,10 @@ func TestLargeOpeningEvidenceYieldsToSocketInventory(t *testing.T) {
 	o := New(time.Second)
 	o.publish(identity.ActivitySnapshot{Collected: time.Now(), Complete: true, Rows: []identity.ActivityRow{
 		{ID: "one", WineOpening: &identity.WineOpening{Prefix: strings.Repeat("x", 3<<20)}},
-		{ID: "two"},
+		{ID: "two", CheckedHolder: &identity.CheckedHolder{PID: 3}},
+		{ID: "three", SharedExecutable: "/app"},
 	}})
-	if s := o.Snapshot(); !s.Complete || len(s.Rows) != 2 || s.Rows[0].WineOpening != nil {
+	if s := o.Snapshot(); !s.Complete || len(s.Rows) != 3 || s.Rows[0].WineOpening != nil || s.Rows[1].CheckedHolder != nil || s.Rows[2].SharedExecutable != "" {
 		t.Fatal("opening label displaced the socket census")
 	}
 }

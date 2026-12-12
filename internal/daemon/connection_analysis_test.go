@@ -34,6 +34,9 @@ func TestAnalysisUnidentifiedMatchesActivityDisplayGroups(t *testing.T) {
 	if analysisUnidentified(row) {
 		t.Fatal("opening report is already displayed separately")
 	}
+	if analysisUnidentified(identity.ActivityRow{CheckedHolder: &identity.CheckedHolder{}}) {
+		t.Fatal("checked holder is already displayed separately")
+	}
 }
 
 func TestConnectionAnalysisOnAuthenticatedReadOnlyAPI(t *testing.T) {

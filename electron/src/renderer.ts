@@ -656,6 +656,7 @@ function statusStrip(r: Row) {
       r.kind === 'launch' ||
       r.kind === 'wine-opening' ||
       r.kind === 'shared-program' ||
+      r.kind === 'checked-holder' ||
       r.kind === 'socket' ||
       (r.kind === 'network' && !state.control.capabilities?.includes(ZONE_CAPABILITY));
     let chip: RuleChip = { glyph: '', text: 'Not set', tone: 'none', detail: '' };
@@ -671,6 +672,9 @@ function statusStrip(r: Row) {
     } else if (r.kind === 'overview' || r.kind === 'network') {
       chip = { glyph: '', text: '', tone: 'none', detail: '' };
       title = r.kind === 'network' ? NETWORK_UNAVAILABLE : 'Machine: no rules at this level.';
+    } else if (r.checkedHolder) {
+      chip = { glyph: '', text: '', tone: 'none', detail: '' };
+      title = 'One holder was rechecked. Other holders may exist.';
     } else if (r.sharedExecutable) {
       chip = { glyph: '', text: '', tone: 'none', detail: '' };
       title = 'Shared socket. Each account keeps its own rules.';
@@ -2035,6 +2039,12 @@ function renderInfo() {
   if(r.kind==='application'&&!r.applicationZone) {
     const details=appFastPathDetails(r.rows);
     field(info,'Fast path',details?.title||'No UDP fast-path evidence for this application. The dot describes an observed connected peer, not permission or delivery.');
+  }
+  if (r.checkedHolder) {
+    const h = r.checkedHolder;
+    field(info, 'Rechecked holder', h.executable);
+    field(info, 'Process', 'PID ' + h.pid + ' · start ' + h.start_ticks + ' · ' + accountLabel(h.uid));
+    field(info, 'Visibility', 'This process still held the socket when rechecked. Other holders may exist. This observation cannot grant permissions.');
   }
   if (r.sharedExecutable) {
     field(info, 'Shared executable', r.sharedExecutable);

@@ -362,12 +362,16 @@ function indexPolicy(v: PolicyView) {
   policyIndexes.set(v, index);
   return index;
 }
+export function displayEvidenceOnly(row: Row): boolean {
+  return !!(row.wineOpening || row.checkedHolder || row.sharedExecutable ||
+    row.socket?.wine_opening || row.socket?.checked_holder || row.socket?.shared_executable);
+}
 export function authoritativePolicy(
   row: Row,
   state: ClientState,
 ): { application?: ApplicationPolicy; reason: string } {
-  if (row.wineOpening || row.socket?.wine_opening)
-    return { reason: 'Opening evidence cannot establish current application policy.' };
+  if (displayEvidenceOnly(row))
+    return { reason: 'A display label cannot establish current application policy.' };
   const c = state.control,
     v = c.policy;
   if (
@@ -439,7 +443,7 @@ export function authoritativeProcessPolicy(
   row: Row,
   state: ClientState,
 ): ProcessPolicy | undefined {
-  if (row.wineOpening || row.socket?.wine_opening) return;
+  if (displayEvidenceOnly(row)) return;
   if (row.kind !== 'process' && row.kind !== 'socket') return;
   const c = state.control,
     v = c.policy,

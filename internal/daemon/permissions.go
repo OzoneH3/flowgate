@@ -109,6 +109,9 @@ func activityFor(s identity.ActivitySnapshot, uid uint32, admin bool) identity.A
 		if foreign || (!own && r.Socket.UID != uid) {
 			continue
 		}
+		// Incomplete tables have no complete, user-scoped holder set.
+		r.CheckedHolder = nil
+		r.SharedExecutable = ""
 		if hint := r.WineOpening; hint != nil && (!own || hint.UID != uid || r.Socket.UID != uid) {
 			r.WineOpening = nil
 		}

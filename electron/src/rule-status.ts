@@ -3,6 +3,7 @@ import { matchesApplicationZone } from './application-zones';
 import { zoneRuleLabel } from './network-zones';
 import { ruleCoversRevision, type ClientState, type Rule } from './protocol';
 import type { Row } from './model';
+import { displayEvidenceOnly } from './policy';
 export interface RuleStatus {
   available: boolean;
   reason: string;
@@ -24,7 +25,7 @@ export function ruleStatus(row: Row, state: ClientState): RuleStatus {
       'Rule inventory unavailable: controller disconnected or no authoritative snapshot.';
     return result;
   }
-  if (row.wineOpening || row.socket?.wine_opening || row.displayApplication || (row.socket?.display_application && row.socket.owners.length > 1)) {
+  if (displayEvidenceOnly(row) || row.displayApplication || (row.socket?.display_application && row.socket.owners.length > 1)) {
     result.reason = 'Observation-only display association; no permission identity inferred.';
     return result;
   }

@@ -73,11 +73,14 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 	const maxSnapshot = 3 * 1024 * 1024
 	b, err := json.Marshal(snapshot)
 	if len(b) > maxSnapshot {
-		// Optional opening history must never displace live socket evidence.
+		// Optional display labels must never displace live socket evidence.
 		trimmed := false
 		for i := range snapshot.Rows {
-			if snapshot.Rows[i].WineOpening != nil {
-				snapshot.Rows[i].WineOpening = nil
+			row := &snapshot.Rows[i]
+			if row.WineOpening != nil || row.CheckedHolder != nil || row.SharedExecutable != "" {
+				row.WineOpening = nil
+				row.CheckedHolder = nil
+				row.SharedExecutable = ""
 				trimmed = true
 			}
 		}

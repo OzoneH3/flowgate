@@ -51,6 +51,21 @@ func TestWineOpeningProjectionNeedsCurrentAndReportedUser(t *testing.T) {
 	}
 }
 
+func TestPartialHolderLabelsStayInAdministratorActivity(t *testing.T) {
+	s := identity.ActivitySnapshot{Rows: []identity.ActivityRow{
+		{Socket: identity.Socket{UID: 1000}, CheckedHolder: &identity.CheckedHolder{UID: 1000, Executable: "/app"}},
+		{Socket: identity.Socket{UID: 1000}, CheckedHolder: &identity.CheckedHolder{UID: 1001, Executable: "/private"}},
+	}}
+	for _, row := range activityFor(s, 1000, false).Rows {
+		if row.CheckedHolder != nil {
+			t.Fatal("incomplete holder set exposed")
+		}
+	}
+	if activityFor(s, 1000, true).Rows[0].CheckedHolder == nil {
+		t.Fatal("collector was mutated")
+	}
+}
+
 func TestRootActivityProjection(t *testing.T) {
 	s := identity.ActivitySnapshot{Processes: map[string]identity.ActivityProcess{"self": {UID: 1000}, "service": {UID: 0}}, Rows: []identity.ActivityRow{
 		{ID: "mine", Owners: []string{"self"}, Socket: identity.Socket{UID: 1000}},

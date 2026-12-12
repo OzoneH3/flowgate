@@ -9,7 +9,7 @@ export interface Row {
   parent?: string;
   // 'launch': display-only group of processes from one verified game launch
   // (backend provenance). Never a firewall target; rules stay per process/application.
-  kind: 'inactive-group' | 'overview' | 'network' | 'application' | 'program' | 'launch' | 'process' | 'socket' | 'unidentified' | 'kernel-lifecycle' | 'wine-opening' | 'shared-program';
+  kind: 'inactive-group' | 'overview' | 'network' | 'application' | 'program' | 'launch' | 'process' | 'socket' | 'unidentified' | 'kernel-lifecycle' | 'wine-opening' | 'shared-program' | 'checked-holder';
   label: string;
   program?: { executable: string; inactive: boolean };
   presentationLabel?: string;
@@ -20,6 +20,7 @@ export interface Row {
   runtimeApplication?: SocketRow["runtime_application"];
   wineOpening?: SocketRow['wine_opening'];
   sharedExecutable?: string;
+  checkedHolder?: SocketRow['checked_holder'];
   process?: Process;
   displayApplication?: Application;
   socket?: SocketRow;
@@ -82,7 +83,7 @@ export function isKernelLifecycle(row: SocketRow): boolean {
   return row.socket.protocol === 'tcp' && [4, 5, 6, 9, 11].includes(row.socket.state) &&
     row.socket.inode === 0 && row.owners.length === 0 &&
     row.ownership_category === 'no-userspace-inode' &&
-    !row.runtime_application && !row.display_application && !row.wine_opening && !row.shared_executable;
+    !row.runtime_application && !row.display_application && !row.wine_opening && !row.shared_executable && !row.checked_holder;
 }
 
 /** Counts the displayed socket leaves, independent of grouping and expansion. */
@@ -187,6 +188,8 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       s.wine_opening?.executable || '',
       s.wine_opening?.prefix || '',
       String(s.wine_opening?.pid || ''),
+      s.checked_holder?.executable || '',
+      String(s.checked_holder?.pid || ''),
       ...owners.flatMap((p) => [
         p.executable,
         p.process_name || '',
@@ -228,6 +231,18 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       if (!a) {
         a = { id: key, kind: 'wine-opening', label: o.name, wineOpening: o, children: [], rows: [],
           identityNote: o.corroborated ? 'Verified at open' : 'Wine report at open' };
+        apps.set(key, a);
+        roots.push(a);
+      }
+      a.rows.push(s);
+      parent = a;
+    } else if (s.checked_holder && !s.owners.length) {
+      const h = s.checked_holder;
+      const key = 'holder:' + JSON.stringify([h.uid, h.pid, h.start_ticks, h.executable, h.revision]);
+      let a = apps.get(key);
+      if (!a) {
+        a = { id: key, kind: 'checked-holder', label: h.executable.split('/').pop() || h.executable,
+          checkedHolder: h, children: [], rows: [], identityNote: 'Holder rechecked · partial visibility' };
         apps.set(key, a);
         roots.push(a);
       }
@@ -373,6 +388,7 @@ export function hierarchy(activity: Activity, query = '', filter = 'all'): Row[]
       runtimeApplication:s.runtime_application,
       wineOpening: parent.kind === 'wine-opening' ? s.wine_opening : undefined,
       sharedExecutable: parent.sharedExecutable,
+      checkedHolder: parent.checkedHolder,
       pid: owners.length === 1 ? owners[0].pid : undefined,
     });
   }
