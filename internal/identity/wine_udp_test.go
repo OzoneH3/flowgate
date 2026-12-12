@@ -18,7 +18,7 @@ func TestUDPSocketProcessJoin(t *testing.T) {
 	s := Socket{Protocol: f.Protocol, NetNS: f.NetNS, Family: 2, Local: netip.MustParseAddrPort("0.0.0.0:58122"), Remote: netip.MustParseAddrPort("0.0.0.0:0"), State: 7, Inode: 45, Cookie: "0100000000000000"}
 	row := WindowsOwner{PID: 4, Image: "Z:\\fixture\\a.exe", Created: 300, Address: "0.0.0.0", Port: f.Local.Port(), RemoteAddress: "0.0.0.0", Family: 4}
 	proc := WindowsOwner{PID: 4, Image: row.Image, Created: 300, UnixPID: 213}
-	cases := []string{"wildcard", "connected", "concrete", "incoming", "tcp", "no inode", "no cookie", "zero cookie", "absent cookie", "bad cookie", "empty namespace", "unspecified peer", "namespace", "different peer", "different local", "wrong family", "unbound", "incomplete UDP", "incomplete process", "skipped", "query error", "foreign process", "duplicate", "shared", "fork", "other pid", "other image", "replacement", "stale", "only broker", "wrong bind", "inconsistent scope", "missing image", "no creation", "malformed owner", "nonzero state", "other schema"}
+	cases := []string{"wildcard", "connected", "concrete", "incoming", "tcp", "no inode", "no cookie", "zero cookie", "absent cookie", "bad cookie", "empty namespace", "unspecified peer", "namespace", "different peer", "different local", "wrong family", "unbound", "incomplete UDP", "incomplete process", "skipped", "query error", "foreign process", "duplicate", "shared", "fork", "other pid", "other image", "replacement", "stale", "only broker", "wrong bind", "device bind", "device mismatch", "display interface", "other address", "device wildcard mismatch", "inconsistent scope", "missing image", "no creation", "malformed owner", "nonzero state", "other schema"}
 	for _, c := range cases {
 		t.Run(c, func(t *testing.T) {
 			x, y := f, s
@@ -97,6 +97,23 @@ func TestUDPSocketProcessJoin(t *testing.T) {
 				p.Rows = nil
 			case "wrong bind":
 				u.Rows[0].Address = x.Local.Addr().String()
+			case "device bind", "device mismatch", "display interface", "other address", "device wildcard mismatch":
+				y.Interface = 8
+				x = WithQueueOutputInterface(x, 8)
+				u.Rows[0].Address = x.Local.Addr().String()
+				switch c {
+				case "device bind":
+					want = true
+				case "device mismatch":
+					x = WithQueueOutputInterface(x, 9)
+				case "display interface":
+					x.queueOutputInterface = 0
+				case "other address":
+					u.Rows[0].Address = "192.0.2.3"
+				case "device wildcard mismatch":
+					u.Rows[0].Address = "0.0.0.0"
+					x = WithQueueOutputInterface(x, 9)
+				}
 			case "inconsistent scope":
 				u.Rows[0].Scope = 12
 			case "missing image":

@@ -49,8 +49,18 @@ func udpRuntimeOwner(f Flow, s Socket, udp, processes tableSnapshot, pid int) (W
 		return WindowsOwner{}, false
 	}
 	r := rows[0]
+	// Wine can implement a concrete IPv4 bind with a wildcard socket
+	// restricted to a device. Accept that representation only when the
+	// actual packet supplies both the source address and output device.
+	if s.Interface != 0 {
+		out, ok := f.QueueOutputInterface()
+		if !ok || out != s.Interface {
+			return WindowsOwner{}, false
+		}
+	}
+	deviceBind := s.Interface != 0 && s.Local.Addr().IsUnspecified() && r.Address == f.Local.Addr().String()
 	if r.Family != 4 || r.Scope != 0 || r.DetailError != 0 || r.State != 0 || r.RemotePort != 0 || r.RemoteAddress != "0.0.0.0" ||
-		r.Address != s.Local.Addr().String() || r.UnixPID != 0 {
+		(!deviceBind && r.Address != s.Local.Addr().String()) || r.UnixPID != 0 {
 		return WindowsOwner{}, false
 	}
 	p := processes.Rows[0]
