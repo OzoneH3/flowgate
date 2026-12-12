@@ -117,6 +117,15 @@ func TestWineAlwaysExplicitSaveAndRevoke(t *testing.T) {
 	if _, err = x.e.DeleteRule(x.e.Generation, disk[1].ID, &disk[1].Version, r.UID, false); err != nil {
 		t.Fatal(err)
 	}
+	// Deletion schedules a background resolve. Drain it before writing
+	// the fixture's owner map for the next request.
+	deadline := time.Now().Add(2 * time.Second)
+	for !x.e.settleIdle() {
+		if time.Now().After(deadline) {
+			t.Fatal("rule deletion did not settle")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if got := x.wineRequest(f, r); got.State != "awaiting-decision" || len(x.e.rules) != 1 || x.e.rules[0] != legacy {
 		t.Fatal("did not restore narrower permission", got.State, x.e.rules)
 	}
