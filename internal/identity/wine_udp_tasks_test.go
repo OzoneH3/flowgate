@@ -168,3 +168,115 @@ func TestUDPRecheckStartsNoAuthority(t *testing.T) {
 		t.Fatal("missing target")
 	}
 }
+
+func TestUDPClientCensusRefresh(t *testing.T) {
+	for _, change := range []string{"same", "other client", "ordinary", "private", "moved", "gone", "reused", "new denial", "budget", "again"} {
+		t.Run(change, func(t *testing.T) {
+			f := holderFixture()
+			f.groups = map[int]map[int]*censusTask{10: f.groups[10]}
+			d := udpDescriptor{refusedTable{10, 10, "1000", "1000"}, "/proc/10/task/10/fd/3"}
+			calls := 0
+			f.onFDs = func(group, tid int) {
+				if group != 10 || tid != 10 {
+					return
+				}
+				calls++
+				if calls == 2 && change == "again" {
+					delete(f.groups[10], 13)
+				}
+				if calls != 1 {
+					return
+				}
+				f.groups[10][13] = &censusTask{"1003", false, 1}
+				switch change {
+				case "private":
+					f.groups[10][13].table = 5
+				case "moved":
+					delete(f.tables[1], 3)
+					f.tables[1][17] = s1
+				case "reused":
+					f.groups[10][11].start = "1200"
+				case "new denial":
+					f.fdErr[10] = syscall.EACCES
+				}
+			}
+			p := f.proc()
+			if change == "gone" {
+				// Leader exits between the detected join and the fresh scan.
+				tasks := p.tasks
+				p.tasks = func(pid, max int) ([]int, error) {
+					members, err := tasks(pid, max)
+					if calls == 1 {
+						delete(f.groups, pid)
+					}
+					return members, err
+				}
+			}
+			wanted := map[string]bool{s1: true}
+			lim := defaultHolderLimits
+			if change == "budget" {
+				lim.Tasks = 6
+			}
+			pid := 10
+			if change == "other client" {
+				pid = 11
+			}
+			b := &holderBudget{deadline: p.now().Add(lim.Time)}
+			var c HolderCensus
+			if change == "ordinary" {
+				c = p.censusBudget(wanted, lim, b)
+			} else {
+				c = p.censusBudgetFor(wanted, lim, b, pid, func(a, b *holderGroup) bool { return d.sameLiveTable(a, b, s1) })
+			}
+			if change == "same" {
+				if !c.Complete || len(c.Holders) != 1 || len(c.Holders[0].Members) != 4 || calls != 2 || b.tasks != 7 || b.fds != 4 || c.Recheck() != nil {
+					t.Fatalf("incomplete refresh %d %+v %v", calls, b, c.Issues)
+				}
+			} else if c.Complete || len(c.Holders) != 0 || calls > 2 {
+				t.Fatalf("accepted unstable holder %d %+v", calls, c)
+			}
+		})
+	}
+}
+
+func TestUDPClientRepeatedExit(t *testing.T) {
+	for _, change := range []string{"two", "reuse", "repeated", "credential"} {
+		t.Run(change, func(t *testing.T) {
+			f := holderFixture()
+			f.groups = map[int]map[int]*censusTask{10: f.groups[10]}
+			c := f.proc().census(map[string]bool{s1: true}, defaultHolderLimits)
+			h := c.Holders[0]
+			d := udpDescriptor{refusedTable{10, 10, "1000", "1000"}, h.FDPath}
+			calls := 0
+			stage := d.checkTasks(c, h, &Process{}, func(current Holder, _ *Process, _ time.Time) (holderTaskFacts, error) {
+				calls++
+				r := holderTaskFacts{Group: 10, UID: 1000}
+				switch calls {
+				case 1:
+					delete(f.groups[10], 12)
+					return r, errHolderGone
+				case 2:
+					delete(f.groups[10], 11)
+					if change == "reuse" {
+						f.groups[10][12] = &censusTask{"9999", false, 1}
+					}
+					return holderTaskFacts{}, errHolderGone
+				case 3:
+					if change == "credential" {
+						r.UID++
+					}
+					if change == "repeated" {
+						return r, errHolderGone
+					}
+				}
+				if len(current.Members) != 1 {
+					t.Fatal("stale worker")
+				}
+				return r, nil
+			})
+			if (stage == "") != (change == "two") || calls > 4 || change == "two" && calls != 4 {
+				t.Fatalf("stage %q calls %d", stage, calls)
+			}
+		})
+	}
+}

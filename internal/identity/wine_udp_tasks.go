@@ -37,14 +37,16 @@ func (d udpDescriptor) checkTasks(c HolderCensus, client Holder, broker *Process
 		return "missing client"
 	}
 	// Only a confirmed worker exit or changed membership can trigger the
-	// one fresh scan. A readable disagreement always terminates the check.
+	// bounded rechecks. A readable disagreement always terminates the check.
 	var previous holderTaskFacts
 	check := func() string {
 		before, err := proof(client, broker, c.deadline)
 		if previous.Group != 0 && before.Group != 0 && !previous.sameIdentity(before) {
 			return "client identity changed"
 		}
-		previous = before
+		if before.Group != 0 {
+			previous = before
+		}
 		if err == errHolderGone {
 			return "membership_changed"
 		}
@@ -70,11 +72,21 @@ func (d udpDescriptor) checkTasks(c HolderCensus, client Holder, broker *Process
 	} else if stage := check(); stage != "membership_changed" {
 		return stage
 	}
-	fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
-	if code != "" || !d.sameLiveTable(g, fresh, client.Socket) {
-		return "client membership"
+	// A second exit can race the first rescan. Repeat only this client,
+	// charging every read to the same census. Keep the original and the
+	// immediately preceding group as constraints on any replacement.
+	original := g
+	for range 2 {
+		fresh, code := p.scanStableGroup(pid, c.wanted, c.lim, &c.budget.tasks, &c.budget.fds)
+		if code != "" || !d.sameLiveTable(g, fresh, client.Socket) ||
+			(g != original && !d.sameLiveTable(original, fresh, client.Socket)) {
+			return "client membership"
+		}
+		g = fresh
+		client = fresh.holders(pid)[0]
+		if stage := check(); stage != "membership_changed" {
+			return stage
+		}
 	}
-	g = fresh
-	client = fresh.holders(pid)[0]
-	return check()
+	return "membership_changed"
 }

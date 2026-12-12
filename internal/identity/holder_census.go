@@ -162,6 +162,13 @@ func (p holderProc) census(wanted map[string]bool, lim holderLimits) HolderCensu
 }
 
 func (p holderProc) censusBudget(wanted map[string]bool, lim holderLimits, budget *holderBudget) HolderCensus {
+	return p.censusBudgetFor(wanted, lim, budget, 0, nil)
+}
+
+// An observer that independently checks every member of one known group
+// can request a fresh scan of that group after membership churn. Never
+// substitute a different table, or retry an access or descriptor failure.
+func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, budget *holderBudget, pid int, unchanged func(*holderGroup, *holderGroup) bool) HolderCensus {
 	defer diagnostics.Begin(diagnostics.HolderCensus).End()
 	p.deadline = budget.deadline
 	p.readFailures = make(map[string]*DescriptorReadFailure)
@@ -194,6 +201,13 @@ func (p holderProc) censusBudget(wanted map[string]bool, lim holderLimits, budge
 			break
 		}
 		g, code := p.scanStableGroup(tgid, wanted, lim, &budget.tasks, &budget.fds)
+		if tgid == pid && unchanged != nil && code == "membership_changed" && g != nil && len(g.paths) > 0 {
+			old := g
+			g, code = p.scanStableGroup(tgid, wanted, lim, &budget.tasks, &budget.fds)
+			if code == "" && !unchanged(old, g) {
+				g, code = old, "table_changed"
+			}
+		}
 		stopAll := code == "stop" || code == "time_limit" // census-wide budget exhausted
 		if code == "stop" {
 			code = map[bool]string{true: "fd_limit", false: "task_limit"}[budget.fds >= lim.FDs]

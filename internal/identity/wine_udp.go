@@ -137,7 +137,10 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		return ids, err
 	}
 	wanted := map[string]bool{socketName: true}
-	c := p.censusBudget(wanted, defaultHolderLimits, budget)
+	unchanged := func(old, fresh *holderGroup) bool {
+		return d.sameLiveTable(old, fresh, socketName)
+	}
+	c := p.censusBudgetFor(wanted, defaultHolderLimits, budget, pid, unchanged)
 	if !c.Complete && slices.Equal(c.Issues, []string{"membership_changed"}) && !p.now().After(budget.deadline) {
 		clientSockets = nil
 		c = p.censusBudget(wanted, defaultHolderLimits, budget)
