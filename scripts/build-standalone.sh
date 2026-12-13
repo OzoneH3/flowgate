@@ -43,6 +43,10 @@ npm --prefix "$stage/electron" run build
 scripts/build-socket-authorization.sh
 scripts/build.sh holder-iterator tcp-initiation udp wine-table
 experimental/upload-shaper/build.sh "$stage/shaping"
+# A cgo work directory inside the module can retain a random go-build ID
+# in DWARF even with -trimpath. Use the private parent of the export and
+# avoid reusing cgo objects compiled with the checkout's temporary paths.
+GOTMPDIR="$work" GOCACHE="$root/build/standalone-go-cache" \
 python3 -B scripts/build-matched-daemon.py --revision "$revision" --version "$version" \
   --loader build/holder-iterator --udp-helper build/udp-collector --tags socketprototype --output "$stage/flowgate"
 python3 -B deployment/standalone/go-notices.py "$stage/GO-NOTICES.txt" "$stage/flowgate" "$stage/shaping/probe"
