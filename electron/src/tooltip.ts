@@ -9,6 +9,7 @@ export function setupTooltips() {
   let title = '';
   let keyboard: { at: number; left: number; top: number } | undefined;
   let previousMotion: { id: number; left: number; top: number } | undefined;
+  let pendingHover: PointerEvent | undefined;
   let point: { x: number; y: number } | undefined;
 
   function position() {
@@ -62,6 +63,7 @@ export function setupTooltips() {
     else anchor.removeAttribute('aria-describedby');
     anchor = undefined;
     keyboard = undefined;
+    pendingHover = undefined;
     tooltip.hidePopover();
   }
 
@@ -103,9 +105,20 @@ export function setupTooltips() {
       (previous && previous.id === event.pointerId && (previous.left !== left || previous.top !== top));
     keyboard.left = left;
     keyboard.top = top;
-    if (!moved && event.timeStamp >= keyboard.at && (event.movementX || event.movementY)) hover(event);
+    if (moved || event.timeStamp < keyboard.at || !(event.movementX || event.movementY)) return;
+    // A compositor can enter and leave a surface without physical motion.
+    // Chromium reports a move between them, even at a fixed window origin.
+    // Let the pointer take over only if it stays until the next paint.
+    if (!pendingHover) requestAnimationFrame(() => {
+      const motion = pendingHover;
+      pendingHover = undefined;
+      if (keyboard && motion && motion.timeStamp >= keyboard.at &&
+          motion.target instanceof Element && motion.target.isConnected) hover(motion);
+    });
+    pendingHover = event;
   });
   document.addEventListener('pointerout', (event) => {
+    if (pendingHover?.pointerId === event.pointerId) pendingHover = undefined;
     if (point && anchor && (!(event.relatedTarget instanceof Node) || !anchor.contains(event.relatedTarget)))
       hide();
   });

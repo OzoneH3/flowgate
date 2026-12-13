@@ -12,8 +12,14 @@ const [{ text }] = buildSync({
 function setup() {
   const handlers = {};
   let hit = null;
+  let frames = [];
+  const paint = () => {
+    const pending = frames;
+    frames = [];
+    for (const f of pending) f();
+  };
   class Control {
-    constructor(title) { this.title = title; this.attributes = new Map(); }
+    constructor(title) { this.title = title; this.isConnected = true; this.attributes = new Map(); }
     closest(selector) { return selector === '[title]' && this.title !== undefined ? this : null; }
     matches(selector) { return selector === ':focus-visible'; }
     contains(node) { return node === this; }
@@ -31,6 +37,7 @@ function setup() {
   const window = { addEventListener: listen, screenX: 320, screenY: 130 };
   vm.runInNewContext(text, {
     module, HTMLElement: Control, Element: Control, Node: Control,
+    requestAnimationFrame: fn => frames.push(fn),
     window, innerWidth: 1200, innerHeight: 800,
     document: {
       createElement: () => tip, body: { append() {} }, addEventListener: listen,
@@ -39,7 +46,11 @@ function setup() {
     MutationObserver: class { observe() {} disconnect() {} takeRecords() {} },
   });
   module.exports.setupTooltips();
-  return { Control, tip, window, setHit: (target) => { hit = target; }, emit: (type, event) => handlers[type]({ timeStamp: 0, ...event }) };
+  function emit(type, event, paintNow = true) {
+    handlers[type]({ timeStamp: 0, ...event });
+    if (paintNow) paint();
+  }
+  return { Control, tip, window, setHit: (target) => { hit = target; }, emit, paint };
 }
 
 // Chromium can recompute the hit target without any input when a table or
@@ -146,6 +157,51 @@ test('a different pointer can take over immediately after placement', () => {
     clientX: 120, clientY: 210, movementX: 1, movementY: 0 });
   assert.equal(button.getAttribute('aria-describedby'), undefined);
   assert.equal(tip.textContent, 'Row');
+});
+
+for (const resize of [true, false]) {
+  test('a pointer that leaves before paint keeps keyboard help' + (resize ? ' across a resize' : ''), () => {
+    const { Control, tip, emit, setHit, paint } = setup();
+    const button = new Control('Allow this connection only.');
+    const body = new Control();
+    const target = new Control('Another row');
+    const first = { target: body, pointerType: 'mouse', pointerId: 1, clientX: 940, clientY: 475,
+      movementX: 0, movementY: 0, timeStamp: 200 };
+    if (resize) {
+      emit('pointermove', first);
+      emit('resize', {});
+    }
+    setHit(button);
+    emit('focusin', { target: button, timeStamp: 480 });
+    const next = { ...first, target, clientX: 620, clientY: 345, timeStamp: 487 };
+    emit('pointerout', { ...next, target: body, relatedTarget: target }, false);
+    emit('pointerover', { ...next, relatedTarget: body }, false);
+    emit('pointermove', { ...next, movementX: -320, movementY: -130 }, false);
+    emit('pointerout', { ...next, relatedTarget: null }, false);
+    paint();
+    emit('resize', {});
+    assert.equal(button.getAttribute('aria-describedby'), 'flowgateTooltip');
+    assert.equal(tip.textContent, button.title);
+    assert.equal(target.title, 'Another row');
+    emit('pointerover', next);
+    emit('pointermove', { ...next, clientX: 621, movementX: 1, timeStamp: 488 });
+    assert.equal(button.getAttribute('aria-describedby'), undefined);
+    assert.equal(tip.textContent, 'Another row');
+  });
+}
+
+test('queued hover cannot overwrite a newer keyboard action or restore dismissed help', () => {
+  for (const kind of ['focusin', 'keydown', 'pointerdown', 'blur', 'wheel']) {
+    const { Control, tip, emit } = setup();
+    const target = new Control('Another row');
+    emit('focusin', { target: new Control('Status'), timeStamp: 10 });
+    emit('pointermove', { target, pointerType: 'mouse', movementY: 1, timeStamp: 11 }, false);
+    emit(kind, { key: 'Enter', target: new Control('Details'), timeStamp: 12 });
+    assert.equal(target.title, 'Another row');
+    if (kind === 'focusin') assert.equal(tip.textContent, 'Details');
+    else if (kind === 'keydown') assert.equal(tip.textContent, 'Status');
+    else assert.equal(tip.open, false);
+  }
 });
 
 test('a large deliberate movement in a stable window hands hover to the pointer immediately', () => {
