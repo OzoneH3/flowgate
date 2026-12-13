@@ -260,6 +260,9 @@ export class Backend {
       control: {
         ...this.state.control,
         serverNow,
+        clockAnchor: this.reply?.snapshot_revision
+          ? { serverTime: this.reply.server_time, snapshotRevision: this.reply.snapshot_revision }
+          : undefined,
         policy:
           this.state.control.policy?.snapshot.valid_until &&
           Date.parse(this.state.control.policy.snapshot.valid_until) <= serverNow

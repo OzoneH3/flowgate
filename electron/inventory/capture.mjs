@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { backgroundReady, bindDesktopAccount, captureOutput, renderer, until, verifyRequestClock, watchPermissionResult } from './browser.mjs';
+import { backgroundReady, bindDesktopAccount, captureOutput, renderer, until, verifyRequestClock, verifyRequestClockAnchor, watchPermissionResult } from './browser.mjs';
 import { recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const here = import.meta.dirname;
@@ -361,6 +361,7 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
       const controls = await page.capture(root, observation => {
         verification.push({ kind: 'renderer-capture', ...observation });
         if (state.requestClock) verifyRequestClock(observation, state.requestClockBoundary);
+        if (state.requestClockAnchor) verifyRequestClockAnchor(observation.requestClock, fixtureCalls);
       }, state.requestClockBoundary);
       if (udp) {
         const badge = controls.find(control => control.id === 'extendedBadge');

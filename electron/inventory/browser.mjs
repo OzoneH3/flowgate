@@ -351,6 +351,24 @@ export function verifyRequestClock(observation, requireBoundary = false) {
     throw Error('Selected countdown did not advance on the same request');
 }
 
+// A newer list can be in flight while an earlier clock reaches the DOM.
+// Match the exact reply the client used, even if server timestamps tie.
+export function verifyRequestClockAnchor(clock, calls) {
+  const { anchor } = clock;
+  if (typeof anchor?.serverTime !== 'string' || typeof anchor.snapshotRevision !== 'string' ||
+      !/^[1-9]\d*$/.test(anchor.snapshotRevision))
+    throw Error('Missing primary countdown anchor');
+  const matches = calls.filter(c => c.operation === 'list' && c.observer === false &&
+    c.generation === clock.generation && c.snapshotRevision === anchor.snapshotRevision);
+  const primary = matches[0];
+  const time = Date.parse(anchor.serverTime);
+  if (matches.length !== 1 || primary.serverTime !== anchor.serverTime ||
+      !Number.isSafeInteger(primary.receivedAtMs) || !Number.isFinite(time) ||
+      time > primary.receivedAtMs || primary.receivedAtMs > clock.observedAtMs || time > clock.serverNow ||
+      !primary.events?.some(e => e.id === clock.eventId && e.deadline === clock.deadline && e.state === 'awaiting-decision'))
+    throw Error('Selected countdown anchor does not match a primary list');
+}
+
 // Start a single projection on the next real update, in the renderer task
 // that published it. Native window checks can otherwise end between ticks.
 export function projectOnRequestClock(project) {

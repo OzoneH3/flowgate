@@ -819,6 +819,7 @@ app.whenReady().then(async () => {
         w.webContents.send('state:clock', {
           generation: state.control.generation,
           serverNow: state.control.serverNow,
+          clockAnchor: state.control.clockAnchor,
           publication: state.publication,
           ...(ref ? { queue: promptQueue(state, ref) } : {}),
         });

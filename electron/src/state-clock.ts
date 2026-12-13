@@ -3,6 +3,7 @@ import type { ClientState } from './protocol';
 export interface StateClock {
   generation: string;
   serverNow: number;
+  clockAnchor?: ClientState['control']['clockAnchor'];
   publication?: number;
   queue?: Pick<NonNullable<ClientState['prompt']>, 'pendingGroups' | 'nextGroups' | 'similar'>;
 }
@@ -28,6 +29,7 @@ export function advanceClock(
     control: {
       ...state.control,
       serverNow: now,
+      clockAnchor: clock.clockAnchor,
       policy:
         state.control.policy?.snapshot.valid_until &&
         Date.parse(state.control.policy.snapshot.valid_until) <= now

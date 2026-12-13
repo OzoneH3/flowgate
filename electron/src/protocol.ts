@@ -466,6 +466,8 @@ export interface ClientState {
     rule_states?: Record<string, RuleTargetState>;
     capabilities?: string[];
     serverNow?: number;
+    // The primary list used to project serverNow. Display evidence only.
+    clockAnchor?: { serverTime: string; snapshotRevision: string };
     networkZones?: NetworkZones;
     policy?: PolicyView;
     policyError?: string;

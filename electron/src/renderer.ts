@@ -3301,6 +3301,7 @@ function updateDecisions() {
         generation: state.control.generation,
         publication: state.publication,
         serverNow: state.control.serverNow,
+        anchor: state.control.clockAnchor,
         deadline: e.deadline,
         remainingMs: e.remainingMs,
       });

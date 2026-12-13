@@ -35,6 +35,22 @@ const response = (e) => ({
 });
 const answer = { generation: 'gen-1', id: 'request-1', action: 'allow', scope: 'once' };
 
+test('clock provenance follows the accepted primary list while a newer reply is in flight', async t => {
+  const { b, next } = await wakeFixture(t, false);
+  const first = b.pollControl();
+  const at = new Date(Date.now() - 10).toISOString();
+  (await next('list')).reply(17, { server_time: at });
+  await first;
+  const pending = b.pollControl();
+  const later = await next('list');
+  const frame = b.view();
+  const newer = new Date().toISOString();
+  later.reply(18, { server_time: newer });
+  await pending;
+  assert.deepEqual(frame.control.clockAnchor, { serverTime: at, snapshotRevision: '17' });
+  assert.deepEqual(b.view().control.clockAnchor, { serverTime: newer, snapshotRevision: '18' });
+});
+
 test('one publication uses one server clock even across a countdown boundary', () => {
   const b = new Backend('', undefined, () => {});
   const start = Date.parse('2026-03-01T12:00:00Z');

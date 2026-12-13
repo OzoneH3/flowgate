@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { backgroundReady, bindDesktopAccount, captureOutput, matchesWindow, projectOnRequestClock, readProjectedControls, verifyRequestClock, watchPermissionResult } from './browser.mjs';
+import { backgroundReady, bindDesktopAccount, captureOutput, matchesWindow, projectOnRequestClock, readProjectedControls, verifyRequestClock, verifyRequestClockAnchor, watchPermissionResult } from './browser.mjs';
 import { identities, recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const expected = JSON.parse(await readFile(new URL('./expected.json', import.meta.url), 'utf8'));
@@ -274,6 +274,36 @@ test('the countdown must match the selected request and exact published time acr
   for (const key of ['requestTimerAtStart', 'requestTimerAtEnd'])
     for (const change of [{ selectedId: 'other' }, { eventId: 'other' }, { text: '898 s left' }])
       assert.throws(() => verifyRequestClock({ ...sample, [key]: { ...card, ...change } }), /countdown/);
+});
+
+test('a countdown identifies its accepted primary list even with a newer reply in flight', async t => {
+  const states = expected.journeys.flatMap(j => j.states);
+  assert.deepEqual(states.filter(s => s.requestClockAnchor), states.filter(s => s.requestClock));
+  const { request, seed } = await fixture(t, 'requests');
+  const reply = await request({ operation: 'list' });
+  const call = seed.calls.find(c => c.operation === 'list');
+  const event = reply.events.find(e => e.id === identities.request);
+  const anchor = { serverTime: reply.server_time, snapshotRevision: reply.snapshot_revision };
+  const live = { anchor, generation: reply.generation, eventId: event.id, deadline: event.deadline,
+    observedAtMs: call.receivedAtMs, serverNow: Date.parse(reply.server_time) };
+  verifyRequestClockAnchor(live, seed.calls);
+
+  const first = { ...call, receivedAtMs: 980, serverTime: new Date(980).toISOString(), snapshotRevision: '17' };
+  const inflight = { ...first, receivedAtMs: 1000, serverTime: new Date(1000).toISOString(), snapshotRevision: '18' };
+  const selected = { ...live, anchor: { serverTime: first.serverTime, snapshotRevision: '17' },
+    observedAtMs: 1002, serverNow: 999.5242 };
+  verifyRequestClockAnchor(selected, [first, inflight]);
+  verifyRequestClockAnchor(selected, [first, { ...inflight, serverTime: first.serverTime }]);
+  for (const change of [{ observer: true }, { operation: 'pending-wait' }, { generation: 'other' },
+    { serverTime: inflight.serverTime }, { receivedAtMs: 1003 }, { receivedAtMs: 979 },
+    { snapshotRevision: '18' }, { events: [] }, { events: [{...event, state: 'expired'}] },
+    { events: [{...event, deadline: inflight.serverTime}] }])
+    assert.throws(() => verifyRequestClockAnchor(selected, [{ ...first, ...change }, inflight]), /anchor/);
+  for (const change of [{ anchor: undefined }, { anchor: { ...selected.anchor, snapshotRevision: 17 } },
+    { anchor: { ...selected.anchor, snapshotRevision: '18', serverTime: inflight.serverTime } },
+    { serverNow: 979.99 }])
+    assert.throws(() => verifyRequestClockAnchor({ ...selected, ...change }, [first, inflight]), /anchor/);
+  assert.throws(() => verifyRequestClockAnchor(selected, [first, first]), /anchor/);
 });
 
 test('a clock boundary must advance on the same selection within the capture budget', () => {
