@@ -212,23 +212,37 @@ class Page {
           .find(element => element.getAttribute('aria-describedby').split(/\s+/).includes('flowgateTooltip'));
         if (owner) lastAnchorId = identify(owner);
         events.push({
-          atMs: Date.now(), event, focus: identify(document.activeElement),
+          atMs: Date.now(), event, windowX: window.screenX, windowY: window.screenY,
+          focus: identify(document.activeElement),
           anchor: identify(owner), previousAnchor: lastAnchorId, open,
           tooltipText: open ? tip().innerText : null,
           ariaDescribedBy: anchor()?.getAttribute('aria-describedby') ?? null, ...details,
         });
       };
       const options = { capture: true, signal: probe.signal };
-      for (const kind of ['focusin', 'focusout', 'pointerover', 'pointerout', 'pointerdown', 'scroll'])
-        document.addEventListener(kind, (event) => record(kind, {
-          target: identify(event.target), related: identify(event.relatedTarget),
-        }), options);
+      // A compositor can deliver an older movement after keyboard focus, or
+      // change the window origin underneath the pointer. Retain the renderer
+      // clock and both coordinate systems for these keyboard-only journeys.
+      let moves = 0;
+      for (const kind of ['focusin', 'focusout', 'pointerover', 'pointerout', 'pointermove', 'pointerdown', 'wheel', 'scroll'])
+        document.addEventListener(kind, event => {
+          if (kind === 'pointermove' && ++moves > 32) return;
+          record(kind, {
+            target: identify(event.target), related: identify(event.relatedTarget),
+            timeStamp: event.timeStamp, isTrusted: event.isTrusted,
+            ...(event instanceof PointerEvent ? {
+              pointerType: event.pointerType, pointerId: event.pointerId,
+              clientX: event.clientX, clientY: event.clientY, screenX: event.screenX, screenY: event.screenY,
+              movementX: event.movementX, movementY: event.movementY,
+            } : {}),
+          });
+        }, options);
       for (const kind of ['blur', 'resize'])
         window.addEventListener(kind, (event) => {
           if (event.target === window) record(kind);
         }, { signal: probe.signal });
       document.addEventListener('keydown', event => record('keydown', {
-        target: identify(event.target), key: event.key,
+        target: identify(event.target), key: event.key, timeStamp: event.timeStamp, isTrusted: event.isTrusted,
       }), options);
       document.addEventListener('beforetoggle', event => {
         if (event.target === tip())
@@ -242,7 +256,7 @@ class Page {
         record('capture');
         probe.abort();
         delete window.finishInventoryTooltip;
-        return { anchorId: id, events };
+        return { anchorId: id, events, omittedMoves: Math.max(0, moves - 32) };
       };
     }, [anchorId]);
   }

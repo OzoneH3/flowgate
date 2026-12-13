@@ -7,6 +7,7 @@ export function setupTooltips() {
   document.body.append(tooltip);
   let anchor: HTMLElement | undefined;
   let title = '';
+  let keyboard: { at: number; left: number; top: number } | undefined;
   let point: { x: number; y: number } | undefined;
 
   function position() {
@@ -59,6 +60,7 @@ export function setupTooltips() {
     if (description) anchor.setAttribute('aria-describedby', description);
     else anchor.removeAttribute('aria-describedby');
     anchor = undefined;
+    keyboard = undefined;
     tooltip.hidePopover();
   }
 
@@ -88,18 +90,32 @@ export function setupTooltips() {
     if (!anchor || point) hover(event);
   });
   document.addEventListener('pointermove', (event) => {
-    if (anchor && !point && (event.movementX || event.movementY)) hover(event);
+    if (!keyboard || event.pointerType === 'touch') return;
+    // A compositor can rebase the cursor when it places the window. The
+    // first sample across that change cannot establish user movement. An
+    // older queued sample can also arrive after focus or the activation key.
+    const left = window.screenX, top = window.screenY;
+    const moved = keyboard.left !== left || keyboard.top !== top;
+    keyboard.left = left;
+    keyboard.top = top;
+    if (!moved && event.timeStamp >= keyboard.at && (event.movementX || event.movementY)) hover(event);
   });
   document.addEventListener('pointerout', (event) => {
     if (point && anchor && (!(event.relatedTarget instanceof Node) || !anchor.contains(event.relatedTarget)))
       hide();
   });
   document.addEventListener('focusin', (event) => {
-    if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) show(event.target);
+    if (event.target instanceof HTMLElement && event.target.matches(':focus-visible')) {
+      show(event.target);
+      if (anchor && !point) keyboard = { at: event.timeStamp, left: window.screenX, top: window.screenY };
+    }
   });
   document.addEventListener('focusout', () => { if (!point) hide(); });
   document.addEventListener('pointerdown', () => hide(), true);
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') hide(); });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') hide();
+    else if (keyboard) keyboard.at = Math.max(keyboard.at, event.timeStamp);
+  });
   document.addEventListener('wheel', () => hide(), { capture: true, passive: true });
   document.addEventListener('scroll', () => {
     // Tab can scroll a panel before focus moves to a fixed action. Chromium

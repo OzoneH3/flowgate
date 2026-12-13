@@ -28,9 +28,10 @@ function setup() {
   tip.style = {};
   const module = { exports: {} };
   const listen = (type, fn) => { handlers[type] = fn; };
+  const window = { addEventListener: listen, screenX: 320, screenY: 130 };
   vm.runInNewContext(text, {
     module, HTMLElement: Control, Element: Control, Node: Control,
-    window: { addEventListener: listen }, innerWidth: 1200, innerHeight: 800,
+    window, innerWidth: 1200, innerHeight: 800,
     document: {
       createElement: () => tip, body: { append() {} }, addEventListener: listen,
       elementFromPoint: (x, y) => x === 40 && y === 15 ? hit : null,
@@ -38,7 +39,7 @@ function setup() {
     MutationObserver: class { observe() {} disconnect() {} takeRecords() {} },
   });
   module.exports.setupTooltips();
-  return { Control, tip, setHit: (target) => { hit = target; }, emit: (type, event) => handlers[type](event) };
+  return { Control, tip, window, setHit: (target) => { hit = target; }, emit: (type, event) => handlers[type]({ timeStamp: 0, ...event }) };
 }
 
 // Chromium can recompute the hit target without any input when a table or
@@ -73,6 +74,46 @@ for (const [phase, title] of [['before', undefined], ['after', 'Another row']]) 
     assert.equal(event.target.title, title);
   });
 }
+
+for (const timing of ['window moved', 'queued before focus', 'queued before Enter']) {
+  test('keyboard help ignores a pointer sample ' + timing + ' and follows the next real movement', () => {
+    const { Control, tip, emit, window } = setup();
+    const button = new Control('Status');
+    const event = { target: new Control('Local Network'), pointerType: 'mouse',
+      clientX: 640, clientY: 423, screenX: 960, screenY: 553,
+      movementX: -588, movementY: -259, timeStamp: 1500 };
+    emit('focusin', { target: button, timeStamp: 1400 });
+    if (timing === 'queued before focus') event.timeStamp = 1350;
+    else emit('keydown', { key: 'Enter', target: button, timeStamp: 1450 });
+    if (timing === 'queued before Enter') event.timeStamp = 1440;
+    if (timing === 'window moved') {
+      window.screenX = 0;
+      window.screenY = 0;
+    }
+    emit('pointerout', { relatedTarget: event.target });
+    emit('pointerover', event);
+    emit('pointermove', event);
+    assert.equal(button.getAttribute('aria-describedby'), 'flowgateTooltip');
+    assert.equal(tip.textContent, 'Status');
+    assert.equal(event.target.title, 'Local Network');
+
+    emit('pointermove', { ...event, clientX: 641, screenX: window.screenX + 641,
+      screenY: window.screenY + 423, movementX: 1, movementY: 0, timeStamp: 1501 });
+    assert.equal(button.getAttribute('aria-describedby'), undefined);
+    assert.equal(tip.textContent, 'Local Network');
+  });
+}
+
+test('a large deliberate movement in a stable window hands hover to the pointer immediately', () => {
+  const { Control, tip, emit } = setup();
+  const button = new Control('Status');
+  emit('focusin', { target: button, timeStamp: 1400 });
+  emit('pointermove', { target: new Control('Local Network'), pointerType: 'mouse',
+    clientX: 640, clientY: 423, screenX: 960, screenY: 553,
+    movementX: -588, movementY: -259, timeStamp: 1500 });
+  assert.equal(button.getAttribute('aria-describedby'), undefined);
+  assert.equal(tip.textContent, 'Local Network');
+});
 
 test('keyboard help still ends on focus loss, an explicit dismissal, or a pointer press', () => {
   const { Control, tip, emit } = setup();
