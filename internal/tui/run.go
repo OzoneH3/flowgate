@@ -19,7 +19,9 @@ func Run(args []string) error {
 	f := flag.NewFlagSet("flowgate-tui", flag.ContinueOnError)
 	socket := f.String("socket", defaultSocket, "FlowGate daemon Unix socket")
 	demo := f.Bool("demo", false, "simulate activity and decisions offline")
-	readOnly := f.Bool("read-only", false, "view activity and requests without submitting decisions")
+	readOnly := f.Bool("read-only", false, "disable all daemon changes and decisions")
+	noMouse := f.Bool("no-mouse", false, "leave mouse input to the terminal")
+	theme := f.String("theme", "signal", "color theme (signal, ocean, ember, light)")
 	noColor := f.Bool("no-color", os.Getenv("NO_COLOR") != "", "disable terminal colors")
 	if err := f.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -40,13 +42,25 @@ func Run(args []string) error {
 		return fmt.Errorf("flowgate-tui needs an interactive terminal")
 	}
 	m := model{readOnly: *readOnly, offline: "Connecting to FlowGate…"}
+	m.noMouse, m.noColor = *noMouse, *noColor || os.Getenv("NO_COLOR") != ""
+	for i, p := range themes {
+		if p.name == *theme {
+			m.theme = i
+		}
+	}
+	if themes[m.theme].name != *theme {
+		return fmt.Errorf("unknown theme, use signal, ocean, ember or light")
+	}
 	var c *client
 	if *demo {
 		m.resetDemo(time.Now())
 	} else {
 		c = newClient(*socket)
 	}
-	err := run(&m, c, !*noColor)
+	err := run(&m, c, !m.noColor)
+	if m.editor != nil && m.editor.stage == writing {
+		fmt.Fprintln(os.Stderr, "Exited while saving. Result unknown · no retry sent.")
+	}
 	if m.sending != nil {
 		fmt.Fprintln(os.Stderr, "Exited while awaiting a decision. Result unknown · no retry sent.")
 	}
@@ -86,6 +100,12 @@ func run(m *model, c *client, colors bool) error {
 	if _, err := fmt.Fprint(os.Stdout, "\x1b[?1049h\x1b[?25l\x1b[?2004h"); err != nil {
 		return err
 	}
+	if !m.noMouse {
+		defer fmt.Fprint(os.Stdout, "\x1b[?1000l\x1b[?1006l")
+		if _, err := fmt.Fprint(os.Stdout, "\x1b[?1006h\x1b[?1000h"); err != nil {
+			return err
+		}
+	}
 
 	var keys keyboard
 	var previous *screen
@@ -110,6 +130,7 @@ func run(m *model, c *client, colors bool) error {
 			dirty = true
 		}
 		if c != nil {
+			c.syncPage(m, now)
 			select {
 			case v := <-c.results:
 				c.apply(m, v, now)
@@ -140,7 +161,7 @@ func run(m *model, c *client, colors bool) error {
 				}
 			}
 			previous = s
-			confirm = allowed && m.choice != 0
+			confirm = allowed && (m.choice != 0 || m.editor != nil)
 			dirty = false
 		}
 		_, err = unix.Poll(fds, 40)
@@ -165,18 +186,29 @@ func run(m *model, c *client, colors bool) error {
 		}
 		now = time.Now()
 		for _, key := range keys.feed(input[:n], now) {
-			if key == "q" {
+			if key == "quit" || !m.searching && (key == "q" || key == "Q") {
 				return nil
 			}
 			if w < minWidth || h < minHeight {
 				continue
 			}
-			if key == "r" && c != nil {
+			if len(key) > 6 && key[:6] == "mouse:" {
+				if !m.noMouse {
+					m.mouse(previous, key[6:], now)
+				}
+				confirm, dirty = false, true
+				continue
+			}
+			if (key == "r" || key == "R") && c != nil && !m.searching && m.editor == nil {
 				c.refresh()
 			}
 			if q := m.key(key, now, confirm); q != nil {
 				if c == nil {
-					m.demoAnswer()
+					if q.request.Operation == "decide" {
+						m.demoAnswer()
+					} else {
+						m.demoEdit(q.request, now)
+					}
 				} else {
 					c.send(q.request)
 				}

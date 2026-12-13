@@ -13,6 +13,10 @@ import (
 )
 
 type model struct {
+	navigation
+	pages
+	access
+	editor                    *editor
 	demo, readOnly            bool
 	live                      bool
 	generation, mode, offline string
@@ -60,6 +64,7 @@ func protection(r daemon.Response) string {
 }
 
 func (m *model) disconnect(msg string) {
+	m.resetSession()
 	m.live = false
 	m.offline = msg
 	m.pending = nil
@@ -79,6 +84,7 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		if m.generation != "" {
 			m.note = "Daemon restarted · review the new queue"
 		}
+		m.resetSession()
 		m.closeCard()
 		m.meter = meter{}
 		m.limits = limitView{}
@@ -123,18 +129,24 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		m.meter.label = "Sampling traffic"
 	}
 	m.activity = r.Activity
+	m.readAccess(r, now)
 	m.rules = savedRules(r)
 	m.limits.configure(r, now)
 	m.updateApps()
 }
 
 func (m *model) updateApps() {
-	m.apps = m.meter.apps(m.activity)
-	for i := range m.apps {
-		m.rules.describe(&m.apps[i])
+	m.sourceApps = m.meter.apps(m.activity)
+	for i := range m.sourceApps {
+		m.rules.describe(&m.sourceApps[i])
 	}
+	m.filterApps()
+}
+
+func (m *model) checkSelection() {
 	if m.selected != "" && m.appIndex() < 0 {
 		m.selected = ""
+		m.column = 0
 		m.paneScroll = 0
 		if m.details || m.paneFocus {
 			m.note = "Application left the activity list"
@@ -153,6 +165,7 @@ func (m *model) expire(now time.Time) {
 		m.closeCard()
 		m.note = "Request expired · no decision sent"
 	}
+	m.validateEdit(now)
 }
 
 func (m *model) appIndex() int {

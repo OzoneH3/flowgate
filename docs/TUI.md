@@ -15,33 +15,61 @@ needs neither a checkout nor Electron.
 
 - `--demo` runs an offline simulation in memory. It never opens a daemon socket.
 - `--read-only` displays live information and disables all submissions.
+- `--theme signal`, `--theme ocean`, `--theme ember` and `--theme light` select
+  the initial palette. Signal is the default.
+- `--no-mouse` leaves mouse events to the terminal.
 - `--socket /absolute/path` selects another trusted FlowGate Unix socket.
   The default is `/run/flowgate-api/daemon.sock`. The daemon applies its
   normal user and administrator permissions. Run as your desktop user.
 - `--help` prints the command options.
 
 The client connects to the existing service and reconnects after outages.
-It does not start protection, change settings, launch a desktop session,
-start collection, or suppress the graphical popup. A foreground terminal is
-required for keyboard interaction.
+Opening the terminal leaves protection, collection and the desktop popup
+alone. Only explicit confirmation sends a rule, shaping or decision request.
+
+## Tabs
+
+| Key | Tab | What you can do |
+|---|---|---|
+| 1 | Activity | Inspect sockets, app identity, live rates and settings. Select a column to edit. |
+| 2 | Rules | Search the saved inventory. Inspect a rule with Tab or edit its action with Enter. |
+| 3 | Pending | Select a request, check both endpoints and press Enter to open one-time review. |
+| 4 | Decision Log | Use → for older records and ← to return. Search applies to the current page. Tab shows the request, rule, decision and submitted verdict when recorded. |
+| 5 | Statistics | Inspect live totals. Use ← → to switch between Live, 1h, 24h, 7d and 30d. Press **u** to switch between TCP and UDP history. |
+| 6 | Settings | Change the terminal theme, active filter, sort or details panel. Inspect daemon and controller status. |
+
+Terminal preferences last for the session. Recorded history depends on daemon
+support, recording and retention. Viewing a range leaves collection settings
+unchanged. A policy Allow can appear next to a submitted drop. The Decision
+Log does not observe delivery to the remote application.
 
 ## Controls
 
 | Key | Dashboard | Permission review |
 |---|---|---|
 | ↑ ↓ or K J | Select an application or scroll the focused view | Choose an action |
-| Enter | Open or close socket details | Confirm the highlighted choice |
+| Enter | Open sockets, or edit the selected column | Confirm the highlighted choice |
 | P | Open the earliest expiring request | Return to the dashboard |
 | Tab | Switch between the list and app details | Next request |
 | Shift+Tab | | Previous request |
 | I | Same as Tab on the dashboard | |
-| ← → or H L | Return to the list or hide details with ←, focus details with → | Choose Later, Allow once or Deny once |
+| ← → or H L | Move between the application and its settings. From the name, ← hides the pane and → restores a hidden pane. | Choose Later, Allow once or Deny once |
+| / | Filter the current list as you type. Enter keeps the filter, Ctrl+U clears the text and Esc cancels. | |
+| s / S | Cycle sort columns / reverse the order | |
+| a | Toggle active applications only | |
+| t | Cycle themes | |
 | PgUp PgDn | Scroll app details one page | |
 | Esc | Return to the list, then clear the selection and message | Close without a decision |
 | Home | Follow the top row or scroll details to the top | |
 | R | Refresh, or reset the demo | |
 | ? | Show help | Show help |
 | Q | Quit the terminal client | Quit the terminal client |
+
+Click a tab or row to select it, click an Activity heading to sort, and
+scroll the wheel over a list or its details. Double-click a setting to open
+its editor. Click an option to select it. Confirmation stays on the keyboard.
+The terminal discards bracketed paste. **Esc** clears an applied search
+when the list has focus. Press **?** and use the arrows to scroll help.
 
 ## Interpreting the dashboard
 
@@ -92,8 +120,35 @@ Scoped, Disabled and Expired as **Alw**, **Blk**, **Scp**, **Dis** and **Exp**.
 The pane spells out the rules, ports, zones, protocol and expiry. Individual
 connections can have different outcomes under current policy.
 
-Use the desktop to edit rules, priorities and limits. Inspecting the table
-does not change these settings.
+## Editing an application
+
+Start with `flowgate-tui --demo` to try an edit offline. Select Browser, press
+**→** twice for UL and press **Enter**. Type `2.5`, press **Enter** to review
+the proposed upload limit and press **y** to save. Press **Esc** to cancel.
+Use **PgDn** to read a long preview before saving. **Backspace** returns
+from review to the draft. The client never automatically retries a write.
+
+**P, UL and DL** require administrator access to a compatible shaping
+controller and an eligible application. Press **Tab** to switch between all
+networks, Internet and local settings before entering a value. Limits accept
+1–1000 Mbit/s with up to six decimal places. Zero clears the selected limit.
+Clearing a network-specific setting restores inheritance. For priority,
+select Low, Normal or High. A zone can also inherit its priority. Saving
+preserves other users, applications, scopes, budgets and stored-only entries.
+The controller applies changes asynchronously.
+
+**IR and OR** edit the saved action for one application and direction. An
+empty app-wide slot requires a current Activity target and a daemon preview.
+A new rule covers TCP and UDP across networks and follows program updates
+as shown by the daemon. Narrower rules keep their original scopes. In **Rules**,
+select a supported individual rule to change its action or disable it.
+Use the desktop for presets, process and zone scopes, endpoint policies,
+root sharing, specialized Wine consent and expired rules.
+
+The daemon re-evaluates pending requests after a rule change. A winning
+Block can close matching established TCP connections. Check the user,
+program and scope before saving. If a target or version changes, refresh
+and review it again. A lost acknowledgement leaves the result unknown.
 
 ## Reviewing a request
 
@@ -107,7 +162,7 @@ The client sends one `decide` for one current request ID, its daemon
 generation and scope `once`. The displayed scope comes from the daemon.
 Read the UDP lease and queued-datagram details before confirming. For a
 local connection, each direction is independent. Use the desktop for a
-paired decision, a process permission, a saved rule, or Wine requests
+paired decision, a process permission, remembering a request, or Wine requests
 requiring wider consent. Missing identity evidence never creates authority.
 
 The daemon rechecks the owner, current policy and deadline. A successful

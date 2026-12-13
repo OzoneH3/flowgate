@@ -21,6 +21,7 @@ type limitKey struct {
 }
 
 type limitView struct {
+	config               uploadshape.Config
 	support              limitSupport
 	since, next, sampled time.Time
 	version              uint64
@@ -105,6 +106,7 @@ func (v *limitView) project(s *uploadshape.Snapshot) bool {
 		*dest = c
 	}
 	v.byApp = apps
+	v.config = uploadshape.Config{Schema: 4, Enabled: s.Enabled, UploadBudget: s.UploadBudget, DownloadBudget: s.DownloadBudget, Caps: slices.Clone(s.Caps)}
 	switch {
 	case s.InterfacePending:
 		v.status = "Waiting for interface"

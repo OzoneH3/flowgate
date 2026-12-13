@@ -19,17 +19,17 @@ type result struct {
 // Only the UI loop owns client state. Read calls never block input. A late
 // read can schedule another list, never a mutation.
 type client struct {
-	call                    func(daemon.Request) (daemon.Response, error)
-	results                 chan result
-	reading, again, waiting bool
-	sampling, readingLimits bool
-	revision                string
+	call                                 func(daemon.Request) (daemon.Response, error)
+	results                              chan result
+	reading, again, waiting              bool
+	sampling, readingLimits, readingPage bool
+	revision                             string
 }
 
 func newClient(path string) *client {
 	return &client{
 		call:    func(q daemon.Request) (daemon.Response, error) { return daemon.Call(path, q) },
-		results: make(chan result, 5),
+		results: make(chan result, 6),
 	}
 }
 
@@ -61,6 +61,12 @@ func (c *client) watch(m *model) {
 func (c *client) apply(m *model, v result, now time.Time) {
 	r := v.reply
 	switch v.query.Operation {
+	case "decision-log", "usage-history":
+		c.readingPage = false
+		m.acceptPage(v)
+	case "rule-preview", "observed-rule-preview", "rule-save", "observed-rule-save", "upload-configure":
+		m.acceptEdit(v, now)
+		c.refresh()
 	case "decide":
 		m.finish(r, v.err)
 		c.refresh()
@@ -68,6 +74,7 @@ func (c *client) apply(m *model, v result, now time.Time) {
 		c.readingLimits = false
 		if m.live && v.query.Generation == m.generation {
 			m.limits.accept(v, now)
+			m.filterApps()
 		}
 	case "observed-usage":
 		c.sampling = false

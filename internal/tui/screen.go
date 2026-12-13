@@ -24,9 +24,26 @@ const (
 	amber
 )
 
-var palette = [...]string{
-	"14;24;28", "9;18;22", "83;108;115", "241;246;245", "176;195;201",
-	"200;243;38", "105;228;224", "21;34;39", "255;133;143", "255;200;121",
+var themes = []struct {
+	name   string
+	colors [10]string
+}{
+	{"signal", [10]string{
+		"14;24;28", "9;18;22", "83;108;115", "241;246;245", "176;195;201",
+		"200;243;38", "105;228;224", "21;34;39", "255;133;143", "255;200;121",
+	}},
+	{"ocean", [10]string{
+		"16;23;42", "9;14;29", "79;103;145", "238;244;255", "170;190;221",
+		"111;239;196", "128;199;255", "31;45;73", "255;139;159", "247;202;126",
+	}},
+	{"ember", [10]string{
+		"31;24;30", "20;15;20", "130;94;99", "255;245;234", "220;189;170",
+		"255;183;103", "142;224;221", "57;39;46", "255;141;151", "246;222;138",
+	}},
+	{"light", [10]string{
+		"246;248;252", "255;255;255", "125;146;165", "17;36;52", "66;86;104",
+		"17;107;62", "6;93;142", "222;233;245", "166;36;58", "139;78;0",
+	}},
 }
 
 type cell struct {
@@ -38,12 +55,14 @@ type cell struct {
 type screen struct {
 	w, h  int
 	cells []cell
+	theme int
+	hits  []target
 }
 
 func newScreen(w, h int) *screen {
 	// Bound both allocation and output on unusually large virtual terminals.
 	w, h = min(240, max(w, 1)), min(100, max(h, 1))
-	s := &screen{w, h, make([]cell, w*h)}
+	s := &screen{w: w, h: h, cells: make([]cell, w*h)}
 	for i := range s.cells {
 		s.cells[i] = cell{' ', text, bg, false}
 	}
@@ -56,7 +75,7 @@ func newScreen(w, h int) *screen {
 func clean(v string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= ' ' && r <= '~' || r >= 0xa1 && r <= 0x52f && unicode.IsPrint(r) && !unicode.IsMark(r) ||
-			strings.ContainsRune("—…↑↓←→╭╮╯╰│─▁▂▃▄▅▆▇█›‹", r) {
+			strings.ContainsRune("–—…↑↓←→╭╮╯╰│─▁▂▃▄▅▆▇█›‹", r) {
 			return r
 		}
 		return '?'
@@ -117,7 +136,8 @@ func (s *screen) frame(x, y, w, h int, title string, edge, back color) {
 // escape sequences are generated here, never supplied by the API.
 func (s *screen) draw(prev *screen, colors bool) string {
 	var b strings.Builder
-	if prev == nil || prev.w != s.w || prev.h != s.h {
+	palette := themes[s.theme].colors
+	if prev == nil || prev.w != s.w || prev.h != s.h || prev.theme != s.theme {
 		prev = nil
 		b.WriteString("\x1b[2J")
 	}

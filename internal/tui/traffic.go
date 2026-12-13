@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"flowgate/internal/accounting"
+	"flowgate/internal/daemon"
 	"flowgate/internal/identity"
 )
 
@@ -147,6 +148,7 @@ type appRow struct {
 	fast                   []*identity.FastPathPresentation
 	usage                  *accounting.Entry
 	saved                  *appRules
+	target                 daemon.ObservedTarget
 }
 
 func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
@@ -182,6 +184,21 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 			}
 			row := rows[id]
 			if known {
+				if row.target.RowID == "" && r.ID != "" {
+					if v := r.RuntimeApplication; v != nil {
+						// Only the matching broker generation can witness a runtime
+						// preview. The daemon verifies the actual Windows owner.
+						for _, id := range r.Owners {
+							p := a.Processes[id]
+							if p.PID == v.Evidence.BrokerPID && p.Start == v.Evidence.BrokerStart && p.UID == v.UID {
+								row.target = daemon.ObservedTarget{RowID: r.ID, ProcessID: id}
+								break
+							}
+						}
+					} else if len(r.Owners) == 1 && r.OwnershipCategory == "visible-holder" {
+						row.target = daemon.ObservedTarget{RowID: r.ID, ProcessID: r.Owners[0]}
+					}
+				}
 				if v := r.RuntimeApplication; v != nil {
 					row.pids = append(row.pids, fmt.Sprint(v.Evidence.Owners[0].PID))
 				} else {

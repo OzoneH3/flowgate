@@ -36,14 +36,21 @@ open. No desktop session or elevated permissions are required by the client.
 | Command | What it opens |
 |---|---|
 | `flowgate-tui --demo` | Offline simulation. Try `make tui TUI_FLAGS=--demo` from source. |
-| `flowgate-tui --read-only` | Live rates, application sockets and pending requests with decisions disabled |
-| `flowgate-tui` | Live dashboard with one-time decisions when the daemon permits them |
+| `flowgate-tui --read-only` | Live dashboard with all daemon changes disabled |
+| `flowgate-tui` | Dashboard with rule edits, traffic settings and one-time decisions when authorized |
+
+Use **1–6** for Activity, Rules, Pending, Decision Log, Statistics and
+Settings. Press **/** to search, **s** to sort, **a** for active apps only
+and **t** to switch themes. You can also click tabs, rows and column headings.
 
 Use **↑** and **↓** to select an application. **P** shows traffic priority,
 **UL** and **DL** show upload and download limits, and **IR** and **OR**
 show saved incoming and outgoing rules. The right pane follows the selection. Press
 **Tab** to scroll the pane or open it on a narrow terminal. **Esc** returns
-to the list and **Enter** opens the socket view.
+to the list and **Enter** opens the socket view. Select a setting with
+**← →** and press **Enter** to edit it. Review the proposed change and press
+**y** to save. Rule changes can affect pending requests.
+
 Press **P** to review pending requests. **Tab** switches requests and resets
 the choice to **Later**. Check the program, user, endpoints and scope. Use
 **←** or **→** to choose, then **Enter** to confirm. **Esc** returns without

@@ -23,14 +23,14 @@ func TestResponsiveRuleColumns(t *testing.T) {
 			x := w
 			if w >= splitWidth {
 				x = w - min(60, max(30, w/3))
-				for i := 2; i < h-4; i++ {
+				for i := 3; i < h-4; i++ {
 					if s.cells[i*w+x].ch != '│' || s.cells[i*w+w-1].ch != '│' {
 						t.Fatalf("panel border overwritten at %dx%d on row %d\n%s", w, h, i, v)
 					}
 				}
 			}
 			lines := strings.Split(v, "\n")
-			header := max(4, min(9, h/4)) + 2
+			header := max(4, min(9, h/4)) + 3
 			line := func(i int) string {
 				return strings.Join(strings.Fields(string([]rune(lines[header+i])[:x])), " ")
 			}

@@ -168,12 +168,12 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		}
 		p.field(label, strings.Join(row.pids, ", "), text)
 	}
-	p.field("Sockets", strconv.Itoa(row.sockets), text)
 	if row.usage != nil {
 		p.section("Observed bytes")
 		p.field("Downloaded", bytesLabel(row.usage.Downloaded), cyan)
 		p.field("Uploaded", bytesLabel(row.usage.Uploaded), lime)
 	}
+	p.field("Sockets", strconv.Itoa(row.sockets), text)
 	if row.saved != nil && len(row.saved.in.Rules)+len(row.saved.out.Rules) > 0 {
 		p.section("Rule scopes")
 		for _, d := range []*daemon.DirectionPolicy{&row.saved.in, &row.saved.out} {
@@ -206,6 +206,7 @@ func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 		edge = cyan
 	}
 	s.frame(x, 1, w, h, "App details", edge, bg)
+	s.target(x, 1, w, h, "pane", 0, row.id)
 	p := infoPanel{w: w - 4}
 	p.properties(row, &m.limits, now)
 	available := h - 3

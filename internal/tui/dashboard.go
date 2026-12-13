@@ -16,8 +16,9 @@ func (s *screen) graphs(w, h int, m *meter) {
 
 func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	w, h := s.w, s.h-3
-	if len(m.pending) > 0 {
+	if len(m.pending) > 0 && !(w < splitWidth && m.paneFocus) {
 		s.pendingBanner(m, s.h-3)
+		s.target(1, s.h-3, s.w-2, 1, "review", 0, m.pending[0].ID)
 		h--
 	}
 	m.panePage = max(1, h-4)
@@ -35,9 +36,15 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		s.graphs(w, chartH, &m.meter)
 		s.applicationList(m, w, chartH+1, h-chartH, now)
 	}
-	hint := "↑ ↓ select   Tab details   Enter sockets   p pending   ? help   q quit"
-	if s.w < 74 {
-		hint = "↑ ↓ select  Tab info  Enter sockets  p pending  ? help  q"
+	hint := "↑ ↓ select   ← → column   Enter sockets   Tab details   / search   s sort   a active   p review   ? help   q quit"
+	if s.w < 114 {
+		hint = "↑↓ select  ←→ column  Enter sockets  Tab info  / search  s sort  a active  ?  q"
+	}
+	if s.w < 81 {
+		hint = "↑↓ row  ←→ col  Enter open  Tab details  / find  s  a  ?  q"
+	}
+	if m.column != 0 {
+		hint = "← → column   Enter edit " + fieldNames[m.column] + "   Esc back   ? help"
 	}
 	if m.paneFocus {
 		hint = "↑ ↓ scroll   PgUp/Dn page   Esc back   p pending   q quit"
@@ -84,6 +91,10 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	if idx >= 0 {
 		title += fmt.Sprintf("  %d/%d", idx+1, len(m.apps))
 	}
+	title += " · " + m.sortArrow() + " " + sortNames[m.order]
+	if m.active {
+		title += " · Active only"
+	}
 	s.frame(0, y, w, h, title, border, bg)
 	name, up := 3, w-2
 	ruleW, limitW, rateW := 6, 6, 8
@@ -124,14 +135,33 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	s.put(out, y+1, "OR", muted, bg, false)
 	s.right(down, y+1, "DOWN/s", cyan, bg, false)
 	s.right(up, y+1, "UP/s", lime, bg, false)
+	s.target(name, y+1, flow-name, 1, "sort", int(sortName), "")
+	if flow != priority {
+		s.target(flow, y+1, 5, 1, "sort", int(sortProto), "")
+	}
+	if flow+5 < priority {
+		s.target(flow+5, y+1, 10, 1, "sort", int(sortState), "")
+	}
+	columns := [...]int{priority, ul - limitW, dl - limitW, in, out, down - rateW, up - rateW, up}
+	for i, x := range columns[:len(columns)-1] {
+		s.target(x, y+1, columns[i+1]-x, 1, "sort", int(sortPriority)+i, "")
+	}
 	if idx < 0 {
-		s.put(3, y+2, "Waiting for application activity…", muted, bg, false)
+		empty := "Waiting for application activity…"
+		if m.active || m.search[activityTab] != "" {
+			empty = "No matches · a active only · Esc clear search"
+		}
+		s.put(3, y+2, clip(empty, w-6), muted, bg, false)
 		return
 	}
 	space := h - 3
 	start := min(max(0, len(m.apps)-space), max(0, idx-space/2))
 	for j, row := range m.apps[start:min(len(m.apps), start+space)] {
 		yy := y + 2 + j
+		s.target(1, yy, w-2, 1, "app", 0, row.id)
+		for i, x := range columns[:5] {
+			s.target(x, yy, columns[i+1]-x, 1, "app", i+1, row.id)
+		}
 		back := bg
 		focused := start+j == idx
 		if focused {
@@ -156,5 +186,13 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		}
 		s.right(down, yy, rateLabel(row.rate.down, row.rate.known, rateW), cyan, back, false)
 		s.right(up, yy, rateLabel(row.rate.up, row.rate.known, rateW), lime, back, false)
+		if focused && m.column != 0 {
+			left, right := columns[m.column-1], columns[m.column]
+			for i := left; i < right-1; i++ {
+				c := &s.cells[yy*s.w+i]
+				c.fg, c.back, c.bold = inset, cyan, true
+			}
+			s.put(left-1, yy, "›", cyan, back, true)
+		}
 	}
 }

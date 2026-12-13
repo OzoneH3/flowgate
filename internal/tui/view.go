@@ -11,6 +11,7 @@ const minWidth, minHeight = 60, 15
 
 func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	s := newScreen(w, h)
+	s.theme = m.theme
 	w, h = s.w, s.h
 	if w < minWidth || h < minHeight {
 		s.center(max(h/2-1, 0), "FLOWGATE", lime)
@@ -26,7 +27,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	case !m.live:
 		mode = "DISCONNECTED"
 	}
-	if m.live && !m.canDecide {
+	if m.live && !m.canDecide && !m.canRules && !m.canShape {
 		mode += " · read-only"
 	}
 	queue := fmt.Sprintf("PENDING %d", len(m.pending))
@@ -39,7 +40,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	s.fill(h-1, inset)
 	s.fill(h-2, inset)
 	if m.help {
-		s.help()
+		s.help(m)
 		return s, false
 	}
 	if !m.live {
@@ -51,6 +52,9 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 			s.center(h-2, m.note, amber)
 		}
 		return s, false
+	}
+	if m.editor != nil {
+		return s, s.editView(m)
 	}
 	chartH := max(4, min(9, h/4))
 	var lines []string
@@ -73,14 +77,41 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 		s.socketList(m, y, h-y-2)
 		s.center(h-1, "↑ ↓ scroll    p pending    Esc back    q quit", text)
 	} else {
-		s.dashboard(m, chartH, now)
+		s.tabs(m)
+		s.target(w-1-width(queue), 0, width(queue), 1, "tab", int(pendingTab), "")
+		if m.tab == activityTab {
+			// Give the plots, table and inspector the same origin as before
+			// while reserving one terminal line for the navigation bar.
+			body := screen{cells: s.cells[w:], w: w, h: h - 1}
+			body.dashboard(m, chartH, now)
+			for _, hit := range body.hits {
+				hit.y++
+				s.hits = append(s.hits, hit)
+			}
+		} else {
+			s.page(m, now)
+		}
 	}
 	note, ink := m.meter.label, muted
 	if m.demo {
 		note = "Simulated traffic only · r reset"
 	}
+	if m.tab != activityTab {
+		note = m.pageStatus
+	}
+	if m.search[m.tab] != "" {
+		note = "Filter /" + m.search[m.tab] + " · Esc clears"
+	}
 	if m.note != "" {
 		note, ink = m.note, amber
+	}
+	if m.searching {
+		note, ink = "/ "+m.search[m.tab]+"_", cyan
+		if width(note) > w-2 {
+			note = "…" + string([]rune(note)[width(note)-w+3:])
+		}
+		s.fill(h-1, inset)
+		s.center(h-1, "Enter keep    Ctrl+U clear    Esc cancel", text)
 	}
 	s.put(1, h-2, clip(note, w-2), ink, inset, false)
 	return s, false
@@ -146,12 +177,18 @@ func wrap(v string, w int) []string {
 	return append(out, string(line))
 }
 
-func (s *screen) help() {
+func (s *screen) help(m *model) {
 	s.frame(0, 2, s.w, s.h-5, "Keyboard", cyan, bg)
-	for j, v := range []string{
+	lines := []string{
+		"1–6   Activity, Rules, Pending, Log, Statistics, Settings",
+		"/     Search the current list · Esc clears the filter",
+		"s S   Sort next / reverse · a toggles active only",
 		"↑ ↓   Select application or scroll through sockets",
 		"Tab   Focus app details · ↑ ↓ or PgUp/PgDn to scroll",
-		"← →   Hide or show details · Enter opens sockets",
+		"← →   Select setting · Enter edits or opens sockets",
+		"y     Apply a reviewed edit · Esc cancels",
+		"Click a row or heading · double-click opens · wheel scrolls",
+		"t     Cycle color theme for this session",
 		"p     Review pending requests · Tab switches request",
 		"← →   Choose Later, Allow once or Deny once",
 		"Enter Confirm the highlighted choice",
@@ -168,13 +205,15 @@ func (s *screen) help() {
 		"Rates use sampled TCP payload and UDP API bytes.",
 		"Partial counts can miss traffic. A dash means no rate.",
 		"An approved request does not confirm delivery.",
-	} {
+	}
+	m.helpOffset = min(m.helpOffset, max(0, len(lines)-(s.h-7)))
+	for j, v := range lines[m.helpOffset:] {
 		if j >= s.h-7 {
 			break
 		}
 		s.put(2, 3+j, clip(v, s.w-4), text, bg, false)
 	}
-	s.center(s.h-1, "? or Esc back    q quit", text)
+	s.center(s.h-1, "↑ ↓ scroll    ? or Esc back    q quit", text)
 }
 
 func (m *model) reviewLines(w int) []string {

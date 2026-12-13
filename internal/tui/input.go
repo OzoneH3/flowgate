@@ -3,12 +3,14 @@ package tui
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type keyboard struct {
-	escape string
-	since  time.Time
-	paste  bool
+	escape  string
+	since   time.Time
+	paste   bool
+	partial []byte
 }
 
 // Decode fragmented cursor keys. Bracketed paste, including embedded Enter
@@ -23,6 +25,7 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 	}
 	for _, c := range data {
 		if c == 27 {
+			k.partial = nil
 			k.escape = "\x1b"
 			k.since = now
 			continue
@@ -63,6 +66,10 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 					keys = append(keys, "pgup")
 				case "\x1b[6~":
 					keys = append(keys, "pgdn")
+				default:
+					if strings.HasPrefix(seq, "\x1b[<") && strings.HasSuffix(seq, "M") {
+						keys = append(keys, "mouse:"+seq[3:len(seq)-1])
+					}
 				}
 			}
 			continue
@@ -70,38 +77,73 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 		if k.paste {
 			continue
 		}
+		if c >= 128 {
+			k.partial = append(k.partial, c)
+			if utf8.FullRune(k.partial) {
+				if r, _ := utf8.DecodeRune(k.partial); r != utf8.RuneError {
+					keys = append(keys, string(r))
+				}
+				k.partial = nil
+			}
+			continue
+		}
+		k.partial = nil
 		switch c {
-		case 3, 'q', 'Q':
-			keys = append(keys, "q")
+		case 3:
+			keys = append(keys, "quit")
+		case 8, 127:
+			keys = append(keys, "backspace")
+		case 21:
+			keys = append(keys, "clear")
 		case '\r', '\n':
 			keys = append(keys, "enter")
 		case '\t':
 			keys = append(keys, "tab")
-		case 'h':
-			keys = append(keys, "left")
-		case 'j':
-			keys = append(keys, "down")
-		case 'k':
-			keys = append(keys, "up")
-		case 'l':
-			keys = append(keys, "right")
-		case 'p', 'P', '?', 'r', 'R', 'i', 'I':
-			keys = append(keys, strings.ToLower(string(c)))
+		default:
+			if c >= ' ' {
+				keys = append(keys, string(c))
+			}
 		}
 	}
 	return keys
 }
 
 func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
+	m.lastClick = target{}
 	m.expire(now)
+	if m.searching {
+		m.searchKey(key)
+		return nil
+	}
+	switch key {
+	case "h":
+		key = "left"
+	case "j":
+		key = "down"
+	case "k":
+		key = "up"
+	case "l":
+		key = "right"
+	case "P", "I", "R", "A", "T":
+		key = strings.ToLower(key)
+	}
+	if m.editor != nil {
+		return m.editKey(key, now, canConfirm)
+	}
 	if m.help {
-		if key == "esc" || key == "?" {
+		switch key {
+		case "esc", "?":
 			m.help = false
+		case "up", "pgup":
+			m.helpOffset = max(0, m.helpOffset-1)
+		case "down", "pgdn":
+			m.helpOffset++
 		}
 		return nil
 	}
 	if key == "?" {
 		m.help = true
+		m.helpOffset = 0
 		m.choice = 0
 		return nil
 	}
@@ -133,10 +175,12 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		}
 		return nil
 	}
+	if m.navKey(key, now) {
+		return nil
+	}
 	switch key {
-	case "p":
-		m.openCard(0)
 	case "tab", "i", "right":
+		m.column = 0
 		if i := m.appIndex(); i >= 0 && !m.details {
 			m.selected = m.apps[i].id
 			m.hidePane = false
@@ -148,6 +192,7 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 			m.paneFocus = false
 		}
 	case "pgup", "pgdn":
+		m.column = 0
 		if i := m.appIndex(); i >= 0 && !m.details {
 			m.selected = m.apps[i].id
 			m.hidePane, m.paneFocus = false, true
@@ -170,6 +215,7 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		m.paneScroll = 0
 		m.note = ""
 	case "home":
+		m.column = 0
 		m.paneScroll = 0
 		if m.paneFocus {
 			return nil
@@ -196,10 +242,6 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		} else if i := m.appIndex(); i >= 0 {
 			m.selected = m.apps[max(0, min(i+d, len(m.apps)-1))].id
 			m.paneScroll = 0
-		}
-	case "r":
-		if m.demo {
-			m.resetDemo(now)
 		}
 	}
 	return nil
