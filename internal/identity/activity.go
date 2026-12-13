@@ -162,11 +162,18 @@ func (c *ActivityCollector) inspect(pid int, now time.Time) (Process, error) {
 	return p, err
 }
 func (c *ActivityCollector) Collect() ActivitySnapshot {
-	return c.collect(0, true)
+	return c.collect(activitySelection{display: true})
 }
 
-// collect can limit process inspection to rows at a selected local port.
-func (c *ActivityCollector) collect(localPort uint16, display bool) ActivitySnapshot {
+// Select the sockets before resolving holders. Even a single selected row
+// requires a full search for every process holding its socket.
+type activitySelection struct {
+	localPort uint16
+	rowID     string
+	display   bool
+}
+
+func (c *ActivityCollector) collect(selection activitySelection) ActivitySnapshot {
 	c.sequence++
 	out := ActivitySnapshot{Sequence: c.sequence, Started: time.Now(), Complete: true, Rows: []ActivityRow{}, Processes: map[string]ActivityProcess{}}
 	finish := func() ActivitySnapshot {
@@ -209,10 +216,13 @@ func (c *ActivityCollector) collect(localPort uint16, display bool) ActivitySnap
 	sort.Slice(sockets, func(i, j int) bool { return sockets[i].Cookie < sockets[j].Cookie })
 	wanted := map[string][]int{}
 	for _, s := range sockets {
-		if localPort != 0 && s.Local.Port() != localPort {
+		if selection.localPort != 0 && s.Local.Port() != selection.localPort {
 			continue
 		}
 		id := activitySocketID(s)
+		if selection.rowID != "" && id != selection.rowID {
+			continue
+		}
 		out.Rows = append(out.Rows, ActivityRow{ID: id, Socket: s, Owners: []string{}, State: SocketState(s), Direction: "Unknown", Ownership: "Unknown owner", Evidence: "Unknown owner: no descriptor holder found in this snapshot"})
 		if s.Inode != 0 {
 			key := fmt.Sprintf("socket:[%d]", s.Inode)
@@ -277,7 +287,7 @@ func (c *ActivityCollector) collect(localPort uint16, display bool) ActivitySnap
 				}
 			}
 		}
-		if display && !resolved.Complete && census.Complete && !census.src.late() {
+		if selection.display && !resolved.Complete && census.Complete && !census.src.late() {
 			c.recheckNativeDescriptors(out.Rows, wanted, census, resolved, SocketsLimited)
 		}
 	}

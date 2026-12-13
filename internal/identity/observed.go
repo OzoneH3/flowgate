@@ -8,7 +8,11 @@ import "fmt"
 // outside the snapshot model. Foreign namespaces and runtime identities reject.
 func VerifyObservedNative(rowID string, expected ActivityProcess) (Process, error) {
 	var collector ActivityCollector
-	return verifyObservedNativeSnapshot(rowID, expected, collector.Collect(), Inspect)
+	// An unrelated socket closing during an all-socket census can invalidate
+	// the whole table. Match the ID against a fresh kernel dump and recheck
+	// only this socket's holders, including any new or shared holders.
+	snapshot := collector.collect(activitySelection{rowID: rowID})
+	return verifyObservedNativeSnapshot(rowID, expected, snapshot, Inspect)
 }
 
 func verifyObservedNativeSnapshot(rowID string, expected ActivityProcess, s ActivitySnapshot, inspect func(int) (Process, error)) (Process, error) {

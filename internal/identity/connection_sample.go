@@ -27,7 +27,7 @@ type ConnectionSample struct {
 // diagnostics. It never publishes Activity or calls admission.
 func CollectConnectionSample(localPort uint16, annotate func(*ActivitySnapshot)) ConnectionSample {
 	c := ActivityCollector{}
-	snapshot := c.collect(localPort, false)
+	snapshot := c.collect(activitySelection{localPort: localPort})
 	if annotate != nil {
 		annotate(&snapshot)
 	}
