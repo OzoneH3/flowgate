@@ -201,11 +201,7 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 }
 
 func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
-	edge := border
-	if m.paneFocus {
-		edge = cyan
-	}
-	s.frame(x, 1, w, h, "App details", edge, bg)
+	s.frame(x, 1, w, h, "App details", paneBorder(m.paneFocus), bg)
 	s.target(x, 1, w, h, "pane", 0, row.id)
 	p := infoPanel{w: w - 4}
 	p.properties(row, &m.limits, now)

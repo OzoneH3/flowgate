@@ -8,6 +8,13 @@ import (
 
 const splitWidth = 80
 
+func paneBorder(focused bool) color {
+	if focused {
+		return cyan
+	}
+	return border
+}
+
 func (s *screen) graphs(w, h int, m *meter) {
 	half := (w - 1) / 2
 	s.graph(0, 1, half, h, m, true)
@@ -36,18 +43,21 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		s.graphs(w, chartH, &m.meter)
 		s.applicationList(m, w, chartH+1, h-chartH, now)
 	}
-	hint := "↑ ↓ select   ← → column   Enter sockets   Tab details   / search   s sort   a active   p review   ? help   q quit"
+	hint := "↑↓ select  ←→ column  Enter sockets  Tab details  v pane  / search  s sort  a active  p review  ? help  q quit"
 	if s.w < 114 {
-		hint = "↑↓ select  ←→ column  Enter sockets  Tab info  / search  s sort  a active  ?  q"
+		hint = "↑↓ row  ←→ column  Enter sockets  Tab details  v pane  / find  s sort  a  ?  q"
 	}
 	if s.w < 81 {
 		hint = "↑↓ row  ←→ col  Enter open  Tab details  / find  s  a  ?  q"
 	}
 	if m.column != 0 {
-		hint = "← → column   Enter edit " + fieldNames[m.column] + "   Esc back   ? help"
+		hint = "←→ column  Enter edit " + fieldNames[m.column] + "  Tab details  Esc back"
 	}
 	if m.paneFocus {
-		hint = "↑ ↓ scroll   PgUp/Dn page   Esc back   p pending   q quit"
+		hint = "↑↓ scroll  PgUp/Dn page  Tab list  Esc back  p pending  q"
+	}
+	if m.editor != nil {
+		hint = "Waiting for the daemon · no automatic retry"
 	}
 	s.center(s.h-1, hint, text)
 }
@@ -95,7 +105,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	if m.active {
 		title += " · Active only"
 	}
-	s.frame(0, y, w, h, title, border, bg)
+	s.frame(0, y, w, h, title, paneBorder(!m.paneFocus), bg)
 	name, up := 3, w-2
 	ruleW, limitW, rateW := 6, 6, 8
 	switch {
@@ -186,7 +196,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		}
 		s.right(down, yy, rateLabel(row.rate.down, row.rate.known, rateW), cyan, back, false)
 		s.right(up, yy, rateLabel(row.rate.up, row.rate.known, rateW), lime, back, false)
-		if focused && m.column != 0 {
+		if focused && !m.paneFocus && m.column != rowField {
 			left, right := columns[m.column-1], columns[m.column]
 			for i := left; i < right-1; i++ {
 				c := &s.cells[yy*s.w+i]

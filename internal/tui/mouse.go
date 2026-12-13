@@ -66,7 +66,6 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		if m.tab == activityTab && !m.details && !m.help {
 			m.paneFocus = hit.kind == "pane"
 			if m.paneFocus {
-				m.column = 0
 				m.selected = hit.id
 			}
 		} else if hit.kind == "info" || hit.kind == "list" {
@@ -101,7 +100,10 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		if m.selected != hit.id {
 			m.paneScroll = 0
 		}
-		m.selected, m.column, m.paneFocus = hit.id, field(hit.value), hit.kind == "pane"
+		m.selected, m.paneFocus = hit.id, hit.kind == "pane"
+		if !m.paneFocus {
+			m.column = field(hit.value)
+		}
 		if double && hit.kind == "app" {
 			m.key("enter", now, false)
 		}

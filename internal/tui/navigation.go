@@ -282,26 +282,27 @@ func (m *model) navKey(key string, now time.Time) bool {
 		m.changeSort((m.order + 1) % sortKey(len(sortNames)))
 	case "S":
 		m.changeSort(m.order)
+	case "v":
+		m.hidePane = !m.hidePane
+		m.paneFocus = false
 	case "right":
-		if m.hidePane || m.paneFocus {
-			return false
-		}
-		if i := m.appIndex(); i >= 0 {
+		if i := m.appIndex(); i >= 0 && !m.paneFocus {
 			m.selected = m.apps[i].id
-			m.column = m.column%outgoingField + 1
+			m.column = min(m.column+1, outgoingField)
 		}
 	case "left":
-		if m.column == 0 {
-			return false
+		if m.paneFocus {
+			m.paneFocus = false
+		} else {
+			m.column = max(m.column-1, rowField)
 		}
-		m.column--
 	case "esc":
-		if m.column == 0 {
+		if m.paneFocus || m.column == rowField {
 			return false
 		}
 		m.column = 0
 	case "enter":
-		if m.column == 0 {
+		if m.paneFocus || m.column == rowField {
 			return false
 		}
 		if i := m.appIndex(); i >= 0 {

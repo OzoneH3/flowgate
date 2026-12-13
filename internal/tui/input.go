@@ -110,7 +110,12 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 
 func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 	m.lastClick = target{}
+	editing := m.editor != nil
 	m.expire(now)
+	if editing && m.editor == nil {
+		// The key was meant for an editor that just lost its target.
+		return nil
+	}
 	if m.searching {
 		m.searchKey(key)
 		return nil
@@ -179,20 +184,13 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		return nil
 	}
 	switch key {
-	case "tab", "i", "right":
-		m.column = 0
+	case "tab", "backtab", "i":
 		if i := m.appIndex(); i >= 0 && !m.details {
 			m.selected = m.apps[i].id
 			m.hidePane = false
-			m.paneFocus = !m.paneFocus || key == "right"
-		}
-	case "left":
-		if !m.details {
-			m.hidePane = !m.paneFocus
-			m.paneFocus = false
+			m.paneFocus = !m.paneFocus
 		}
 	case "pgup", "pgdn":
-		m.column = 0
 		if i := m.appIndex(); i >= 0 && !m.details {
 			m.selected = m.apps[i].id
 			m.hidePane, m.paneFocus = false, true
@@ -215,11 +213,11 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		m.paneScroll = 0
 		m.note = ""
 	case "home":
-		m.column = 0
 		m.paneScroll = 0
 		if m.paneFocus {
 			return nil
 		}
+		m.column = 0
 		m.selected = ""
 		m.scroll = 0
 		m.details = false

@@ -205,6 +205,16 @@ func sameRule(a, b policy.Rule) bool {
 		a.Created.Equal(b.Created) && a.RootApplication == b.RootApplication && a.ShareWithRoot == b.ShareWithRoot && a.NetworkEndpoint == b.NetworkEndpoint && a.Preset == nil && b.Preset == nil
 }
 
+func (m *model) saveEdit(q daemon.Request) *submission {
+	if m.has(daemon.MutationReceiptCapability) {
+		var token [16]byte
+		rand.Read(token[:])
+		q.MutationID = hex.EncodeToString(token[:])
+	}
+	m.editor.stage, m.editor.request = writing, q
+	return &submission{request: q}
+}
+
 func (m *model) editKey(key string, now time.Time, canConfirm bool) *submission {
 	e := m.editor
 	if e.stage == writing {
@@ -249,13 +259,7 @@ func (m *model) editKey(key string, now time.Time, canConfirm bool) *submission 
 				default:
 					return nil
 				}
-				if m.has(daemon.MutationReceiptCapability) {
-					var token [16]byte
-					rand.Read(token[:])
-					q.MutationID = hex.EncodeToString(token[:])
-				}
-				e.stage, e.request = writing, q
-				return &submission{request: q}
+				return m.saveEdit(q)
 			}
 		}
 		return nil
@@ -281,12 +285,27 @@ func (m *model) editKey(key string, now time.Time, canConfirm bool) *submission 
 			e.request = e.previewRequest()
 			return &submission{request: e.request}
 		}
+		if e.column == priorityField {
+			if !canConfirm {
+				return nil
+			}
+			if e.next() == e.current() {
+				m.editor = nil
+				m.note = "Priority unchanged · " + e.next() + " · " + zoneLabels[e.zone]
+				return nil
+			}
+		}
 		config, err := e.shapeRequest()
 		if err != nil {
 			e.status = err.Error()
 			return nil
 		}
-		e.request = daemon.Request{Version: 1, Operation: "upload-configure", Generation: e.generation, ExpectedVersion: &e.version, UploadConfig: &config}
+		q := daemon.Request{Version: 1, Operation: "upload-configure", Generation: e.generation, ExpectedVersion: &e.version, UploadConfig: &config}
+		if e.column == priorityField {
+			m.note = "Saving priority · " + e.next() + " · " + zoneLabels[e.zone] + " · " + e.name
+			return m.saveEdit(q)
+		}
+		e.request = q
 		e.stage = reviewing
 		e.offset = 0
 	default:

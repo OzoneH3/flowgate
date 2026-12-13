@@ -28,7 +28,9 @@ func (e *editor) editLines(w int) []string {
 			add(e.summary)
 		}
 	} else {
-		add("Scope · " + zoneLabels[e.zone])
+		if e.numeric() {
+			add("Scope · " + zoneLabels[e.zone])
+		}
 		if e.currentCap().StoredOnly {
 			add("Stored only · no active binding")
 		}
@@ -55,8 +57,9 @@ func (s *screen) editView(m *model) bool {
 	x := (s.w - w) / 2
 	title := fieldNames[e.column]
 	hint := "← → choose   Enter preview   Esc cancel"
-	if !e.rule() {
-		hint = "← → change   Tab scope   Enter review   Esc cancel"
+	if e.column == priorityField {
+		title += " · " + zoneLabels[e.zone]
+		hint = "← → change   Tab scope   Enter apply   Esc cancel"
 	}
 	if e.numeric() {
 		hint = "Type Mbit/s   Tab scope   Enter review   Esc cancel"
@@ -73,9 +76,10 @@ func (s *screen) editView(m *model) bool {
 		hint = "Waiting for the daemon · no automatic retry"
 	}
 	lines := e.editLines(w - 6)
-	h := min(s.h-3, len(lines)+6)
-	y := 1 + (s.h-3-h)/2
-	n := h - 6
+	// Reserve two lines beneath the value so errors never move the controls.
+	h := min(s.h-2, len(lines)+7)
+	y := 1 + (s.h-2-h)/2
+	n := h - 7
 	e.step = max(1, n-1)
 	e.last = max(0, len(lines)-n)
 	e.offset = min(e.offset, e.last)
@@ -90,8 +94,9 @@ func (s *screen) editView(m *model) bool {
 	if e.last > 0 {
 		s.right(x+w-2, y+h-1, fmt.Sprintf(" PgUp/Dn %d–%d / %d ", e.offset+1, e.offset+n, len(lines)), cyan, bg, false)
 	}
-	s.put(x+3, y+h-4, "Current   "+e.current(), muted, bg, false)
-	s.put(x+3, y+h-3, "Proposed", text, bg, true)
+	valueY := y + h - 4
+	s.put(x+3, valueY-1, "Current   "+e.current(), muted, bg, false)
+	s.put(x+3, valueY, "Proposed", text, bg, true)
 	v := e.next()
 	if e.numeric() {
 		v += " Mbit/s"
@@ -106,28 +111,40 @@ func (s *screen) editView(m *model) bool {
 			} else {
 				opt = " " + opt + " "
 			}
-			s.put(u, y+h-3, opt, ink, back, true)
-			s.target(u, y+h-3, len(opt), 1, "choice", i, "")
+			s.put(u, valueY, opt, ink, back, true)
+			s.target(u, valueY, len(opt), 1, "choice", i, "")
 			u += len(opt) + 1
 		}
 	} else {
-		s.put(x+13, y+h-3, " "+v+" ", inset, cyan, true)
+		s.put(x+13, valueY, " "+v+" ", inset, cyan, true)
 	}
 	note := "Only y on the review screen saves a change"
+	ink := muted
+	if e.column == priorityField {
+		note = "Enter applies the selected priority and closes"
+	}
 	if m.demo {
 		note = "Offline demo · changes stay in this session"
 	}
 	if e.stage == reviewing && e.last > e.offset {
 		note = "Read the full preview with PgDn before saving"
+		ink = amber
 		hint = "↓ scroll    PgDn page    Esc cancel"
 	}
 	if e.status != "" {
-		note = e.status
+		note, ink = "! "+e.status, red
 	}
 	if e.stage == writing {
 		note = "Saving " + strings.ToLower(fieldNames[e.column]) + "…"
 	}
-	s.center(s.h-2, note, amber)
+	status := wrap(note, w-6)
+	if len(status) > 2 {
+		status[1] = clip(strings.Join(status[1:], " "), w-6)
+		status = status[:2]
+	}
+	for i, line := range status {
+		s.put(x+3, y+h-1-len(status)+i, line, ink, bg, ink == red)
+	}
 	s.center(s.h-1, hint, text)
-	return e.stage == reviewing && e.offset == e.last
+	return e.stage == drafting && e.column == priorityField || e.stage == reviewing && e.offset == e.last
 }

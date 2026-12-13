@@ -189,6 +189,20 @@ func TestLimitWriteOverPrivateSocket(t *testing.T) {
 	if len(s.Caps) != 3 || !slices.Contains(s.Caps, entry) || !slices.Contains(s.Caps, zone) || !slices.Contains(s.Caps, sibling) || s.UploadBudget != 80_000_000 || s.DownloadBudget != 90_000_000 || lab.calls != 1 {
 		t.Fatalf("lost settings: %+v", s)
 	}
+	q = runEditKeys(t, &m, now, "left", "enter", "left", "enter")
+	if q == nil || q.request.Operation != "upload-configure" || *q.request.ExpectedVersion != s.Version {
+		t.Fatal("priority did not apply on Enter", m.note)
+	}
+	m.acceptEdit(call(q.request), time.Now())
+	s = lab.Snapshot()
+	entry.TrafficPriority = ""
+	if !strings.HasPrefix(m.note, "Saved Priority") || len(s.Caps) != 3 || !slices.Contains(s.Caps, entry) ||
+		!slices.Contains(s.Caps, zone) || !slices.Contains(s.Caps, sibling) || lab.calls != 2 {
+		t.Fatalf("unexpected priority result %q: %+v", m.note, s)
+	}
+	if runEditKeys(t, &m, now, "enter", "enter") != nil || m.editor != nil || lab.calls != 2 {
+		t.Fatal("same priority should close without another configure")
+	}
 }
 
 func TestRatePrecisionAndLimits(t *testing.T) {
@@ -219,7 +233,7 @@ func TestColumnEditorsAndScope(t *testing.T) {
 			}
 		}
 	}
-	do("right", "enter", "left", "enter", "y")
+	do("right", "enter", "left", "enter")
 	do("right", "enter", "0", "enter", "y")
 	do("right", "enter", "tab", "2", ".", "7", "5", "enter", "y")
 	a := m.limits.byApp[limitKey{1000, "demo-Browser"}]
@@ -375,19 +389,87 @@ func TestPreviewRejectsRetargetAndTruncation(t *testing.T) {
 	t.Fatal("could not finish preview")
 }
 
+func TestEditorErrorInsideFrame(t *testing.T) {
+	now := time.Now()
+	var m model
+	m.resetDemo(now)
+	runEditKeys(t, &m, now, "right", "right", "enter", "1", ".", "enter")
+	for _, size := range [][2]int{{minWidth, minHeight}, {132, 34}} {
+		s, _ := m.render(size[0], size[1], now)
+		lines := strings.Split(plain(s), "\n")
+		i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Use 1–1000 Mbit/s") })
+		if i < 1 || i+1 >= len(lines) || !strings.HasPrefix(strings.TrimSpace(lines[i]), "│") ||
+			!strings.HasSuffix(strings.TrimSpace(lines[i]), "│") || !strings.Contains(lines[i+1], "╰") ||
+			!strings.Contains(lines[s.h-1], "Enter review") {
+			t.Fatal(plain(s))
+		}
+	}
+	runEditKeys(t, &m, now, "5")
+	if m.editor.status != "" {
+		t.Fatal("correcting the input should clear the old error")
+	}
+}
+
+func TestPriorityEnterAppliesAndCloses(t *testing.T) {
+	now := time.Now()
+	var m model
+	m.resetDemo(now)
+	version := m.limits.version
+	runEditKeys(t, &m, now, "right", "enter")
+	if q := runEditKeys(t, &m, now, "enter"); q != nil || m.editor != nil || m.limits.version != version {
+		t.Fatal("choosing the existing priority should close without a write")
+	}
+	runEditKeys(t, &m, now, "enter", "left")
+	if m.key("enter", now, false) != nil || m.editor == nil {
+		t.Fatal("a choice must be visible before Enter applies it")
+	}
+	s, can := m.render(minWidth, minHeight, now)
+	if !can || !strings.Contains(plain(s), "Enter apply") || strings.Contains(plain(s), "Only y") {
+		t.Fatal(plain(s))
+	}
+	q := m.key("enter", now, can)
+	if q == nil || q.request.Operation != "upload-configure" || *q.request.ExpectedVersion != version {
+		t.Fatal("Enter did not submit the versioned priority change")
+	}
+	s, can = m.render(120, 24, now)
+	if can || !strings.Contains(plain(s), "Applications") || !strings.Contains(plain(s), "Saving priority") {
+		t.Fatal(plain(s))
+	}
+	if runEditKeys(t, &m, now, "enter", "y") != nil {
+		t.Fatal("repeated input sent a second write")
+	}
+	m.demoEdit(q.request, now)
+	if m.editor != nil || m.limits.version != version+1 || !strings.Contains(m.note, "Saved Priority") {
+		t.Fatal(m.note)
+	}
+	runEditKeys(t, &m, now, "enter")
+	if m.editor.current() != "normal" || runEditKeys(t, &m, now, "enter") != nil || m.editor != nil {
+		t.Fatal("did not close on the newly saved priority")
+	}
+}
+
 func TestShapingPreservesStoredAndBlocksStaleVersions(t *testing.T) {
 	now := time.Now()
 	var m model
 	m.resetDemo(now)
+	m.selected = m.apps[3].id
+	runEditKeys(t, &m, now, "right", "enter", "left")
+	m.limits.version++
+	if m.key("enter", now, true) != nil || m.editor != nil {
+		t.Fatal("changed config accepted")
+	}
 	m.editApp(m.apps[3], priorityField, now)
-	runEditKeys(t, &m, now, "left", "enter")
-	q := m.editor.request.UploadConfig
+	save := runEditKeys(t, &m, now, "left", "enter")
+	if save == nil {
+		t.Fatal("missing priority update")
+	}
+	q := save.request.UploadConfig
 	if q.StoredEdit == nil || !q.StoredEdit.StoredOnly || q.StoredEdit.Application != "demo-Atlas" || q.StoredEdit.TrafficPriority != "" || len(q.Caps) != 3 {
 		t.Fatalf("invalid stored edit: %+v", q)
 	}
-	m.limits.version++
-	if m.key("y", now, true) != nil || m.editor != nil {
-		t.Fatal("changed config accepted")
+	m.acceptEdit(result{query: save.request, err: errors.New("lost ack")}, now)
+	if m.note != unknownEdit || m.editor != nil {
+		t.Fatal("missing priority result", m.note)
 	}
 	m.editApp(m.apps[0], downloadField, now)
 	runEditKeys(t, &m, now, "1", ".", "1", "enter")

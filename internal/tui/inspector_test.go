@@ -43,6 +43,91 @@ func TestResponsiveRuleColumns(t *testing.T) {
 	}
 }
 
+func TestActivityPaneFocusBorders(t *testing.T) {
+	now := time.Now()
+	var m model
+	m.resetDemo(now)
+	check := func(apps, details color) *screen {
+		t.Helper()
+		s, _ := m.render(120, 24, now)
+		left, right := s.cells[15*s.w], s.cells[16*s.w-1]
+		if left.ch != '│' || right.ch != '│' || left.fg != apps || right.fg != details {
+			t.Fatalf("Applications / App details borders %v / %v, want colors %d / %d", left, right, apps, details)
+		}
+		return s
+	}
+	check(cyan, border)
+	m.key("tab", now, false)
+	s := check(border, cyan)
+	m.mouse(s, "0;5;11", now)
+	s = check(cyan, border)
+	m.mouse(s, "0;100;5", now)
+	check(border, cyan)
+	m.key("esc", now, false)
+	check(cyan, border)
+}
+
+func TestActivityArrowsStayInColumns(t *testing.T) {
+	now := time.Now()
+	for _, w := range []int{60, 120} {
+		var m model
+		m.resetDemo(now)
+		for _, hidden := range []bool{false, true} {
+			m.hidePane = hidden
+			check := func(key string, want field) {
+				t.Helper()
+				m.key(key, now, false)
+				s, _ := m.render(w, 24, now)
+				if m.column != want || m.paneFocus || m.hidePane != hidden {
+					t.Fatalf("width %d hidden %t after %s wanted %s in Applications\n%s", w, hidden, key, fieldNames[want], plain(s))
+				}
+			}
+			check("left", rowField)
+			check("right", priorityField)
+			for col := uploadField; col <= outgoingField; col++ {
+				check("right", col)
+			}
+			check("right", outgoingField)
+			for col := incomingField; col >= rowField; col-- {
+				check("left", col)
+			}
+			check("h", rowField)
+			check("l", priorityField)
+			check("esc", rowField)
+		}
+	}
+}
+
+func TestTabReturnsToSelectedCell(t *testing.T) {
+	now := time.Now()
+	for _, w := range []int{60, 120} {
+		var m model
+		m.resetDemo(now)
+		m.key("down", now, false)
+		for col := priorityField; col <= outgoingField; col++ {
+			m.key("right", now, false)
+			m.key("tab", now, false)
+			s, _ := m.render(w, 24, now)
+			if !m.paneFocus || !strings.Contains(plain(s), "App details") {
+				t.Fatal(plain(s))
+			}
+			slices.Reverse(m.apps)
+			m.key("pgdn", now, false)
+			m.key("home", now, false)
+			m.key("tab", now, false)
+			s, _ = m.render(w, 24, now)
+			if m.paneFocus || m.column != col || m.selected != "sync" || !strings.Contains(plain(s), "Enter edit "+fieldNames[col]) {
+				t.Fatalf("lost Sync / %s after Tab at width %d\n%s", fieldNames[col], w, plain(s))
+			}
+		}
+		m.key("tab", now, false)
+		m.key("enter", now, false)
+		if m.editor != nil || !m.details {
+			t.Fatal("Enter in details should open sockets, never the saved column editor")
+		}
+	}
+}
+
 func TestInspectorNavigation(t *testing.T) {
 	now := time.Now()
 	var m model
@@ -79,11 +164,11 @@ func TestInspectorNavigation(t *testing.T) {
 		t.Fatal("page up missed start")
 	}
 	key("esc")
-	key("left")
+	key("v")
 	if strings.Contains(page(120), "App details") {
-		t.Fatal("left did not hide pane")
+		t.Fatal("v did not hide pane")
 	}
-	key("right")
+	key("tab")
 	if v := page(60); !strings.Contains(v, "App details") || strings.Contains(v, "Applications") || !strings.Contains(v, "/opt/demo/Sync") {
 		t.Fatal(v)
 	}

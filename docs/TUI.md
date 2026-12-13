@@ -50,10 +50,11 @@ Log does not observe delivery to the remote application.
 | ↑ ↓ or K J | Select an application or scroll the focused view | Choose an action |
 | Enter | Open sockets, or edit the selected column | Confirm the highlighted choice |
 | P | Open the earliest expiring request | Return to the dashboard |
-| Tab | Switch between the list and app details | Next request |
-| Shift+Tab | | Previous request |
+| Tab | Focus app details. Press again to return to the same row and column. | Next request |
+| Shift+Tab | Same as Tab on Activity | Previous request |
 | I | Same as Tab on the dashboard | |
-| ← → or H L | Move between the application and its settings. From the name, ← hides the pane and → restores a hidden pane. | Choose Later, Allow once or Deny once |
+| ← → or h l | Move between the app name, P, UL, DL, IR and OR. Arrows stop at either end of the row. | Choose Later, Allow once or Deny once |
+| v | Hide or show the side pane. Tab opens details even when hidden. | |
 | / | Filter the current list as you type. Enter keeps the filter, Ctrl+U clears the text and Esc cancels. | |
 | s / S | Cycle sort columns / reverse the order | |
 | a | Toggle active applications only | |
@@ -92,7 +93,8 @@ scope. Partial data can omit traffic.
 ## Traffic settings, saved rules and app details
 
 At 80 columns or wider, the right pane follows the highlighted application.
-On smaller terminals, press **Tab** to open it full screen. Select a row
+The accent border marks the focused pane. On smaller terminals, press
+**Tab** to open details full screen. Select a row
 to keep that application in view while traffic changes the sort order.
 The pane shows the executable, user, PIDs, Wine prefix when available,
 observed bytes, saved rule scopes and socket endpoints. For UDP, the fast
@@ -132,8 +134,12 @@ from review to the draft. The client never automatically retries a write.
 controller and an eligible application. Press **Tab** to switch between all
 networks, Internet and local settings before entering a value. Limits accept
 1–1000 Mbit/s with up to six decimal places. Zero clears the selected limit.
-Clearing a network-specific setting restores inheritance. For priority,
-select Low, Normal or High. A zone can also inherit its priority. Saving
+Clearing a network-specific setting restores inheritance. Validation errors
+appear below the proposed value in the editor.
+
+For **P**, choose Low, Normal or High. A zone can also inherit its priority.
+Press **Enter** to apply and close the picker. Choosing the current priority
+closes the picker without sending a write. The dashboard shows the result. Saving
 preserves other users, applications, scopes, budgets and stored-only entries.
 The controller applies changes asynchronously.
 
