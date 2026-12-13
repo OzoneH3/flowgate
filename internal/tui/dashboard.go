@@ -63,9 +63,6 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	if m.paneFocus {
 		hint = "↑↓ scroll  PgUp/Dn page  Tab list  Esc back  p pending  q"
 	}
-	if m.editor != nil {
-		hint = "Waiting for the daemon · no automatic retry"
-	}
 	s.center(s.h-1, hint, text)
 }
 

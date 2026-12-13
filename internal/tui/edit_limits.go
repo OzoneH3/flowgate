@@ -150,14 +150,15 @@ func parseRate(s string) (uint64, error) {
 
 // The daemon API replaces the complete active config. Carry both budgets,
 // other settings and all other UID/application/scope tuples forward. The
-// daemon retains saved-only settings separately under schema 4.
-func (e *editor) shapeRequest() (uploadshape.Config, error) {
+// daemon retains saved-only settings separately under schema 4. An unchanged
+// value (including equivalent decimal rates) needs no write.
+func (e *editor) shapeRequest() (*uploadshape.Config, error) {
 	old := e.currentCap()
 	next := old
 	if e.numeric() {
 		n, err := parseRate(e.rate)
 		if err != nil {
-			return uploadshape.Config{}, err
+			return nil, err
 		}
 		if e.column == uploadField {
 			next.BitsPerSecond = n
@@ -171,7 +172,7 @@ func (e *editor) shapeRequest() (uploadshape.Config, error) {
 		}
 	}
 	if next == old {
-		return uploadshape.Config{}, fmt.Errorf("Choose a different setting")
+		return nil, nil
 	}
 	cfg := e.config
 	cfg.Caps = []uploadshape.Cap{}
@@ -186,7 +187,7 @@ func (e *editor) shapeRequest() (uploadshape.Config, error) {
 		cfg.Caps = append(cfg.Caps, next)
 	}
 	cfg.Enabled = len(cfg.Caps) > 0 || cfg.DownloadBudget != 0 || cfg.UploadBudget != 0
-	return cfg, nil
+	return &cfg, nil
 }
 
 func (e *editor) desiredCaps() []uploadshape.Cap {

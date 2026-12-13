@@ -55,7 +55,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	}
 	// Close the picker on Enter. Keep the pending request for receipt checks
 	// and to prevent a repeated key from starting another write.
-	if e := m.editor; e != nil && !(e.column == priorityField && e.stage == writing) {
+	if e := m.editor; e != nil && e.stage != writing {
 		return s, s.editView(m)
 	}
 	chartH := max(4, min(9, h/4))
@@ -106,6 +106,10 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	}
 	if m.note != "" {
 		note, ink = m.note, amber
+	}
+	if m.editor != nil {
+		s.fill(h-1, inset)
+		s.center(h-1, "Waiting for the daemon · no automatic retry", text)
 	}
 	if m.searching {
 		note, ink = "/ "+m.search[m.tab]+"_", cyan
@@ -193,8 +197,7 @@ func (s *screen) help(m *model) {
 		"Tab   Focus app details · ↑ ↓ or PgUp/PgDn to scroll",
 		"v     Hide or show the app details pane",
 		"← →   Select setting · Enter edits or opens sockets",
-		"Enter Apply priority and close · Esc cancels",
-		"y     Save a reviewed limit or rule",
+		"Enter Save a setting and close · Esc cancels",
 		"Click a row or heading · double-click opens · wheel scrolls",
 		"t     Cycle color theme for this session",
 		"p     Review pending requests · Tab switches request",

@@ -18,7 +18,6 @@ type editStage int
 const (
 	drafting editStage = iota
 	previewing
-	reviewing
 	writing
 )
 const unknownEdit = "Result unknown · no retry sent · check current settings"
@@ -31,8 +30,6 @@ type editor struct {
 	app                     identity.Application
 	target                  daemon.ObservedTarget
 	old, preview            policy.Rule
-	token, summary          string
-	until                   time.Time
 	config                  uploadshape.Config
 	version                 uint64
 	zone                    int
@@ -181,7 +178,7 @@ func (m *model) validateEdit(now time.Time) {
 		}
 	}
 	if e.rule() {
-		valid = valid && m.canRules && (e.until.IsZero() || now.Before(e.until))
+		valid = valid && m.canRules
 		if e.old.ID != "" {
 			old, ok := m.ruleByID(e.old.ID)
 			valid = valid && ok && sameRule(old, e.old) && (old.Expires.IsZero() || now.Before(old.Expires))
@@ -211,7 +208,13 @@ func (m *model) saveEdit(q daemon.Request) *submission {
 		rand.Read(token[:])
 		q.MutationID = hex.EncodeToString(token[:])
 	}
-	m.editor.stage, m.editor.request = writing, q
+	e := m.editor
+	e.stage, e.request = writing, q
+	m.note = "Saving " + strings.ToLower(fieldNames[e.column]) + " · " + e.next()
+	if !e.rule() {
+		m.note += " · " + zoneLabels[e.zone]
+	}
+	m.note += " · " + e.name
 	return &submission{request: q}
 }
 
@@ -236,34 +239,6 @@ func (m *model) editKey(key string, now time.Time, canConfirm bool) *submission 
 		e.offset = max(0, e.offset-e.step)
 		return nil
 	}
-	if e.stage == reviewing {
-		switch key {
-		case "up":
-			e.offset = max(0, e.offset-1)
-		case "down":
-			e.offset = min(e.last, e.offset+1)
-		case "backspace":
-			e.stage = drafting
-			e.offset = 0
-		case "y":
-			if canConfirm && e.offset == e.last {
-				q := e.request
-				switch q.Operation {
-				case "rule-preview":
-					q.Operation = "rule-save"
-				case "observed-rule-preview":
-					q.Operation = "observed-rule-save"
-					q.ObservedTarget = nil
-					q.PreviewToken = e.token
-				case "upload-configure":
-				default:
-					return nil
-				}
-				return m.saveEdit(q)
-			}
-		}
-		return nil
-	}
 	e.status = ""
 	switch key {
 	case "tab", "backtab":
@@ -276,38 +251,31 @@ func (m *model) editKey(key string, now time.Time, canConfirm bool) *submission 
 			e.resetValue()
 		}
 	case "enter":
+		if !canConfirm {
+			return nil
+		}
 		if e.rule() {
 			if e.next() == e.current() {
-				e.status = "Select a different action"
+				m.editor = nil
+				m.note = fieldNames[e.column] + " unchanged · " + e.next()
 				return nil
 			}
 			e.stage = previewing
 			e.request = e.previewRequest()
 			return &submission{request: e.request}
 		}
-		if e.column == priorityField {
-			if !canConfirm {
-				return nil
-			}
-			if e.next() == e.current() {
-				m.editor = nil
-				m.note = "Priority unchanged · " + e.next() + " · " + zoneLabels[e.zone]
-				return nil
-			}
-		}
 		config, err := e.shapeRequest()
 		if err != nil {
 			e.status = err.Error()
 			return nil
 		}
-		q := daemon.Request{Version: 1, Operation: "upload-configure", Generation: e.generation, ExpectedVersion: &e.version, UploadConfig: &config}
-		if e.column == priorityField {
-			m.note = "Saving priority · " + e.next() + " · " + zoneLabels[e.zone] + " · " + e.name
-			return m.saveEdit(q)
+		if config == nil {
+			m.editor = nil
+			m.note = fieldNames[e.column] + " unchanged · " + e.current() + " · " + zoneLabels[e.zone]
+			return nil
 		}
-		e.request = q
-		e.stage = reviewing
-		e.offset = 0
+		return m.saveEdit(daemon.Request{Version: 1, Operation: "upload-configure", Generation: e.generation,
+			ExpectedVersion: &e.version, UploadConfig: config})
 	default:
 		if e.numeric() {
 			e.numberKey(key)

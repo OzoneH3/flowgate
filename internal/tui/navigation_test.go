@@ -309,7 +309,7 @@ func TestReadOnlyAndOfflineDemo(t *testing.T) {
 	}
 	m.readOnly = false
 	m.resetDemo(now)
-	q := runEditKeys(t, &m, now, "right", "right", "enter", "3", "enter", "y")
+	q := runEditKeys(t, &m, now, "right", "right", "enter", "3", "enter")
 	m.demoEdit(q.request, now)
 	m.tickDemo(now.Add(20 * time.Second))
 	if l, _ := m.limits.lookup(&m.apps[0], m.updated); l == nil || l.all.BitsPerSecond != 3_000_000 {

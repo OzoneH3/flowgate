@@ -16,8 +16,7 @@ type result struct {
 	started time.Time
 }
 
-// Only the UI loop owns client state. Read calls never block input. A late
-// read can schedule another list, never a mutation.
+// Only the UI loop owns client state. Read calls never block input.
 type client struct {
 	call                                 func(daemon.Request) (daemon.Response, error)
 	results                              chan result
@@ -65,7 +64,10 @@ func (c *client) apply(m *model, v result, now time.Time) {
 		c.readingPage = false
 		m.acceptPage(v)
 	case "rule-preview", "observed-rule-preview", "rule-save", "observed-rule-save", "upload-configure":
-		m.acceptEdit(v, now)
+		if save := m.acceptEdit(v, now); save != nil {
+			c.send(save.request)
+			return
+		}
 		c.refresh()
 	case "decide":
 		m.finish(r, v.err)

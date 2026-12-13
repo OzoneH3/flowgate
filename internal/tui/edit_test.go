@@ -65,18 +65,25 @@ func TestEditRuleOverPrivateSocket(t *testing.T) {
 	if preview == nil || preview.request.Operation != "rule-preview" || len(saves) != 0 {
 		t.Fatal(m.note, m.editor)
 	}
-	m.acceptEdit(result{query: preview.request, reply: call(preview.request)}, now)
-	if m.editor == nil || m.editor.stage != reviewing || len(saves) != 0 {
-		t.Fatal(m.note, m.editor)
+	checked := result{query: preview.request, reply: call(preview.request)}
+	if len(saves) != 0 || runEditKeys(t, &m, now, "enter", "y") != nil {
+		t.Fatal("saved before checking preview")
 	}
-	if m.key("y", now, false) != nil {
-		t.Fatal("accepted undrawn review")
+	c := newClient(socket)
+	c.apply(&m, checked, now)
+	if m.editor == nil || m.editor.stage != writing || m.acceptEdit(checked, now) != nil || runEditKeys(t, &m, now, "enter") != nil {
+		t.Fatal("expected one write from the matching preview")
 	}
-	submit := runEditKeys(t, &m, now, "y", "y", "enter")
-	if submit == nil || submit.request.Operation != "rule-save" || submit.request.ID != r.ID || *submit.request.ExpectedVersion != r.Version {
+	var saved result
+	select {
+	case saved = <-c.results:
+	case <-time.After(5 * time.Second):
+		t.Fatal("preview was not followed by save")
+	}
+	if q := saved.query; q.Operation != "rule-save" || q.ID != r.ID || *q.ExpectedVersion != r.Version {
 		t.Fatal("bad write target")
 	}
-	m.acceptEdit(result{query: submit.request, reply: call(submit.request)}, now)
+	m.acceptEdit(saved, now)
 	if !strings.HasPrefix(m.note, "Saved ") || len(saves) != 1 {
 		t.Fatal(m.note, len(saves))
 	}
@@ -90,7 +97,7 @@ func TestEditRuleOverPrivateSocket(t *testing.T) {
 	}
 	m.readOnly = true
 	m.update(call(list), now)
-	runEditKeys(t, &m, now, "2", "enter", "right", "enter", "y")
+	runEditKeys(t, &m, now, "2", "enter", "right", "enter")
 	if m.editor != nil || len(saves) > 0 {
 		t.Fatal("read-only rule edit")
 	}
@@ -165,18 +172,17 @@ func TestLimitWriteOverPrivateSocket(t *testing.T) {
 	var m model
 	m.update(call(daemon.Request{Operation: "list", Version: 1}).reply, now)
 	if uid != 0 {
-		runEditKeys(t, &m, now, "right", "right", "enter", "1", ".", "2", "5", "enter", "y")
+		runEditKeys(t, &m, now, "right", "right", "enter", "1", ".", "2", "5", "enter")
 		if m.editor != nil || m.canShape || lab.calls != 0 {
 			t.Fatal("unprivileged editing must be unavailable")
 		}
 		return
 	}
 	m.limits.accept(call(daemon.Request{Operation: "upload-status", Generation: m.generation, Version: 1}), time.Now())
-	runEditKeys(t, &m, now, "right", "right", "enter", "1", ".", "2", "5", "enter")
-	if m.editor == nil || m.editor.stage != reviewing {
+	q := runEditKeys(t, &m, now, "right", "right", "enter", "1", ".", "2", "5", "enter")
+	if m.editor == nil || m.editor.stage != writing || runEditKeys(t, &m, now, "enter") != nil {
 		t.Fatal(m.note, m.editor)
 	}
-	q := runEditKeys(t, &m, now, "y", "y")
 	if q == nil || q.request.Operation != "upload-configure" {
 		t.Fatal("missing configure")
 	}
@@ -234,25 +240,21 @@ func TestColumnEditorsAndScope(t *testing.T) {
 		}
 	}
 	do("right", "enter", "left", "enter")
-	do("right", "enter", "0", "enter", "y")
-	do("right", "enter", "tab", "2", ".", "7", "5", "enter", "y")
+	do("right", "enter", "0", "enter")
+	do("right", "enter", "tab", "2", ".", "7", "5", "enter")
 	a := m.limits.byApp[limitKey{1000, "demo-Browser"}]
 	if a.all.TrafficPriority != "" || a.all.BitsPerSecond != 0 || a.all.DownloadBitsPerSecond != 75_000_000 || a.internet.DownloadBitsPerSecond != 2_750_000 {
 		t.Fatal(a, m.note)
 	}
-	do("right", "enter", "right", "enter", "y", "right", "enter", "left", "enter", "y")
+	do("right", "enter", "right", "enter", "right", "enter", "left", "enter")
 	in, _ := m.apps[0].saved.label(true, true)
 	out, _ := m.apps[0].saved.label(false, true)
 	if in != "Allow" || out != "Block" || len(m.pending) != 2 {
 		t.Fatal(in, out, m.note)
 	}
 	do("down", "enter", "right", "enter")
-	if e := m.editor; e == nil || e.stage != reviewing || e.request.Operation != "observed-rule-preview" || e.request.ObservedTarget == nil || !e.request.ObservedDraft.ApplicationPolicy {
-		t.Fatal(m.note, e)
-	}
-	do("y")
 	out, _ = m.apps[1].saved.label(false, true)
-	if out != "Allow+1" || len(m.inventory) != 8 || len(m.pending) != 2 {
+	if m.editor != nil || out != "Allow+1" || len(m.inventory) != 8 || len(m.pending) != 2 {
 		t.Fatal(out, m.note)
 	}
 }
@@ -263,12 +265,16 @@ func TestEditInvalidationAndUnknownReplies(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			var m model
 			m.resetDemo(now)
+			if change == "expiry" {
+				m.inventory[0].Expires = now.Add(time.Second)
+			}
 			m.editApp(m.apps[0], incomingField, now)
 			q := runEditKeys(t, &m, now, "right", "enter")
-			m.demoEdit(q.request, now)
+			response := result{query: q.request, reply: m.demoEditReply(q.request, now)}
+			at := now
 			switch change {
 			case "expiry":
-				m.editor.until = now
+				at = m.inventory[0].Expires
 			case "generation":
 				m.generation = "different"
 			case "connection":
@@ -284,7 +290,7 @@ func TestEditInvalidationAndUnknownReplies(t *testing.T) {
 			case "prefix":
 				m.sourceApps[0].app.Prefix = "/changed"
 			}
-			if m.key("y", now, true) != nil || m.editor != nil {
+			if m.acceptEdit(response, at) != nil || m.editor != nil {
 				t.Fatal("stale edit survived", m.editor)
 			}
 		})
@@ -295,8 +301,10 @@ func TestEditInvalidationAndUnknownReplies(t *testing.T) {
 			m.resetDemo(now)
 			m.editApp(m.apps[0], outgoingField, now)
 			q := runEditKeys(t, &m, now, "left", "enter")
-			m.demoEdit(q.request, now)
-			s := runEditKeys(t, &m, now, "y")
+			s := m.acceptEdit(result{query: q.request, reply: m.demoEditReply(q.request, now)}, now)
+			if s == nil {
+				t.Fatal("missing save")
+			}
 			saved := m.editor.preview
 			res := result{query: s.request, reply: daemon.Response{Version: 1, Generation: m.generation, SavedRule: &saved}}
 			switch reason {
@@ -327,7 +335,7 @@ func TestEditInvalidationAndUnknownReplies(t *testing.T) {
 			} else if m.note != unknownEdit {
 				t.Fatal(reason, m.note)
 			}
-			if m.editor != nil || m.key("y", now, true) != nil {
+			if m.editor != nil || m.acceptEdit(res, now) != nil {
 				t.Fatal("unexpected retry")
 			}
 		})
@@ -339,13 +347,27 @@ func TestPreviewRejectsRetargetAndTruncation(t *testing.T) {
 	var m model
 	m.resetDemo(now)
 	m.editApp(m.apps[1], outgoingField, now)
-	req := runEditKeys(t, &m, now, "right", "enter").request
+	runEditKeys(t, &m, now, "right")
 	p := m.editor
-	m.demoEdit(req, now)
-	if p.stage != reviewing {
-		t.Fatal(p.status)
+	p.name = strings.Repeat("long name ", 100)
+	var preview *submission
+	for i := 0; i < 50; i++ {
+		_, can := m.render(minWidth, minHeight, now)
+		preview = m.key("enter", now, can)
+		if preview != nil {
+			if i == 0 || p.offset != p.last {
+				t.Fatal("submitted before displaying the scope")
+			}
+			break
+		}
+		m.key("pgdn", now, false)
 	}
-	expected := daemon.ObservedPreview{Token: "valid", ExpiresAt: now.Add(time.Minute), Rule: p.preview, PrincipalUID: p.uid, Application: p.app, ScopePreview: "scope"}
+	if preview == nil || preview.request.Operation != "observed-rule-preview" || preview.request.ObservedTarget == nil || !preview.request.ObservedDraft.ApplicationPolicy {
+		t.Fatal("missing observed preview", p.status)
+	}
+	req := preview.request
+	reply := m.demoEditReply(req, now)
+	expected := *reply.ObservedPreview
 	for _, change := range []string{"replace", "token", "prefix", "app", "uid", "port", "expiry", "action", "process"} {
 		v := expected
 		switch change {
@@ -372,21 +394,96 @@ func TestPreviewRejectsRetargetAndTruncation(t *testing.T) {
 			t.Fatal(change)
 		}
 	}
-	p.summary = strings.Repeat("long scope ", 100)
-	for i := 0; i < 50; i++ {
-		_, can := m.render(60, 15, now)
-		if can {
-			if i == 0 || m.key("y", now, true) == nil {
-				t.Fatal("expected fully reviewed submission")
-			}
-			return
-		}
-		if m.key("y", now, false) != nil {
-			t.Fatal("clipped preview submitted")
-		}
-		m.key("pgdn", now, false)
+	checked := result{query: req, reply: reply}
+	save := m.acceptEdit(checked, now)
+	if save == nil || save.request.Operation != "observed-rule-save" || save.request.ObservedTarget != nil ||
+		save.request.PreviewToken != expected.Token || save.request.ObservedDraft != req.ObservedDraft || m.acceptEdit(checked, now) != nil {
+		t.Fatal("expected one save using the verified token and draft")
 	}
-	t.Fatal("could not finish preview")
+}
+
+func TestEnterIsTheOnlySaveKey(t *testing.T) {
+	now := time.Now()
+	for _, col := range []field{uploadField, downloadField, incomingField, outgoingField} {
+		t.Run(fieldNames[col], func(t *testing.T) {
+			var m model
+			m.resetDemo(now)
+			m.editApp(m.apps[0], col, now)
+			if m.editor.numeric() {
+				runEditKeys(t, &m, now, strings.Split(m.editor.current()+".0", "")...)
+			}
+			if q := runEditKeys(t, &m, now, "enter"); q != nil || m.editor != nil || !strings.Contains(m.note, "unchanged") {
+				t.Fatal("unchanged value should close without a write", m.note)
+			}
+			m.editApp(m.apps[0], col, now)
+			change := "right"
+			if m.editor.numeric() {
+				change = "2"
+			}
+			runEditKeys(t, &m, now, change)
+			if m.key("enter", now, false) != nil || runEditKeys(t, &m, now, "y") != nil || m.editor.stage != drafting {
+				t.Fatal("accepted undrawn Enter or obsolete save key")
+			}
+			s, can := m.render(minWidth, minHeight, now)
+			if !can || !strings.Contains(plain(s), "Enter save") {
+				t.Fatal(plain(s))
+			}
+			q := m.key("enter", now, can)
+			if q == nil {
+				t.Fatal("no request for displayed value")
+			}
+			m.demoEdit(q.request, now)
+			if m.editor != nil || !strings.Contains(m.note, "Saved "+fieldNames[col]) {
+				t.Fatal(m.note)
+			}
+		})
+	}
+}
+
+func TestRulePreviewOnlyContinuesTheActiveEdit(t *testing.T) {
+	now := time.Now()
+	for _, change := range []string{"cancel", "refused", "lost", "wrong generation", "changed scope", "expired token", "replayed"} {
+		t.Run(change, func(t *testing.T) {
+			var m model
+			m.resetDemo(now)
+			open := func() result {
+				m.editApp(m.apps[1], outgoingField, now)
+				q := runEditKeys(t, &m, now, "right", "enter").request
+				return result{query: q, reply: m.demoEditReply(q, now)}
+			}
+			first := open()
+			switch change {
+			case "cancel":
+				runEditKeys(t, &m, now, "esc")
+			case "refused":
+				first.reply.Error = "denied"
+			case "lost":
+				first.err = errors.New("connection lost")
+			case "wrong generation":
+				first.reply.Generation = "other"
+			case "changed scope":
+				first.reply.ObservedPreview.Rule.Filter.Direction = "incoming"
+			case "expired token":
+				first.reply.ObservedPreview.ExpiresAt = now
+			case "replayed":
+				first.reply.Replayed = true
+			}
+			if m.acceptEdit(first, now) != nil {
+				t.Fatal("invalid preview started a write")
+			}
+			if change != "cancel" && (m.editor == nil || m.editor.stage != drafting || m.editor.status == "") {
+				t.Fatal("expected an error in the original editor")
+			}
+			runEditKeys(t, &m, now, "esc")
+			next := open()
+			if m.acceptEdit(first, now) != nil || m.editor.stage != previewing {
+				t.Fatal("old result affected the new edit")
+			}
+			if m.acceptEdit(next, now) == nil || m.acceptEdit(next, now) != nil {
+				t.Fatal("expected exactly one write for the new edit")
+			}
+		})
+	}
 }
 
 func TestEditorErrorInsideFrame(t *testing.T) {
@@ -400,7 +497,7 @@ func TestEditorErrorInsideFrame(t *testing.T) {
 		i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "Use 1–1000 Mbit/s") })
 		if i < 1 || i+1 >= len(lines) || !strings.HasPrefix(strings.TrimSpace(lines[i]), "│") ||
 			!strings.HasSuffix(strings.TrimSpace(lines[i]), "│") || !strings.Contains(lines[i+1], "╰") ||
-			!strings.Contains(lines[s.h-1], "Enter review") {
+			!strings.Contains(lines[s.h-1], "Enter save") || !strings.Contains(plain(s), "Upload limit · All networks") {
 			t.Fatal(plain(s))
 		}
 	}
@@ -472,8 +569,7 @@ func TestShapingPreservesStoredAndBlocksStaleVersions(t *testing.T) {
 		t.Fatal("missing priority result", m.note)
 	}
 	m.editApp(m.apps[0], downloadField, now)
-	runEditKeys(t, &m, now, "1", ".", "1", "enter")
-	req := runEditKeys(t, &m, now, "y").request
+	req := runEditKeys(t, &m, now, "1", ".", "1", "enter").request
 	s := uploadshape.Snapshot{Version: m.limits.version + 1, Enabled: true, Status: "Applying", UploadBudget: q.UploadBudget, DownloadBudget: q.DownloadBudget, Caps: m.editor.desiredCaps()}
 	s.Caps[0].UID++
 	m.acceptEdit(result{query: req, reply: daemon.Response{Version: 1, Generation: m.generation, UploadShaping: &s}}, now)

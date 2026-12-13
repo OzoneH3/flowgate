@@ -53,9 +53,8 @@ show saved incoming and outgoing rules. The right pane follows the selection. Pr
 **Tab** to focus the pane and **Tab** again to return to the same cell.
 Press **v** to hide or show the side pane. On the app name, **Enter** opens
 sockets. Select a setting with **← →** and press **Enter** to edit it.
-In the priority picker, **Enter** applies the selection and closes the
-picker. For limits and rules, review the change and press **y** to save.
-Rule changes can affect pending requests.
+Choose a priority or rule action, or type a limit. Press **Enter** to save
+and close the editor. **Esc** cancels. Rule changes can affect pending requests.
 
 Press **P** to review pending requests. **Tab** switches requests and resets
 the choice to **Later**. Check the program, user, endpoints and scope. Use

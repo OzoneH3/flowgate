@@ -36,7 +36,7 @@ func (e *editor) acceptPreview(r daemon.Response, now time.Time) bool {
 		if r.SavedRule == nil || !sameRule(want, *r.SavedRule) || r.ScopePreview == "" {
 			return false
 		}
-		e.preview, e.summary = *r.SavedRule, r.ScopePreview
+		e.preview = *r.SavedRule
 	} else {
 		p := r.ObservedPreview
 		if p == nil || p.Token == "" || p.ScopePreview == "" || p.Replaces != nil || !p.ExpiresAt.After(now) ||
@@ -48,35 +48,52 @@ func (e *editor) acceptPreview(r daemon.Response, now time.Time) bool {
 		if !ordinary(v) || v.Filter != f || v.Version != 1 || v.Schema != 2 || v.ID == "" || v.Executable != e.app.KeyPath() || v.Action != e.next() || v.Disabled || !v.Expires.IsZero() {
 			return false
 		}
-		e.token, e.until, e.summary, e.preview = p.Token, p.ExpiresAt, p.ScopePreview, v
+		e.preview = v
 	}
-	e.stage, e.offset = reviewing, 0
 	return true
 }
 
-func (m *model) acceptEdit(v result, now time.Time) {
+// Enter authorizes one edit. Only the matching, still-current preview can
+// advance it to a write. Switching to writing consumes that preview.
+func (m *model) acceptEdit(v result, now time.Time) *submission {
 	e, q, r := m.editor, v.query, v.reply
 	// A cancelled preview can finish after a new form has opened. Match the
 	// actual local request (including its unique draft pointer), not just an ID.
 	if e == nil || q.Generation != e.generation || q.Operation != e.request.Operation ||
 		q.Rule != e.request.Rule || q.ObservedDraft != e.request.ObservedDraft || q.UploadConfig != e.request.UploadConfig {
-		return
+		return nil
 	}
 	trusted := m.live && !r.ReadOnly && !r.Stopping && r.Version == 1 && q.Generation == m.generation && r.Generation == m.generation
 	if e.stage == previewing {
-		if trusted && v.err == nil && r.Error == "" && r.ErrorCode == "" && e.acceptPreview(r, now) {
-			return
+		m.expire(now)
+		if m.editor != e {
+			return nil
+		}
+		if trusted && v.err == nil && r.Error == "" && r.ErrorCode == "" && !r.Replayed && e.acceptPreview(r, now) {
+			if e.old.ID == "" {
+				q.Operation = "observed-rule-save"
+				q.ObservedTarget = nil
+				q.PreviewToken = r.ObservedPreview.Token
+			} else {
+				q.Operation = "rule-save"
+			}
+			return m.saveEdit(q)
 		}
 		e.stage = drafting
-		e.status = "Preview unavailable or scope changed · no edit sent"
+		e.status = "Could not verify the rule scope · no change sent"
 		if trusted && r.Error != "" {
-			e.status = "Preview refused · " + r.Error
+			e.status = "Rule refused · " + r.Error
 		}
-		return
+		return nil
 	}
-	if e.stage != writing {
-		return
+	if e.stage == writing {
+		m.finishEdit(v, now, trusted)
 	}
+	return nil
+}
+
+func (m *model) finishEdit(v result, now time.Time, trusted bool) {
+	e, q, r := m.editor, v.query, v.reply
 	m.editor = nil
 	m.note = unknownEdit
 	if !trusted || r.ErrorCode == "snapshot_unavailable" {

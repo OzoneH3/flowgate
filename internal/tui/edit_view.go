@@ -15,8 +15,8 @@ func (e *editor) editLines(w int) []string {
 	}
 	if e.rule() {
 		if e.old.ID == "" {
-			add("New persistent rule · " + e.direction() + " · TCP + UDP")
-			add("All addresses, ports and networks")
+			add("New " + e.direction() + " · TCP + UDP · all addresses and ports")
+			add("All networks · persistent · follows program updates")
 		} else {
 			add(fmt.Sprintf("%s · version %d · %s", e.old.ID, e.old.Version, ruleScope(statusRef(e.old, e.old.Created))))
 		}
@@ -24,13 +24,7 @@ func (e *editor) editLines(w int) []string {
 		if e.next() == "block" {
 			add("Block can close matching established TCP connections.")
 		}
-		if e.summary != "" && e.stage != drafting {
-			add(e.summary)
-		}
 	} else {
-		if e.numeric() {
-			add("Scope · " + zoneLabels[e.zone])
-		}
 		if e.currentCap().StoredOnly {
 			add("Stored only · no active binding")
 		}
@@ -56,24 +50,17 @@ func (s *screen) editView(m *model) bool {
 	w := min(s.w, 100)
 	x := (s.w - w) / 2
 	title := fieldNames[e.column]
-	hint := "← → choose   Enter preview   Esc cancel"
-	if e.column == priorityField {
+	hint := "← → choose   Enter save   Esc cancel"
+	if !e.rule() {
 		title += " · " + zoneLabels[e.zone]
 		hint = "← → change   Tab scope   Enter apply   Esc cancel"
 	}
 	if e.numeric() {
-		hint = "Type Mbit/s   Tab scope   Enter review   Esc cancel"
+		hint = "Type Mbit/s   Tab scope   Enter save   Esc cancel"
 	}
-	switch e.stage {
-	case previewing:
+	if e.stage == previewing {
 		title += " · checking scope"
-		hint = "Waiting for preview    Esc cancel"
-	case reviewing:
-		title += " · review"
-		hint = "y save    Backspace change    Esc cancel"
-	case writing:
-		title += " · saving"
-		hint = "Waiting for the daemon · no automatic retry"
+		hint = "Checking rule before saving    Esc cancel"
 	}
 	lines := e.editLines(w - 6)
 	// Reserve two lines beneath the value so errors never move the controls.
@@ -118,24 +105,22 @@ func (s *screen) editView(m *model) bool {
 	} else {
 		s.put(x+13, valueY, " "+v+" ", inset, cyan, true)
 	}
-	note := "Only y on the review screen saves a change"
+	note := "Enter saves the change and closes"
 	ink := muted
-	if e.column == priorityField {
-		note = "Enter applies the selected priority and closes"
-	}
 	if m.demo {
 		note = "Offline demo · changes stay in this session"
 	}
-	if e.stage == reviewing && e.last > e.offset {
-		note = "Read the full preview with PgDn before saving"
+	canSave := e.stage == drafting
+	if e.stage == previewing {
+		note = "The daemon must verify this exact rule scope."
+	} else if e.rule() && e.next() != e.current() && e.last > e.offset {
+		canSave = false
+		note = "Read the full rule scope with PgDn before saving"
 		ink = amber
-		hint = "↓ scroll    PgDn page    Esc cancel"
+		hint = "← → choose   PgDn page   Esc cancel"
 	}
 	if e.status != "" {
 		note, ink = "! "+e.status, red
-	}
-	if e.stage == writing {
-		note = "Saving " + strings.ToLower(fieldNames[e.column]) + "…"
 	}
 	status := wrap(note, w-6)
 	if len(status) > 2 {
@@ -146,5 +131,5 @@ func (s *screen) editView(m *model) bool {
 		s.put(x+3, y+h-1-len(status)+i, line, ink, bg, ink == red)
 	}
 	s.center(s.h-1, hint, text)
-	return e.stage == drafting && e.column == priorityField || e.stage == reviewing && e.offset == e.last
+	return canSave
 }

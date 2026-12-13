@@ -173,6 +173,21 @@ func (m *model) demoAnswer() {
 // Reuse the editor's request and response checks without constructing a
 // socket client. The demo's rules and caps live only in this model.
 func (m *model) demoEdit(q daemon.Request, now time.Time) {
+	for {
+		r := m.demoEditReply(q, now)
+		save := m.acceptEdit(result{query: q, reply: r, started: now}, now)
+		if save == nil {
+			break
+		}
+		q = save.request
+	}
+	if m.editor == nil {
+		m.note = "Demo · " + m.note
+	}
+	m.filterApps()
+}
+
+func (m *model) demoEditReply(q daemon.Request, now time.Time) daemon.Response {
 	e := m.editor
 	r := daemon.Response{Version: 1, Generation: m.generation}
 	switch q.Operation {
@@ -206,9 +221,5 @@ func (m *model) demoEdit(q daemon.Request, now time.Time) {
 		r.UploadShaping = &uploadshape.Snapshot{Status: "Active", Version: e.version + 1, AppliedVersion: e.version + 1, Enabled: c.Enabled,
 			Caps: e.desiredCaps(), UploadBudget: c.UploadBudget, DownloadBudget: c.DownloadBudget}
 	}
-	m.acceptEdit(result{query: q, reply: r, started: now}, now)
-	if m.editor == nil {
-		m.note = "Demo · " + m.note
-	}
-	m.filterApps()
+	return r
 }

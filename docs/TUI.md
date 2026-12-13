@@ -140,10 +140,10 @@ connections can have different outcomes under current policy.
 ## Editing an application
 
 Start with `flowgate-tui --demo` to try an edit offline. Select Browser, press
-**→** twice for UL and press **Enter**. Type `2.5`, press **Enter** to review
-the proposed upload limit and press **y** to save. Press **Esc** to cancel.
-Use **PgDn** to read a long preview before saving. **Backspace** returns
-from review to the draft. The client never automatically retries a write.
+**→** twice for UL and press **Enter**. Type `2.5` and press **Enter** to save
+the upload limit and close the editor. **Esc** cancels. Pressing **Enter** on
+an unchanged setting closes the editor without a write. The client never
+automatically retries a write.
 
 **P, UL and DL** require administrator access to a compatible shaping
 controller and an eligible application. Press **Tab** to switch between all
@@ -153,8 +153,7 @@ Clearing a network-specific setting restores inheritance. Validation errors
 appear below the proposed value in the editor.
 
 For **P**, choose Low, Normal or High. A zone can also inherit its priority.
-Press **Enter** to apply and close the picker. Choosing the current priority
-closes the picker without sending a write. The dashboard shows the result. Saving
+Press **Enter** to apply and close the picker. The dashboard shows the result. Saving
 preserves other users, applications, scopes, budgets and stored-only entries.
 The controller applies changes asynchronously.
 
@@ -163,6 +162,9 @@ empty app-wide slot requires a current Activity target and a daemon preview.
 A new rule covers TCP and UDP across networks and follows program updates
 as shown by the daemon. Narrower rules keep their original scopes. In **Rules**,
 select a supported individual rule to change its action or disable it.
+Use **PgDn** if the scope spans multiple pages. Press **Enter** to save.
+The TUI checks the daemon's preview against the selected target and scope
+before sending the write. A mismatch cancels the save.
 Use the desktop for presets, process and zone scopes, endpoint policies,
 root sharing, specialized Wine consent and expired rules.
 
