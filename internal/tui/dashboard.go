@@ -172,6 +172,20 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	}
 	space := h - 3
 	start := min(max(0, len(m.tree.rows)-space), max(0, idx-space/2))
+	// A short terminal can show as few as three rows. Keep the app and
+	// its visible protocols together while moving through that branch.
+	if number := m.tree.rows[idx].appNumber; number > 0 {
+		first, last := idx, idx
+		for first > 0 && m.tree.rows[first-1].appNumber == number {
+			first--
+		}
+		for last+1 < len(m.tree.rows) && m.tree.rows[last+1].appNumber == number {
+			last++
+		}
+		if last-first < space {
+			start = min(first, max(start, last+1-space))
+		}
+	}
 	end := min(len(m.tree.rows), start+space)
 	if len(m.tree.rows) > space {
 		s.right(w-2, y+h-1, fmt.Sprintf(" %d–%d / %d ", start+1, end, len(m.tree.rows)), cyan, bg, false)

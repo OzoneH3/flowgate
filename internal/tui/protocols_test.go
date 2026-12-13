@@ -188,6 +188,22 @@ func TestProtocolBranchesSearchAndMouse(t *testing.T) {
 	}
 }
 
+func TestCompactProtocolRowsStayTogether(t *testing.T) {
+	now := time.Now()
+	var m model
+	m.resetDemo(now)
+	for _, k := range []string{"enter", "down", "down", "up", "up"} {
+		m.key(k, now, false)
+		s, _ := m.render(minWidth, minHeight, now)
+		screen := plain(s)
+		for _, label := range []string{"Applications  1/5", "[-] Browser", "├─ TCP Active", "╰─ UDP Open"} {
+			if !strings.Contains(screen, label) {
+				t.Fatal("missing", label, screen)
+			}
+		}
+	}
+}
+
 func TestProtocolRatesAndFiltering(t *testing.T) {
 	now := time.Now()
 	var m model
