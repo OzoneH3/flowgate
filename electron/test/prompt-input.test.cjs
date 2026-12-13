@@ -135,28 +135,89 @@ test('a retained expired card reports the next live group without changing the p
   assert.equal(ctx.e.id, 'expired');
 });
 
-test('KWin reused D-Bus IDs are skipped and cleanup touches only owned registration names', async () => {
+function scripting(reply, now = Date.now, files = []) {
   const source = fs.readFileSync(path.join(__dirname, '../src/kwin.ts'), 'utf8');
-  const body = source.slice(source.indexOf('export const unloadKWinScript'), source.indexOf('export function mainActivationScript'));
-  const { code } = transformSync(body.replaceAll('export ', ''), { loader: 'ts' });
-  const invoked = [], unloaded = [], files = [];
-  let id = 2;
-  const ctx = vm.createContext({
-    fs: { writeFile: async (_file, source) => files.push(source) },
-    kwin: async ([path, method, arg]) => {
-      if (method.endsWith('Introspect')) return '<node><node name="Script0"/><node name="Script2"/></node>';
-      if (method.endsWith('loadDeclarativeScript')) return String(id++);
-      if (method.endsWith('unloadScript')) { unloaded.push(arg); return 'true'; }
-      assert.equal(method, 'org.kde.kwin.Script.run');
-      invoked.push(path);
+  const { code } = transformSync(source, { loader: 'ts', format: 'cjs' });
+  const mod = {};
+  vm.runInNewContext(code, {
+    module: mod, performance: { now },
+    require(name) {
+      if (name === 'node:fs/promises') return { writeFile: async (_file, source) => files.push(source) };
+      if (name === 'node:child_process') return { execFile(cmd, [service, ...args], options, callback) {
+        assert.equal(cmd, 'qdbus6');
+        assert.equal(service, 'org.kde.KWin');
+        Promise.resolve().then(() => reply(args, options.timeout)).then(out => callback(null, out ?? ''), callback);
+      } };
+      return require(name);
     },
   });
-  vm.runInContext(code, ctx);
+  return mod.exports;
+}
+
+test('KWin reused D-Bus IDs are skipped and cleanup touches only owned registration names', async () => {
+  const invoked = [], unloaded = [], files = [];
+  let id = 2;
+  const ctx = scripting(([path, method, arg], timeout) => {
+    assert.equal(timeout, 1500);
+    if (method.endsWith('Introspect')) return '<node><node name="Script0"/><node name="Script2"/></node>';
+    if (method.endsWith('loadDeclarativeScript')) return String(id++);
+    if (method.endsWith('unloadScript')) { unloaded.push(arg); return 'true'; }
+    assert.equal(method, 'org.kde.kwin.Script.run');
+    invoked.push(path);
+  }, Date.now, files);
   const name = await ctx.runKWinScript('test.qml', 'own', key => 'signal ' + key);
   assert.equal(name, 'own-1');
   assert.deepEqual(invoked, ['/Scripting/Script3']);
   assert.deepEqual(files, ['signal own', 'signal own-1']);
   assert.deepEqual(unloaded, ['own']);
-  await vm.runInContext('unloadKWinScript', ctx)(name);
+  await ctx.unloadKWinScript(name);
   assert.deepEqual(unloaded, ['own', 'own-1']);
+});
+
+test('cold prompt shares one deadline even across a KWin ID collision', async () => {
+  let time = 0, id = 1;
+  const calls = [];
+  const ctx = scripting(([, method], timeout) => {
+    calls.push(timeout);
+    time += calls.length === 1 ? 1800 : 100;
+    if (method.endsWith('Introspect')) return '<node name="Script1"/>';
+    if (method.endsWith('loadDeclarativeScript')) return String(id++);
+  }, () => time);
+  assert.equal(await ctx.runKWinScript('test.qml', 'own', name => name, () => true), 'own-1');
+  assert.deepEqual(calls, [4500, 2700, 2600, 2500, 2400, 1500]);
+});
+
+test('KWin timeout reports the operation and its remaining budget without the script arguments', async () => {
+  const error = Object.assign(Error('command failed'), { killed: true, signal: 'SIGTERM', code: null });
+  const ctx = scripting(() => { throw error; });
+  await assert.rejects(ctx.kwin(['/Scripting', 'loadScript', 'sensitive'], 826),
+    { message: 'KWin loadScript timed out (826 ms)', cause: error });
+  error.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+  await assert.rejects(ctx.kwin(['/Scripting', 'loadScript']), err => err === error);
+});
+
+test('expired or replaced cold prompt stops, cleans up owned loads and never replays an uncertain run', async () => {
+  for (const stage of ['Introspect', 'loadDeclarativeScript', 'lost-window', 'run']) {
+    let time = 0, live = true;
+    const calls = [];
+    const ctx = scripting(([, method, arg], timeout) => {
+      const step = method.split('.').pop();
+      calls.push(step);
+      if (step === 'unloadScript') {
+        assert.equal(timeout, 1500);
+        assert.equal(arg, 'own');
+      }
+      if (step === stage) {
+        if (stage === 'run') throw Error('reply lost');
+        time = 4500;
+      }
+      if (step === 'loadDeclarativeScript' && stage === 'lost-window') live = false;
+      return step === 'Introspect' ? '<node/>' : '3';
+    }, () => time);
+    await assert.rejects(ctx.runKWinScript('test.qml', 'own', name => name, () => live),
+      stage === 'run' ? /reply lost/ : /setup expired/);
+    const expected = ['Introspect'];
+    if (stage !== 'Introspect') expected.push('loadDeclarativeScript', ...(stage === 'run' ? ['run'] : []), 'unloadScript');
+    assert.deepEqual(calls, expected);
+  }
 });

@@ -370,8 +370,11 @@ export async function placeKDEPrompt(
     if (!isLive()) return;
     // Qt caches the directory listing when reading the first QML file.
     if (!reveal) await fs.writeFile(watch, '', { mode: 0o600 });
-    const registration = await runKWinScript(file, name, (key) =>
-      placementQML(pid, windowID, bounds, outputName, reveal, false, false, key));
+    const registration = await runKWinScript(
+      file, name,
+      (key) => placementQML(pid, windowID, bounds, outputName, reveal, false, false, key),
+      reveal ? undefined : isLive,
+    );
     prepared = true;
     onPrepared(true);
     await waitForPlacement(registration, 2300, 270);

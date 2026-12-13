@@ -206,6 +206,7 @@ let notifyForAutomaticPrompt: boolean | undefined = nativeWayland ? undefined : 
 function preparedPromptRoute(kwin: boolean) {
   promptKDEReady = kwin;
   notifyForAutomaticPrompt = nativeWayland && !kwin;
+  console.info('FlowGate: automatic request route', kwin ? 'KWin' : nativeWayland ? 'Wayland fallback' : 'native window');
   if (background) {
     background.update(backend.view());
     if (!main.isDestroyed()) main.webContents.send('background:changed');
