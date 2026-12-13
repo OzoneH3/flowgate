@@ -87,6 +87,57 @@ class ReleaseChecks(unittest.TestCase):
         (local / 'sbin').mkdir()
         self.assert_admin_destinations(local / 'sbin')
 
+    def test_terminal_launcher_rollback_inventory(self):
+        files = release['FILES']
+        ops = {'TOOLS': {'flowgate-ui': files['flowgate-ui']}}
+        release['select_release_tools'](ops, files)
+        self.assertEqual(ops['TOOLS']['flowgate-tui'], '/usr/local/bin/flowgate-tui')
+        release['select_release_tools'](ops, {'flowgate-ui': 'digest'})
+        self.assertEqual(ops['TOOLS'], {'flowgate-ui': files['flowgate-ui']})
+
+    def test_rollback_to_release_before_tui(self):
+        local = self.admin_layout()
+        launcher = local / 'bin/flowgate-tui'
+        launcher.write_bytes(b'current launcher')
+        files = {'flowgate-tui': str(launcher)}
+        data, base = self.root / 'data', self.root / 'lib'
+        old, current = '0.1.0-aaaaaaaaaaaa', '0.1.0-bbbbbbbbbbbb'
+        (base / 'gui' / old).mkdir(parents=True)
+        receipt = data / 'release-receipts' / (old + '.json')
+        receipt.parent.mkdir(parents=True)
+        prior = dict(release=old, files={name: 'pin' for name in release['UNITS']}, gui={})
+        receipt.write_text(json.dumps(prior))
+        current_files = {**prior['files'], 'flowgate-tui': release['digest'](launcher)}
+        record = dict(release=current, previous=old, files=current_files, desktop_config='/config')
+        ops = {'TOOLS': files.copy(), 'RollbackComplete': type('RollbackComplete', (RuntimeError,), {}),
+               'previous_release_for_path': lambda h, b, path: dict(
+                   files=current_files if path.name == current else prior['files'], state_compatibility='same')}
+
+        def switch(api, *_):
+            self.assertNotIn('flowgate-tui', api['TOOLS'])
+            self.assertTrue(launcher.exists())
+
+        with patch.dict(scope, BASE=base, DATA=data, FILES=files,
+                        current_release=lambda: base / 'releases' / current,
+                        immutable_tree=Mock(), switch_release=Mock(side_effect=switch),
+                        preflight=Mock(return_value=(None, (None, {}), None, 'monitoring',
+                                                     None, {}, 1000, '/config', None))):
+            launcher.write_bytes(b'edited by operator')
+            with self.assertRaisesRegex(RuntimeError, 'Edited terminal launcher preserved'):
+                release['rollback_build'](ops, None, record)
+            scope['preflight'].assert_not_called()
+            self.assertEqual(launcher.read_bytes(), b'edited by operator')
+            launcher.write_bytes(b'current launcher')
+            scope['switch_release'].side_effect = ops['RollbackComplete']('refused')
+            with self.assertRaisesRegex(RuntimeError, 'Downgrade failed'):
+                release['rollback_build'](ops, None, record)
+            self.assertTrue(launcher.exists())
+            scope['switch_release'].side_effect = switch
+            with patch('builtins.print'):
+                release['rollback_build'](ops, None, record)
+            self.assertFalse(launcher.exists())
+            self.assertEqual(json.loads((data / 'standalone.json').read_text())['release'], old)
+
     def test_local_sbin_alias_to_bin(self):
         local = self.admin_layout()
         sbin = local / 'sbin'

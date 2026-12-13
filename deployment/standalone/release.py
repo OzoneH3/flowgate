@@ -386,6 +386,27 @@ def module(path):
     return api
 
 
+def select_release_tools(api, files):
+    # Older releases have neither the launcher nor a slot for it in their
+    # recovery snapshots. Match the inventory of the target transaction.
+    if 'flowgate-tui' in files:
+        api['TOOLS']['flowgate-tui'] = FILES['flowgate-tui']
+    else:
+        api['TOOLS'].pop('flowgate-tui', None)
+
+
+def retire_tui(expected, *, remove=False):
+    launcher = Path(FILES['flowgate-tui'])
+    if not existing(launcher):
+        return
+    secure_directory(launcher.parent)
+    if digest(secure_file(launcher)) != expected:
+        raise RuntimeError(f'Edited terminal launcher preserved: {launcher}')
+    if remove:
+        launcher.unlink()
+        fsync_dir(launcher.parent)
+
+
 def existing(path):
     return path.exists() or path.is_symlink()
 
@@ -990,6 +1011,11 @@ def rollback_build(api, host, record):
         raise RuntimeError('Matching previous desktop payload is unavailable')
     immutable_tree(gui, gui, prior['gui'])
 
+    select_release_tools(api, candidate['files'])
+    retiring = installed['files'].get('flowgate-tui') if 'flowgate-tui' not in candidate['files'] else None
+    if retiring:
+        retire_tui(retiring)
+
     # This includes the stored-rule ceiling and shaping checks before Stop.
     host, predecessor, before, selected, collector, config, uid, xdg, settings = preflight(
         api, old, candidate, record['desktop_config'],
@@ -1031,6 +1057,10 @@ def rollback_build(api, host, record):
         ) from None
     write_record(receipt, attempt)
     finish_install(attempt, pending)
+    # Until commitment, a refusal or interrupted downgrade still needs the
+    # current launcher. Only remove its verified bytes after the switch.
+    if retiring:
+        retire_tui(retiring, remove=True)
     print(f'Selected {release_label(version, previous)} in monitoring with the latest saved rules and settings.')
     if legacy_rollback:
         print('UDP collector failed as expected: the previous release executes its helper from a noexec mount.')
@@ -1331,6 +1361,7 @@ def main():
         if digest(secure_file(rescue)) != record['rescue']['install-monitoring.py']:
             raise RuntimeError('Rescue installer failed verification')
         api = module(rescue)
+        select_release_tools(api, record['files'])
         host = standalone_host(api)
         action = recover if options.operation == 'recover' else uninstall
         action(options, api, host, record, pending if receipt == pending else None)
