@@ -11,11 +11,13 @@ const [{ text }] = buildSync({
 
 function setup() {
   const handlers = {};
+  let hit = null;
   class Control {
     constructor(title) { this.title = title; this.attributes = new Map(); }
     closest(selector) { return selector === '[title]' && this.title !== undefined ? this : null; }
     matches(selector) { return selector === ':focus-visible'; }
-    getBoundingClientRect() { return { left: 0, bottom: 30, width: 80, height: 30 }; }
+    contains(node) { return node === this; }
+    getBoundingClientRect() { return { left: 0, top: 0, bottom: 30, width: 80, height: 30 }; }
     setAttribute(key, value) { this.attributes.set(key, value); }
     getAttribute(key) { return key === 'title' ? this.title : this.attributes.get(key); }
     removeAttribute(key) { this.attributes.delete(key); }
@@ -29,11 +31,14 @@ function setup() {
   vm.runInNewContext(text, {
     module, HTMLElement: Control, Element: Control, Node: Control,
     window: { addEventListener: listen }, innerWidth: 1200, innerHeight: 800,
-    document: { createElement: () => tip, body: { append() {} }, addEventListener: listen },
+    document: {
+      createElement: () => tip, body: { append() {} }, addEventListener: listen,
+      elementFromPoint: (x, y) => x === 40 && y === 15 ? hit : null,
+    },
     MutationObserver: class { observe() {} disconnect() {} takeRecords() {} },
   });
   module.exports.setupTooltips();
-  return { Control, tip, emit: (type, event) => handlers[type](event) };
+  return { Control, tip, setHit: (target) => { hit = target; }, emit: (type, event) => handlers[type](event) };
 }
 
 // Chromium can recompute the hit target without any input when a table or
@@ -85,4 +90,36 @@ test('keyboard help still ends on focus loss, an explicit dismissal, or a pointe
   emit('pointerout', { relatedTarget: null });
   assert.equal(tip.open, false);
   assert.equal(button.title, 'Show details');
+});
+
+// A browser can deliver the previous control's scroll after Tab has already
+// focused a fixed action. It must not remove that action's description.
+test('a late scroll keeps help on the visible keyboard target and drops it when covered', () => {
+  const { Control, tip, emit, setHit } = setup();
+  const button = new Control('Allow this connection only.');
+  button.setAttribute('aria-describedby', 'context');
+  setHit(button);
+  emit('focusin', { target: button });
+  emit('scroll', { target: new Control() });
+  assert.equal(tip.open, true);
+  assert.equal(tip.textContent, button.title);
+  assert.equal(button.getAttribute('aria-describedby'), 'context flowgateTooltip');
+  setHit(new Control());
+  emit('scroll', { target: new Control() });
+  assert.equal(tip.open, false);
+  assert.equal(button.getAttribute('aria-describedby'), 'context');
+});
+
+test('deliberate wheel input and scrolling a hovered target still dismiss help', () => {
+  const { Control, tip, emit, setHit } = setup();
+  const button = new Control('Allow this connection only.');
+  setHit(button);
+  emit('focusin', { target: button });
+  emit('wheel', { target: button });
+  assert.equal(tip.open, false);
+  emit('pointerover', { target: button, pointerType: 'mouse', clientX: 40, clientY: 15 });
+  assert.equal(tip.open, true);
+  emit('scroll', { target: button });
+  assert.equal(tip.open, false);
+  assert.equal(button.title, 'Allow this connection only.');
 });

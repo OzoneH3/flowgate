@@ -100,7 +100,17 @@ export function setupTooltips() {
   document.addEventListener('focusout', () => { if (!point) hide(); });
   document.addEventListener('pointerdown', () => hide(), true);
   document.addEventListener('keydown', (event) => { if (event.key === 'Escape') hide(); });
-  document.addEventListener('scroll', () => hide(), true);
+  document.addEventListener('wheel', () => hide(), { capture: true, passive: true });
+  document.addEventListener('scroll', () => {
+    // Tab can scroll a panel before focus moves to a fixed action. Chromium
+    // dispatches the scroll later, after the new action already has help.
+    if (anchor && !point && anchor.matches(':focus-visible')) {
+      const { left, top, width, height } = anchor.getBoundingClientRect();
+      const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+      if (anchor.contains(hit)) return position();
+    }
+    hide();
+  }, true);
   window.addEventListener('resize', () => hide());
   window.addEventListener('blur', () => hide());
 }
