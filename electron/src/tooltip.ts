@@ -79,8 +79,16 @@ export function setupTooltips() {
     position();
   }
 
-  document.addEventListener('pointerover', (event) => {
+  function hover(event: PointerEvent) {
     if (event.pointerType !== 'touch') show(event.target, { x: event.clientX, y: event.clientY });
+  }
+  // Opening a menu or expanding a row can move content under a stationary
+  // pointer. Keep keyboard help until the user actually moves the pointer.
+  document.addEventListener('pointerover', (event) => {
+    if (!anchor || point) hover(event);
+  });
+  document.addEventListener('pointermove', (event) => {
+    if (anchor && !point && (event.movementX || event.movementY)) hover(event);
   });
   document.addEventListener('pointerout', (event) => {
     if (point && anchor && (!(event.relatedTarget instanceof Node) || !anchor.contains(event.relatedTarget)))
