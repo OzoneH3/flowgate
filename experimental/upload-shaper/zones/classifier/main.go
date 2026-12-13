@@ -34,7 +34,9 @@ func main() {
 	e := daemon.New(time.Second)
 	defer e.CloseProcessTargets()
 	e.ZoneSource = func() identity.NetworkZones { return source.Load().(identity.NetworkZones) }
-	m, err := uploadshape.New(uploadshape.Options{Interface: os.Args[1], Helpers: os.Args[2], State: os.Args[3], HostTrial: true, Zones: e.CurrentZones})
+	// Each trial starts with empty preferences and keeps its changes in memory.
+	options := uploadshape.Options{Interface: os.Args[1], Helpers: os.Args[2], State: os.Args[3], HostTrial: true, Zones: e.CurrentZones}
+	m, err := uploadshape.New(options, uploadshape.Preferences{}, nil)
 	if err != nil {
 		panic(err)
 	}
