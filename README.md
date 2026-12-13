@@ -8,11 +8,11 @@ FlowGate is an application firewall and network monitor for Linux, inspired by
 [NetLimiter](https://netlimiter.com/). Find out what’s using your bandwidth,
 put a limit on a busy app, or have FlowGate ask before an app connects.
 
-[Start here](#start-here) · [Limits](#traffic-and-limits) · [Permissions](#connection-requests) · [Terminal](#terminal) · [Guides](#guides)
+**[Download RC26](#start-here)** · [Limits](#traffic-and-limits) · [Permissions](#connection-requests) · [Terminal](#terminal) · [Guides](#guides)
 
 ![Pending requests with Atlas Sync selected, Beacon Relay waiting, and connection details on the right](docs/images/flowgate-main-window.png)
 
-*Simulated requests in RC16. Select an app on the left to see the process, addresses and ports on the right.*
+*RC26 with two simulated requests. Select an app on the left to see its process, addresses and ports on the right.*
 
 Say you’ve just started a backup. Atlas Sync wants to reach a server on port
 443. If outgoing protection is on, FlowGate can ask you first. You can allow
@@ -20,13 +20,32 @@ the connection once, deny it, or [choose what FlowGate should remember](#connect
 
 ## Start here
 
-FlowGate is in **pre-release**. This guide follows the current source tree.
-For a packaged build, see [Releases](https://github.com/OzoneH3/flowgate/releases)
-and the [offline installation guide](docs/STANDALONE-RELEASE.md#install-a-downloaded-package-offline).
+**[FlowGate 0.1.0-rc.26](https://github.com/OzoneH3/flowgate/releases/tag/flowgate-v0.1.0-rc.26)**
+is the latest release candidate for **x86-64 Linux with systemd**. It includes
+the desktop app and a [terminal dashboard](#terminal) that can run without a
+graphical session. A fresh install starts in **Monitoring** so you can see
+traffic before you turn on filtering.
 
-**Already installed?** Open **FlowGate** from the application menu or run
-`flowgate-ui --show` as your desktop user. The desktop and [terminal](#terminal)
-share the same system service.
+Download all four files into an empty directory.
+
+- [Linux x86-64 archive (140 MiB)](https://github.com/OzoneH3/flowgate/releases/download/flowgate-v0.1.0-rc.26/flowgate-0.1.0-rc.26-98b57ff9b120-linux-x86_64.tar.gz) and its [SHA-256 checksum](https://github.com/OzoneH3/flowgate/releases/download/flowgate-v0.1.0-rc.26/flowgate-0.1.0-rc.26-98b57ff9b120-linux-x86_64.tar.gz.sha256)
+- [Offline installer](https://github.com/OzoneH3/flowgate/releases/download/flowgate-v0.1.0-rc.26/flowgate-release.py) and its [SHA-256 checksum](https://github.com/OzoneH3/flowgate/releases/download/flowgate-v0.1.0-rc.26/flowgate-release.py.sha256)
+
+In that directory, check the downloads. Both files should report `OK`.
+
+```sh
+sha256sum -c flowgate-0.1.0-rc.26-98b57ff9b120-linux-x86_64.tar.gz.sha256 flowgate-release.py.sha256
+```
+
+Follow the [offline installation guide](docs/STANDALONE-RELEASE.md#install-a-downloaded-package-offline)
+to verify the two SHA-256 values against the release notes before running
+the installer with `sudo`.
+
+[RC26 release notes and checksums](https://github.com/OzoneH3/flowgate/releases/tag/flowgate-v0.1.0-rc.26) · [All releases](https://github.com/OzoneH3/flowgate/releases)
+
+**No tray icon?** Open **FlowGate** from the application menu or run
+`flowgate-ui --show` as your desktop user. Press **Ctrl+2** for Pending requests.
+We tested this on Fedora 45 with stock GNOME and no tray.
 
 ### Try it without installing
 
@@ -34,7 +53,7 @@ Check the [build requirements](docs/STANDALONE-RELEASE.md#requirements), then
 get the source as your regular user. The first build downloads dependencies.
 
 ```sh
-git clone https://github.com/OzoneH3/flowgate.git
+git clone --branch flowgate-v0.1.0-rc.26 https://github.com/OzoneH3/flowgate.git
 cd flowgate
 ```
 
@@ -53,8 +72,7 @@ make update
 ```
 
 This builds and verifies the checked-out revision, then uses `sudo` to install
-it. A fresh install starts in **Monitoring**. You can watch traffic without
-filtering connections. An update preserves your protection mode.
+it. An update preserves your protection mode.
 
 ## Traffic and limits
 
@@ -91,7 +109,7 @@ and time sync. Select **Check readiness**, review the result, then choose
 
 ![Atlas Sync permission popup showing an outgoing TCP connection to port 443, with only Application selected in Rule scope](docs/images/flowgate-ask-popup.png)
 
-*In this simulated RC16 popup, only **Application** is checked. Port 443 appears
+*In this simulated RC26 popup, only **Application** is checked. Port 443 appears
 in the request, but **Remote port** is unchecked. **Allow always** could let
 Atlas Sync connect to other ports too.*
 
@@ -109,7 +127,7 @@ If you see **Reported by Wine**, [review what the permission covers](docs/WINE.m
 (**Ctrl+2**). This also works on desktops without a tray icon. If the request
 expired, check **Decision log** (**Ctrl+4**) and retry from the app.
 
-**Changed your mind?** Open **Rule list** (**Ctrl+3**) to edit, disable or
+**Changed your mind?** Open **Rules** (**Ctrl+3**) to edit, disable or
 delete a saved rule. Choose **Ask** if you’d like to decide each time that
 rule applies.
 
@@ -119,7 +137,10 @@ service running, and unanswered requests can still time out.
 ## Terminal
 
 Run `flowgate-tui` for the live dashboard or `flowgate-tui --demo` to explore
-offline. Use **/** to find an app, **Enter** to expand it and **Tab** to inspect
+offline. The desktop and terminal share one service, so a saved rule applies
+whichever interface you use.
+
+Use **/** to find an app, **Enter** to expand it and **Tab** to inspect
 the details. Press **Tab** again to return to the same column.
 
 Use **←** and **→** to move between priority (**P**), upload and download limits

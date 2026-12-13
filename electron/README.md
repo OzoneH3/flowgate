@@ -12,7 +12,7 @@ Use the **Window** menu to return to a view or choose a layout preset.
 | View | What to check |
 | --- | --- |
 | **Activity** | Expand an application to inspect processes and sockets. Select a row to see app details, live rates and policy. Use **Analyze connections** to recheck unidentified sockets or watch for 10 seconds. |
-| **Rule list** | Review, edit, disable or delete eligible saved rules. Check user, executable, direction, protocol, network and expiry. |
+| **Rules** | Review, edit, disable or delete eligible saved rules. Check user, executable, direction, protocol, network and expiry. |
 | **Pending requests** | Inspect the local and remote endpoints and the time left. Open **Results** to check a submission. |
 | **Decision log** | Look up a request, the winning rule when recorded and the submitted verdict. |
 | **Observed usage** | Review sampled totals. Administrators can opt into machine-wide [durable history](../docs/USAGE-HISTORY.md). |
@@ -86,8 +86,11 @@ desktop user.
 | Restore a backed-up entry when available | `flowgate-ui --restore-autostart` |
 
 **Keep running in the tray when the window closes** takes effect when the
-desktop exposes a tray. Without a tray, use the application launcher to
-return. Choose **File → Quit FlowGate UI** to exit the interface. If a
+desktop exposes a tray. If you can’t reach the tray icon, open **FlowGate**
+from the application menu or run `flowgate-ui --show`. Press **Ctrl+2** for
+Pending requests or **Ctrl+1** for Activity.
+
+Choose **File → Quit FlowGate UI** to exit the interface. If a
 confirmation appears, **Keep running** cancels the quit.
 
 Quitting leaves the system daemon and active protection running. Unanswered
