@@ -336,6 +336,28 @@ function inventory(recipe, packageBuild) {
         return failure('No fixture response for ' + q.operation);
     }
   };
+  // The recorder advances only after it has captured the in-progress UI.
+  // Keep the requested duration as a bound for clients that never advance.
+  const watches = new Set();
+  function releaseWatches() {
+    for (const finish of watches) finish();
+  }
+  function waitForCapture(socket, watchMs, send) {
+    if (stage === 'analyzer-watch-complete') return send();
+    socket.setTimeout(0);
+    const remove = () => {
+      clearTimeout(timer);
+      return watches.delete(finish);
+    };
+    const finish = () => { if (remove()) send(); };
+    const timer = setTimeout(finish, Math.min(watchMs, 10000));
+    watches.add(finish);
+    socket.once('close', remove);
+  }
+  function setStage(value) {
+    stage = value;
+    if (stage === 'analyzer-watch-complete') releaseWatches();
+  }
   function listen(filename, observer) {
     const server = net.createServer(socket => {
       let buffer = '';
@@ -363,7 +385,9 @@ function inventory(recipe, packageBuild) {
             } : {}),
             error: reply ? reply.error_code || undefined : 'fixture_lost_reply' });
           const send = () => socket.end(reply ? JSON.stringify(reply) + '\n' : undefined);
-          if (request.operation === 'connection-analyze' && request.connection_analysis?.watch_ms) setTimeout(send, 1600);
+          const watchMs = request.connection_analysis?.watch_ms;
+          if (request.operation === 'connection-analyze' && Number.isInteger(watchMs) && watchMs > 0)
+            waitForCapture(socket, watchMs, send);
           else send();
         } catch { socket.end(); }
       });
@@ -371,7 +395,7 @@ function inventory(recipe, packageBuild) {
     return new Promise((resolve, reject) =>
       server.once('error', reject).listen(filename, () => resolve(server)));
   }
-  return { listen, calls, startedAtMs: started, setStage: value => { stage = value; } };
+  return { listen, calls, startedAtMs: started, setStage, releaseWatches };
 }
 
 export function verifyDecisionSubmission(calls, expected) {
@@ -400,6 +424,7 @@ export async function startSeed(name, control, observer, packageBuild) {
   try {
     servers.push(await fixture.listen(control, false), await fixture.listen(observer, true));
     return { calls: fixture.calls, startedAtMs: fixture.startedAtMs, setStage: fixture.setStage, close: async () => {
+      fixture.releaseWatches();
       await Promise.all(servers.map(s => new Promise(resolve => s.close(resolve))));
       await Promise.all([control, observer].map(file => unlink(file).catch(() => {})));
     } };
