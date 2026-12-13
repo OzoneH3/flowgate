@@ -12,14 +12,28 @@ import (
 // Re-run foreign-configuration readiness without mistaking our verified exact
 // table and own queue for foreign conflicts. A digest check of our table occurs
 // separately every second. Unknown/new foreign configuration fails closed.
-func (m *Evaluation) auditEnvironment(parent context.Context, profile string) error {
-	env := foreignEnvironment(readiness.Default(), true, true)
+func (m *Evaluation) auditEnvironment(parent context.Context, profile string, env readiness.Environment) ([]readiness.Check, error) {
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	if err := blocked(readiness.FirewallFor(ctx, env, profile, m.e.AdministratorUID != nil)); err != nil {
-		return fmt.Errorf("runtime foreign configuration no longer supported: %w", err)
+	checks := readiness.FirewallFor(ctx, foreignEnvironment(env, true, true), profile, m.e.AdministratorUID != nil)
+	if err := blocked(checks); err != nil {
+		return checks, fmt.Errorf("runtime check %s failed: %w", err.Check.ID, err)
 	}
-	return nil
+	return nil, nil
+}
+
+func (m *Evaluation) recordAuditFailure(err error, checks []readiness.Check) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Publish the failing inspection with the state transition. A failed
+	// digest or bootstrap check has no replacement firewall inspection.
+	if checks != nil {
+		m.setChecksLocked(checks)
+	}
+	m.status.State = "degraded"
+	m.status.ReasonCode = "runtime_compatibility_failed"
+	m.status.Reason = err.Error()
+	m.status.Cleanup = "unconfirmed"
 }
 
 func foreignEnvironment(env readiness.Environment, host, guard bool) readiness.Environment {

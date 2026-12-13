@@ -252,15 +252,16 @@ func readOwnerExecutable(target string, hash bool) (ownerExeReply, error) {
 }
 
 type ownerBoundBuffer struct {
-	bytes.Buffer
+	// Embedding bytes.Buffer would let io.Copy bypass Write via ReadFrom.
+	buf bytes.Buffer
 	max int
 }
 
 func (b *ownerBoundBuffer) Write(p []byte) (int, error) {
-	if len(p) > b.max-b.Len() {
+	if len(p) > b.max-b.buf.Len() {
 		return 0, fmt.Errorf("helper output limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }
 
 var runOwnerExe = func(r ownerExeRequest) (ownerExeReply, error) {
@@ -279,7 +280,7 @@ var runOwnerExe = func(r ownerExeRequest) (ownerExeReply, error) {
 	if err := cmd.Run(); err != nil {
 		return reply, fmt.Errorf("owner executable helper: %w", err)
 	}
-	dec := json.NewDecoder(&out.Buffer)
+	dec := json.NewDecoder(&out.buf)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&reply); err != nil {
 		return reply, err

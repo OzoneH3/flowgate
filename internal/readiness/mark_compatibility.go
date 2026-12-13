@@ -13,6 +13,11 @@ import (
 func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) Check {
 	c := Check{ID: "firewall.mark_compatibility", Status: Blocked, Code: "firewall_conflict", Next: "Inspect conflicting mark/routing rules; no automatic firewall changes"}
 	fail := func(err error) Check { c.Detail = err.Error(); return c }
+	probeFailure := func(operation string, err error) Check {
+		check := ProbeFailure(c.ID, err)
+		check.Detail = operation + " — " + check.Detail
+		return check
+	}
 	if err := compatibleNFT(nft); err != nil {
 		return fail(err)
 	}
@@ -46,14 +51,14 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 				}
 				b, err := env.Run(ctx, tool, "-t", table)
 				if err != nil {
-					return ProbeFailure(c.ID, err)
+					return probeFailure(family+" "+table+" mark export", err)
 				}
 				if err = compatibleExport(b); err != nil {
 					return fail(fmt.Errorf("%s/%s: %w", tool, table, err))
 				}
 				again, err := env.Run(ctx, tool, "-t", table)
 				if err != nil {
-					return ProbeFailure(c.ID, err)
+					return probeFailure(family+" "+table+" mark export recheck", err)
 				}
 				if !reflect.DeepEqual(exportRuleLines(b), exportRuleLines(again)) {
 					return fail(fmt.Errorf("mark export changed during inspection"))
@@ -84,7 +89,7 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 		}
 		latest, err := env.Run(ctx, "nft", "-j", "list", "ruleset")
 		if err != nil {
-			return ProbeFailure(c.ID, err)
+			return probeFailure("Ruleset recheck", err)
 		}
 		if err = compatibleNFT(latest); err != nil {
 			return fail(err)
@@ -97,7 +102,7 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 	for _, family := range []string{"-4", "-6"} {
 		b, err := env.Run(ctx, "ip", "-j", family, "rule", "show")
 		if err != nil {
-			return ProbeFailure(c.ID, err)
+			return probeFailure("IPv"+family[1:]+" policy routing", err)
 		}
 		if err = compatibleRouting(b); err != nil {
 			return fail(err)

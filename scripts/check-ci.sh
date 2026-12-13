@@ -26,7 +26,8 @@ go test -count=1 ./internal/readiness ./internal/store ./internal/policy
 go test -count=1 ./cmd/flowgate -run '^TestRuleImportDiscardsReadOnlyScopeMetadata$'
 go test -count=1 ./internal/daemon -run '^Test(ObservedCreationAuthorizationAndPersistence|ObservedPreviewSnapshotEligibility|ProcessBlockIndeterminateAdmission)$'
 go test -count=1 ./internal/udpaccount -run '^Test(TracingSkipDiagnosticsDoNotManufactureUsage|FinalSnapshotsConsumeOnceAndBounded)$'
-go test -count=1 ./internal/hostfirewall -run '^TestMatchEstablishedTCPRequiresUnambiguousDirection$'
+go test -count=1 ./internal/hostfirewall -run '^Test(MatchEstablishedTCPRequiresUnambiguousDirection|RuntimeAudit.*)$'
+go test -count=1 ./internal/identity -run '^TestOwnerHelperOutputBound$'
 go test -count=1 ./internal/accounting -run '^TestRawUDP'
 go test -count=1 ./internal/tui
 

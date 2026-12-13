@@ -63,7 +63,7 @@ func Collect(ctx context.Context, o Options) Report {
 		}
 	}
 	caps, _ := strconv.ParseUint(r.CapEff, 16, 64)
-	add(readiness.Check{ID: "activation.privileges", Status: readiness.Unchecked, Code: "permission_required", Detail: fmt.Sprintf("EUID %d; CAP_NET_ADMIN=%t, CAP_BPF=%t, CAP_PERFMON=%t, CAP_SYS_ADMIN=%t. Capability bits do not prove initial-namespace BPF load permission", os.Geteuid(), caps&(1<<12) != 0, caps&(1<<39) != 0, caps&(1<<38) != 0, caps&(1<<21) != 0), Next: "Explicit user-run sudo .workspace/flowgate doctor --json --uid YOUR_UID adds permitted read-only evidence; never activates"})
+	add(readiness.Check{ID: "activation.privileges", Status: readiness.Unchecked, Code: "permission_required", Detail: fmt.Sprintf("EUID %d; CAP_NET_ADMIN=%t, CAP_BPF=%t, CAP_PERFMON=%t, CAP_SYS_ADMIN=%t. Capability bits do not prove initial-namespace BPF load permission", os.Geteuid(), caps&(1<<12) != 0, caps&(1<<39) != 0, caps&(1<<38) != 0, caps&(1<<21) != 0), Next: fmt.Sprintf("An administrator can repeat the read-only inspection using /usr/local/lib/flowgate/current/flowgate doctor --json --uid %d", o.UID)})
 	for _, name := range []string{"ip", "nft"} {
 		c := readiness.Check{ID: "dependency." + name, Status: readiness.Ready, Code: "executable_located", Detail: name + " executable located; operational probe reported separately"}
 		if _, e := exec.LookPath(name); e != nil {

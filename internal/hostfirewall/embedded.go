@@ -71,7 +71,7 @@ func (m *Evaluation) Status() daemon.EvaluationStatus {
 	s.Readiness.Checks = append([]readiness.Check{}, s.Readiness.Checks...)
 	return s
 }
-func blocked(checks []readiness.Check) error {
+func blocked(checks []readiness.Check) *readiness.Failure {
 	for _, c := range checks {
 		if c.Status == readiness.Blocked || (c.Status == readiness.Unchecked && c.ID != "firewall.queue_census") {
 			return &readiness.Failure{Check: c}
@@ -82,6 +82,9 @@ func blocked(checks []readiness.Check) error {
 func (m *Evaluation) setChecks(checks []readiness.Check) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.setChecksLocked(checks)
+}
+func (m *Evaluation) setChecksLocked(checks []readiness.Check) {
 	state := "ready"
 	if blocked(checks) != nil {
 		state = "blocked"
@@ -570,8 +573,9 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 						} else {
 							inconclusiveAudits = 0
 						}
+						var failedChecks []readiness.Check
 						if er == nil && continuous && time.Since(lastSafety) >= 10*time.Second {
-							er = m.auditEnvironment(runctx, profile)
+							failedChecks, er = m.auditEnvironment(runctx, profile, readiness.Default())
 							lastSafety = time.Now()
 						}
 						if er == nil && continuous {
@@ -600,12 +604,7 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 								return
 							}
 							if continuous {
-								m.mu.Lock()
-								m.status.State = "degraded"
-								m.status.ReasonCode = "runtime_compatibility_failed"
-								m.status.Reason = er.Error()
-								m.status.Cleanup = "unconfirmed"
-								m.mu.Unlock()
+								m.recordAuditFailure(er, failedChecks)
 								if guardErr := InstallGuard(m.dir, bootstrap...); guardErr != nil {
 									er = fmt.Errorf("%v; guard installation failed: %w", er, guardErr)
 								}

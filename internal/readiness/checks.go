@@ -65,19 +65,22 @@ func Read(path string) ([]byte, error) {
 	return b, e
 }
 
+var errProbeOutputLimit = errors.New("probe output limit reached")
+
 type limitedBuffer struct {
-	bytes.Buffer
+	// Only expose Write. A promoted ReadFrom bypasses the bound in os/exec.
+	buf  bytes.Buffer
 	over bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
 	n := len(p)
-	left := 1024*1024 - b.Len()
+	left := 1024*1024 - b.buf.Len()
 	if len(p) > left {
 		p = p[:left]
 		b.over = true
 	}
-	b.Buffer.Write(p)
+	b.buf.Write(p)
 	return n, nil
 }
 func Run(parent context.Context, name string, args ...string) ([]byte, error) {
@@ -101,19 +104,24 @@ func Run(parent context.Context, name string, args ...string) ([]byte, error) {
 		return nil, ctx.Err()
 	}
 	if b.over {
-		return nil, fmt.Errorf("probe output limit reached")
+		return nil, errProbeOutputLimit
 	}
 	if err != nil {
-		if bytes.Contains(bytes.ToLower(b.Bytes()), []byte("permitted")) || bytes.Contains(bytes.ToLower(b.Bytes()), []byte("permission denied")) {
+		lower := bytes.ToLower(b.buf.Bytes())
+		if bytes.Contains(lower, []byte("permitted")) || bytes.Contains(lower, []byte("permission denied")) {
 			return nil, os.ErrPermission
 		}
 		return nil, err
 	}
-	return b.Bytes(), nil
+	return b.buf.Bytes(), nil
 }
 func ProbeFailure(id string, err error) Check {
-	c := Check{ID: id, Status: Unchecked, Code: "probe_failed", Detail: "Read-only probe failed; no startup readiness established", Next: "Run doctor --json for individual check states"}
+	c := Check{ID: id, Status: Unchecked, Code: "probe_failed", Detail: "Read-only probe failed", Next: "Run doctor --json for individual check states"}
 	var ee *exec.Error
+	var exit *exec.ExitError
+	var syntax *json.SyntaxError
+	var shape *json.UnmarshalTypeError
+	// These details reach the desktop. Never forward raw command output or paths.
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		c.Code = "probe_timeout"
@@ -121,12 +129,25 @@ func ProbeFailure(id string, err error) Check {
 	case errors.Is(err, os.ErrPermission):
 		c.Code = "permission_required"
 		c.Detail = "Read-only inspection denied by current credentials"
-		c.Next = "Optional explicit sudo .workspace/flowgate doctor --json enables permitted read-only inspections; it does not activate anything"
+		c.Next = "An administrator can repeat the read-only check using /usr/local/lib/flowgate/current/flowgate doctor --json"
 	case errors.As(err, &ee) && errors.Is(ee.Err, exec.ErrNotFound):
 		c.Status = Blocked
 		c.Code = "dependency_missing"
 		c.Detail = "Required inspection executable is unavailable"
 		c.Next = "Inspect the dependency check; install only through your normal approved package workflow"
+	case errors.Is(err, errProbeOutputLimit):
+		c.Detail = "Read-only probe exceeded the 1 MiB output limit"
+	case errors.As(err, &syntax), errors.As(err, &shape):
+		c.Detail = "Inspection command returned invalid JSON data"
+	case errors.Is(err, exec.ErrWaitDelay):
+		c.Detail = "Inspection command exited but its output did not close in time"
+	case errors.As(err, &exit):
+		c.Detail = "Inspection command terminated without an exit code"
+		if code := exit.ExitCode(); code >= 0 {
+			c.Detail = fmt.Sprintf("Inspection command exited with status %d", code)
+		}
+	case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.ENOMEM), errors.Is(err, syscall.EMFILE), errors.Is(err, syscall.ENFILE):
+		c.Detail = "Insufficient system resources for the read-only probe"
 	}
 	return c
 }

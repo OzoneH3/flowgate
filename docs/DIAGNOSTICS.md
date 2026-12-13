@@ -48,6 +48,23 @@ is affected. If it is safe to close it, do so and request a fresh check.
 For an ownership conflict or incomplete cleanup, preserve the error and
 use [managed recovery](STANDALONE-RELEASE.md#recovery-and-removal).
 
+## Protection changed to degraded
+
+Open **Continuous protection** and compare **Requested**, **Actual** and
+**Cleanup**. For example, **Requested** can still say `both` after a runtime
+check has stopped interception. New connections may be blocked while
+existing connections continue. The decision log can stop advancing.
+
+If a runtime firewall inspection failed, record the check name, its detail
+and the time before running another check. For example,
+`firewall.mark_compatibility` can indicate that FlowGate could not read
+the IPv6 routing policy. A failed inspection alone does not establish a
+conflicting rule. A later doctor report describes the machine at that
+later time.
+
+If **Cleanup** says `unconfirmed`, keep local access available and follow
+the [recovery instructions](STANDALONE-RELEASE.md#recovery-and-removal).
+
 ## Queue pressure
 
 **Queue pressure / errors** indicates recent rejections or I/O errors in
