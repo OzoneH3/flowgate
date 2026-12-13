@@ -726,7 +726,9 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
           if (w.isDestroyed() || prompt !== w) return;
           preparedPromptRoute(installed);
           if (installed) {
-            w.minimize(); // Initial minimized map prevents KWin automatic activation.
+            // KWin may activate the surface before applying this request.
+            // The startup script also minimizes it as soon as it arrives.
+            w.minimize();
           } else if (!promptIdle && !background?.reviewingQuit) {
             if (nativeWayland) w.show();
             else w.showInactive();

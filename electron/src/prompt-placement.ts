@@ -71,6 +71,7 @@ export function placementQML(
 ) {
   placementScript(pid, windowID, bounds, outputName); // validate fixed numeric input
   const opening = warm && !retainOutput;
+  const idle = !reveal && !warm;
   const maxTicks = warm ? (opening ? OPEN_TICKS : WARM_TICKS) : 40;
   const finish = registration ? 'clock.stop(); unload.call();' : 'clock.stop();';
   return `import QtQuick
@@ -80,7 +81,21 @@ QtObject {
   property var workspace: Workspace
   property var target: null
   ${registration ? unloadCall(registration) : ''}
-  function added(w) { if(w.pid===${pid} && w.caption===${JSON.stringify(promptTitle(windowID))}) { target=w; w.keepAbove=true; w.opacity=0; console.log("FLOWGATE_PROMPT_HELD",${pid},${windowID},w.output.name,w.opacity); } }
+  ${idle ? `// A transparent window can still take the keyboard. Minimize it on
+  // arrival and resist a late restore only while preparing the idle shell.
+  property Connections idleGuard: Connections {
+    target: clock.running ? root.target : null
+    function onMinimizedChanged() {
+      const w=root.target;
+      if(clock.running && w && !w.minimized) w.minimized=true;
+    }
+  }` : ''}
+  function added(w) {
+    if(w.pid!==${pid} || w.caption!==${JSON.stringify(promptTitle(windowID))}) return;
+    target=w; w.keepAbove=true; w.opacity=0;
+    ${idle ? 'w.minimized=true; w.skipTaskbar=true; w.skipSwitcher=true;' : ''}
+    console.log("FLOWGATE_PROMPT_HELD",${pid},${windowID},w.output.name,w.opacity);
+  }
   ${warm ? '' : `Component.onCompleted: { workspace.windowAdded.connect(root.added); for(const w of workspace.stackingOrder) added(w); }
   Component.onDestruction: { workspace.windowAdded.disconnect(root.added); if(target) target.opacity=${reveal ? 1 : 0}; }`}
   property var state: ({ticks:0, nativeID:null, previous:"", stable:0, applied:0, waited:0, confirmed:0, output:null})

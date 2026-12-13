@@ -140,6 +140,34 @@ test('startup handshake on KWin 6.6 waits for native configure and reveals witho
   assert.match(qml, /windowAdded.connect/);
   assert.match(qml, /windowAdded.disconnect/);
 });
+test('KWin minimizes only its idle permission window before geometry settles and guards late restores', () => {
+  const { placementQML } = require('../dist/test/prompt-placement.cjs');
+  const bounds = { x: 0, y: 0, width: 520, height: 460 };
+  const qml = placementQML(42, 7, bounds, 'primary', false);
+  const root = { target: null }, clock = { running: true };
+  const context = vm.createContext({ root, clock, console: { log() {} } });
+  const added = vm.runInContext('(' + qml.match(/function added\(w\) \{[\s\S]*?\n  \}/)[0] + ')', context);
+  const changed = vm.runInContext('(' + qml.match(/function onMinimizedChanged\(\) \{[\s\S]*?\n    \}/)[0] + ')', context);
+  for (const other of [{ pid: 43, caption: promptTitle(7) }, { pid: 42, caption: promptTitle(8) }, { pid: 42, caption: 'FlowGate' }]) {
+    added(Object.freeze(other));
+    assert.equal(context.target, undefined);
+  }
+  const shell = { pid: 42, caption: promptTitle(7), output: { name: 'primary' }, minimized: false };
+  added(shell);
+  assert.equal(context.target, shell);
+  root.target = context.target;
+  assert.deepEqual([shell.minimized, shell.opacity, shell.skipTaskbar, shell.skipSwitcher], [true, 0, true, true]);
+  assert.match(qml, /target: clock.running \? root.target : null/);
+  shell.minimized = false;
+  changed();
+  assert.equal(shell.minimized, true);
+  clock.running = false;
+  shell.minimized = false;
+  changed();
+  assert.equal(shell.minimized, false, 'a real reveal must remain visible after setup');
+  for (const args of [[true, false], [true, true], [true, true, false]])
+    assert.doesNotMatch(placementQML(42, 7, bounds, 'primary', ...args), /idleGuard|onMinimizedChanged/);
+});
 test('handshake rejects native-window replacement', () => {
   const { placementQML } = require('../dist/test/prompt-placement.cjs');
   const qml = placementQML(42, 7, { x: 0, y: 0, width: 520, height: 460 }, 'primary');
