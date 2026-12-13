@@ -9,6 +9,7 @@ import (
 	"flowgate/internal/daemon"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
+	"flowgate/internal/uploadshape"
 )
 
 // The demo is entirely local. It has no socket client and cannot send a
@@ -57,6 +58,16 @@ func (m *model) resetDemo(now time.Time) {
 	save("Atlas", "outgoing", "ask", "*", 0)
 	save("Beacon", "incoming", "ask", "*", 0)
 	m.rules = savedRules(daemon.Response{Rules: rules, ServerTime: now})
+	m.limits.support = limitSupport{available: true, download: true, priority: true}
+	m.limits.project(&uploadshape.Snapshot{
+		Enabled: true, Status: "Partial", UploadBudget: 50_000_000, DownloadBudget: 250_000_000,
+		Caps: []uploadshape.Cap{
+			{UID: 1000, Application: "demo-Browser", TrafficPriority: "high", BitsPerSecond: 8_000_000, DownloadBitsPerSecond: 75_000_000},
+			{UID: 1000, Application: "demo-Sync", TrafficPriority: "low", BitsPerSecond: 2_500_000},
+			{UID: 1000, Application: "demo-Sync", Scope: "internet", DownloadBitsPerSecond: 12_000_000},
+			{UID: 1000, Application: "demo-Atlas", TrafficPriority: "high", StoredOnly: true},
+		},
+	})
 	for i := range m.apps {
 		row := &m.apps[i]
 		row.uid = 1000

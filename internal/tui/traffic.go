@@ -252,15 +252,31 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 }
 
 func speed(v float64, known bool) string {
+	return rateLabel(v, known, 20)
+}
+
+// Keep the byte unit even on compact rows. A bare M would look like
+// the decimal Mbit/s setting in the adjacent limit columns.
+func rateLabel(v float64, known bool, w int) string {
 	if !known {
 		return "—"
 	}
 	for _, unit := range []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB"} {
 		if v < 1024 || unit == "PiB" {
-			if unit == "B" || v >= 100 {
-				return fmt.Sprintf("%.0f %s", v, unit)
+			precision := 0
+			if unit != "B" && v < 100 {
+				precision = 2
 			}
-			return fmt.Sprintf("%.2f %s", v, unit)
+			for ; precision >= 0; precision-- {
+				n := strconv.FormatFloat(v, 'f', precision, 64)
+				if len(n)+len(unit) < w {
+					return n + " " + unit
+				}
+				if len(n)+len(unit) == w {
+					return n + unit
+				}
+			}
+			// A four-digit value just below the next unit may not fit.
 		}
 		v /= 1024
 	}

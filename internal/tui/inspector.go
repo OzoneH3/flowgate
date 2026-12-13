@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"flowgate/internal/daemon"
+	"flowgate/internal/uploadshape"
 )
 
 type infoLine struct {
@@ -74,7 +75,65 @@ func bytesLabel(value string) string {
 	return speed(float64(v), err == nil)
 }
 
-func (p *infoPanel) properties(row *appRow, now time.Time) {
+func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
+	l, status := v.lookup(row, now)
+	if l != nil && (l.internet.Application != "" || l.local.Application != "") {
+		p.section("Traffic · all networks")
+	} else {
+		p.section("Traffic settings")
+	}
+	if l == nil {
+		p.line(status, muted)
+		return
+	}
+	if status != "Configured" {
+		p.field("Controller", status, amber)
+	}
+	// Each network lists only explicit settings. Missing directions must
+	// not imply that the application-wide limit is disabled in this zone.
+	for i, c := range []uploadshape.Cap{l.all, l.internet, l.local} {
+		if i != 0 {
+			if c.Application == "" {
+				continue
+			}
+			if c.Scope == "internet" {
+				p.section("Internet")
+			} else {
+				p.section("Local network")
+			}
+		}
+		if c.StoredOnly {
+			p.line("Saved only", amber)
+		}
+		if i == 0 || c.TrafficPriority != "" {
+			name, ink := priorityLabel(c.TrafficPriority)
+			if !v.support.priority {
+				name, ink = "Unavailable", muted
+			} else if name != "Normal" && !c.StoredOnly {
+				name += " · " + v.budget
+			}
+			p.field("Priority", name, ink)
+		}
+		if i == 0 || c.BitsPerSecond != 0 {
+			p.limit("Upload limit", c.BitsPerSecond, lime)
+		}
+		if !v.support.download && i == 0 {
+			p.field("Download limit", "Unavailable", muted)
+		} else if v.support.download && (i == 0 || c.DownloadBitsPerSecond != 0) {
+			p.limit("Download limit", c.DownloadBitsPerSecond, cyan)
+		}
+	}
+}
+
+func (p *infoPanel) limit(label string, bits uint64, ink color) {
+	if bits == 0 {
+		p.field(label, "Off", muted)
+	} else {
+		p.field(label, megabits(bits)+" Mbit/s", ink)
+	}
+}
+
+func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 	p.field(row.proto, row.state, stateInk(row.state))
 	if row.app.Key != "" {
 		p.field(row.app.Kind, fmt.Sprintf("UID %d", row.uid), text)
@@ -90,6 +149,7 @@ func (p *infoPanel) properties(row *appRow, now time.Time) {
 		label, ink := row.saved.label(dir == "Incoming", false)
 		p.field(dir, label, ink)
 	}
+	p.limits(row, v, now)
 	if row.app.Executable != "" {
 		p.section("Program")
 		p.line(row.app.Executable, text)
@@ -147,7 +207,7 @@ func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 	}
 	s.frame(x, 1, w, h, "App details", edge, bg)
 	p := infoPanel{w: w - 4}
-	p.properties(row, now)
+	p.properties(row, &m.limits, now)
 	available := h - 3
 	m.paneScroll = min(m.paneScroll, max(0, len(p.lines)-available))
 	heading := clip(row.name, p.w)

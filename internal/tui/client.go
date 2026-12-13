@@ -22,20 +22,20 @@ type client struct {
 	call                    func(daemon.Request) (daemon.Response, error)
 	results                 chan result
 	reading, again, waiting bool
-	sampling                bool
+	sampling, readingLimits bool
 	revision                string
 }
 
 func newClient(path string) *client {
 	return &client{
 		call:    func(q daemon.Request) (daemon.Response, error) { return daemon.Call(path, q) },
-		results: make(chan result, 4),
+		results: make(chan result, 5),
 	}
 }
 
 func (c *client) send(q daemon.Request) {
+	started := time.Now()
 	go func() {
-		started := time.Now()
 		r, err := c.call(q)
 		c.results <- result{q, r, err, started}
 	}()
@@ -64,6 +64,11 @@ func (c *client) apply(m *model, v result, now time.Time) {
 	case "decide":
 		m.finish(r, v.err)
 		c.refresh()
+	case "upload-status":
+		c.readingLimits = false
+		if m.live && v.query.Generation == m.generation {
+			m.limits.accept(v, now)
+		}
 	case "observed-usage":
 		c.sampling = false
 		if !m.live || v.query.Generation != m.generation {
@@ -105,6 +110,13 @@ func (c *client) apply(m *model, v result, now time.Time) {
 			if !c.sampling && slices.Contains(r.Capabilities, accounting.Capability) {
 				c.sampling = true
 				c.send(daemon.Request{Version: 1, Operation: "observed-usage", Generation: r.Generation})
+			}
+			// One read covers every application. Bursts of queue wakeups
+			// must not trigger a burst of shaping requests.
+			if !c.readingLimits && m.limits.support.available && !now.Before(m.limits.next) {
+				c.readingLimits = true
+				m.limits.next = now.Add(1500 * time.Millisecond)
+				c.send(daemon.Request{Version: 1, Operation: "upload-status", Generation: r.Generation})
 			}
 			c.revision = ""
 			if !r.ReadOnly && slices.Contains(r.Capabilities, daemon.PendingWakeCapability) {

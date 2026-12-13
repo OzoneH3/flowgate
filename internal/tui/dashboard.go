@@ -23,7 +23,7 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	m.panePage = max(1, h-4)
 	if i := m.appIndex(); i >= 0 && !m.hidePane {
 		if w >= splitWidth {
-			right := min(60, max(30, w*36/100))
+			right := min(60, max(30, w/3))
 			s.appInfo(m, &m.apps[i], w-right, right, h, now)
 			w -= right + 1
 		} else if m.paneFocus {
@@ -33,7 +33,7 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	}
 	if w > 0 {
 		s.graphs(w, chartH, &m.meter)
-		s.applicationList(m, w, chartH+1, h-chartH)
+		s.applicationList(m, w, chartH+1, h-chartH, now)
 	}
 	hint := "↑ ↓ select   Tab details   Enter sockets   p pending   ? help   q quit"
 	if s.w < 74 {
@@ -76,42 +76,52 @@ func stateInk(state string) color {
 	return muted
 }
 
-// Narrow splits retain both directional statuses. The inspector always
-// spells out the state and shows the scope of each saved rule.
-func (s *screen) applicationList(m *model, w, y, h int) {
+// Reserve space for the five settings and both live rates first. Flow
+// and state remain in the inspector when they cannot fit on the left.
+func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	title := "Applications"
 	idx := m.appIndex()
 	if idx >= 0 {
 		title += fmt.Sprintf("  %d/%d", idx+1, len(m.apps))
 	}
 	s.frame(0, y, w, h, title, border, bg)
-	ruleW, rateW := 8, 8
-	if w >= 76 {
-		ruleW, rateW = 10, 9
-	}
-	if w < 56 {
+	name, up := 3, w-2
+	ruleW, limitW, rateW := 6, 6, 8
+	switch {
+	case w < 56:
+		name, up, ruleW, rateW = 2, w-1, 3, 6
+	case w < 68:
 		rateW = 6
+	case w >= 90:
+		ruleW, limitW, rateW = 9, 8, 9
+	case w >= 80:
+		ruleW = 7
 	}
-	up := w - 2
 	down := up - rateW - 1
 	out := down - rateW - ruleW - 1
 	in := out - ruleW - 1
-	flow := in - 5
-	showState := flow >= 26
-	if showState {
-		flow -= 11
+	dl := in - 1
+	ul := dl - limitW - 1
+	priority := ul - limitW - 3
+	flow := priority
+	if flow-name >= 13 {
+		flow -= 5
+		if flow-name >= 18 {
+			flow -= 10
+			s.put(flow+5, y+1, "STATE", muted, bg, false)
+		}
+		s.put(flow, y+1, "FLOW", muted, bg, false)
 	}
 	nameLabel := "APPLICATION"
-	if flow-4 < len(nameLabel) {
+	if flow-name-1 < len(nameLabel) {
 		nameLabel = "APP"
 	}
-	s.put(3, y+1, nameLabel, muted, bg, false)
-	s.put(flow, y+1, "FLOW", muted, bg, false)
-	if showState {
-		s.put(flow+5, y+1, "STATE", muted, bg, false)
-	}
-	s.put(in, y+1, "IN RULE", muted, bg, false)
-	s.put(out, y+1, "OUT RULE", muted, bg, false)
+	s.put(name, y+1, nameLabel, muted, bg, false)
+	s.put(priority, y+1, "P", muted, bg, false)
+	s.right(ul, y+1, "UL", lime, bg, false)
+	s.right(dl, y+1, "DL", cyan, bg, false)
+	s.put(in, y+1, "IR", muted, bg, false)
+	s.put(out, y+1, "OR", muted, bg, false)
 	s.right(down, y+1, "DOWN/s", cyan, bg, false)
 	s.right(up, y+1, "UP/s", lime, bg, false)
 	if idx < 0 {
@@ -128,34 +138,23 @@ func (s *screen) applicationList(m *model, w, y, h int) {
 			back = panel
 			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
 		}
-		s.put(3, yy, clip(row.name, flow-4), text, back, focused)
-		s.put(flow, yy, row.proto, muted, back, false)
-		if showState {
+		s.put(name, yy, clip(row.name, flow-name-1), text, back, focused)
+		if flow != priority {
+			s.put(flow, yy, row.proto, muted, back, false)
+		}
+		if flow+5 < priority {
 			s.put(flow+5, yy, row.state, stateInk(row.state), back, false)
 		}
+		l, _ := m.limits.lookup(&row, now)
+		p, u, d, ink := l.labels(m.limits.support, limitW)
+		s.put(priority, yy, p, ink, back, focused)
+		s.right(ul, yy, u, limitInk(u, lime), back, focused)
+		s.right(dl, yy, d, limitInk(d, cyan), back, focused)
 		for _, x := range []int{in, out} {
-			value, ink := row.saved.label(x == in, true)
-			if width(value) > ruleW {
-				value = strings.Replace(value, "Disabled", "Off", 1)
-				value = strings.Replace(value, "Expired", "Exp", 1)
-			}
-			s.put(x, yy, clip(value, ruleW), ink, back, focused)
+			value, ink := row.saved.cell(x == in, ruleW)
+			s.put(x, yy, value, ink, back, focused)
 		}
 		s.right(down, yy, rateLabel(row.rate.down, row.rate.known, rateW), cyan, back, false)
 		s.right(up, yy, rateLabel(row.rate.up, row.rate.known, rateW), lime, back, false)
 	}
-}
-
-func rateLabel(v float64, known bool, w int) string {
-	val := speed(v, known)
-	if known && w < 8 {
-		val = strings.Replace(val, "iB", "", 1)
-	}
-	if len(val) > w {
-		val = strings.ReplaceAll(val, " ", "")
-	}
-	if len(val) > w {
-		val = strings.Replace(val, "iB", "", 1)
-	}
-	return clip(val, w)
 }

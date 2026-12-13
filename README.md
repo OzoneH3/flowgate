@@ -39,8 +39,9 @@ open. No desktop session or elevated permissions are required by the client.
 | `flowgate-tui --read-only` | Live rates, application sockets and pending requests with decisions disabled |
 | `flowgate-tui` | Live dashboard with one-time decisions when the daemon permits them |
 
-Use **↑** and **↓** to select an application. **IN RULE** and **OUT RULE**
-show its saved permissions. The right pane follows the selection. Press
+Use **↑** and **↓** to select an application. **P** shows traffic priority,
+**UL** and **DL** show upload and download limits, and **IR** and **OR**
+show saved incoming and outgoing rules. The right pane follows the selection. Press
 **Tab** to scroll the pane or open it on a narrow terminal. **Esc** returns
 to the list and **Enter** opens the socket view.
 Press **P** to review pending requests. **Tab** switches requests and resets

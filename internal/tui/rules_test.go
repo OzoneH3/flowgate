@@ -76,7 +76,7 @@ func TestDesktopRuleParity(t *testing.T) {
 	}
 	m.key("tab", now, false)
 	s, _ := m.render(130, 46, now)
-	for _, v := range []string{"IN RULE", "OUT RULE", "Block", "Allow+2", "Allow +2 scoped", "remote port 443", "local (legacy)", "/opt/writer", "4200", "198.51.100.10:80"} {
+	for _, v := range []string{" IR ", " OR ", "Block", "Allow+2", "Allow +2 scoped", "remote port 443", "local (legacy)", "/opt/writer", "4200", "198.51.100.10:80"} {
 		if !strings.Contains(plain(s), v) {
 			t.Fatalf("missing %s in\n%s", v, plain(s))
 		}

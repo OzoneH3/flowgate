@@ -17,19 +17,27 @@ func TestResponsiveRuleColumns(t *testing.T) {
 		for _, h := range []int{minHeight, 24, 40} {
 			s, allowed := m.render(w, h, now)
 			v := plain(s)
-			if allowed || !strings.Contains(v, " IN RULE ") || !strings.Contains(v, " OUT RULE ") || !strings.Contains(v, " DOWN/s ") || !strings.Contains(v, " UP/s ") || !strings.Contains(v, "Scoped") || strings.Contains(v, "APPLICAT…") {
-				t.Fatalf("rule status layout %dx%d\n%s", w, h, v)
+			if allowed || strings.Contains(v, "App details") != (w >= splitWidth) {
+				t.Fatalf("incorrect split at %dx%d", w, h)
 			}
-			if strings.Contains(v, "App details") != (w >= splitWidth) {
-				t.Fatalf("incorrect split at width %d", w)
-			}
+			x := w
 			if w >= splitWidth {
-				x := w - min(60, max(30, w*36/100))
+				x = w - min(60, max(30, w/3))
 				for i := 2; i < h-4; i++ {
 					if s.cells[i*w+x].ch != '│' || s.cells[i*w+w-1].ch != '│' {
 						t.Fatalf("panel border overwritten at %dx%d on row %d\n%s", w, h, i, v)
 					}
 				}
+			}
+			lines := strings.Split(v, "\n")
+			header := max(4, min(9, h/4)) + 2
+			line := func(i int) string {
+				return strings.Join(strings.Fields(string([]rune(lines[header+i])[:x])), " ")
+			}
+			if !strings.Contains(line(0), " P UL DL IR OR DOWN/s UP/s") ||
+				!strings.Contains(line(1), " H 8M 75M Bl") || !strings.Contains(line(2), " L 2.5M Zone ") ||
+				!(strings.Contains(line(2), "Scoped") || strings.Contains(line(2), "Scp")) {
+				t.Fatalf("traffic status layout %dx%d\n%s", w, h, v)
 			}
 		}
 	}
@@ -57,13 +65,13 @@ func TestInspectorNavigation(t *testing.T) {
 		t.Fatal(v)
 	}
 	key("down")
-	if v := page(120); !strings.Contains(v, "/opt/demo/Sync") || strings.Contains(v, "/opt/demo/Browser") || !strings.Contains(v, "remote port 443") {
+	if v := page(120); !strings.Contains(v, "/opt/demo/Sync") || strings.Contains(v, "/opt/demo/Browser") || !strings.Contains(v, "12 Mbit/s") {
 		t.Fatal(v)
 	}
 	key("tab")
 	slices.Reverse(m.apps)
 	key("pgdn")
-	if v := page(120); !strings.Contains(v, "198.51.100.6:443") || m.apps[m.appIndex()].name != "Sync" || m.paneScroll == 0 {
+	if v := page(120); !strings.Contains(v, "remote port 443") || !strings.Contains(v, "198.51.100.6:443") || m.apps[m.appIndex()].name != "Sync" || m.paneScroll == 0 {
 		t.Fatal(v)
 	}
 	key("pgup")

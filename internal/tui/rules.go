@@ -165,3 +165,32 @@ func ruleScope(r daemon.PolicyRuleRef) string {
 	}
 	return strings.Join(parts, " · ")
 }
+
+func (a *appRules) cell(incoming bool, w int) (string, color) {
+	v, ink := a.label(incoming, true)
+	if len(v) <= w {
+		return v, ink
+	}
+	switch {
+	case v == "Not set":
+		if w >= 5 {
+			return "Unset", ink
+		}
+		return "—", ink
+	case v == "Allow":
+		return "Alw", ink
+	case v == "Block":
+		return "Blk", ink
+	case v == "Disabled":
+		return "Dis", ink
+	case v == "Expired":
+		return "Exp", ink
+	case v == "Scoped" || strings.HasSuffix(v, " scoped"):
+		return "Scp", ink
+	default:
+		if _, n, ok := strings.Cut(v, "+"); ok {
+			v = v[:1] + "+" + n
+		}
+		return clip(v, w), ink
+	}
+}

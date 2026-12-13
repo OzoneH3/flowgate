@@ -61,7 +61,7 @@ pending and blocked examples. A dash means the client has no usable rate.
 Counters restart after a change of daemon, observation epoch or visibility
 scope. Partial data can omit traffic.
 
-## Saved rules and app details
+## Traffic settings, saved rules and app details
 
 At 80 columns or wider, the right pane follows the highlighted application.
 On smaller terminals, press **Tab** to open it full screen. Select a row
@@ -70,15 +70,30 @@ The pane shows the executable, user, PIDs, Wine prefix when available,
 observed bytes, saved rule scopes and socket endpoints. For UDP, the fast
 path indicator uses recent socket observations.
 
-**IN RULE** and **OUT RULE** show saved incoming and outgoing application
-rules separately. **Not set** means there is no app-wide rule. **Scoped**
-means only narrower rules exist. **Allow+2**, for example, means an app-wide
-Allow and two scoped rules. Check the pane for ports, zones, protocol,
-expiry and disabled rules. **?** means the client lacks the application
-identity or rule inventory needed to display a status.
+| Column | Meaning |
+|---|---|
+| P | Traffic priority. H, N and L mean High, Normal and Low. Priority needs a budget in the relevant direction. |
+| UL / DL | Configured upload and download limits. `2.5M` means 2.5 Mbit/s. A leading `~` marks rounding. The pane gives the exact rate. |
+| IR / OR | Saved incoming and outgoing application rules. |
+| DOWN/s / UP/s | Sampled download and upload rates in bytes per second. |
 
-These columns describe saved settings. Individual connections can have
-different outcomes under current policy. Use the desktop to edit rules.
+For **P**, **UL** and **DL**, a trailing **+** indicates additional settings
+for specific networks. **Zone** means only a network-specific limit is set.
+**Off** means no limit for that direction and scope. Check the pane for
+Internet and local network settings, budget directions, **Pending** changes
+and **Saved only** entries. Only an administrator connection can read traffic
+settings. **?** indicates unavailable data or missing application identity.
+Configured limits do not guarantee coverage of every socket.
+
+For **IR** and **OR**, **Not set**, **Unset** or a dash means there is no
+app-wide rule. **Scoped** means only narrower rules exist. **Allow+2** means
+an app-wide Allow and two scoped rules. Narrow rows abbreviate Allow, Block,
+Scoped, Disabled and Expired as **Alw**, **Blk**, **Scp**, **Dis** and **Exp**.
+The pane spells out the rules, ports, zones, protocol and expiry. Individual
+connections can have different outcomes under current policy.
+
+Use the desktop to edit rules, priorities and limits. Inspecting the table
+does not change these settings.
 
 ## Reviewing a request
 

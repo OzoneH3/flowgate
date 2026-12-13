@@ -22,6 +22,7 @@ type model struct {
 	activity                  *identity.ActivitySnapshot
 	apps                      []appRow
 	rules                     ruleBook
+	limits                    limitView
 	selected                  string
 	details, help             bool
 	hidePane, paneFocus       bool
@@ -64,6 +65,7 @@ func (m *model) disconnect(msg string) {
 	m.pending = nil
 	m.apps = nil
 	m.rules = ruleBook{}
+	m.limits = limitView{}
 	m.activity = nil
 	m.meter = meter{}
 	m.closeCard()
@@ -79,6 +81,7 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		}
 		m.closeCard()
 		m.meter = meter{}
+		m.limits = limitView{}
 		m.details = false
 		m.selected = ""
 		m.paneFocus, m.paneScroll = false, 0
@@ -121,6 +124,7 @@ func (m *model) update(r daemon.Response, now time.Time) {
 	}
 	m.activity = r.Activity
 	m.rules = savedRules(r)
+	m.limits.configure(r, now)
 	m.updateApps()
 }
 
