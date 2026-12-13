@@ -8,6 +8,7 @@ export function setupTooltips() {
   let anchor: HTMLElement | undefined;
   let title = '';
   let keyboard: { at: number; left: number; top: number } | undefined;
+  let previousMotion: { id: number; left: number; top: number } | undefined;
   let point: { x: number; y: number } | undefined;
 
   function position() {
@@ -90,12 +91,16 @@ export function setupTooltips() {
     if (!anchor || point) hover(event);
   });
   document.addEventListener('pointermove', (event) => {
-    if (!keyboard || event.pointerType === 'touch') return;
-    // A compositor can rebase the cursor when it places the window. The
-    // first sample across that change cannot establish user movement. An
-    // older queued sample can also arrive after focus or the activation key.
+    if (event.pointerType === 'touch') return;
+    // The window can move before focus and the corresponding pointer update
+    // arrive afterwards. Compare with the last sample from this pointer as
+    // well as the window position at focus. A crossing alone is not a sample.
     const left = window.screenX, top = window.screenY;
-    const moved = keyboard.left !== left || keyboard.top !== top;
+    const previous = previousMotion;
+    previousMotion = { id: event.pointerId, left, top };
+    if (!keyboard) return;
+    const moved = keyboard.left !== left || keyboard.top !== top ||
+      (previous && previous.id === event.pointerId && (previous.left !== left || previous.top !== top));
     keyboard.left = left;
     keyboard.top = top;
     if (!moved && event.timeStamp >= keyboard.at && (event.movementX || event.movementY)) hover(event);
@@ -117,16 +122,17 @@ export function setupTooltips() {
     else if (keyboard) keyboard.at = Math.max(keyboard.at, event.timeStamp);
   });
   document.addEventListener('wheel', () => hide(), { capture: true, passive: true });
-  document.addEventListener('scroll', () => {
-    // Tab can scroll a panel before focus moves to a fixed action. Chromium
-    // dispatches the scroll later, after the new action already has help.
+  // The final window size or a panel scroll can arrive after Tab has
+  // focused an action. Reposition help only if the action is still visible.
+  function onLayoutChange() {
     if (anchor && !point && anchor.matches(':focus-visible')) {
       const { left, top, width, height } = anchor.getBoundingClientRect();
       const hit = document.elementFromPoint(left + width / 2, top + height / 2);
       if (anchor.contains(hit)) return position();
     }
     hide();
-  }, true);
-  window.addEventListener('resize', () => hide());
+  }
+  document.addEventListener('scroll', onLayoutChange, true);
+  window.addEventListener('resize', onLayoutChange);
   window.addEventListener('blur', () => hide());
 }

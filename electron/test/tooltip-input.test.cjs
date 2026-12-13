@@ -104,6 +104,50 @@ for (const timing of ['window moved', 'queued before focus', 'queued before Ente
   });
 }
 
+for (const timing of ['before focus', 'after focus', 'after Enter']) {
+  test('window placement before focus with its pointer update ' + timing, () => {
+    const { Control, tip, emit, window } = setup();
+    const button = new Control('Status');
+    const cell = new Control('Row');
+    const pointer = { pointerType: 'mouse', pointerId: 1, target: cell,
+      clientX: 1228, clientY: 678, screenX: 1548, screenY: 808,
+      movementX: 0, movementY: 0, timeStamp: 620 };
+    emit('pointermove', pointer);
+    window.screenX = 0;
+    window.screenY = 0;
+    const update = (timeStamp) => {
+      const rebased = { ...pointer, clientX: 640, clientY: 419, screenX: 640, screenY: 419, timeStamp };
+      emit('pointerout', { ...rebased, relatedTarget: cell });
+      emit('pointerover', rebased);
+      emit('pointermove', { ...rebased, movementX: -908, movementY: -389 });
+    };
+    if (timing === 'before focus') update(1280);
+    emit('focusin', { target: button, timeStamp: 1300 });
+    if (timing === 'after focus') update(1318);
+    emit('keydown', { key: 'Enter', target: button, timeStamp: 1344 });
+    if (timing === 'after Enter') update(1360);
+    assert.equal(button.getAttribute('aria-describedby'), 'flowgateTooltip');
+    assert.equal(tip.textContent, 'Status');
+    emit('pointermove', { ...pointer, clientX: 641, clientY: 419, screenX: 641, screenY: 419,
+      movementX: 1, timeStamp: 1400 });
+    assert.equal(button.getAttribute('aria-describedby'), undefined);
+    assert.equal(tip.textContent, 'Row');
+  });
+}
+
+test('a different pointer can take over immediately after placement', () => {
+  const { Control, tip, emit, window } = setup();
+  const button = new Control('Status');
+  const cell = new Control('Row');
+  emit('pointermove', { target: cell, pointerType: 'pen', pointerId: 2 });
+  window.screenX = 0;
+  emit('focusin', { target: button, timeStamp: 200 });
+  emit('pointermove', { target: cell, pointerType: 'mouse', pointerId: 1, timeStamp: 201,
+    clientX: 120, clientY: 210, movementX: 1, movementY: 0 });
+  assert.equal(button.getAttribute('aria-describedby'), undefined);
+  assert.equal(tip.textContent, 'Row');
+});
+
 test('a large deliberate movement in a stable window hands hover to the pointer immediately', () => {
   const { Control, tip, emit } = setup();
   const button = new Control('Status');
@@ -133,25 +177,25 @@ test('keyboard help still ends on focus loss, an explicit dismissal, or a pointe
   assert.equal(button.title, 'Show details');
 });
 
-// A browser can deliver the previous control's scroll after Tab has already
-// focused a fixed action. It must not remove that action's description.
-test('a late scroll keeps help on the visible keyboard target and drops it when covered', () => {
-  const { Control, tip, emit, setHit } = setup();
-  const button = new Control('Allow this connection only.');
-  button.setAttribute('aria-describedby', 'context');
-  setHit(button);
-  emit('focusin', { target: button });
-  emit('scroll', { target: new Control() });
-  assert.equal(tip.open, true);
-  assert.equal(tip.textContent, button.title);
-  assert.equal(button.getAttribute('aria-describedby'), 'context flowgateTooltip');
-  setHit(new Control());
-  emit('scroll', { target: new Control() });
-  assert.equal(tip.open, false);
-  assert.equal(button.getAttribute('aria-describedby'), 'context');
-});
+for (const type of ['scroll', 'resize']) {
+  test('a late ' + type + ' keeps help on the visible keyboard target and drops it when covered', () => {
+    const { Control, tip, emit, setHit } = setup();
+    const button = new Control('Allow this connection only.');
+    button.setAttribute('aria-describedby', 'context');
+    setHit(button);
+    emit('focusin', { target: button });
+    emit(type, { target: new Control() });
+    assert.equal(tip.open, true);
+    assert.equal(tip.textContent, button.title);
+    assert.equal(button.getAttribute('aria-describedby'), 'context flowgateTooltip');
+    setHit(new Control());
+    emit(type, { target: new Control() });
+    assert.equal(tip.open, false);
+    assert.equal(button.getAttribute('aria-describedby'), 'context');
+  });
+}
 
-test('deliberate wheel input and scrolling a hovered target still dismiss help', () => {
+test('deliberate wheel input and layout changes on a hovered target still dismiss help', () => {
   const { Control, tip, emit, setHit } = setup();
   const button = new Control('Allow this connection only.');
   setHit(button);
