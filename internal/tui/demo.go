@@ -5,8 +5,10 @@ import (
 	"math"
 	"time"
 
+	"flowgate/internal/accounting"
 	"flowgate/internal/daemon"
 	"flowgate/internal/identity"
+	"flowgate/internal/policy"
 )
 
 // The demo is entirely local. It has no socket client and cannot send a
@@ -32,13 +34,39 @@ func (m *model) resetDemo(now time.Time) {
 	add("Atlas", "wine", "outgoing", "udp", "192.0.2.10:52318", "203.0.113.7:4040")
 	add("Beacon", "native", "incoming", "tcp", "192.0.2.10:8443", "198.51.100.8:52003")
 	m.apps = []appRow{
-		{id: "web", name: "Browser", proto: "TCP", state: "Active", sockets: 2, identity: "native · user 1000 · demo",
+		{id: "web", name: "Browser", proto: "TCP", state: "Active", sockets: 2, pids: []string{"4102", "4140"},
+			usage:     &accounting.Entry{Downloaded: "408380224", Uploaded: "3226670"},
 			endpoints: []string{"192.0.2.10:50802  /  203.0.113.11:443  Established", "192.0.2.10:50803  /  198.51.100.9:443  Established"}},
-		{id: "sync", name: "Sync", proto: "TCP", state: "Active", sockets: 1, identity: "native · user 1000 · demo",
+		{id: "sync", name: "Sync", proto: "TCP", state: "Active", sockets: 1, pids: []string{"8010"},
+			usage:     &accounting.Entry{Downloaded: "13094341", Uploaded: "18444"},
 			endpoints: []string{"192.0.2.10:50804  /  198.51.100.6:443  Established"}},
 		{id: "updater", name: "Updater", proto: "TCP", state: "Blocked"},
 		{id: "41", name: "Atlas", proto: "UDP", state: "Pending"},
 		{id: "42", name: "Beacon", proto: "TCP", state: "Pending"},
+	}
+	var rules []policy.Rule
+	save := func(name, dir, action, proto string, port uint16) {
+		rules = append(rules, policy.Rule{ID: name + "-" + dir, Action: action, Filter: policy.Filter{
+			UID: 1000, Direction: dir, Application: "demo-" + name, Revision: "demo", Protocol: proto, RemotePort: port,
+		}})
+	}
+	save("Browser", "incoming", "block", "*", 0)
+	save("Browser", "outgoing", "allow", "*", 0)
+	save("Sync", "outgoing", "allow", "tcp", 443)
+	save("Updater", "outgoing", "block", "*", 0)
+	save("Atlas", "outgoing", "ask", "*", 0)
+	save("Beacon", "incoming", "ask", "*", 0)
+	m.rules = savedRules(daemon.Response{Rules: rules, ServerTime: now})
+	for i := range m.apps {
+		row := &m.apps[i]
+		row.uid = 1000
+		row.app = identity.Application{Name: row.name, Kind: "native", Key: "demo-" + row.name, Executable: "/opt/demo/" + row.name, Revision: "demo"}
+		for _, e := range m.pending {
+			if row.id == e.ID {
+				row.app = *e.Attribution.Application
+			}
+		}
+		m.rules.describe(row)
 	}
 	for i := 59; i >= 0; i-- {
 		m.tickDemo(now.Add(-time.Duration(i) * time.Second))

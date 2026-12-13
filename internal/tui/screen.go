@@ -171,7 +171,7 @@ func (s *screen) graph(x, y, w, h int, m *meter, down bool) {
 	}
 	s.put(x+2, y+1, label, ink, bg, true)
 	// Both plots cover the same samples, including on an even-width screen.
-	n := min((s.w-1)/2-4, len(m.history))
+	n := min(w-4, len(m.history))
 	if w >= 33 && n > 1 {
 		s.right(x+w-2, y+1, fmt.Sprintf("%d samples", n), muted, bg, false)
 	}

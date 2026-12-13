@@ -21,8 +21,11 @@ type model struct {
 	meter                     meter
 	activity                  *identity.ActivitySnapshot
 	apps                      []appRow
+	rules                     ruleBook
 	selected                  string
 	details, help             bool
+	hidePane, paneFocus       bool
+	paneScroll, panePage      int
 	scroll                    int
 	pending                   []daemon.Event
 	card                      *daemon.Event
@@ -60,10 +63,12 @@ func (m *model) disconnect(msg string) {
 	m.offline = msg
 	m.pending = nil
 	m.apps = nil
+	m.rules = ruleBook{}
 	m.activity = nil
 	m.meter = meter{}
 	m.closeCard()
 	m.details = false
+	m.paneFocus, m.paneScroll = false, 0
 	m.canDecide = false
 }
 
@@ -76,6 +81,7 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		m.meter = meter{}
 		m.details = false
 		m.selected = ""
+		m.paneFocus, m.paneScroll = false, 0
 		m.sent = make(map[string]bool)
 	}
 	m.generation = r.Generation
@@ -114,16 +120,22 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		m.meter.label = "Sampling traffic"
 	}
 	m.activity = r.Activity
+	m.rules = savedRules(r)
 	m.updateApps()
 }
 
 func (m *model) updateApps() {
 	m.apps = m.meter.apps(m.activity)
+	for i := range m.apps {
+		m.rules.describe(&m.apps[i])
+	}
 	if m.selected != "" && m.appIndex() < 0 {
 		m.selected = ""
-		if m.details {
+		m.paneScroll = 0
+		if m.details || m.paneFocus {
 			m.note = "Application left the activity list"
 			m.details = false
+			m.paneFocus = false
 		}
 	}
 }

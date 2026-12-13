@@ -29,13 +29,16 @@ required for keyboard interaction.
 
 | Key | Dashboard | Permission review |
 |---|---|---|
-| ↑ ↓ or K J | Select an application or scroll through its sockets | Choose an action |
+| ↑ ↓ or K J | Select an application or scroll the focused view | Choose an action |
 | Enter | Open or close socket details | Confirm the highlighted choice |
 | P | Open the earliest expiring request | Return to the dashboard |
-| Tab or Shift+Tab | | Next or previous request |
-| ← → or H L | | Choose Later, Allow once or Deny once |
-| Esc | Return to the list and clear the message | Close without a decision |
-| Home | Follow the top row | |
+| Tab | Switch between the list and app details | Next request |
+| Shift+Tab | | Previous request |
+| I | Same as Tab on the dashboard | |
+| ← → or H L | Return to the list or hide details with ←, focus details with → | Choose Later, Allow once or Deny once |
+| PgUp PgDn | Scroll app details one page | |
+| Esc | Return to the list, then clear the selection and message | Close without a decision |
+| Home | Follow the top row or scroll details to the top | |
 | R | Refresh, or reset the demo | |
 | ? | Show help | Show help |
 | Q | Quit the terminal client | Quit the terminal client |
@@ -57,6 +60,25 @@ include traffic from a socket that has since closed. The demo also illustrates
 pending and blocked examples. A dash means the client has no usable rate.
 Counters restart after a change of daemon, observation epoch or visibility
 scope. Partial data can omit traffic.
+
+## Saved rules and app details
+
+At 80 columns or wider, the right pane follows the highlighted application.
+On smaller terminals, press **Tab** to open it full screen. Select a row
+to keep that application in view while traffic changes the sort order.
+The pane shows the executable, user, PIDs, Wine prefix when available,
+observed bytes, saved rule scopes and socket endpoints. For UDP, the fast
+path indicator uses recent socket observations.
+
+**IN RULE** and **OUT RULE** show saved incoming and outgoing application
+rules separately. **Not set** means there is no app-wide rule. **Scoped**
+means only narrower rules exist. **Allow+2**, for example, means an app-wide
+Allow and two scoped rules. Check the pane for ports, zones, protocol,
+expiry and disabled rules. **?** means the client lacks the application
+identity or rule inventory needed to display a status.
+
+These columns describe saved settings. Individual connections can have
+different outcomes under current policy. Use the desktop to edit rules.
 
 ## Reviewing a request
 

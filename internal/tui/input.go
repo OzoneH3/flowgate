@@ -59,6 +59,10 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 					keys = append(keys, "backtab")
 				case "\x1b[H", "\x1bOH":
 					keys = append(keys, "home")
+				case "\x1b[5~":
+					keys = append(keys, "pgup")
+				case "\x1b[6~":
+					keys = append(keys, "pgdn")
 				}
 			}
 			continue
@@ -81,7 +85,7 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 			keys = append(keys, "up")
 		case 'l':
 			keys = append(keys, "right")
-		case 'p', 'P', '?', 'r', 'R':
+		case 'p', 'P', '?', 'r', 'R', 'i', 'I':
 			keys = append(keys, strings.ToLower(string(c)))
 		}
 	}
@@ -132,16 +136,50 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 	switch key {
 	case "p":
 		m.openCard(0)
+	case "tab", "i", "right":
+		if i := m.appIndex(); i >= 0 && !m.details {
+			m.selected = m.apps[i].id
+			m.hidePane = false
+			m.paneFocus = !m.paneFocus || key == "right"
+		}
+	case "left":
+		if !m.details {
+			m.hidePane = !m.paneFocus
+			m.paneFocus = false
+		}
+	case "pgup", "pgdn":
+		if i := m.appIndex(); i >= 0 && !m.details {
+			m.selected = m.apps[i].id
+			m.hidePane, m.paneFocus = false, true
+			if key == "pgdn" {
+				m.paneScroll += m.panePage
+			} else {
+				m.paneScroll = max(0, m.paneScroll-m.panePage)
+			}
+		}
 	case "esc":
-		m.details = false
+		if m.paneFocus {
+			m.paneFocus = false
+			return nil
+		}
+		if m.details {
+			m.details = false
+			return nil
+		}
 		m.selected = ""
+		m.paneScroll = 0
 		m.note = ""
 	case "home":
+		m.paneScroll = 0
+		if m.paneFocus {
+			return nil
+		}
 		m.selected = ""
 		m.scroll = 0
 		m.details = false
 	case "enter":
 		if i := m.appIndex(); i >= 0 {
+			m.paneFocus = false
 			m.selected = m.apps[i].id
 			m.details = !m.details
 			m.scroll = 0
@@ -153,8 +191,11 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		}
 		if m.details {
 			m.scroll = max(0, m.scroll+d)
+		} else if m.paneFocus {
+			m.paneScroll = max(0, m.paneScroll+d)
 		} else if i := m.appIndex(); i >= 0 {
 			m.selected = m.apps[max(0, min(i+d, len(m.apps)-1))].id
+			m.paneScroll = 0
 		}
 	case "r":
 		if m.demo {

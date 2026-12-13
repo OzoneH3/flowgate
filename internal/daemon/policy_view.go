@@ -197,6 +197,38 @@ func coverage(mode, direction string, h *EnforcementStatus) (PolicyCoverage, Pol
 	d = evaluatorDefault(direction)
 	return c, d
 }
+
+// AddApplicationRule accumulates one entry from EffectiveProgramRules into
+// the stored inventory for this direction. Both Activity clients use this
+// projection. It does not evaluate a connection or grant permission.
+func (out *DirectionPolicy) AddApplicationRule(a PolicyIdentity, r policy.Rule, now time.Time, current ...identity.Application) (active bool) {
+	f := r.Filter
+	if !f.Process.IsZero() || f.AllPrograms || f.Direction != out.Direction || !r.MatchesApplication(a.Key, a.Revision, a.UID, current...) {
+		return false
+	}
+	ref := ruleRef(r, now, current...)
+	ref.Kind = ruleKind(f)
+	out.Rules = append(out.Rules, ref)
+	if ref.Kind == "application" {
+		if out.ApplicationRule == nil || !ref.Expired || out.ApplicationRule.Expired {
+			x := ref
+			out.ApplicationRule = &x
+		}
+	} else {
+		out.ScopedRules++
+	}
+	if ref.Disabled {
+		out.Disabled++
+	}
+	if ref.Expired {
+		out.Expired++
+	}
+	if ref.Active {
+		out.Active++
+	}
+	return ref.Active
+}
+
 func summaryFor(a PolicyIdentity, direction, mode string, h *EnforcementStatus, rules []policy.Rule, now time.Time, current ...identity.Application) DirectionPolicy {
 	c, d := coverage(mode, direction, h)
 	out := DirectionPolicy{Direction: direction, Configured: "absent", Reason: "No explicit stored rule for this application/revision/UID and direction", Rules: []PolicyRuleRef{}, Default: evaluatorDefault(direction), RuntimeDefault: d, Enforcement: c}
@@ -204,34 +236,10 @@ func summaryFor(a PolicyIdentity, direction, mode string, h *EnforcementStatus, 
 	broad := map[string]bool{}
 	active := []policy.Rule{}
 	for _, r := range policy.EffectiveProgramRules(rules, now) {
+		if !out.AddApplicationRule(a, r, now, current...) {
+			continue
+		}
 		f := r.Filter
-		if !f.Process.IsZero() || f.AllPrograms {
-			continue
-		}
-		if !r.MatchesApplication(a.Key, a.Revision, a.UID, current...) || f.Direction != direction {
-			continue
-		}
-		ref := ruleRef(r, now, current...)
-		ref.Kind = ruleKind(f)
-		out.Rules = append(out.Rules, ref)
-		if ref.Kind == "application" {
-			if out.ApplicationRule == nil || !ref.Expired || out.ApplicationRule.Expired {
-				x := ref
-				out.ApplicationRule = &x
-			}
-		} else {
-			out.ScopedRules++
-		}
-		if ref.Disabled {
-			out.Disabled++
-		}
-		if ref.Expired {
-			out.Expired++
-		}
-		if !ref.Active {
-			continue
-		}
-		out.Active++
 		actions[r.Action] = true
 		active = append(active, r)
 		// Whole-application coverage must also be free of the schema5 interface,

@@ -61,23 +61,19 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 			chartH = 0
 		}
 	}
-	y := 1
-	if chartH > 0 {
-		left := (w - 1) / 2
-		s.graph(0, y, left, chartH, &m.meter, true)
-		s.graph(left+1, y, w-left-1, chartH, &m.meter, false)
-		y += chartH
-	}
-	remaining := h - y - 2
-	if m.card != nil {
-		return s, s.card(m, y, remaining, lines, now)
-	}
-	if m.details && m.appIndex() >= 0 {
-		s.socketList(m, y, remaining)
+	if m.card != nil || m.details && m.appIndex() >= 0 {
+		y := 1
+		if chartH > 0 {
+			s.graphs(w, chartH, &m.meter)
+			y += chartH
+		}
+		if m.card != nil {
+			return s, s.card(m, y, h-y-2, lines, now)
+		}
+		s.socketList(m, y, h-y-2)
 		s.center(h-1, "↑ ↓ scroll    p pending    Esc back    q quit", text)
 	} else {
-		s.applicationList(m, y, remaining)
-		s.center(h-1, "↑ ↓ select   Enter sockets   p pending   ? help   q quit", text)
+		s.dashboard(m, chartH, now)
 	}
 	note, ink := m.meter.label, muted
 	if m.demo {
@@ -90,74 +86,18 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	return s, false
 }
 
-func (s *screen) applicationList(m *model, y, h int) {
-	w := s.w
-	title := "Applications"
-	if len(m.apps) > 0 {
-		title += fmt.Sprintf("  %d/%d", m.appIndex()+1, len(m.apps))
-	}
-	s.frame(0, y, w, h, title, border, bg)
-	flow := w - 39
-	s.put(3, y+1, "APPLICATION", muted, bg, false)
-	s.put(flow, y+1, "FLOW  STATE", muted, bg, false)
-	s.right(w-13, y+1, "DOWN/s", cyan, bg, false)
-	s.right(w-2, y+1, "UP/s", lime, bg, false)
-	space := h - 3
-	if len(m.pending) > 0 {
-		space--
-		e := m.pending[0]
-		a, _, ok := subject(e)
-		name := a.Name
-		if !ok || name == "" {
-			name = "Unidentified"
-		}
-		prefix := "p  Review  /  " + clip(name, max(10, w/4)) + "  /  " + strings.ToUpper(e.Flow.Direction) + " " + strings.ToUpper(e.Flow.Protocol) + "  "
-		arrow := " → "
-		if e.Flow.Direction == "incoming" {
-			arrow = " ← "
-		}
-		pair := e.Flow.Local.String() + arrow + e.Flow.Remote.String()
-		if width(prefix+pair) > w-4 {
-			pair = e.Flow.Remote.String()
-		}
-		s.put(2, y+h-2, clip(prefix+pair, w-4), amber, bg, true)
-	}
-	if len(m.apps) == 0 {
-		s.put(3, y+2, "Waiting for application activity…", muted, bg, false)
-		return
-	}
-	idx := m.appIndex()
-	start := min(max(0, len(m.apps)-space), max(0, idx-space/2))
-	for j, row := range m.apps[start:min(len(m.apps), start+space)] {
-		yy := y + 2 + j
-		back := bg
-		if start+j == idx {
-			back = panel
-			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
-		}
-		s.put(3, yy, clip(row.name, flow-4), text, back, start+j == idx)
-		s.put(flow, yy, row.proto, muted, back, false)
-		c := muted
-		switch row.state {
-		case "Active", "Allowed":
-			c = lime
-		case "Pending":
-			c = amber
-		case "Blocked":
-			c = red
-		}
-		s.put(flow+6, yy, row.state, c, back, false)
-		s.right(w-13, yy, speed(row.rate.down, row.rate.known), cyan, back, false)
-		s.right(w-2, yy, speed(row.rate.up, row.rate.known), lime, back, false)
-	}
-}
-
 func (s *screen) socketList(m *model, y, h int) {
 	row := m.apps[m.appIndex()]
 	s.frame(0, y, s.w, h, fmt.Sprintf("%s · %d sockets", row.name, row.sockets), cyan, bg)
-	id := row.identity
-	if id == "" {
-		id = "Unattributed · no verified application"
+	id := "Unattributed · no verified application"
+	if row.app.Key != "" {
+		id = fmt.Sprintf("%s · user %d · %s", row.app.Kind, row.uid, row.app.Executable)
+		if row.app.Executable == "" {
+			id += row.app.Key
+		}
+		if row.app.Prefix != "" {
+			id += " · prefix " + row.app.Prefix
+		}
 	}
 	// Local comes first for both incoming and outgoing connections. Allow
 	// long executable paths and Wine prefixes to scroll with the endpoints.
@@ -210,7 +150,8 @@ func (s *screen) help() {
 	s.frame(0, 2, s.w, s.h-5, "Keyboard", cyan, bg)
 	for j, v := range []string{
 		"↑ ↓   Select application or scroll through sockets",
-		"Enter Inspect the selected application",
+		"Tab   Focus app details · ↑ ↓ or PgUp/PgDn to scroll",
+		"← →   Hide or show details · Enter opens sockets",
 		"p     Review pending requests · Tab switches request",
 		"← →   Choose Later, Allow once or Deny once",
 		"Enter Confirm the highlighted choice",
@@ -218,6 +159,8 @@ func (s *screen) help() {
 		"r     Refresh live data or reset the offline demo",
 		"q     Quit · the desktop remains available",
 		"",
+		"In / Out show saved rules. +N counts scoped rules.",
+		"? means unavailable. Not set means no app-wide rule.",
 		"Rates use sampled TCP payload and UDP API bytes.",
 		"Partial counts can miss traffic. A dash means no rate.",
 		"An approved request does not confirm delivery.",

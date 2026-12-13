@@ -141,7 +141,12 @@ type appRow struct {
 	sockets                int
 	rate                   rate
 	endpoints              []string
-	identity               string
+	app                    identity.Application
+	uid                    uint32
+	pids                   []string
+	fast                   []*identity.FastPathPresentation
+	usage                  *accounting.Entry
+	saved                  *appRules
 }
 
 func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
@@ -168,18 +173,24 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 			if rows[id] == nil {
 				rows[id] = &appRow{id: id, name: name, proto: protocol(r.Traffic.Definition), state: "Listening", rate: m.rates[id]}
 				if known {
-					app := a.Processes[r.Owners[0]].Application
+					rows[id].uid = e.UID
+					rows[id].app = a.Processes[r.Owners[0]].Application
 					if r.RuntimeApplication != nil {
-						app = r.RuntimeApplication.Application
+						rows[id].app = r.RuntimeApplication.Application
 					}
-					desc := fmt.Sprintf("%s · user %d · %s", app.Kind, e.UID, app.Executable)
-					if app.Prefix != "" {
-						desc += " · prefix " + app.Prefix
-					}
-					rows[id].identity = desc
 				}
 			}
 			row := rows[id]
+			if known {
+				if v := r.RuntimeApplication; v != nil {
+					row.pids = append(row.pids, fmt.Sprint(v.Evidence.Owners[0].PID))
+				} else {
+					row.pids = append(row.pids, strconv.Itoa(a.Processes[r.Owners[0]].PID))
+				}
+				if r.Socket.Protocol == "udp" {
+					row.fast = append(row.fast, r.FastPath)
+				}
+			}
 			row.endpoints = append(row.endpoints, fmt.Sprintf("%s  /  %s  /  %s", r.Socket.Local, r.Socket.Remote, r.State))
 			row.sockets++
 			if r.Socket.Protocol == "udp" || r.Socket.State != 10 {
@@ -192,16 +203,22 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 	if m.previous != nil {
 		for id, e := range counters(m.previous) {
 			speed := m.rates[id]
-			if rows[id] != nil || (speed.down == 0 && speed.up == 0) {
+			if row := rows[id]; row != nil {
+				if row.uid == e.UID && row.app.Key == e.Application.Key && row.app.Revision == e.Application.Revision {
+					row.usage = &e
+				}
+				continue
+			}
+			if speed.down == 0 && speed.up == 0 {
 				continue
 			}
 			name := e.Application.Name
 			if name == "" {
 				name = "Unattributed"
 			}
-			row := &appRow{id: id, name: name, proto: protocol(e.Source), state: "Sampled", rate: speed}
+			row := &appRow{id: id, name: name, proto: protocol(e.Source), state: "Sampled", rate: speed, usage: &e, uid: e.UID}
 			if e.Application.Key != "" {
-				row.identity = fmt.Sprintf("%s · user %d · %s", e.Application.Kind, e.UID, e.Application.Key)
+				row.app = identity.Application{Kind: e.Application.Kind, Key: e.Application.Key, Revision: e.Application.Revision}
 			}
 			rows[id] = row
 		}
@@ -209,6 +226,8 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 	result := make([]appRow, 0, len(rows))
 	for _, row := range rows {
 		slices.Sort(row.endpoints)
+		slices.Sort(row.pids)
+		row.pids = slices.Compact(row.pids)
 		if row.rate.down+row.rate.up > 0 && row.sockets > 0 {
 			row.state = "Active"
 		}
