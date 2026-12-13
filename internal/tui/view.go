@@ -67,7 +67,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 			chartH = 0
 		}
 	}
-	if m.card != nil || m.details && m.appIndex() >= 0 {
+	if m.card != nil || m.details && m.currentRow() != nil {
 		y := 1
 		if chartH > 0 {
 			s.graphs(w, chartH, &m.meter)
@@ -120,10 +120,12 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 }
 
 func (s *screen) socketList(m *model, y, h int) {
-	row := m.apps[m.appIndex()]
-	s.frame(0, y, s.w, h, fmt.Sprintf("%s · %d sockets", row.name, row.sockets), cyan, bg)
+	row := m.currentRow()
+	s.frame(0, y, s.w, h, row.name+" · "+countLabel(row.sockets, "socket"), cyan, bg)
 	id := "Unattributed · no verified application"
-	if row.app.Key != "" {
+	if row.kind == networkRow || row.kind == closingRow {
+		id = row.summary
+	} else if row.app.Key != "" {
 		id = fmt.Sprintf("%s · user %d · %s", row.app.Kind, row.uid, row.app.Executable)
 		if row.app.Executable == "" {
 			id += row.app.Key
@@ -186,6 +188,8 @@ func (s *screen) help(m *model) {
 		"/     Search the current list · Esc clears the filter",
 		"s S   Sort next / reverse · a toggles active only",
 		"↑ ↓   Select application or scroll through sockets",
+		"Space Expand or collapse a group · Enter also toggles",
+		"Home  First row · End jumps to the last row",
 		"Tab   Focus app details · ↑ ↓ or PgUp/PgDn to scroll",
 		"v     Hide or show the app details pane",
 		"← →   Select setting · Enter edits or opens sockets",

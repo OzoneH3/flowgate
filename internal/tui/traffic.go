@@ -139,6 +139,8 @@ func protocol(src string) string {
 
 type appRow struct {
 	id, name, proto, state string
+	kind                   activityKind
+	summary                string
 	sockets                int
 	rate                   rate
 	endpoints              []string
@@ -155,7 +157,7 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 	rows := make(map[string]*appRow)
 	if a != nil && a.Error == "" {
 		for _, r := range a.Rows {
-			if r.OwnershipCategory == "no-userspace-inode" {
+			if kernelLifecycle(r) {
 				continue
 			}
 			// A listener may have an identity but no traffic counters yet.

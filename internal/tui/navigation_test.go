@@ -25,7 +25,7 @@ func TestTabsSearchFilterAndSelection(t *testing.T) {
 		}
 	}
 	keys("down", "s")
-	if m.order != sortName || m.apps[0].name != "Atlas" || m.apps[m.appIndex()].name != "Sync" {
+	if m.order != sortName || m.apps[0].name != "Atlas" || m.currentRow().name != "Sync" {
 		t.Fatal("sort lost selection")
 	}
 	keys("S", "a")

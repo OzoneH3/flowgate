@@ -124,6 +124,9 @@ func matches(find string, values ...string) bool {
 }
 
 func appMatches(a appRow, find string) bool {
+	if a.app.Key == "" && matches(find, "Unidentified") {
+		return true
+	}
 	if matches(find, a.name, a.proto, a.state, a.app.Key, a.app.Executable, a.app.Kind, a.app.Prefix) || matches(find, a.pids...) || matches(find, a.endpoints...) {
 		return true
 	}
@@ -156,6 +159,7 @@ func (m *model) filterApps() {
 			return n
 		})
 	}
+	m.buildTree(find)
 	m.checkSelection()
 }
 
@@ -286,9 +290,13 @@ func (m *model) navKey(key string, now time.Time) bool {
 		m.hidePane = !m.hidePane
 		m.paneFocus = false
 	case "right":
-		if i := m.appIndex(); i >= 0 && !m.paneFocus {
-			m.selected = m.apps[i].id
+		if row := m.currentRow(); row != nil && row.kind == applicationRow && row.app.Key != "" && !m.paneFocus {
+			m.selected = row.id
 			m.column = min(m.column+1, outgoingField)
+		}
+	case " ":
+		if row := m.currentRow(); row != nil && row.kind.group() {
+			m.toggleGroup(row)
 		}
 	case "left":
 		if m.paneFocus {
@@ -305,8 +313,8 @@ func (m *model) navKey(key string, now time.Time) bool {
 		if m.paneFocus || m.column == rowField {
 			return false
 		}
-		if i := m.appIndex(); i >= 0 {
-			m.editApp(m.apps[i], m.column, now)
+		if row := m.currentRow(); row != nil && row.kind == applicationRow {
+			m.editApp(*row, m.column, now)
 		}
 	default:
 		return false

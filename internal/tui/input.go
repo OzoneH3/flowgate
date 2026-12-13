@@ -60,8 +60,10 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 					keys = append(keys, "left")
 				case "\x1b[Z":
 					keys = append(keys, "backtab")
-				case "\x1b[H", "\x1bOH":
+				case "\x1b[H", "\x1bOH", "\x1b[1~":
 					keys = append(keys, "home")
+				case "\x1b[F", "\x1bOF", "\x1b[4~":
+					keys = append(keys, "end")
 				case "\x1b[5~":
 					keys = append(keys, "pgup")
 				case "\x1b[6~":
@@ -185,14 +187,12 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 	}
 	switch key {
 	case "tab", "backtab", "i":
-		if i := m.appIndex(); i >= 0 && !m.details {
-			m.selected = m.apps[i].id
-			m.hidePane = false
-			m.paneFocus = !m.paneFocus
+		if row := m.currentRow(); row != nil && !m.details {
+			m.toggleInfo(row)
 		}
 	case "pgup", "pgdn":
-		if i := m.appIndex(); i >= 0 && !m.details {
-			m.selected = m.apps[i].id
+		if row := m.currentRow(); row != nil && !m.details {
+			m.selected = row.id
 			m.hidePane, m.paneFocus = false, true
 			if key == "pgdn" {
 				m.paneScroll += m.panePage
@@ -212,19 +212,36 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		m.selected = ""
 		m.paneScroll = 0
 		m.note = ""
-	case "home":
+	case "home", "end":
 		m.paneScroll = 0
 		if m.paneFocus {
+			if key == "end" {
+				m.paneScroll = m.paneLast
+			}
 			return nil
 		}
 		m.column = 0
-		m.selected = ""
+		if len(m.tree.rows) > 0 {
+			i := 0
+			if key == "end" {
+				i = len(m.tree.rows) - 1
+			}
+			m.selected = m.tree.rows[i].id
+		}
 		m.scroll = 0
 		m.details = false
 	case "enter":
-		if i := m.appIndex(); i >= 0 {
+		if row := m.currentRow(); row != nil {
+			if row.kind.group() {
+				m.toggleGroup(row)
+				return nil
+			}
+			if row.kind == inactiveRow {
+				m.toggleInfo(row)
+				return nil
+			}
 			m.paneFocus = false
-			m.selected = m.apps[i].id
+			m.selected = row.id
 			m.details = !m.details
 			m.scroll = 0
 		}
@@ -237,8 +254,12 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 			m.scroll = max(0, m.scroll+d)
 		} else if m.paneFocus {
 			m.paneScroll = max(0, m.paneScroll+d)
-		} else if i := m.appIndex(); i >= 0 {
-			m.selected = m.apps[max(0, min(i+d, len(m.apps)-1))].id
+		} else if i := m.rowIndex(); i >= 0 {
+			row := m.tree.rows[max(0, min(i+d, len(m.tree.rows)-1))]
+			m.selected = row.id
+			if row.kind != applicationRow || row.app.Key == "" {
+				m.column = rowField
+			}
 			m.paneScroll = 0
 		}
 	}

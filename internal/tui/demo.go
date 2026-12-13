@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"math"
+	"net/netip"
 	"time"
 
 	"flowgate/internal/accounting"
@@ -63,6 +64,7 @@ func (m *model) resetDemo(now time.Time) {
 	save("Updater", "outgoing", "block", "*", 0)
 	save("Atlas", "outgoing", "ask", "*", 0)
 	save("Beacon", "incoming", "ask", "*", 0)
+	save("Archive", "outgoing", "allow", "*", 0)
 	m.inventory = rules
 	m.rules = savedRules(daemon.Response{Rules: rules, ServerTime: now})
 	m.limits.version = 1
@@ -89,6 +91,25 @@ func (m *model) resetDemo(now time.Time) {
 	}
 	m.sourceApps = m.apps
 	m.apps = nil
+	// The demo exercises the same zone and closing-socket projection as the
+	// daemon. The first three entries correspond to Browser and Sync above.
+	socket := func(proto, local, remote, zone string) identity.ActivityRow {
+		return identity.ActivityRow{
+			Socket:       identity.Socket{Protocol: proto, Local: netip.MustParseAddrPort(local), Remote: netip.MustParseAddrPort(remote), State: 1},
+			NetworkScope: identity.NetworkScope{State: "known", Zone: zone},
+			State:        "Established",
+		}
+	}
+	unknown := socket("udp", "127.0.0.1:51001", "127.0.0.1:25100", "local")
+	unknown.State, unknown.OwnershipCategory = "Connected", "shared"
+	closing := socket("tcp", "127.0.0.1:51101", "127.0.0.1:25100", "local")
+	closing.Socket.State, closing.State, closing.OwnershipCategory = 6, "TIME_WAIT", "no-userspace-inode"
+	m.activity = &identity.ActivitySnapshot{Complete: true, Rows: []identity.ActivityRow{unknown, closing}}
+	m.sourceApps = append(m.sourceApps, m.meter.apps(m.activity)...)
+	m.activity.Rows = append(m.activity.Rows,
+		socket("tcp", "192.0.2.10:50802", "203.0.113.11:443", "internet"),
+		socket("tcp", "192.0.2.10:50803", "198.51.100.9:443", "internet"),
+		socket("tcp", "192.0.2.10:50804", "198.51.100.6:443", "internet"))
 	m.log.Records = []decisionlog.Record{
 		{ID: "demo-2", Sequence: "2", Time: now.Add(-4 * time.Second), Kind: "final",
 			Application: &decisionlog.Application{Name: "Browser", Executable: "/opt/demo/Browser"},
@@ -117,6 +138,10 @@ func (m *model) tickDemo(t time.Time) {
 	}
 	for i, p := range []float64{.7, .3} {
 		m.sourceApps[i].rate = rate{v.down * p, v.up * p, true}
+	}
+	for i, share := range []float64{.4, .3, .3} {
+		d, u := share*v.down, share*v.up
+		m.activity.Rows[i+2].Traffic = identity.Traffic{Available: true, DownloadRate: &d, UploadRate: &u}
 	}
 	m.filterApps()
 }

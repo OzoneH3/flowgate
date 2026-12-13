@@ -55,13 +55,14 @@ Log does not observe delivery to the remote application.
 | I | Same as Tab on the dashboard | |
 | ← → or h l | Move between the app name, P, UL, DL, IR and OR. Arrows stop at either end of the row. | Choose Later, Allow once or Deny once |
 | v | Hide or show the side pane. Tab opens details even when hidden. | |
+| Space | Expand or collapse the selected Activity group. Enter or a click on its [+] or [-] marker also works. | |
 | / | Filter the current list as you type. Enter keeps the filter, Ctrl+U clears the text and Esc cancels. | |
 | s / S | Cycle sort columns / reverse the order | |
 | a | Toggle active applications only | |
 | t | Cycle themes | |
 | PgUp PgDn | Scroll app details one page | |
 | Esc | Return to the list, then clear the selection and message | Close without a decision |
-| Home | Follow the top row or scroll details to the top | |
+| Home / End | Jump to the first or last row, or scroll focused details to the top or bottom | |
 | R | Refresh, or reset the demo | |
 | ? | Show help | Show help |
 | Q | Quit the terminal client | Quit the terminal client |
@@ -73,6 +74,20 @@ The terminal discards bracketed paste. **Esc** clears an applied search
 when the list has focus. Press **?** and use the arrows to scroll help.
 
 ## Interpreting the dashboard
+
+**Computer** starts open. Its **Internet** and **Local Network** rows use
+the daemon’s classification of visible sockets. Press **Enter** on a network
+to see its endpoints. A dash means the rate is unavailable. Unclassified
+sockets and differences in sampling can keep zone rates from adding up
+to the chart totals.
+
+**Unidentified** groups sockets without a single verified application by
+protocol. **Kernel TCP lifecycle** groups closing sockets by state.
+**Not running** lists saved applications with no observed running instance.
+Expand it and press **Enter** on a program to inspect its saved rules.
+Use **2** to edit individual rules. Group rows never grant permissions.
+Searching reveals matching entries inside collapsed groups. Clearing the
+filter restores the previous expansion state.
 
 The plots show the most recent samples that fit, up to 60. Each direction
 scales to its own peak. Rates are differences between cumulative observed

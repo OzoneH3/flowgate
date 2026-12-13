@@ -134,6 +134,29 @@ func (p *infoPanel) limit(label string, bits uint64, ink color) {
 }
 
 func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
+	if row.kind.group() || row.kind == networkRow || row.kind == closingRow {
+		if row.state != "" {
+			p.line(row.state, text)
+		}
+		if row.kind != inactiveGroup {
+			p.field("Sockets", strconv.Itoa(row.sockets), text)
+			p.field("Down/s", speed(row.rate.down, row.rate.known), cyan)
+			p.field("Up/s", speed(row.rate.up, row.rate.known), lime)
+		}
+		p.section("Overview")
+		p.line(row.summary, text)
+		if row.kind.group() {
+			p.line("Space to expand or collapse", muted)
+		}
+		return
+	}
+	if row.kind == inactiveRow {
+		p.field("Not running", fmt.Sprintf("UID %d", row.uid), text)
+		p.line(row.summary, text)
+		p.line("Stored rules only · no observed running instance", muted)
+		p.ruleScopes(row)
+		return
+	}
 	p.field(row.proto, row.state, stateInk(row.state))
 	if row.app.Key != "" {
 		p.field(row.app.Kind, fmt.Sprintf("UID %d", row.uid), text)
@@ -174,20 +197,7 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		p.field("Uploaded", bytesLabel(row.usage.Uploaded), lime)
 	}
 	p.field("Sockets", strconv.Itoa(row.sockets), text)
-	if row.saved != nil && len(row.saved.in.Rules)+len(row.saved.out.Rules) > 0 {
-		p.section("Rule scopes")
-		for _, d := range []*daemon.DirectionPolicy{&row.saved.in, &row.saved.out} {
-			for i := range d.Rules {
-				ref := &d.Rules[i]
-				value, ink := ruleWord(ref)
-				if ref.Disabled || ref.Expired {
-					value += " · " + ref.Action
-				}
-				p.field(strings.ToUpper(d.Direction), value, ink)
-				p.line(ruleScope(*ref), text)
-			}
-		}
-	}
+	p.ruleScopes(row)
 	if len(row.endpoints) > 0 {
 		p.section("Local / Remote / State")
 		for _, ep := range row.endpoints {
@@ -200,13 +210,44 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 	}
 }
 
+func (p *infoPanel) ruleScopes(row *appRow) {
+	if row.saved != nil && len(row.saved.in.Rules)+len(row.saved.out.Rules) > 0 {
+		p.section("Rule scopes")
+		for _, d := range []*daemon.DirectionPolicy{&row.saved.in, &row.saved.out} {
+			for i := range d.Rules {
+				ref := &d.Rules[i]
+				value, ink := ruleWord(ref)
+				if ref.Disabled || ref.Expired {
+					value += " · " + ref.Action
+				}
+				p.field(strings.ToUpper(d.Direction), value, ink)
+				p.line(ruleScope(*ref), text)
+				if row.kind == inactiveRow {
+					if ref.Scope.WineReportedPrefix != "" {
+						p.field("Wine prefix", ref.Scope.WineReportedPrefix, text)
+					}
+					p.field("Revision", ref.Scope.Revision, muted)
+					p.field("Rule ID", ref.ID, muted)
+				}
+			}
+		}
+	}
+}
+
+func (m *model) toggleInfo(row *appRow) {
+	m.selected = row.id
+	m.hidePane = false
+	m.paneFocus = !m.paneFocus
+}
+
 func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 	s.frame(x, 1, w, h, "App details", paneBorder(m.paneFocus), bg)
 	s.target(x, 1, w, h, "pane", 0, row.id)
 	p := infoPanel{w: w - 4}
 	p.properties(row, &m.limits, now)
 	available := h - 3
-	m.paneScroll = min(m.paneScroll, max(0, len(p.lines)-available))
+	m.paneLast = max(0, len(p.lines)-available)
+	m.paneScroll = min(m.paneScroll, m.paneLast)
 	heading := clip(row.name, p.w)
 	s.put(x+2, 2, heading, lime, bg, true)
 	for j, l := range p.lines[m.paneScroll:min(len(p.lines), m.paneScroll+available)] {

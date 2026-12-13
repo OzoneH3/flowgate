@@ -34,9 +34,14 @@ func TestResponsiveRuleColumns(t *testing.T) {
 			line := func(i int) string {
 				return strings.Join(strings.Fields(string([]rune(lines[header+i])[:x])), " ")
 			}
+			first := slices.IndexFunc(s.hits, func(h target) bool { return h.kind == "app" && h.id == "web" })
+			if first < 0 {
+				t.Fatal("selected application scrolled off screen", v)
+			}
+			browser := s.hits[first].y - header
 			if !strings.Contains(line(0), " P UL DL IR OR DOWN/s UP/s") ||
-				!strings.Contains(line(1), " H 8M 75M Bl") || !strings.Contains(line(2), " L 2.5M Zone ") ||
-				!(strings.Contains(line(2), "Scoped") || strings.Contains(line(2), "Scp")) {
+				!strings.Contains(line(browser), " H 8M 75M Bl") || !strings.Contains(line(browser+1), " L 2.5M Zone ") ||
+				!(strings.Contains(line(browser+1), "Scoped") || strings.Contains(line(browser+1), "Scp")) {
 				t.Fatalf("traffic status layout %dx%d\n%s", w, h, v)
 			}
 		}
@@ -156,7 +161,7 @@ func TestInspectorNavigation(t *testing.T) {
 	key("tab")
 	slices.Reverse(m.apps)
 	key("pgdn")
-	if v := page(120); !strings.Contains(v, "remote port 443") || !strings.Contains(v, "198.51.100.6:443") || m.apps[m.appIndex()].name != "Sync" || m.paneScroll == 0 {
+	if v := page(120); !strings.Contains(v, "remote port 443") || !strings.Contains(v, "198.51.100.6:443") || m.currentRow().name != "Sync" || m.paneScroll == 0 {
 		t.Fatal(v)
 	}
 	key("pgup")

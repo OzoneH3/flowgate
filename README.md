@@ -43,6 +43,10 @@ Use **1–6** for Activity, Rules, Pending, Decision Log, Statistics and
 Settings. Press **/** to search, **s** to sort, **a** for active apps only
 and **t** to switch themes. You can also click tabs, rows and column headings.
 
+In Activity, **Home** jumps to **Computer**. **End** reaches **Not running**
+when it is the last collapsed group. Press **Space** on a group to expand
+or collapse it. Searching also reveals matches inside collapsed groups.
+
 Use **↑** and **↓** to select an application. **P** shows traffic priority,
 **UL** and **DL** show upload and download limits, and **IR** and **OR**
 show saved incoming and outgoing rules. The right pane follows the selection. Press

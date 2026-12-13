@@ -25,12 +25,14 @@ type model struct {
 	meter                     meter
 	activity                  *identity.ActivitySnapshot
 	apps                      []appRow
+	tree                      activityTree
 	rules                     ruleBook
 	limits                    limitView
 	selected                  string
 	details, help             bool
 	hidePane, paneFocus       bool
 	paneScroll, panePage      int
+	paneLast                  int
 	scroll                    int
 	pending                   []daemon.Event
 	card                      *daemon.Event
@@ -69,6 +71,7 @@ func (m *model) disconnect(msg string) {
 	m.offline = msg
 	m.pending = nil
 	m.apps = nil
+	m.tree.rows = nil
 	m.rules = ruleBook{}
 	m.limits = limitView{}
 	m.activity = nil
@@ -144,7 +147,7 @@ func (m *model) updateApps() {
 }
 
 func (m *model) checkSelection() {
-	if m.selected != "" && m.appIndex() < 0 {
+	if m.selected != "" && m.rowIndex() < 0 {
 		m.selected = ""
 		m.column = 0
 		m.paneScroll = 0
@@ -166,13 +169,6 @@ func (m *model) expire(now time.Time) {
 		m.note = "Request expired · no decision sent"
 	}
 	m.validateEdit(now)
-}
-
-func (m *model) appIndex() int {
-	if m.selected == "" && len(m.apps) > 0 {
-		return 0
-	}
-	return slices.IndexFunc(m.apps, func(a appRow) bool { return a.id == m.selected })
 }
 
 func subject(e daemon.Event) (identity.Application, uint32, bool) {

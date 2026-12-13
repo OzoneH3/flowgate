@@ -29,13 +29,14 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		h--
 	}
 	m.panePage = max(1, h-4)
-	if i := m.appIndex(); i >= 0 && !m.hidePane {
+	row := m.currentRow()
+	if row != nil && !m.hidePane {
 		if w >= splitWidth {
 			right := min(60, max(30, w/3))
-			s.appInfo(m, &m.apps[i], w-right, right, h, now)
+			s.appInfo(m, row, w-right, right, h, now)
 			w -= right + 1
 		} else if m.paneFocus {
-			s.appInfo(m, &m.apps[i], 0, w, h, now)
+			s.appInfo(m, row, 0, w, h, now)
 			w = 0
 		}
 	}
@@ -50,7 +51,13 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	if s.w < 81 {
 		hint = "↑↓ row  ←→ col  Enter open  Tab details  / find  s  a  ?  q"
 	}
-	if m.column != 0 {
+	if row != nil && row.kind.group() {
+		hint = "↑↓ row  Space/Enter expand or collapse  Tab details  / find"
+	} else if row != nil && row.kind == inactiveRow {
+		hint = "↑↓ row  Enter saved details  2 Rules  / find  Esc back"
+	} else if row != nil && row.app.Key == "" {
+		hint = "↑↓ row  Enter sockets  Tab details  / find  Esc back"
+	} else if m.column != 0 {
 		hint = "←→ column  Enter edit " + fieldNames[m.column] + "  Tab details  Esc back"
 	}
 	if m.paneFocus {
@@ -97,9 +104,9 @@ func stateInk(state string) color {
 // and state remain in the inspector when they cannot fit on the left.
 func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	title := "Applications"
-	idx := m.appIndex()
-	if idx >= 0 {
-		title += fmt.Sprintf("  %d/%d", idx+1, len(m.apps))
+	idx := m.rowIndex()
+	if idx >= 0 && m.tree.rows[idx].kind == applicationRow && m.tree.rows[idx].app.Key != "" {
+		title += fmt.Sprintf("  %d/%d", idx-m.tree.appStart+1, m.tree.appCount)
 	}
 	title += " · " + m.sortArrow() + " " + sortNames[m.order]
 	if m.active {
@@ -165,37 +172,68 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		return
 	}
 	space := h - 3
-	start := min(max(0, len(m.apps)-space), max(0, idx-space/2))
-	for j, row := range m.apps[start:min(len(m.apps), start+space)] {
+	start := min(max(0, len(m.tree.rows)-space), max(0, idx-space/2))
+	end := min(len(m.tree.rows), start+space)
+	if len(m.tree.rows) > space {
+		s.right(w-2, y+h-1, fmt.Sprintf(" %d–%d / %d ", start+1, end, len(m.tree.rows)), cyan, bg, false)
+	}
+	for j, row := range m.tree.rows[start:end] {
 		yy := y + 2 + j
 		s.target(1, yy, w-2, 1, "app", 0, row.id)
-		for i, x := range columns[:5] {
-			s.target(x, yy, columns[i+1]-x, 1, "app", i+1, row.id)
-		}
 		back := bg
 		focused := start+j == idx
 		if focused {
 			back = panel
 			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
 		}
-		s.put(name, yy, clip(row.name, flow-name-1), text, back, focused)
+		s.right(down, yy, rateLabel(row.rate.down, row.rate.known, rateW), cyan, back, false)
+		s.right(up, yy, rateLabel(row.rate.up, row.rate.known, rateW), lime, back, false)
+		if row.kind.group() {
+			marker := "[+]"
+			if m.expanded(row.kind) {
+				marker = "[-]"
+			}
+			label := row.state
+			if label == "" {
+				label = countLabel(row.sockets, "socket")
+			}
+			s.put(2, yy, marker, lime, back, true)
+			s.put(6, yy, clip(row.name+" · "+label, down-rateW-7), cyan, back, true)
+			s.target(2, yy, 3, 1, "branch", 0, row.id)
+			continue
+		}
+		if row.kind == networkRow || row.kind == closingRow || row.app.Key == "" && row.kind == applicationRow {
+			label := row.name
+			if row.kind == applicationRow {
+				label = row.proto
+			}
+			s.put(5, yy, clip(label+" · "+countLabel(row.sockets, "socket"), down-rateW-6), text, back, focused)
+			continue
+		}
+		for _, x := range []int{in, out} {
+			value, ink := row.saved.cell(x == in, ruleW)
+			s.put(x, yy, value, ink, back, focused)
+		}
+		if row.kind == inactiveRow {
+			s.put(5, yy, clip(fmt.Sprintf("%s · UID %d", row.name, row.uid), in-6), muted, back, focused)
+			continue
+		}
+		for i, x := range columns[:5] {
+			s.target(x, yy, columns[i+1]-x, 1, "app", i+1, row.id)
+		}
+		indent := min(5, max(name, flow-9))
+		s.put(indent, yy, clip(row.name, flow-indent-1), text, back, focused)
 		if flow != priority {
 			s.put(flow, yy, row.proto, muted, back, false)
 		}
 		if flow+5 < priority {
 			s.put(flow+5, yy, row.state, stateInk(row.state), back, false)
 		}
-		l, _ := m.limits.lookup(&row, now)
+		l, _ := m.limits.lookup(row, now)
 		p, u, d, ink := l.labels(m.limits.support, limitW)
 		s.put(priority, yy, p, ink, back, focused)
 		s.right(ul, yy, u, limitInk(u, lime), back, focused)
 		s.right(dl, yy, d, limitInk(d, cyan), back, focused)
-		for _, x := range []int{in, out} {
-			value, ink := row.saved.cell(x == in, ruleW)
-			s.put(x, yy, value, ink, back, focused)
-		}
-		s.right(down, yy, rateLabel(row.rate.down, row.rate.known, rateW), cyan, back, false)
-		s.right(up, yy, rateLabel(row.rate.up, row.rate.known, rateW), lime, back, false)
 		if focused && !m.paneFocus && m.column != rowField {
 			left, right := columns[m.column-1], columns[m.column]
 			for i := left; i < right-1; i++ {

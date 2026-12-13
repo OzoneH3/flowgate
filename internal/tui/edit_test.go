@@ -252,7 +252,7 @@ func TestColumnEditorsAndScope(t *testing.T) {
 	}
 	do("y")
 	out, _ = m.apps[1].saved.label(false, true)
-	if out != "Allow+1" || len(m.inventory) != 7 || len(m.pending) != 2 {
+	if out != "Allow+1" || len(m.inventory) != 8 || len(m.pending) != 2 {
 		t.Fatal(out, m.note)
 	}
 }

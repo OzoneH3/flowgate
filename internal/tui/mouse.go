@@ -93,8 +93,8 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		if i := slices.IndexFunc(m.pending, func(e daemon.Event) bool { return e.ID == hit.id }); i >= 0 {
 			m.openCard(i)
 		}
-	case "app", "pane":
-		if m.tab != activityTab || !slices.ContainsFunc(m.apps, func(a appRow) bool { return a.id == hit.id }) {
+	case "app", "pane", "branch":
+		if m.tab != activityTab || !slices.ContainsFunc(m.tree.rows, func(a *appRow) bool { return a.id == hit.id }) {
 			return
 		}
 		if m.selected != hit.id {
@@ -104,7 +104,7 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		if !m.paneFocus {
 			m.column = field(hit.value)
 		}
-		if double && hit.kind == "app" {
+		if hit.kind == "branch" || double && hit.kind == "app" {
 			m.key("enter", now, false)
 		}
 	case "list":
