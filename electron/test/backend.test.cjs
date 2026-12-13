@@ -35,6 +35,20 @@ const response = (e) => ({
 });
 const answer = { generation: 'gen-1', id: 'request-1', action: 'allow', scope: 'once' };
 
+test('one publication uses one server clock even across a countdown boundary', () => {
+  const b = new Backend('', undefined, () => {});
+  const start = Date.parse('2026-03-01T12:00:00Z');
+  const current = { ...event(), deadline: new Date(start + 1001).toISOString() };
+  b.reply = { ...response(current), events: [current, { ...current, id: 'two' },
+    { ...current, id: 'ended', deadline: new Date(start).toISOString() }] };
+  let time = start + 0.75;
+  b.now = () => time++;
+  const { control } = b.view();
+  assert.equal(control.serverNow, start + 0.75);
+  assert.deepEqual(control.events.map(e => e.remainingMs), [1000.25, 1000.25, 0]);
+  assert.deepEqual(b.view().control.events.map(e => e.remainingMs), [999.25, 999.25, 0]);
+});
+
 // Keep the regular list timer under test control. Any extra list below must
 // have come from the hint or an explicit refresh.
 async function wakeFixture(t, capable = true) {

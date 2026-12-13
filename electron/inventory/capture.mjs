@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { bindDesktopAccount, renderer, until, watchPermissionResult } from './browser.mjs';
+import { bindDesktopAccount, renderer, until, verifyRequestClock, watchPermissionResult } from './browser.mjs';
 import { recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const here = import.meta.dirname;
@@ -358,8 +358,10 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
           'Waiting for the independently measured desktop account in Activity');
       }
       const udp = state.udpBadgeReady ? await waitForUdpBadge(page, fixtureCalls, state.ready) : null;
-      const controls = await page.capture(root, observation =>
-        verification.push({ kind: 'renderer-capture', ...observation }));
+      const controls = await page.capture(root, observation => {
+        verification.push({ kind: 'renderer-capture', ...observation });
+        if (state.requestClock) verifyRequestClock(observation);
+      });
       if (udp) {
         const badge = controls.find(control => control.id === 'extendedBadge');
         if (badge?.text !== udp.renderer.text || badge.accessibleName !== udp.renderer.accessibleName)

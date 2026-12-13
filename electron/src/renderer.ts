@@ -136,6 +136,7 @@ if (promptID && promptZoom !== 1) {
 let focusNextHeading = promptParams.get('focus') === 'heading';
 const applicationCallers = new ApplicationCallers();
 let state: ClientState;
+let frameTime: { source: 'state' | 'clock'; observedAtMs: number };
 let updateConnectionAnalysis: ReturnType<typeof setupConnectionAnalysis> | undefined;
 let selected = 'overview';
 let presentation: Presentation | undefined;
@@ -3290,13 +3291,29 @@ function updateDecisions() {
       : ended ? endedStatusLine($('decisionNote')?.textContent, $('requestResult')?.textContent) : '';
     expiry.classList.toggle('ended', !!endedLine);
     expiry.title = endedLine;
+    const counting = e && !promptID && !ended && e.remainingMs > 0 && e.state === 'awaiting-decision';
+    // Keep the displayed countdown tied to the accepted frame. A later selection
+    // change can redraw it without receiving a newer clock from the main process.
+    if (counting) {
+      expiry.dataset.requestClock = JSON.stringify({
+        ...frameTime,
+        eventId: e.id,
+        generation: state.control.generation,
+        publication: state.publication,
+        serverNow: state.control.serverNow,
+        deadline: e.deadline,
+        remainingMs: e.remainingMs,
+      });
+    } else {
+      delete expiry.dataset.requestClock;
+    }
     expiry.textContent = !e
       ? ''
       : ended
         ? endedLine
         : promptID
           ? ''
-          : e.remainingMs > 0 && e.state === 'awaiting-decision'
+          : counting
             ? `${Math.ceil(e.remainingMs / 1000)} s left` +
               (similar > 1 ? ` · +${similar - 1} similar` : '') +
               (limited ? ' · limited attribution' : '')
@@ -3312,9 +3329,10 @@ function renderAboutBuild() {
   const v = headerVersion(guiBuild, state?.control.connected ? state.control.daemonBuild : undefined);
   el.textContent = v.title + (v.mismatch ? '\nThe GUI and daemon are running different builds.' : '');
 }
-function consume(next: ClientState) {
+function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   if (!acceptsPublication(state, next)) return;
   state = next;
+  frameTime = { source, observedAtMs: Date.now() };
   updateConnectionAnalysis?.(next.observation);
   if (!promptID) refreshUpload(state);
   applicationCallers.observe(next);
@@ -3538,7 +3556,7 @@ window.flowgate.subscribe(consume);
 if (!promptID) window.setInterval(() => { if(state) refreshUpload(state); }, 1000);
 window.flowgate.onClock((clock) => {
   const next = advanceClock(state, clock);
-  if (next && next !== state) consume(next);
+  if (next && next !== state) consume(next, 'clock');
 });
 void window.flowgate
   .snapshot()

@@ -298,6 +298,23 @@ export function watchPermissionResult() {
   };
 }
 
+// A label can straddle a second boundary while the renderer waits for its
+// next update. Verify it against the frame used by the selected card.
+export function verifyRequestClock(observation) {
+  const { requestClock: clock, requestTimerAtStart: start, requestTimerAtEnd: end } = observation;
+  if (!clock || !start || !end || typeof clock.eventId !== 'string' || !clock.eventId ||
+      typeof clock.generation !== 'string' || !clock.generation || typeof clock.deadline !== 'string' ||
+      !['state', 'clock'].includes(clock.source) ||
+      !Number.isSafeInteger(clock.publication) || clock.publication < 1 ||
+      !Number.isSafeInteger(clock.observedAtMs) || !Number.isSafeInteger(observation.projectionStartedAtMs) ||
+      clock.observedAtMs > observation.projectionStartedAtMs ||
+      !Number.isFinite(clock.serverNow) || !Number.isFinite(clock.remainingMs) || clock.remainingMs <= 0 ||
+      Date.parse(clock.deadline) - clock.serverNow !== clock.remainingMs ||
+      [start, end].some(t => t.eventId !== clock.eventId || t.selectedId !== clock.eventId ||
+        t.text !== Math.ceil(clock.remainingMs / 1000) + ' s left'))
+    throw Error('Selected countdown differs from the rendered request clock');
+}
+
 export async function readProjectedControls(cdp, selector, observe) {
   const ruleEditorReads = [];
   const maxAttempts = 3;
@@ -443,13 +460,13 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
     const line = details?.querySelector('#requestStatusLine');
     if (!details?.dataset.eventId || !line || !root.contains(line) || !visible(line)) return null;
     const rows = document.querySelectorAll('#requestRows tr[aria-selected="true"]');
-    return {
+    return { clock: line.dataset?.requestClock, card: {
       eventId: details.dataset.eventId,
       selectedId: rows.length === 1 ? rows[0].dataset.id ?? null : null,
       text: clean(line.innerText),
-    };
+    } };
   };
-  const requestTimerAtStart = requestTimer();
+  const startTimer = requestTimer();
   for (const e of [root, ...root.querySelectorAll('*')]) {
     if (!visible(e)) continue;
     const tag = e.localName;
@@ -513,7 +530,7 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
   );
   const observation = {
     projectionStartedAtMs,
-    requestTimerAtStart,
+    requestTimerAtStart: startTimer?.card ?? null,
     renderedAtMs: Date.now(),
     documentFocused: document.hasFocus(),
     visibility: document.visibilityState,
@@ -527,7 +544,10 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
   const ruleEditor = snapshotEditor(root);
   if (window.finishInventoryResult)
     observation.permissionResultClock = window.finishInventoryResult(root, visible, clean);
-  observation.requestTimerAtEnd = requestTimer();
+  const endTimer = requestTimer();
+  observation.requestTimerAtEnd = endTimer?.card ?? null;
+  if (startTimer?.clock && startTimer.clock === endTimer?.clock)
+    observation.requestClock = JSON.parse(startTimer.clock);
   observation.projectionFinishedAtMs = Date.now();
   return { controls, elements, observation,
     ruleEditor: ruleEditor.state || trackRuleEditor || root.id === 'ruleEditor' ? ruleEditor : null };

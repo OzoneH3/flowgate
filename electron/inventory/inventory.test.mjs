@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { bindDesktopAccount, matchesWindow, readProjectedControls, watchPermissionResult } from './browser.mjs';
+import { bindDesktopAccount, matchesWindow, readProjectedControls, verifyRequestClock, watchPermissionResult } from './browser.mjs';
 import { identities, recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const expected = JSON.parse(await readFile(new URL('./expected.json', import.meta.url), 'utf8'));
@@ -223,9 +223,32 @@ test('permission result clocks use the first matching publication and the visibl
   assert.equal(removed, 10);
 });
 
-test('one synchronous projection brackets the selected countdown before reading accessibility names', async () => {
+const requestClock = {
+  eventId: 'atlas', generation: 'gen', publication: 7, source: 'clock',
+  serverNow: 999.75, remainingMs: 898000.25, deadline: new Date(899000).toISOString(), observedAtMs: 1000,
+};
+
+test('the countdown must match the selected request and exact published time across a rollover', () => {
+  const states = expected.journeys.flatMap(j => j.states).filter(s => s.requestClock);
+  assert.deepEqual(states.map(s => s.id), ['pending-populated', 'pending-selected', 'pending-details-expanded',
+    'pending-results', 'temporary-process-leases', 'uncertain-decision-result']);
+  const card = { eventId: 'atlas', selectedId: 'atlas', text: '899 s left' };
+  const sample = { requestClock, requestTimerAtStart: card, requestTimerAtEnd: card, projectionStartedAtMs: 1001 };
+  verifyRequestClock(sample);
+  verifyRequestClock({ ...sample, requestClock: { ...requestClock, source: 'state' } });
+  for (const change of [{ generation: '' }, { eventId: 'other' }, { publication: 0 }, { observedAtMs: 1002 },
+    { source: 'wall' }, { deadline: 'bad' }, { remainingMs: NaN }, { serverNow: 1000 },
+    { serverNow: 1000, remainingMs: 898000 }])
+    assert.throws(() => verifyRequestClock({ ...sample, requestClock: { ...requestClock, ...change } }), /countdown/);
+  for (const key of ['requestTimerAtStart', 'requestTimerAtEnd'])
+    for (const change of [{ selectedId: 'other' }, { eventId: 'other' }, { text: '898 s left' }])
+      assert.throws(() => verifyRequestClock({ ...sample, [key]: { ...card, ...change } }), /countdown/);
+});
+
+async function projectTimer(change) {
   let time = 1000;
-  const status = { innerText: '898 s left', closest: () => null };
+  const status = { innerText: '898 s left', closest: () => null,
+    dataset: { requestClock: JSON.stringify(requestClock) } };
   const details = { dataset: { eventId: 'atlas' }, querySelector: id => id === '#requestStatusLine' ? status : null };
   const row = { dataset: { id: 'atlas' } };
   const root = {
@@ -233,8 +256,7 @@ test('one synchronous projection brackets the selected countdown before reading 
     contains: e => e === status, matches: () => false, hasAttribute: () => false, getAttribute: () => null,
     querySelectorAll: () => {
       time += 30;
-      // Expose an inconsistent selection instead of copying the first sample.
-      row.dataset.id = 'beacon';
+      change(status, row);
       return [];
     },
   };
@@ -253,11 +275,22 @@ test('one synchronous projection brackets the selected countdown before reading 
     }
     return send(method, params);
   } }, 'body');
+  return observation;
+}
+
+test('one synchronous projection brackets the selected countdown before reading accessibility names', async () => {
+  const observation = await projectTimer((_, row) => { row.dataset.id = 'beacon'; });
   assert.equal(observation.projectionStartedAtMs, 1000);
   assert.equal(observation.renderedAtMs, 1030);
   assert.equal(observation.projectionFinishedAtMs, 1030);
   assert.deepEqual({ ...observation.requestTimerAtStart }, { eventId: 'atlas', selectedId: 'atlas', text: '898 s left' });
   assert.deepEqual({ ...observation.requestTimerAtEnd }, { eventId: 'atlas', selectedId: 'beacon', text: '898 s left' });
+  assert.deepEqual({ ...observation.requestClock }, requestClock);
+  const changed = await projectTimer(line => {
+    line.dataset.requestClock = JSON.stringify({ ...requestClock, publication: 8 });
+  });
+  assert.equal(changed.requestClock, undefined);
+  assert.throws(() => verifyRequestClock(changed), /countdown/);
 });
 
 function editorCapture({ transitions = 0, mismatch } = {}) {

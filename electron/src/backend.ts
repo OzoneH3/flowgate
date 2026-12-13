@@ -243,8 +243,10 @@ export class Backend {
       : Date.now();
   }
   view(): ClientState {
+    // Sample once so two requests in the same frame cannot straddle a tick.
+    const serverNow = this.now();
     for (const [id, failure] of this.reviewFailures)
-      if (failure.generation !== this.state.control.generation || this.now() >= failure.until)
+      if (failure.generation !== this.state.control.generation || serverNow >= failure.until)
         this.reviewFailures.delete(id);
     const generation = this.state.control.generation;
     const events = (this.reply?.events ?? []).filter(
@@ -257,17 +259,17 @@ export class Backend {
       publication: this.publication,
       control: {
         ...this.state.control,
-        serverNow: this.now(),
+        serverNow,
         policy:
           this.state.control.policy?.snapshot.valid_until &&
-          Date.parse(this.state.control.policy.snapshot.valid_until) <= this.now()
+          Date.parse(this.state.control.policy.snapshot.valid_until) <= serverNow
             ? undefined
             : this.state.control.policy,
         reconciling: this.reconcileAfter !== undefined,
         permissionResults: [...this.results],
         events: events.map((e) => ({
           ...e,
-          remainingMs: Math.max(0, Date.parse(e.deadline) - this.now()),
+          remainingMs: Math.max(0, Date.parse(e.deadline) - serverNow),
           attempt: this.attempts.get(e.id),
           reviewFailure: this.reviewFailures.get(e.id)?.failure,
         })),
