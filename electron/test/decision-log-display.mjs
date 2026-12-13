@@ -16,6 +16,8 @@ let outcomeError = '';
 const outcomeRequests = [];
 let evidence = [];
 let heldRecovery;
+let holdPoll = false;
+let finishPoll;
 let catchUpPages = 0;
 let raceArmed = false;
 const prefPath = path.join(root, 'build/desktop-session/electron-preferences.json');
@@ -217,6 +219,12 @@ try {
       s.once('data', (b) => {
         const q = JSON.parse(b);
         let r = base(readonly);
+        if (q.operation === 'decision-log' && holdPoll && q.decision_query.limit === 1) {
+          holdPoll = false;
+          const page = fixturePage(q.decision_query);
+          finishPoll = () => s.end(JSON.stringify({ ...r, decision_log: page }) + '\n');
+          return;
+        }
         if (q.operation === 'decision-log' && variant === 'filter-race' && catchUpPages === 5 &&
             !q.decision_query.after && !q.decision_query.direction && !heldRecovery) {
           heldRecovery = s;
@@ -464,7 +472,25 @@ try {
   await p.click('#logLive');
   navigation.push(record(182, 'block', 'user'));
   await until(async () => await p.locator('#logNew').isVisible(), 'paused arrival indicator');
+  // Keep the periodic availability check in flight for one renderer refresh.
+  holdPoll = true;
+  await until(() => finishPoll, 'paused availability check');
+  await p.evaluate(() => new Promise((resolve, reject) => {
+    const observer = new MutationObserver(() => {
+      clearTimeout(timer);
+      observer.disconnect();
+      resolve();
+    });
+    const timer = setTimeout(() => {
+      observer.disconnect();
+      reject(Error('No renderer refresh during the held poll'));
+    }, 2000);
+    observer.observe(document.querySelector('#logStatus'), { childList: true });
+  }));
+  assert.ok(await p.locator('#logLatest').isEnabled(), 'refresh must leave Jump to latest usable');
+  assert.ok(await p.locator('#logNew').isEnabled(), 'the two latest actions must agree');
   await p.click('#logNew');
+  finishPoll();
   await until(
     async () => (await p.locator('#logRows tr').first().getAttribute('data-id')) === 'syn-182',
     'jump latest',

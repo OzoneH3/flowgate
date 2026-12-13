@@ -353,7 +353,10 @@ function render() {
   const live = $('logLive');
   live.textContent = (s.live ? '● Live' : '❚❚ Paused') + (s.filtered ? ' · filtered' : '');
   $('logClear').hidden = !s.filtered;
-  $<HTMLButtonElement>('logLatest').disabled = !s.connected || !s.supported || s.busy;
+  // Both actions start a new filter session, superseding any periodic
+  // refresh. Keep them usable while the loaded page checks for updates.
+  const disableLatest = !s.connected || !s.supported || (s.busy && s.status !== 'ready');
+  $<HTMLButtonElement>('logLatest').disabled = disableLatest;
   live.setAttribute('aria-pressed', String(s.live));
   live.title = s.live
     ? 'Pause new records'
@@ -401,7 +404,8 @@ function render() {
   older.textContent = s.retainedLimit
     ? `Showing the newest ${s.records.length} matching records; narrow the filters to see older ones`
     : 'Load older';
-  const indicator = $('logNew');
+  const indicator = $<HTMLButtonElement>('logNew');
+  indicator.disabled = disableLatest;
   indicator.hidden = !(newAbove > 0 || (!s.live && s.newAvailable));
   indicator.textContent = newAbove > 0 ? `↑ ${newAbove} new — latest` : 'New records — latest';
   const health = healthSummary(s.health);

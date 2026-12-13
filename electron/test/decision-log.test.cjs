@@ -125,6 +125,36 @@ test('live follow merges new records by stable ID; paused only signals availabil
   assert.equal(s.view().newAvailable, false);
 });
 
+test('jumping to latest supersedes a paused availability check without losing the filter', async () => {
+  const b = backend(8);
+  let hold = false, release;
+  const store = new L.DecisionLogStore(async (q) => {
+    const page = await b.request(q);
+    if (hold && q.limit === 1) await new Promise(resolve => { release = resolve; });
+    return page;
+  });
+  const filter = { direction: 'outgoing' };
+  await store.setFilter(filter);
+  await store.setLive(false);
+  b.all.push(record(9), record(10));
+  await store.tick();
+  assert.equal(store.view().newAvailable, true);
+  hold = true;
+  const probe = store.tick();
+  assert.equal(store.view().busy, true);
+  b.all.push(record(11), record(12));
+  await store.setFilter(store.view().filter);
+  const latest = store.view();
+  assert.equal(latest.live, false);
+  assert.equal(latest.newAvailable, false);
+  assert.equal(latest.busy, false);
+  assert.deepEqual(latest.filter, filter);
+  assert.deepEqual(ids(latest), ['12', '10', '8', '6', '4', '2']);
+  release();
+  await probe;
+  assert.deepEqual(store.view(), latest);
+});
+
 test('filters are sent to the backend and a stale response from an old filter is dropped', async () => {
   const b = backend(20),
     s = new L.DecisionLogStore(b.request, 1000, 100);
