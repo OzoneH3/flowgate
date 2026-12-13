@@ -5,6 +5,7 @@ package identity
 // executable and generation must agree before selecting a representative.
 import (
 	"encoding/json"
+	"errors"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
 	"maps"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 type holderTaskFacts struct {
@@ -160,6 +162,23 @@ type holderInspection struct {
 }
 
 func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, error), facts func(Holder, HolderMember) (holderTaskFacts, error), descriptor func(string, string) bool, recheck func() HolderRecheck) holderIdentities {
+	return inspectHolderLinks(c, inspect, facts, func(path, socket string) (bool, error) {
+		return descriptor(path, socket), nil
+	}, recheck)
+}
+
+// Only the Activity display distinguishes a closed FD from an inspection
+// failure. Authorization and runtime witnesses keep the strict check above.
+func inspectActivityHolders(c HolderCensus, inspect func(int) (Process, error)) holderIdentities {
+	return inspectHolderLinks(c, inspect, readHolderFacts, func(path, socket string) (bool, error) {
+		target, err := c.src.readlink(path)
+		return err == nil && target == socket, err
+	}, c.RecheckDetail)
+}
+
+func inspectHolderLinks(c HolderCensus, inspect func(int) (Process, error),
+	facts func(Holder, HolderMember) (holderTaskFacts, error),
+	descriptor func(string, string) (bool, error), recheck func() HolderRecheck) holderIdentities {
 	out := holderIdentities{Owners: map[string][]Process{}, Complete: c.Complete, Issues: append([]string(nil), c.Issues...), SocketIssues: map[string]string{}}
 	for socket, codes := range c.SocketIssues {
 		out.SocketIssues[socket] = strings.Join(codes, ";")
@@ -173,14 +192,38 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 	late := func() bool { return c.src.late() }
 	identityFailed := false
 	failedTasks := map[int]bool{}
-	failSocket := func(h Holder, code string) {
-		identityFailed = true
+	withdraw := func(h Holder, code string) {
 		fail(code)
 		out.SocketIssues[h.Socket] = code
 		for _, m := range h.Members {
 			failedTasks[m.TID] = true
 		}
 		out.Unavailable = len(failedTasks)
+	}
+	failSocket := func(h Holder, code string) {
+		identityFailed = true
+		withdraw(h, code)
+	}
+	// A link may disappear between scanStableGroup and this inspection.
+	// Withdraw the holder as usual. Only a second, independent topology
+	// check can permit a complete rescan within the original scan budget.
+	var closed map[int]bool
+	checkLink := func(h Holder, p Process) bool {
+		ok, err := descriptor(h.FDPath, h.Socket)
+		if ok && err == nil {
+			return true
+		}
+		if errors.Is(err, syscall.ENOENT) && c.Complete && h.Proven &&
+			!h.LeaderExited && p.PID == h.TGID && exactNativeHolder(p) {
+			if closed == nil {
+				closed = make(map[int]bool)
+			}
+			closed[h.TGID] = true
+			withdraw(h, "descriptor_changed")
+		} else {
+			failSocket(h, "holder_inspection_changed")
+		}
+		return false
 	}
 	classes := map[string][]inspectedHolder{}
 	inspections := map[holderInspectionKey]*holderInspection{}
@@ -202,8 +245,7 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 				}
 				// Every descriptor is still checked. All member identities are
 				// bookended again below, after the last associated socket.
-				if !descriptor(h.FDPath, h.Socket) {
-					failSocket(h, "holder_inspection_changed")
+				if !checkLink(h, old.process) {
 					continue
 				}
 				old.holders = append(old.holders, h)
@@ -258,8 +300,11 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 				break
 			}
 		}
-		if !valid || !descriptor(h.FDPath, h.Socket) {
+		if !valid {
 			failSocket(h, "holder_inspection_changed")
+			continue
+		}
+		if !checkLink(h, p) {
 			continue
 		}
 		// Keep existing non-native live-leader support, without extending runtime
@@ -327,6 +372,11 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 	// application association or authorize any Resolve result.
 	identityClean := !identityFailed
 	detail := recheck()
+	for tgid := range closed {
+		if detail.Groups[tgid] != "descriptor_changed" {
+			identityClean = false
+		}
+	}
 	out.singleUnreadableTable = detail.singleUnreadableTable
 	out.retryTopology = identityClean && retryableHolderTopology(c, detail)
 	if detail.Err != nil {
@@ -361,7 +411,10 @@ func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, err
 	// failure makes the whole attempt terminal, whatever other groups report.
 	reconcileFailed, reconcileTopologyOnly := false, true
 	for _, tgid := range slices.Sorted(maps.Keys(detail.Reconcilable)) {
-		code, staged := reconcileHolderChurn(tgid, detail, classes, inspect, facts, descriptor, late)
+		code, staged := reconcileHolderChurn(tgid, detail, classes, inspect, facts, func(path, socket string) bool {
+			ok, _ := descriptor(path, socket)
+			return ok
+		}, late)
 		if code == "" {
 			for _, s := range staged {
 				e := classes[s.socket][s.index]

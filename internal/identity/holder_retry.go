@@ -43,11 +43,16 @@ func retryableHolderTopology(c HolderCensus, d HolderRecheck) bool {
 var holderSource = procHolders
 
 func resolveHolderIdentities(wanted map[string]bool, inspect func(int) (Process, error), refresh func()) (HolderCensus, holderIdentities) {
+	return resolveHoldersWith(wanted, inspect, refresh, inspectHolderIdentities)
+}
+
+func resolveHoldersWith(wanted map[string]bool, inspect func(int) (Process, error), refresh func(),
+	verify func(HolderCensus, func(int) (Process, error)) holderIdentities) (HolderCensus, holderIdentities) {
 	p := holderSource()
 	lim := defaultHolderLimits
 	return retryHolderIdentities(p.now, lim, refresh, func(b *holderBudget) (HolderCensus, holderIdentities) {
 		c := p.censusBudget(wanted, lim, b)
-		return c, inspectHolderIdentities(c, inspect)
+		return c, verify(c, inspect)
 	})
 }
 

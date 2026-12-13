@@ -235,9 +235,13 @@ func (c *ActivityCollector) collect(selection activitySelection) ActivitySnapsho
 		for key := range wanted {
 			inodes[key] = true
 		}
-		census, resolved := resolveHolderIdentities(inodes,
+		verify := inspectHolderIdentities
+		if selection.display {
+			verify = inspectActivityHolders
+		}
+		census, resolved := resolveHoldersWith(inodes,
 			func(pid int) (Process, error) { return c.inspect(pid, out.Started) },
-			func() { c.cache = map[int]cachedActivityProcess{} })
+			func() { c.cache = map[int]cachedActivityProcess{} }, verify)
 		if !resolved.Complete {
 			out.Complete = false
 			out.Issues = append(out.Issues, resolved.Issues...)

@@ -3,9 +3,74 @@ package identity
 import (
 	"errors"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
+
+func TestActivityClosedDescriptorRetryRequiresProof(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		recheck string
+		retry   bool
+	}{
+		{"closed", syscall.ENOENT, "descriptor_changed", true},
+		{"denied", syscall.EACCES, "descriptor_changed", false},
+		{"unreadable", syscall.EIO, "descriptor_changed", false},
+		{"replaced", nil, "descriptor_changed", false},
+		{"not confirmed", syscall.ENOENT, "membership_changed", false},
+		{"denied on recheck", syscall.ENOENT, "descriptor_unreadable", false},
+		{"mixed errors", syscall.ENOENT, "descriptor_changed", false},
+		{"changed executable", syscall.ENOENT, "descriptor_changed", false},
+		{"incomplete", syscall.ENOENT, "descriptor_changed", false},
+		{"unproven", syscall.ENOENT, "descriptor_changed", false},
+		{"runtime", syscall.ENOENT, "descriptor_changed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newHolderIdentityFixture([]int{100})
+			manyHolderSockets(f, 4)
+			if tc.name == "incomplete" {
+				f.c.Complete = false
+				f.c.Issues = []string{"membership_changed"}
+			}
+			if tc.name == "unproven" {
+				f.c.Holders[0].Proven = false
+			}
+			calls := 0
+			inspect := func(pid int) (Process, error) {
+				p := f.processes[pid]
+				calls++
+				if tc.name == "runtime" {
+					p.Application.Kind = "wine"
+				}
+				if tc.name == "changed executable" && calls > 1 {
+					p.ExecutableRevision = "other"
+				}
+				return p, nil
+			}
+			read := func(path, socket string) (bool, error) {
+				if path == "/fd/0" {
+					return false, tc.err
+				}
+				if tc.name == "mixed errors" && path == "/fd/2" {
+					return false, syscall.EACCES
+				}
+				return true, nil
+			}
+			f.check = func() HolderRecheck { return HolderRecheck{Groups: map[int]string{100: tc.recheck}} }
+			got := inspectHolderLinks(f.c, inspect, f.read, read, f.check)
+			if got.Complete || got.retryTopology != tc.retry || len(got.Owners) != 0 {
+				t.Fatalf("first pass must withdraw all owners, retry=%v: %+v", tc.retry, got)
+			}
+			// The strict verifier used by policy has no topology exception.
+			f.fd = func(path, socket string) bool { ok, _ := read(path, socket); return ok }
+			if strict := f.run(); strict.Complete || strict.retryTopology || len(strict.Owners) != 0 {
+				t.Fatalf("strict verification changed: %+v", strict)
+			}
+		})
+	}
+}
 
 func TestHolderRetryNewMemberGetsFreshIdentityChecks(t *testing.T) {
 	first := newHolderIdentityFixture([]int{100})
