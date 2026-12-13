@@ -699,7 +699,10 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   let extendedError = '';
   const badge = document.querySelector<HTMLElement>('#monitoringMenu > summary')!;
   badge.id = 'extendedBadge';
-  badge.setAttribute('aria-label', 'UDP monitoring');
+  // Focus can arrive before the first status poll. Give the tooltip a title
+  // to watch so it updates in place when the status becomes available.
+  badge.title = 'UDP monitoring';
+  badge.setAttribute('aria-label', badge.title);
   const review = async (action: 'enable' | 'stop') => {
     try {
       const e = await window.flowgate.extendedState();

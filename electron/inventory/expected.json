@@ -224,7 +224,7 @@
       {"window": "confirmation", "id": "udp-start-review", "steps": [{"tabTo": "#confirmNo"}, {"keys": ["Enter"]}, {"keys": ["Escape"]}, {"tabTo": "#monitoringMenu > summary"}, {"keys": ["Enter"]}, {"wait": {"selector": "#extendedEnable", "enabled": true}}, {"tabTo": "#extendedEnable"}, {"keys": ["Enter"]}], "ready": {"selector": "#confirmation[open]"}, "expect": [{"selector": "#confirmTitle", "contains": "Start UDP"}]}
     ]},
     {"id": "udp-active", "seed": "trafficActive", "states": [
-      {"window": "main", "id": "udp-active-menu", "udpBadgeReady": true, "steps": [{"press": "#monitoringMenu > summary"}], "ready": {"selector": "#extendedStop", "enabled": true}, "expect": [{"selector": "#extendedStatus"}, {"selector": "#extendedEnable"}]},
+      {"window": "main", "id": "udp-active-menu", "udpBadgeReady": true, "tooltipAnchor": "extendedBadge", "steps": [{"wait": {"selector": "#extendedBadge", "text": "UDP: On"}}, {"press": "#monitoringMenu > summary"}], "ready": {"selector": "#extendedStop", "enabled": true}, "expect": [{"selector": "#extendedStatus"}, {"selector": "#extendedEnable"}, {"selector": "#extendedBadge[aria-describedby~=\"flowgateTooltip\"]"}, {"selector": "#flowgateTooltip:popover-open", "text": "UDP monitoring: On"}]},
       {"window": "confirmation", "id": "udp-stop-review", "steps": [{"press": "#extendedStop"}], "ready": {"selector": "#confirmation[open]"}, "expect": [{"selector": "#confirmTitle", "contains": "Stop UDP"}]}
     ]},
     {"id": "evaluation-startup", "seed": "populated", "states": [

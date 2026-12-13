@@ -10,6 +10,18 @@ function capture(journey, id) {
   return journeys.find((j) => j.id === journey).states.find((s) => s.id === id);
 }
 
+test('active UDP menu focuses the live badge and captures its keyboard description', () => {
+  const state = capture('udp-active', 'udp-active-menu');
+  assert.equal(state.udpBadgeReady, true);
+  assert.equal(state.tooltipAnchor, 'extendedBadge');
+  assert.deepEqual(state.steps, [
+    { wait: { selector: '#extendedBadge', text: 'UDP: On' } },
+    { press: '#monitoringMenu > summary' },
+  ]);
+  assert.deepEqual(state.ready, { selector: '#extendedStop', enabled: true });
+  assert.ok(state.expect.some((e) => e.selector === '#flowgateTooltip:popover-open' && e.text === 'UDP monitoring: On'));
+});
+
 test('protocol capture waits for both persistent actions on the selected request', () => {
   const state = capture('requests', 'outgoing-rule-protocol-checked');
   const box = '#rememberPanel input[data-field="protocol"]';
