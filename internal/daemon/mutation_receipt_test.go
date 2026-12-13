@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -37,6 +38,35 @@ func mutationResultFor(t *testing.T, receipt *MutationReceipt) mutationResult {
 		t.Fatal(err)
 	}
 	return result
+}
+
+func TestMutationReplyAfterRequestReadDeadline(t *testing.T) {
+	t.Parallel()
+	var writes atomic.Int32
+	a, _, _, _ := observedAPI(t, func(e *Engine, s *store.Store) {
+		e.SaveRules = func(rules []policy.Rule) error {
+			writes.Add(1)
+			if err := s.Replace(rules); err != nil {
+				return err
+			}
+			// A committed save can finish after the request read budget.
+			time.Sleep(apiIOTimeout + 50*time.Millisecond)
+			return nil
+		}
+	})
+	draft := observedDraft("outgoing")
+	draft.Action = "ask"
+	q := saveRequest(a, requirePreview(t, a, draft), draft)
+	q.MutationID = "aba12345aba12345aba12345aba12345"
+	reply, err := Call(a.path, q)
+	receipt := waitMutation(t, a.path, q)
+	saved := mutationResultFor(t, receipt).SavedRule
+	if err != nil || saved == nil || reply.Replayed || !reflect.DeepEqual(reply.SavedRule, saved) {
+		t.Fatalf("direct reply %v, error %v, receipt %s", reply.SavedRule, err, receipt.Result)
+	}
+	if rows, err := a.s.Load(); err != nil || len(rows) != 1 || rows[0].ID != saved.ID || writes.Load() != 1 {
+		t.Fatalf("writes=%d rows=%v error=%v", writes.Load(), rows, err)
+	}
 }
 
 func TestMutationReceiptReconcilesDisconnectedCreation(t *testing.T) {

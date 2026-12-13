@@ -158,6 +158,18 @@ type Response struct {
 	Pair *PairDecision `json:"pair,omitempty"`
 }
 
+const apiIOTimeout = 3 * time.Second
+
+// Each connection carries one request and one reply. Start the write budget
+// after processing, since a rule may already be durable by the time we reply.
+func writeAPIResponse(c net.Conn, r *Response) {
+	if err := c.SetWriteDeadline(time.Now().Add(apiIOTimeout)); err != nil {
+		return
+	}
+	// A failed write ends this exchange. Never retry a mutation to send its reply.
+	_ = json.NewEncoder(c).Encode(r)
+}
+
 func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 	readonly = readonly || e.Mode == "host-monitor"
 	if e.AdministratorUID != nil && (os.Geteuid() != 0 || e.APIUID == nil || *e.AdministratorUID != *e.APIUID) {
@@ -217,7 +229,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					pprof.SetGoroutineLabels(apiProfileContext)
 					defer func() { <-slots }()
 					defer c.Close()
-					c.SetDeadline(time.Now().Add(3 * time.Second))
+					if err := c.SetReadDeadline(time.Now().Add(apiIOTimeout)); err != nil {
+						return
+					}
 					u := c.(*net.UnixConn)
 					raw, err := u.SyscallConn()
 					if err != nil {
@@ -243,7 +257,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					if valid && q.Operation == "pending-wait" {
 						// No activity, policy, health or runtime queries on an idle wait.
 						hint := e.pendingHint(q, cred.Uid, e.administrator(cred.Uid), readonly)
-						json.NewEncoder(c).Encode(hint)
+						writeAPIResponse(c, &hint)
 						return
 					}
 					holders := identity.HolderEnumeration()
@@ -348,7 +362,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					} else {
 						handled, reservation := e.beginMutation(q, &r, admin)
 						if handled {
-							json.NewEncoder(c).Encode(r)
+							writeAPIResponse(c, &r)
 							return
 						}
 						var zones identity.NetworkZones
@@ -358,7 +372,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							if err != nil {
 								r.ErrorCode = "snapshot_unavailable"
 								r.Error = err.Error()
-								json.NewEncoder(c).Encode(r)
+								writeAPIResponse(c, &r)
 								return
 							}
 							zones = cachedList.Zones
@@ -387,7 +401,6 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								continueResponse(c, r)
 								return
 							}
-							c.SetWriteDeadline(time.Now().Add(q.ConnectionAnalysis.timeout()))
 							r.ConnectionAnalysis, r.ErrorCode, r.Error = e.analyzeConnections(q.ConnectionAnalysis, cred.Uid, admin, permissions.ObservationScope)
 						case "decision-timeout-status", "decision-timeout-configure":
 							var v DecisionTimeoutSettings
@@ -461,7 +474,6 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								}
 							}
 						case "essential-status", "essential-preview", "essential-apply", "essential-remove-preview", "essential-remove":
-							c.SetDeadline(time.Now().Add(20 * time.Second))
 							if !admin || (q.Operation != "essential-status" && (!permissions.CanManageRules || readonly)) {
 								r.ErrorCode, r.Error = "forbidden", "Essential machine policy requires administrator on primary endpoint"
 							} else if q.Generation != e.Generation {
@@ -1117,7 +1129,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							r.SnapshotRevision, r.SnapshotAt = published.revision, published.at
 						}
 					}
-					json.NewEncoder(c).Encode(r)
+					writeAPIResponse(c, &r)
 					if stopAfterResponse {
 						e.StopMonitoring()
 					}
@@ -1181,7 +1193,7 @@ func ruleMutationError(r *Response, err error) {
 func continueResponse(c net.Conn, r Response) {
 	r.Error = "not authorized"
 	r.ErrorCode = "forbidden"
-	json.NewEncoder(c).Encode(r)
+	writeAPIResponse(c, &r)
 }
 
 // SecureDirectory rejects writable/unowned ancestors before privileged path
