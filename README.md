@@ -8,7 +8,7 @@ FlowGate is a Linux application firewall and network monitor inspired by
 [NetLimiter](https://netlimiter.com/).
 
 [Features](#features) · [Tested systems](#supported-systems-and-limitations) ·
-[Try the desktop](#try-the-desktop) · [Build, install or update](#install-flowgate)
+[Try the desktop](#try-the-desktop) · [Terminal dashboard](#terminal-dashboard) · [Build, install or update](#install-flowgate)
 
 ## Release candidates
 
@@ -26,6 +26,28 @@ delivered data despite an enabled process Block and a broader application Allow.
 - **Manage policy.** Create Allow, Block or Ask rules by direction, protocol, address and port. Scope a rule to an application or a verified process, set an expiry, and inspect which rule won in the Decision Log. [Rule editor](docs/RULES.md) · [Decision Log](docs/DECISION-LOG.md)
 - **Identify Windows applications.** Supported Wine and Proton runtimes can attribute a connection to its Windows executable, user and prefix. [Runtime requirements](docs/WINE.md)
 - **Shape traffic experimentally.** Set upload and download limits or traffic priority on an eligible interface. Saved settings can apply when an application starts. Wine shaping requires a verified live outgoing TCP socket. [Shaping controls](docs/ZONE-SHAPING.txt) · [Traffic priority](docs/TRAFFIC-PRIORITY.txt)
+
+## Terminal dashboard
+
+Run `flowgate-tui` in a terminal after installing a build that includes it.
+From a checkout, use `make tui`. The desktop and its permission popup can stay
+open. No desktop session or elevated permissions are required by the client.
+
+| Command | What it opens |
+|---|---|
+| `flowgate-tui --demo` | Offline simulation. Try `make tui TUI_FLAGS=--demo` from source. |
+| `flowgate-tui --read-only` | Live rates, application sockets and pending requests with decisions disabled |
+| `flowgate-tui` | Live dashboard with one-time decisions when the daemon permits them |
+
+Use the arrow keys to select an application and **Enter** to inspect sockets.
+Press **P** to review pending requests. **Tab** switches requests and resets
+the choice to **Later**. Check the program, user, endpoints and scope. Use
+**←** or **→** to choose, then **Enter** to confirm. **Esc** returns without
+submitting. **?** shows help and **Q** exits the terminal client.
+
+The terminal shows sampled rates, which can miss traffic. A dash means no
+rate is available. See [Terminal controls and limits](docs/TUI.md) for
+permission scope, interpreting partial results and custom sockets.
 
 ## Supported systems and limitations
 

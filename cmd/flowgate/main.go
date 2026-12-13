@@ -14,6 +14,7 @@ import (
 	diagnostics "flowgate/internal/serveprofile"
 	"flowgate/internal/socketgrant"
 	"flowgate/internal/store"
+	"flowgate/internal/tui"
 	"flowgate/internal/udpaccount"
 	"fmt"
 	"os"
@@ -41,10 +42,14 @@ func main() {
 	identity.WineBrokerExecutable = os.Getenv("FLOWGATE_WINE_BROKER")
 
 	if len(os.Args) < 2 {
-		fmt.Printf("%s: doctor | connection-analyze | profile | runtime-discover | sockets | process PID | attribute | pending | decide | rule-delete | monitor-setup | monitor-backup | monitor-stop | serve | observe | serve-lab | host-start | host-status | host-stop | host-recover\n", productName)
+		fmt.Printf("%s: tui | doctor | connection-analyze | profile | runtime-discover | sockets | process PID | attribute | pending | decide | rule-delete | monitor-setup | monitor-backup | monitor-stop | serve | observe | serve-lab | host-start | host-status | host-stop | host-recover\n", productName)
 		return
 	}
 	switch os.Args[1] {
+	case "tui":
+		if err := tui.Run(os.Args[2:]); err != nil {
+			fatal(err)
+		}
 	case identity.OwnerExecutableHelper:
 		if err := identity.RunOwnerExecutableHelper(os.Args[2:]); err != nil {
 			fatal(err)

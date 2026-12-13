@@ -152,6 +152,13 @@ func name(s string) string {
 	return strings.Clone(s)
 }
 
+// ActivityEntry joins a socket to its observed-usage entry for display. It
+// shares the ledger's attribution checks and must never authorize a decision.
+func ActivityEntry(s identity.ActivitySnapshot, r identity.ActivityRow) (Entry, bool) {
+	e, _ := owner(s, r)
+	return e, e.ID != ""
+}
+
 // owner trusts only the collector's verified identity fields. DisplayApplication,
 // launch provenance, socket creation UID and name never establish attribution.
 func owner(s identity.ActivitySnapshot, r identity.ActivityRow) (Entry, string) {

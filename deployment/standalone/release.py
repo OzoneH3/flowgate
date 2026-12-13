@@ -42,6 +42,7 @@ FILES = {
     'release.py': str(TOOLS / 'release.py'),
     'install-monitoring.py': str(TOOLS / 'install-monitoring.py'),
     'flowgate-ui': '/usr/local/bin/flowgate-ui',
+    'flowgate-tui': '/usr/local/bin/flowgate-tui',
     'flowgate.desktop': '/usr/local/share/applications/flowgate.desktop',
     'flowgate.png': '/usr/local/share/icons/hicolor/256x256/apps/flowgate.png',
 }

@@ -103,7 +103,7 @@ def pack(identity, output):
         }
         for name in ('COMPONENTS.txt', 'GPL-2.0-only.txt', 'MIT.txt', 'LICENSE.BSD-2-Clause', 'LGPL-2.1-only.txt'):
             sources[name] = f'deployment/standalone/notices/{name}'
-        for name in ('release.py', 'flowgate-ui', 'flowgate.desktop'):
+        for name in ('release.py', 'flowgate-ui', 'flowgate-tui', 'flowgate.desktop'):
             sources[name] = f'deployment/standalone/{name}'
         for name in ('flowgate.service', 'flowgate-guard.service', '50-flowgate-guard.conf'):
             sources[name] = f'deployment/systemd/{name}'
@@ -111,7 +111,7 @@ def pack(identity, output):
             (backend / name).write_bytes(source_bytes(identity, path))
         executables = [
             'flowgate', 'launch', 'holder-iterator', 'tcp-initiation', 'udp-collector',
-            'control.py', 'recover.py', 'uninstall.py', 'release.py', 'flowgate-ui',
+            'control.py', 'recover.py', 'uninstall.py', 'release.py', 'flowgate-ui', 'flowgate-tui',
             'kernel', 'probe',
         ]
         for name in executables:

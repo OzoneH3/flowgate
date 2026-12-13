@@ -1,0 +1,317 @@
+package tui
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const minWidth, minHeight = 60, 15
+
+func (m *model) render(w, h int, now time.Time) (*screen, bool) {
+	s := newScreen(w, h)
+	w, h = s.w, s.h
+	if w < minWidth || h < minHeight {
+		s.center(max(h/2-1, 0), "FLOWGATE", lime)
+		s.center(h/2, "Resize to 60 × 15 or larger · q quit", muted)
+		return s, false
+	}
+	s.fill(0, inset)
+	s.put(0, 0, "  FLOWGATE  ", inset, lime, true)
+	mode := m.mode
+	switch {
+	case m.demo:
+		mode = "OFFLINE DEMO"
+	case !m.live:
+		mode = "DISCONNECTED"
+	}
+	if m.live && !m.canDecide {
+		mode += " · read-only"
+	}
+	queue := fmt.Sprintf("PENDING %d", len(m.pending))
+	s.put(14, 0, clip("/  "+mode, w-width(queue)-16), muted, inset, false)
+	ink := muted
+	if len(m.pending) > 0 {
+		ink = amber
+	}
+	s.right(w-1, 0, queue, ink, inset, true)
+	s.fill(h-1, inset)
+	s.fill(h-2, inset)
+	if m.help {
+		s.help()
+		return s, false
+	}
+	if !m.live {
+		s.frame(0, 2, w, h-5, "Daemon connection", border, bg)
+		s.center(h/2-1, clip(m.offline, w-5), amber)
+		s.center(h/2+1, "Reconnecting · no decisions available", muted)
+		s.center(h-1, "r retry    ? help    q quit", text)
+		if m.note != "" {
+			s.center(h-2, m.note, amber)
+		}
+		return s, false
+	}
+	chartH := max(4, min(9, h/4))
+	var lines []string
+	if m.card != nil {
+		lines = m.reviewLines(w - 4)
+		chartH = min(chartH, h-len(lines)-8)
+		if chartH < 4 {
+			chartH = 0
+		}
+	}
+	y := 1
+	if chartH > 0 {
+		left := (w - 1) / 2
+		s.graph(0, y, left, chartH, &m.meter, true)
+		s.graph(left+1, y, w-left-1, chartH, &m.meter, false)
+		y += chartH
+	}
+	remaining := h - y - 2
+	if m.card != nil {
+		return s, s.card(m, y, remaining, lines, now)
+	}
+	if m.details && m.appIndex() >= 0 {
+		s.socketList(m, y, remaining)
+		s.center(h-1, "↑ ↓ scroll    p pending    Esc back    q quit", text)
+	} else {
+		s.applicationList(m, y, remaining)
+		s.center(h-1, "↑ ↓ select   Enter sockets   p pending   ? help   q quit", text)
+	}
+	note, ink := m.meter.label, muted
+	if m.demo {
+		note = "Simulated traffic only · r reset"
+	}
+	if m.note != "" {
+		note, ink = m.note, amber
+	}
+	s.put(1, h-2, clip(note, w-2), ink, inset, false)
+	return s, false
+}
+
+func (s *screen) applicationList(m *model, y, h int) {
+	w := s.w
+	title := "Applications"
+	if len(m.apps) > 0 {
+		title += fmt.Sprintf("  %d/%d", m.appIndex()+1, len(m.apps))
+	}
+	s.frame(0, y, w, h, title, border, bg)
+	flow := w - 39
+	s.put(3, y+1, "APPLICATION", muted, bg, false)
+	s.put(flow, y+1, "FLOW  STATE", muted, bg, false)
+	s.right(w-13, y+1, "DOWN/s", cyan, bg, false)
+	s.right(w-2, y+1, "UP/s", lime, bg, false)
+	space := h - 3
+	if len(m.pending) > 0 {
+		space--
+		e := m.pending[0]
+		a, _, ok := subject(e)
+		name := a.Name
+		if !ok || name == "" {
+			name = "Unidentified"
+		}
+		prefix := "p  Review  /  " + clip(name, max(10, w/4)) + "  /  " + strings.ToUpper(e.Flow.Direction) + " " + strings.ToUpper(e.Flow.Protocol) + "  "
+		arrow := " → "
+		if e.Flow.Direction == "incoming" {
+			arrow = " ← "
+		}
+		pair := e.Flow.Local.String() + arrow + e.Flow.Remote.String()
+		if width(prefix+pair) > w-4 {
+			pair = e.Flow.Remote.String()
+		}
+		s.put(2, y+h-2, clip(prefix+pair, w-4), amber, bg, true)
+	}
+	if len(m.apps) == 0 {
+		s.put(3, y+2, "Waiting for application activity…", muted, bg, false)
+		return
+	}
+	idx := m.appIndex()
+	start := min(max(0, len(m.apps)-space), max(0, idx-space/2))
+	for j, row := range m.apps[start:min(len(m.apps), start+space)] {
+		yy := y + 2 + j
+		back := bg
+		if start+j == idx {
+			back = panel
+			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
+		}
+		s.put(3, yy, clip(row.name, flow-4), text, back, start+j == idx)
+		s.put(flow, yy, row.proto, muted, back, false)
+		c := muted
+		switch row.state {
+		case "Active", "Allowed":
+			c = lime
+		case "Pending":
+			c = amber
+		case "Blocked":
+			c = red
+		}
+		s.put(flow+6, yy, row.state, c, back, false)
+		s.right(w-13, yy, speed(row.rate.down, row.rate.known), cyan, back, false)
+		s.right(w-2, yy, speed(row.rate.up, row.rate.known), lime, back, false)
+	}
+}
+
+func (s *screen) socketList(m *model, y, h int) {
+	row := m.apps[m.appIndex()]
+	s.frame(0, y, s.w, h, fmt.Sprintf("%s · %d sockets", row.name, row.sockets), cyan, bg)
+	id := row.identity
+	if id == "" {
+		id = "Unattributed · no verified application"
+	}
+	// Local comes first for both incoming and outgoing connections. Allow
+	// long executable paths and Wine prefixes to scroll with the endpoints.
+	lines := wrap(row.proto+"  /  "+id, s.w-4)
+	header := len(lines)
+	if len(row.endpoints) > 0 {
+		lines = append(lines, "Local endpoint  /  Remote endpoint  /  State")
+	}
+	for _, ep := range row.endpoints {
+		lines = append(lines, wrap(ep, s.w-4)...)
+	}
+	if len(row.endpoints) == 0 {
+		lines = append(lines, "No open sockets in the latest sample.")
+	}
+	n := h - 2
+	m.scroll = min(m.scroll, max(0, len(lines)-n))
+	for i, line := range lines[m.scroll:min(len(lines), m.scroll+n)] {
+		c := muted
+		if m.scroll+i == header {
+			c = cyan
+		}
+		if m.scroll+i < header {
+			c = text
+		}
+		s.put(2, y+1+i, line, c, bg, m.scroll+i < header)
+	}
+}
+
+func wrap(v string, w int) []string {
+	var out []string
+	line := []rune(clean(v))
+	for len(line) > w {
+		n := w
+		for i := w; i >= w/2; i-- {
+			if line[i] == ' ' {
+				n = i
+				break
+			}
+		}
+		out = append(out, string(line[:n]))
+		line = line[n:]
+		if len(line) > 0 && line[0] == ' ' {
+			line = line[1:]
+		}
+	}
+	return append(out, string(line))
+}
+
+func (s *screen) help() {
+	s.frame(0, 2, s.w, s.h-5, "Keyboard", cyan, bg)
+	for j, v := range []string{
+		"↑ ↓   Select application or scroll through sockets",
+		"Enter Inspect the selected application",
+		"p     Review pending requests · Tab switches request",
+		"← →   Choose Later, Allow once or Deny once",
+		"Enter Confirm the highlighted choice",
+		"Esc   Go back without a decision",
+		"r     Refresh live data or reset the offline demo",
+		"q     Quit · the desktop remains available",
+		"",
+		"Rates use sampled TCP payload and UDP API bytes.",
+		"Partial counts can miss traffic. A dash means no rate.",
+		"An approved request does not confirm delivery.",
+	} {
+		if j >= s.h-7 {
+			break
+		}
+		s.put(2, 3+j, clip(v, s.w-4), text, bg, false)
+	}
+	s.center(s.h-1, "? or Esc back    q quit", text)
+}
+
+func (m *model) reviewLines(w int) []string {
+	e := *m.card
+	a, uid, ok := subject(e)
+	lines := []string{}
+	add := func(v string) { lines = append(lines, wrap(v, w)...) }
+	if ok {
+		add(fmt.Sprintf("%s  /  %s  /  user %d", a.Name, a.Kind, uid))
+		add("Program   " + strconv.QuoteToASCII(a.Executable))
+		if a.Prefix != "" {
+			add("Prefix    " + strconv.QuoteToASCII(a.Prefix))
+		}
+	} else {
+		add("Unidentified application")
+	}
+	add("Local     " + e.Flow.Local.String())
+	add("Remote    " + e.Flow.Remote.String())
+	if e.LocalPeer != nil {
+		add("Local connection · decide this direction only.")
+	}
+	if e.Attribution.ReportedWine != nil {
+		add("Wine report · " + e.Permission)
+	} else {
+		add(e.ScopePreviews["once"])
+	}
+	return lines
+}
+
+func (s *screen) card(m *model, y, h int, lines []string, now time.Time) bool {
+	e := m.card
+	w := s.w
+	title := fmt.Sprintf("Connection permission  %d/%d", m.cardIndex()+1, len(m.pending))
+	s.frame(0, y, w, h, title, cyan, panel)
+	seconds := max(0, (e.Deadline.Sub(now)+time.Second-1)/time.Second)
+	s.right(w-2, y, " "+strconv.Itoa(int(seconds))+"s ", amber, bg, true)
+	s.put(2, y+1, clip("#"+e.ID, min(25, w-25)), muted, panel, false)
+	s.right(w-2, y+1, strings.ToUpper(e.Flow.Direction)+"  /  "+strings.ToUpper(e.Flow.Protocol), cyan, panel, true)
+	fits := len(lines) <= h-5
+	for i, line := range lines {
+		if i >= h-5 {
+			break
+		}
+		c := text
+		if i > 0 {
+			c = muted
+		}
+		s.put(2, y+2+i, line, c, panel, i == 0)
+	}
+	why := m.restriction()
+	if !fits {
+		why = "Enlarge the terminal to see the full request"
+	}
+	items := []string{" Later ", " Allow once ", " Deny once "}
+	x := (w - 39) / 2
+	for i, label := range items {
+		c, b := text, inset
+		if i != 0 && (!fits || !m.canDecide || m.sent[e.ID] || i == 1 && !allowOnce(*e)) {
+			c = muted
+		}
+		if i == m.choice {
+			if i == 0 {
+				b = cyan
+			} else if why != "" {
+				b = muted
+			} else if i == 1 {
+				b = lime
+			} else {
+				b = red
+			}
+			c = inset
+			label = "[" + label[1:len(label)-1] + "]"
+		}
+		s.put(x, y+h-2, label, c, b, i == m.choice)
+		x += len(label) + 4
+	}
+	note, ink := "Only this request · no saved rule", muted
+	if m.demo {
+		note = "Simulation only · no firewall changes"
+	}
+	if why != "" {
+		note, ink = why, amber
+	}
+	s.center(s.h-2, note, ink)
+	s.center(s.h-1, "← → choose   Enter confirm   Tab next   Esc back   q quit", text)
+	return fits
+}

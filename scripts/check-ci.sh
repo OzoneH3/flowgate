@@ -28,6 +28,7 @@ go test -count=1 ./internal/daemon -run '^Test(ObservedCreationAuthorizationAndP
 go test -count=1 ./internal/udpaccount -run '^Test(TracingSkipDiagnosticsDoNotManufactureUsage|FinalSnapshotsConsumeOnceAndBounded)$'
 go test -count=1 ./internal/hostfirewall -run '^TestMatchEstablishedTCPRequiresUnambiguousDirection$'
 go test -count=1 ./internal/accounting -run '^TestRawUDP'
+go test -count=1 ./internal/tui
 
 # Build today's source with a clean dependency tree. Many desktop fixtures
 # expect a sibling .workspace directory for their transient Unix sockets.

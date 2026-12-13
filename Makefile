@@ -9,7 +9,7 @@ INSTALL_FLAGS ?=
 RECOVER_FLAGS ?=
 UNINSTALL_FLAGS ?=
 
-.PHONY: help build check ci identity archive-path package update preflight install desktop recover uninstall clean
+.PHONY: help build check ci identity archive-path package update preflight install desktop tui recover uninstall clean
 help:
 	@printf '%s\n' 'make build        Build the standalone daemon, Electron desktop and helpers' \
 	  'make check        Run standalone package, lifecycle fixture and update-freshness checks' \
@@ -21,9 +21,13 @@ help:
 	  'make preflight    Stage and check a package with sudo (SHA256=... required, BUNDLE=... optional)' \
 	  'make install      Verify and install a package with sudo (SHA256=... required, BUNDLE=... optional)' \
 	  'make desktop      Migrate login startup (DESKTOP_FLAGS selects other actions)' \
+	  'make tui          Open the terminal dashboard (TUI_FLAGS=--demo for an offline preview)' \
 	  'make recover      Restore monitoring (RECOVER_FLAGS=--rollback selects a compatible predecessor)' \
 	  'make uninstall    Remove FlowGate (UNINSTALL_FLAGS=--purge also removes system data and keeps user preferences)' \
 	  'make clean        Delete the standalone build staging directory'
+
+tui:
+	@. ./scripts/go-env.sh && go build -o build/tui/flowgate ./cmd/flowgate && exec build/tui/flowgate tui $(TUI_FLAGS)
 
 build:
 	$(if $(filter-out undefined,$(origin VERSION) $(origin ARTIFACT)),$(error Version and archive name come from Git. Use a FlowGate release tag or build the current commit without VERSION or ARTIFACT))
