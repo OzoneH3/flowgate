@@ -7,11 +7,9 @@ for a plain display.
 
 ## Start
 
-After an update that includes the terminal client, run `flowgate-tui`. The
-installed launcher uses the current FlowGate binary. From source, run
-`make tui` or `make tui TUI_FLAGS=--demo`. Building from source needs the Go
-toolchain and the backend build dependencies. Running the installed command
-needs neither a checkout nor Electron.
+Run `flowgate-tui` as your desktop user. For a first look without a service,
+use `flowgate-tui --demo`. From a checkout, use `make tui` or
+`make tui TUI_FLAGS=--demo`. The installed client works without a desktop session.
 
 - `--demo` runs an offline simulation in memory. It never opens a daemon socket.
 - `--read-only` displays live information and disables all submissions.
@@ -20,12 +18,12 @@ needs neither a checkout nor Electron.
 - `--no-mouse` leaves mouse events to the terminal.
 - `--socket /absolute/path` selects another trusted FlowGate Unix socket.
   The default is `/run/flowgate-api/daemon.sock`. The daemon applies its
-  normal user and administrator permissions. Run as your desktop user.
+  normal user and administrator permissions.
 - `--help` prints the command options.
 
 The client connects to the existing service and reconnects after outages.
 Opening the terminal leaves protection, collection and the desktop popup
-alone. Only explicit confirmation sends a rule, shaping or decision request.
+alone. Press **Enter** to save an edit or submit a selected decision.
 
 ## Tabs
 
@@ -47,7 +45,7 @@ Log does not observe delivery to the remote application.
 
 | Key | Dashboard | Permission review |
 |---|---|---|
-| ↑ ↓ or K J | Select an application or scroll the focused view | Choose an action |
+| ↑ ↓ or k j | Select an application or scroll the focused view | Choose an action |
 | Enter | Expand an app, open protocol sockets, or edit the selected column | Confirm the highlighted choice |
 | P | Open the earliest expiring request | Return to the dashboard |
 | Tab | Focus app details. Press again to return to the same row and column. | Next request |
@@ -73,77 +71,41 @@ its editor. Click an option to select it. Confirmation stays on the keyboard.
 The terminal discards bracketed paste. **Esc** clears an applied search
 when the list has focus. Press **?** and use the arrows to scroll help.
 
-## Interpreting the dashboard
+## Reading Activity
 
-**Computer** starts open. Its **Internet** and **Local Network** rows use
-the daemon’s classification of visible sockets. Press **Enter** on a network
-to see its endpoints. A dash means the rate is unavailable. Unclassified
-sockets and differences in sampling can keep zone rates from adding up
-to the chart totals.
+**Computer** starts open. Press **Enter** on **Internet** or **Local
+Network** to see endpoints. [Zone](AUTOMATIC-ZONES.md) rates can omit
+unclassified sockets. The plots scale each direction independently.
+A dash means a rate is unavailable. See [what is measured](TRAFFIC.md).
 
-An application with **both TCP and UDP** starts folded. Press **Enter** or
-**Space** on its name to see each protocol's state, socket count and rates.
-Press **Enter** on either protocol to inspect just its sockets. A single
-protocol opens directly. Edit priority, limits and rules on the application
-row. The app counts once even when expanded. Its rates add the available
-protocol samples. A trailing **+** on a rate means only one protocol has
-a usable sample.
+An application using both TCP and UDP starts folded. Press **Enter** or
+**Space** on its name to see a row per protocol. **Enter** on a protocol
+or a single-protocol app shows its sockets. A trailing **+** on a combined
+rate means only one protocol has a usable sample. Edit settings on the
+application row.
 
-**Unidentified** groups sockets without a single verified application by
-protocol. **Kernel TCP lifecycle** groups closing sockets by state.
-**Not running** lists saved applications with no observed running instance.
-Expand it and press **Enter** on a program to inspect its saved rules.
-Use **2** to edit individual rules. Group rows never grant permissions.
-Searching reveals matching entries inside collapsed groups. Clearing the
-filter restores the previous expansion state.
+**Unidentified** groups sockets without a single verified application.
+**Kernel TCP lifecycle** groups closing sockets. **Not running** lists
+saved applications with no observed running instance. Search also reveals
+matches inside collapsed groups.
 
-The plots show the most recent samples that fit, up to 60. Each direction
-scales to its own peak. Rates are differences between cumulative observed
-byte counts divided by elapsed sample time. TCP payload can include
-retransmissions. UDP counts come from successful API operations. Neither
-measurement proves network delivery. Unattributed bytes, when visible, are
-included in the plots and kept separate from named programs.
-
-The table keeps distinct users, executable revisions and Wine prefixes
-separate even when names match. Select a row to inspect the available
-identity and sockets. **Active** means a recent positive rate and a visible
-socket. **Open** and **Listening** describe socket state. **Sampled** can
-include traffic from a socket that has since closed. The demo also illustrates
-pending and blocked examples. A dash means the client has no usable rate.
-Counters restart after a change of daemon, observation epoch or visibility
-scope. Partial data can omit traffic.
-
-## Traffic settings, saved rules and app details
-
-At 80 columns or wider, the right pane follows the highlighted application.
-The accent border marks the focused pane. On smaller terminals, press
-**Tab** to open details full screen. Select a row
-to keep that application in view while traffic changes the sort order.
-The pane shows the executable, user, PIDs, Wine prefix when available,
-observed bytes, saved rule scopes and socket endpoints. For UDP, the fast
-path indicator uses recent socket observations.
+At 80 columns or wider the right pane follows the selection. **Tab**
+focuses details or opens them full screen on smaller terminals. Check the
+user, executable, PIDs, Wine prefix and saved scopes before making changes.
+**Tab** again returns to the selected cell.
 
 | Column | Meaning |
-|---|---|
-| P | Traffic priority. H, N and L mean High, Normal and Low. Priority needs a budget in the relevant direction. |
-| UL / DL | Configured upload and download limits. `2.5M` means 2.5 Mbit/s. A leading `~` marks rounding. The pane gives the exact rate. |
+| --- | --- |
+| P | Traffic priority. H, N and L mean High, Normal and Low. |
+| UL / DL | Upload and download limits. `2.5M` means 2.5 Mbit/s. A leading `~` marks rounding. |
 | IR / OR | Saved incoming and outgoing application rules. |
 | DOWN/s / UP/s | Sampled download and upload rates in bytes per second. |
 
-For **P**, **UL** and **DL**, a trailing **+** indicates additional settings
-for specific networks. **Zone** means only a network-specific limit is set.
-**Off** means no limit for that direction and scope. Check the pane for
-Internet and local network settings, budget directions, **Pending** changes
-and **Saved only** entries. Only an administrator connection can read traffic
-settings. **?** indicates unavailable data or missing application identity.
-Configured limits do not guarantee coverage of every socket.
-
-For **IR** and **OR**, **Not set**, **Unset** or a dash means there is no
-app-wide rule. **Scoped** means only narrower rules exist. **Allow+2** means
-an app-wide Allow and two scoped rules. Narrow rows abbreviate Allow, Block,
-Scoped, Disabled and Expired as **Alw**, **Blk**, **Scp**, **Dis** and **Exp**.
-The pane spells out the rules, ports, zones, protocol and expiry. Individual
-connections can have different outcomes under current policy.
+For a traffic setting, **+** marks additional network-specific settings.
+**Zone** means only a network-specific limit is set. For rules, **Scoped**
+means there are narrower rules only. **Allow+2** means one app-wide Allow
+and two scoped rules. **Not set**, **Unset** or a dash in a rule column
+means there is no app-wide rule. Check the details for exceptions.
 
 ## Editing an application
 
@@ -173,8 +135,9 @@ select a supported individual rule to change its action or disable it.
 Use **PgDn** if the scope spans multiple pages. Press **Enter** to save.
 The TUI checks the daemon's preview against the selected target and scope
 before sending the write. A mismatch cancels the save.
-Use the desktop for presets, process and zone scopes, endpoint policies,
-root sharing, specialized Wine consent and expired rules.
+Use the [desktop](../electron/README.md) for process and zone rules,
+endpoint policies, root sharing, specialized Wine consent and expired rules.
+Manage essential networking presets through the [administrator API](ESSENTIAL-NETWORKING.md).
 
 The daemon re-evaluates pending requests after a rule change. A winning
 Block can close matching established TCP connections. Check the user,

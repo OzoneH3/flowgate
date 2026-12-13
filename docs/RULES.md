@@ -1,97 +1,61 @@
-# Saved rule editor contract
+# Choosing a permission
 
-## Process-instance rules
+First check **who**, **where** and **for how long**. Compare the user,
+program path, Wine prefix if present, direction, protocol, endpoints and
+network with the daemon’s scope preview. A name, icon or parent process
+alone cannot authorize a connection.
 
-Primary capability `process-instance-rules-v1` adds explicit process targets with
-pinned native/session identity, process-tier precedence and inactive lifecycle
-metadata. Application rules remain unchanged. See [PROCESS-RULES.md](PROCESS-RULES.md)
-for schema3 preview/save/edit/delete, inventory, authorization and exact limitations.
-Earlier application-only scope/precedence descriptions below refer to legacy rules.
+| Intent | Choice | What can match later |
+| --- | --- | --- |
+| Answer a single request | **Once** | A retry can prompt again. The admitted connection can continue. |
+| Answer for a running process | **For a while** | New matching connections from that process in the same direction, until expiry, process exit or daemon restart |
+| Remember the reviewed scope | **Remember** in Pending, or the popup’s **always** action | Future requests matching the saved fields, subject to expiry and other rules |
+| Decide separately next time | **Ask** on a saved rule | A matching request waits for an answer when Ask wins |
 
+The daemon supports temporary choices of 15 seconds, 1, 5, 10 or 30 minutes,
+and 1 hour when advertised. Even a short process lease can cover other peers
+and ports. Check the duration shown. [Reported Wine connections](WINE.md)
+have their own choices and limits.
 
-Create from a current pending request; Edit from a saved rule. Ordinary Allow/Block
-stays quick. Once is ephemeral; one-hour remembers an absolute expiry; persistent
-has no expiry. The editor defaults to keeping the original absolute expiry.
-“One hour from now” is an explicit reset, never a side effect of Enable or editing.
-Expired rules remain visible and ineffective unless expiry is deliberately changed.
+## Edit a saved rule
 
-Application key, executable revision, UID and direction are immutable. New rules
-must match a current corroborated pending principal, never a display name/PID.
-Supported scope: TCP or UDP, remote IP/CIDR or explicit `*`, exact local and remote
-ports (zero means any), priority, enabled state and expiry. Local address/interface
-are unrestricted and the preview says so. No port ranges or domain matching.
-Incoming defaults to service port + remote address, unrestricted remote source
-port. Outgoing defaults to destination address/service, unrestricted local source
-port. Broadening requires an explicit visible scope edit. Persistent application
-identity retains the existing revision policy; it does not grant a runtime/prefix.
+Open **Window → Rule list** on the desktop. Inspect the rule’s user and
+target before changing its action or expiry. In **Activity** select the
+application or an eligible process to start from an observed target. The
+[terminal](TUI.md#editing-an-application) can edit supported application
+actions and traffic settings.
 
-Precedence (`policy.Precedes`, the same comparator the evaluator sorts with, and
-the source of the sentence shown in previews and explanations): among matching
-active rules (the newest saved setting of each program scope), higher target
-weight wins (network endpoint 5 › process 4 › application 3 › zone 2 › all
-programs 1); then higher
-priority; then a matching Local or Internet rule over All networks; then Deny › Allow › Ask; then a user rule over a preset; then the
-lexicographically smaller rule ID. No match asks.
+- **Allow** permits a match when it wins. **Deny** (Block) refuses it.
+  **Ask** requests a decision. A blank indicator means there is no setting
+  at that displayed scope. Other policy can still match.
+- Keep incoming and outgoing separate. For an incoming service check the
+  local port. For an outgoing connection check the remote port. Review
+  whether the rule covers TCP, UDP or both. Omitting an address, port or
+  protocol restriction broadens the scope.
+- Choose **Local Network**, **Internet** or all networks as appropriate.
+  [Automatic zones](AUTOMATIC-ZONES.md) can change with the network.
+- Ordinary supported application rules can follow updates at the same
+  verified identity and executable path. Moving a program or changing
+  account or Wine prefix can change its identity. Process rules bind a
+  specific native process instance. PID reuse does not transfer them.
+- [Shared Electron runtimes](ELECTRON-APPS.md) can have a best-effort match.
+  Read its limitations. Root sharing requires a separate explicit eligible
+  scope. [Administrator access](AUTHORIZATION.md) alone gives no application
+  permission to a root process.
 
-Traffic to this machine itself (loopback or this exact host address) is allowed
-by default (`default-localhost-allow`); only rules naming a loopback address or
-this exact host address apply to it, so a rule for any address (`*`) or a LAN
-prefix does not. Preview lists active overlaps with which rule wins and why;
-identical normalized scopes are rejected even if action/state/expiry differ, naming
-the existing rule to edit instead. This includes equivalent host and /32 or /128.
-Rules are bounded to 256, priority -1000..1000. Newly selected expiry must be in the
-future within 365 days or persistent; unchanged legacy/expired expiry is preserved.
+A changed target, expired preview or version conflict requires a fresh review.
+Disabling preserves the record. Deleting removes it. Check what other rule
+would take over before either change.
 
-Preview and Save share backend validation. Each edit includes backend generation
-and expected rule version. Stale edits fail; reload before trying again. Enable/
-Disable increments the version. No disconnected/read-only client can save, and
-mutations are never replayed after reconnect. SQLite commits the full candidate
-set transactionally before live policy changes: storage failure leaves old policy.
-Pending state remains ephemeral. Saving from a pending request rechecks identity;
-retained packet release still checks the original deadline and current fingerprint.
-Edits invalidate decided userspace caches and reevaluate current pending requests.
-If a matching edit settles an open request, a later Once answer to that
-request is refused. The request-linked final names the effective policy.
+## Why did a different rule win?
 
-Already admitted TCP connections continue: this editor does not disconnect them.
+[Endpoint permissions](NETWORK-ENDPOINTS.md) for a specific outgoing TCP
+address and port can override application policy **for every user and program**.
+For ordinary matches the target order is process, application, zone, then
+all programs. Priority and other tie breakers apply within those targets.
+Read the [evaluation order](SEMANTICS.md#which-rule-wins) for exceptions.
 
-SQLite tables/schema version are unchanged. JSON rule documents add optional
-`version`; old documents load at zero without changing direction or expiry.
-Older strict-decoding binaries reject new documents rather than silently ignoring
-edit versions. Back up the database before downgrading; rollback is not automatic.
-
-## Deletion concurrency
-
-Use `rule-delete` with the displayed backend generation and expected version;
-check, transaction and publication are atomic relative to edits. A stale delete
-cannot remove the edited rule. Fresh creation uses a new random ID; restart has a
-new generation. See [API.md](API.md) for capability, errors, retries and CLI.
-Legacy `rule` mutations now also require generation and expected version.
-Older clients omitting them are refused. Integrated Qt/Electron Delete controls
-use the dedicated conditional operation; Qt legacy toggles require the new
-`conditional-rule-mutation-v1` capability.
-No storage schema/table migration is required.
-
-## Rules for applications that are not running
-
-In Electron, expand **Not running**, then select the saved application or its
-**Local Network** / **Internet** child. Use the **In/Out** status cell or the
-**Incoming rules… / Outgoing rules…** buttons in Info View to add, edit, disable
-or delete rules. The application does not need to be running.
-
-For LAN-only access, keep a Local Network Allow and change the Internet rule to
-Deny. If the Internet rule does not exist, add Deny from the Internet child.
-New rules use the exact application/revision/user identity of an existing saved
-rule, and inherit its priority; no process or launcher identity is guessed.
-At equal priority, Internet Deny wins over an application-wide Allow for Internet
-traffic. Other explicit higher-priority rules still follow normal precedence.
-Existing rule edits preserve their network scope; Advanced creation can select a
-new scope. Apps with no saved identity still require a verified observed target.
-
-`conditional-rule-mutation-v1` advertises stale-safe legacy actions. Qt disables
-its legacy Enable/Disable controls without this capability. Legacy `rule`
-enable/disable/delete requests also require the displayed daemon
-generation and `expected_version`. Missing or stale conditions refuse before
-persistence and leave policy unchanged. A lost acknowledgement requires inspection
-of authoritative inventory; do not replay the mutation against a new generation
-or guessed version. Endpoint rules retain dedicated conditional deletion.
+Saving a rule changes policy. It can also settle matching pending requests.
+A newly winning Block can close an established TCP connection during active
+protection. Look in the [Decision log](DECISION-LOG.md) for the outcome of
+a particular request. Current Activity indicators can change after the event.
