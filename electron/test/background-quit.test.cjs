@@ -111,3 +111,48 @@ test('no-tray login keeps the main window unmapped, while ordinary no-tray start
     } finally { instance.close(); }
   }
 });
+
+test('tray distinguishes a disconnected queue from a verified zero and refreshes on reconnect', () => {
+  const module = { exports: {} };
+  let tip, menu;
+  const electron = {
+    nativeImage: { createFromPath: () => ({}) },
+    Menu: { buildFromTemplate: (entries) => entries },
+    Tray: class {
+      isDestroyed() { return false; }
+      setToolTip(value) { tip = value; }
+      setContextMenu(entries) { menu = entries; }
+      setImage() {}
+      on() {}
+      destroy() {}
+    },
+  };
+  vm.runInNewContext(background, {
+    module, __dirname: path.dirname(__dirname), setInterval, clearInterval,
+    require: name => name === 'electron' ? electron : name === 'node:child_process'
+      ? { execFile: () => {} } : require(name),
+  });
+  const control = {
+    connected: true, capabilities: ['continuous-firewall-v1'],
+    protection: { state: 'stopped', cleanup: 'confirmed', desired_mode: 'monitoring' },
+    events: [1, 2].map(id => ({ id, state: 'awaiting-decision', remainingMs: 2000 })),
+  };
+  const state = { control, observation: { connected: false } };
+  const main = { isDestroyed: () => false, setIcon() {} };
+  const instance = new module.exports.Background(main, new Set(), () => state, () => {}, () => {},
+    () => {}, () => {}, () => false, () => {});
+  try {
+    const check = (status, count) => {
+      instance.update(state);
+      assert.equal(tip, 'FlowGate · ' + status);
+      assert.equal(menu[1].label, 'Pending requests (' + count + ')');
+    };
+    check('2 pending · Monitoring only · protection stopped', 2);
+    control.connected = false;
+    check('Pending count unknown · Protection · disconnected / unknown', 'unknown');
+    control.connected = true;
+    check('2 pending · Monitoring only · protection stopped', 2);
+    control.events = [];
+    check('0 pending · Monitoring only · protection stopped', 0);
+  } finally { instance.close(); }
+});

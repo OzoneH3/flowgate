@@ -112,8 +112,8 @@ export class Background {
       if (!this.main.isDestroyed()) this.main.setIcon(on ? this.icons.window.on : this.icons.window.off);
     }
     if (!this.tray || this.tray.isDestroyed()) return;
-    const count = pending(state).length,
-      c = state.control;
+    const c = state.control;
+    const count = c.connected ? pending(state).length : undefined;
     const enforcement = c.capabilities?.includes(PROTECTION_CAPABILITY)
       ? stateProtection(state)
       : c.connected
@@ -127,11 +127,12 @@ export class Background {
     const signature = JSON.stringify([count, enforcement, udp]);
     if (signature === this.menuSignature) return;
     this.menuSignature = signature;
-    this.tray.setToolTip(`FlowGate · ${count} pending · ${enforcement}`);
+    const requests = count === undefined ? 'Pending count unknown' : `${count} pending`;
+    this.tray.setToolTip(`FlowGate · ${requests} · ${enforcement}`);
     this.tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: 'Open FlowGate', click: () => this.openFromTray() },
-        { label: `Pending requests (${count})`, click: () => this.show(true) },
+        { label: `Pending requests (${count ?? 'unknown'})`, click: () => this.show(true) },
         { type: 'separator' },
         { label: enforcement, enabled: false },
         { label: `Extended monitoring: ${udp}`, enabled: false },
