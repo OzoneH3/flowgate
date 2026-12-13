@@ -237,9 +237,9 @@ async function nativeShowing(page, window, pid) {
   verification.push({ kind: 'native-showing', ...shown });
 }
 
-// The paired-card tooltip depends on seat focus as well as the renderer's
+// An automatic card's tooltip depends on seat focus as well as the renderer's
 // active element. Record both before sampling it on a stock X11 desktop.
-async function verifyX11Tooltip(page, pid, fixtureCalls) {
+async function verifyX11Tooltip(page, pid, fixtureCalls, request) {
   function properties(id) {
     const data = measure('xprop', ['-id', id, '_NET_WM_PID', '_NET_WM_NAME']);
     return { id, pid: Number(data.match(/_NET_WM_PID[^=]*= (\d+)/)?.[1]),
@@ -302,7 +302,7 @@ async function verifyX11Tooltip(page, pid, fixtureCalls) {
   const route = await page.tabTo(button);
   states.push({phase:'keyboard-refocused', native:restored, route,
     renderer:await until(visible, 'Tooltip did not return on keyboard refocus')});
-  if (states.some(s => s.renderer.request !== 'inventory-request-atlas') ||
+  if (!request || states.some(s => s.renderer.request !== request) ||
       fixtureCalls.some(call => call.operation === 'decide')) throw Error('Selected request changed or a decision was submitted');
   verification.push({kind:'native-tooltip-focus-cycle', states, decisionSubmissions:0});
 }
@@ -329,11 +329,12 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
         await publish(state, 'electron', 'missing', [], [{ kind: 'missing', id: state.window, message: error.message }]);
         return;
       }
-      if (process.env.FLOWGATE_INVENTORY_X11_TOOLTIP === '1' && state.id === 'paired-local-request') {
-        await until(() => page.verify({selector:'#allowForAWhile', enabled:true}), 'Allow once not ready');
-        await verifyX11Tooltip(page, pid, fixtureCalls);
-      }
       if (state.tooltipAnchor) await page.watchTooltip(state.tooltipAnchor);
+      if (process.env.FLOWGATE_INVENTORY_X11_TOOLTIP === '1' &&
+          window.document === 'prompt.html' && !state.setup && state.tooltipAnchor === 'allowForAWhile') {
+        await until(() => page.verify({selector:'#allowForAWhile', enabled:true}), 'Allow once not ready');
+        await verifyX11Tooltip(page, pid, fixtureCalls, windowOf(window, state).query?.request);
+      }
       await perform(page, state.steps);
       if (state.ready) await until(() => page.verify(state.ready), 'Expected surface not displayed ' + JSON.stringify(state.ready), state.timeout);
       try {

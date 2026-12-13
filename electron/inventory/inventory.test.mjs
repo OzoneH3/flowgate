@@ -3,6 +3,7 @@ import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { bindDesktopAccount, matchesWindow, readProjectedControls } from './browser.mjs';
 import { identities, recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
@@ -165,6 +166,53 @@ test('a changed DOM order cannot assign another element’s accessible name or r
     { id: 'allow', role: 'button', text: 'Allow always', enabled: false },
   ]);
   assert.equal(calls.at(-1), 'Runtime.releaseObjectGroup');
+});
+
+test('both automatically opened permission fixtures trace keyboard focus on Allow once', () => {
+  for (const id of ['request-udp', 'request-pair']) {
+    const [state] = expected.journeys.find(j => j.id === id).states;
+    assert.equal(state.window, 'permission');
+    assert.equal(state.setup, undefined);
+    assert.equal(state.tooltipAnchor, 'allowForAWhile');
+    assert.deepEqual(state.steps.at(-1), { tabTo: '#allowForAWhile' });
+  }
+});
+
+test('one synchronous projection brackets the selected countdown before reading accessibility names', async () => {
+  let time = 1000;
+  const status = { innerText: '898 s left', closest: () => null };
+  const details = { dataset: { eventId: 'atlas' }, querySelector: id => id === '#requestStatusLine' ? status : null };
+  const row = { dataset: { id: 'atlas' } };
+  const root = {
+    localName: 'body', childNodes: [], children: [], dataset: {}, closest: () => null,
+    contains: e => e === status, matches: () => false, hasAttribute: () => false, getAttribute: () => null,
+    querySelectorAll: () => {
+      time += 30;
+      // Expose an inconsistent selection instead of copying the first sample.
+      row.dataset.id = 'beacon';
+      return [];
+    },
+  };
+  const document = {
+    querySelector: selector => ({ body: root, '#requestDetails': details })[selector],
+    querySelectorAll: selector => selector === '#requestRows tr[aria-selected="true"]' ? [row] : [],
+    getElementById: () => null, hasFocus: () => true,
+  };
+  let observation;
+  const { send } = editorCapture();
+  await readProjectedControls({ send: async (method, params) => {
+    if (method === 'Runtime.evaluate' && !params.returnByValue) {
+      ({ observation } = runInNewContext(params.expression, {
+        document, window: {}, Date: { now: () => time }, getComputedStyle: () => ({}),
+      }));
+    }
+    return send(method, params);
+  } }, 'body');
+  assert.equal(observation.projectionStartedAtMs, 1000);
+  assert.equal(observation.renderedAtMs, 1030);
+  assert.equal(observation.projectionFinishedAtMs, 1030);
+  assert.deepEqual({ ...observation.requestTimerAtStart }, { eventId: 'atlas', selectedId: 'atlas', text: '898 s left' });
+  assert.deepEqual({ ...observation.requestTimerAtEnd }, { eventId: 'atlas', selectedId: 'beacon', text: '898 s left' });
 });
 
 function editorCapture({ transitions = 0, mismatch } = {}) {

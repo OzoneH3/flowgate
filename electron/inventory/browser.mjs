@@ -360,8 +360,8 @@ function ruleEditorSnapshot(root = document) {
 }
 
 function projectDOM(selector, snapshotEditor, trackRuleEditor) {
+  const projectionStartedAtMs = Date.now();
   const root = document.querySelector(selector);
-  const all = [root, ...root.querySelectorAll('*')];
   const supported = new Set(['main', 'aside', 'header', 'footer', 'section', 'nav', 'dialog',
     'details', 'summary', 'fieldset', 'legend', 'button', 'a', 'input', 'textarea',
     'select', 'output', 'table', 'caption', 'thead', 'tbody', 'tr', 'th', 'td',
@@ -392,7 +392,21 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
     }
     return true;
   };
-  for (const e of all) {
+  // The synchronous walk blocks renderer ticks. Record the displayed timer
+  // and its owner on both sides, before the asynchronous accessibility read.
+  const requestTimer = () => {
+    const details = document.querySelector('#requestDetails');
+    const line = details?.querySelector('#requestStatusLine');
+    if (!details?.dataset.eventId || !line || !root.contains(line) || !visible(line)) return null;
+    const rows = document.querySelectorAll('#requestRows tr[aria-selected="true"]');
+    return {
+      eventId: details.dataset.eventId,
+      selectedId: rows.length === 1 ? rows[0].dataset.id ?? null : null,
+      text: clean(line.innerText),
+    };
+  };
+  const requestTimerAtStart = requestTimer();
+  for (const e of [root, ...root.querySelectorAll('*')]) {
     if (!visible(e)) continue;
     const tag = e.localName;
     const native = supported.has(tag);
@@ -454,6 +468,8 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
     }),
   );
   const observation = {
+    projectionStartedAtMs,
+    requestTimerAtStart,
     renderedAtMs: Date.now(),
     documentFocused: document.hasFocus(),
     visibility: document.visibilityState,
@@ -465,6 +481,8 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
     tooltipTransition: window.finishInventoryTooltip?.(),
   };
   const ruleEditor = snapshotEditor(root);
+  observation.requestTimerAtEnd = requestTimer();
+  observation.projectionFinishedAtMs = Date.now();
   return { controls, elements, observation,
     ruleEditor: ruleEditor.state || trackRuleEditor || root.id === 'ruleEditor' ? ruleEditor : null };
 }
