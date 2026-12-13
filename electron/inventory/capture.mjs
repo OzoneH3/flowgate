@@ -360,8 +360,8 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
       const udp = state.udpBadgeReady ? await waitForUdpBadge(page, fixtureCalls, state.ready) : null;
       const controls = await page.capture(root, observation => {
         verification.push({ kind: 'renderer-capture', ...observation });
-        if (state.requestClock) verifyRequestClock(observation);
-      });
+        if (state.requestClock) verifyRequestClock(observation, state.requestClockBoundary);
+      }, state.requestClockBoundary);
       if (udp) {
         const badge = controls.find(control => control.id === 'extendedBadge');
         if (badge?.text !== udp.renderer.text || badge.accessibleName !== udp.renderer.accessibleName)

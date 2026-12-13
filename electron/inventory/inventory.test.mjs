@@ -5,7 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { backgroundReady, bindDesktopAccount, captureOutput, matchesWindow, readProjectedControls, verifyRequestClock, watchPermissionResult } from './browser.mjs';
+import { backgroundReady, bindDesktopAccount, captureOutput, matchesWindow, projectOnRequestClock, readProjectedControls, verifyRequestClock, watchPermissionResult } from './browser.mjs';
 import { identities, recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const expected = JSON.parse(await readFile(new URL('./expected.json', import.meta.url), 'utf8'));
@@ -274,6 +274,62 @@ test('the countdown must match the selected request and exact published time acr
   for (const key of ['requestTimerAtStart', 'requestTimerAtEnd'])
     for (const change of [{ selectedId: 'other' }, { eventId: 'other' }, { text: '898 s left' }])
       assert.throws(() => verifyRequestClock({ ...sample, [key]: { ...card, ...change } }), /countdown/);
+});
+
+test('a clock boundary must advance on the same selection within the capture budget', () => {
+  const states = expected.journeys.flatMap(j => j.states);
+  assert.deepEqual(states.filter(s => s.requestClockBoundary), states.filter(s => s.requestClock));
+  const card = { eventId: 'atlas', selectedId: 'atlas', text: '899 s left' };
+  const boundary = { eventId: 'atlas', generation: 'gen', deadline: requestClock.deadline,
+    publication: 6, observedAtMs: 200, startedAtMs: 250 };
+  const sample = { requestClock, requestTimerAtStart: card, requestTimerAtEnd: card,
+    requestClockBoundary: boundary, projectionStartedAtMs: 1250 };
+  verifyRequestClock(sample, true);
+  assert.throws(() => verifyRequestClock({ ...sample, projectionStartedAtMs: 1251 }), /countdown/);
+  assert.throws(() => verifyRequestClock({ ...sample, requestClockBoundary: null }, true), /advance/);
+  for (const change of [{ eventId: 'other' }, { generation: 'other' }, { deadline: 'other' },
+    { publication: 0 }, { publication: 7 }, { publication: 8 }, { publication: 1.5 },
+    { observedAtMs: 251 }, { startedAtMs: 1001 }, { startedAtMs: 249 }])
+    assert.throws(() => verifyRequestClock({ ...sample, requestClockBoundary: { ...boundary, ...change } }, true), /advance/);
+});
+
+test('one projection follows the next real publication, with no replay on a changed or stalled card', async () => {
+  for (const mode of ['published', 'timeout', 'different request', 'generation', 'deadline', 'regression']) {
+    const line = { dataset: { requestClock: JSON.stringify(requestClock) } };
+    const details = { dataset: { eventId: 'atlas' }, querySelector: () => line };
+    const row = { dataset: { id: 'atlas' } };
+    let notify, timeout, stopped = false, cleared = false, projections = 0;
+    const run = runInNewContext('(' + projectOnRequestClock.toString() + ')', {
+      Date: { now: () => 1010 },
+      document: { querySelector: () => details, querySelectorAll: () => [row] },
+      MutationObserver: class {
+        constructor(fn) { notify = fn; }
+        observe(target) { assert.equal(target, details); }
+        disconnect() { stopped = true; }
+      },
+      setTimeout(fn, ms) { assert.equal(ms, 1000); timeout = fn; return 42; },
+      clearTimeout(id) { assert.equal(id, 42); cleared = true; },
+    });
+    const result = run(() => { projections++; return { observation: {} }; });
+    notify(); // Re-rendering the current frame cannot satisfy the wait.
+    assert.equal(projections, 0);
+    const next = { ...requestClock, publication: 8, observedAtMs: 1100 };
+    if (mode === 'different request') row.dataset.id = 'beacon';
+    if (mode === 'generation') next.generation = 'other';
+    if (mode === 'deadline') next.deadline = 'other';
+    if (mode === 'regression') next.publication = 5;
+    line.dataset.requestClock = JSON.stringify(next);
+    if (mode === 'timeout') timeout();
+    else notify();
+    if (mode === 'published') {
+      assert.equal((await result).observation.requestClockBoundary.publication, 7);
+      assert.equal(projections, 1);
+    } else {
+      await assert.rejects(result, /selected request/i);
+      assert.equal(projections, 0);
+    }
+    assert.ok(stopped && cleared);
+  }
 });
 
 async function projectTimer(change) {

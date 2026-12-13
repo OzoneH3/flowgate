@@ -287,10 +287,10 @@ class Page {
       };
     }, [anchorId]);
   }
-  async capture(root, observe) {
+  async capture(root, observe, waitForClock = false) {
     await this.assertIdentity();
     if (!await this.verify({ selector: root })) throw Error('Capture root is not displayed: ' + root);
-    return readProjectedControls(this.cdp, root, observe);
+    return readProjectedControls(this.cdp, root, observe, waitForClock);
   }
   close() { this.cdp.close(); }
 }
@@ -327,7 +327,7 @@ export function watchPermissionResult() {
 
 // A label can straddle a second boundary while the renderer waits for its
 // next update. Verify it against the frame used by the selected card.
-export function verifyRequestClock(observation) {
+export function verifyRequestClock(observation, requireBoundary = false) {
   const { requestClock: clock, requestTimerAtStart: start, requestTimerAtEnd: end } = observation;
   if (!clock || !start || !end || typeof clock.eventId !== 'string' || !clock.eventId ||
       typeof clock.generation !== 'string' || !clock.generation || typeof clock.deadline !== 'string' ||
@@ -335,18 +335,68 @@ export function verifyRequestClock(observation) {
       !Number.isSafeInteger(clock.publication) || clock.publication < 1 ||
       !Number.isSafeInteger(clock.observedAtMs) || !Number.isSafeInteger(observation.projectionStartedAtMs) ||
       clock.observedAtMs > observation.projectionStartedAtMs ||
+      observation.projectionStartedAtMs - clock.observedAtMs > 250 ||
       !Number.isFinite(clock.serverNow) || !Number.isFinite(clock.remainingMs) || clock.remainingMs <= 0 ||
       Date.parse(clock.deadline) - clock.serverNow !== clock.remainingMs ||
       [start, end].some(t => t.eventId !== clock.eventId || t.selectedId !== clock.eventId ||
         t.text !== Math.ceil(clock.remainingMs / 1000) + ' s left'))
     throw Error('Selected countdown differs from the rendered request clock');
+  const before = observation.requestClockBoundary;
+  if (requireBoundary && (!before || before.eventId !== clock.eventId ||
+      before.generation !== clock.generation || before.deadline !== clock.deadline ||
+      !Number.isSafeInteger(before.publication) || before.publication < 1 || before.publication >= clock.publication ||
+      !Number.isSafeInteger(before.startedAtMs) || !Number.isSafeInteger(before.observedAtMs) ||
+      before.observedAtMs > before.startedAtMs || before.startedAtMs > clock.observedAtMs ||
+      observation.projectionStartedAtMs - before.startedAtMs > 1000))
+    throw Error('Selected countdown did not advance on the same request');
 }
 
-export async function readProjectedControls(cdp, selector, observe) {
+// Start a single projection on the next real update, in the renderer task
+// that published it. Native window checks can otherwise end between ticks.
+export function projectOnRequestClock(project) {
+  const details = document.querySelector('#requestDetails');
+  const read = () => {
+    const clock = JSON.parse(details?.querySelector('#requestStatusLine')?.dataset.requestClock ?? 'null');
+    const rows = document.querySelectorAll('#requestRows tr[aria-selected="true"]');
+    if (!clock?.eventId || details.dataset.eventId !== clock.eventId ||
+        rows.length !== 1 || rows[0].dataset.id !== clock.eventId ||
+        !Number.isSafeInteger(clock.publication) || clock.publication < 1)
+      throw Error('Missing selected request clock');
+    return clock;
+  };
+  const startedAtMs = Date.now();
+  const { eventId, generation, deadline, publication, observedAtMs } = read();
+  return new Promise((resolve, reject) => {
+    const stop = () => { observer.disconnect(); clearTimeout(timer); };
+    const observer = new MutationObserver(() => {
+      try {
+        const next = read();
+        if (next.eventId !== eventId || next.generation !== generation || next.deadline !== deadline ||
+            next.publication < publication || next.observedAtMs < observedAtMs)
+          throw Error('Selected request changed while waiting for the countdown');
+        if (next.publication === publication) return;
+        stop();
+        const snapshot = project();
+        snapshot.observation.requestClockBoundary = { startedAtMs, eventId, generation, deadline, publication, observedAtMs };
+        resolve(snapshot);
+      } catch (error) {
+        stop();
+        reject(error);
+      }
+    });
+    const timer = setTimeout(() => {
+      stop();
+      reject(Error('Selected request countdown stopped updating'));
+    }, 1000);
+    observer.observe(details, { subtree: true, attributes: true, attributeFilter: ['data-request-clock', 'data-event-id'] });
+  });
+}
+
+export async function readProjectedControls(cdp, selector, observe, waitForClock = false) {
   const ruleEditorReads = [];
   const maxAttempts = 3;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const { controls, observation, editorRead } = await readProjection(cdp, selector, Boolean(observe), ruleEditorReads.length > 0);
+    const { controls, observation, editorRead } = await readProjection(cdp, selector, Boolean(observe), ruleEditorReads.length > 0, waitForClock);
     if (editorRead) ruleEditorReads.push({ attempt, ...editorRead });
     const evidence = ruleEditorReads.length ? { ...observation, ruleEditorReads } : observation;
     if (!editorRead?.retryReason) {
@@ -362,17 +412,20 @@ export async function readProjectedControls(cdp, selector, observe) {
   }
 }
 
-async function readProjection(cdp, selector, observe, trackRuleEditor) {
+async function readProjection(cdp, selector, observe, trackRuleEditor, waitForClock) {
   // Capture the elements and their displayed state in one renderer evaluation.
   // An ordinal in a separately read DOM tree can point to a different element
   // when a sibling is inserted or removed between protocol calls.
   const objectGroup = 'flowgate-control-capture';
+  const project = '(' + projectDOM.toString() + ')(' + JSON.stringify(selector) + ', ' +
+    ruleEditorSnapshot.toString() + ', ' + trackRuleEditor + ')';
   const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', {
-    expression: '(' + projectDOM.toString() + ')(' + JSON.stringify(selector) + ', ' + ruleEditorSnapshot.toString() + ', ' + trackRuleEditor + ')',
-    objectGroup,
+    expression: waitForClock ? '(' + projectOnRequestClock.toString() + ')(() => ' + project + ')' : project,
+    awaitPromise: waitForClock, objectGroup,
   });
   try {
-    if (exceptionDetails || !result.objectId) throw Error('Could not project ' + selector);
+    if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text);
+    if (!result.objectId) throw Error('Could not project ' + selector);
     const { result: properties } = await cdp.send('Runtime.getProperties', {
       objectId: result.objectId, ownProperties: true,
     });
