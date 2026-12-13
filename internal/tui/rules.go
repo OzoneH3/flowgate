@@ -45,6 +45,9 @@ func savedRules(r daemon.Response) ruleBook {
 
 func (b ruleBook) describe(row *appRow) {
 	row.saved = nil
+	for _, child := range row.protocols {
+		child.saved = nil
+	}
 	a := row.app
 	if b.byKey == nil || a.Key == "" || a.Revision == "" || a.Executable == "" {
 		return
@@ -63,6 +66,9 @@ func (b ruleBook) describe(row *appRow) {
 		d.AddApplicationRule(id, rule, b.at, a)
 	}
 	row.saved = s
+	for _, child := range row.protocols {
+		child.saved = s
+	}
 }
 
 func ruleWord(r *daemon.PolicyRuleRef) (string, color) {

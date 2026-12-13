@@ -140,6 +140,8 @@ func protocol(src string) string {
 type appRow struct {
 	id, name, proto, state string
 	kind                   activityKind
+	protocols              []*appRow
+	appNumber              int
 	summary                string
 	sockets                int
 	rate                   rate
@@ -242,7 +244,10 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 			rows[id] = row
 		}
 	}
+	// Ledger counters stay per transport. Group only after each transport
+	// has its own identity, state, rates and endpoints, before sorting.
 	result := make([]appRow, 0, len(rows))
+	byApp := make(map[string]int)
 	for _, row := range rows {
 		slices.Sort(row.endpoints)
 		slices.Sort(row.pids)
@@ -252,6 +257,23 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 		}
 		if row.name == "" {
 			row.name = "Unnamed"
+		}
+		if row.app.Key != "" && row.app.Revision != "" && (row.proto == "TCP" || row.proto == "UDP") {
+			// A stable selection survives the arrival or departure of either
+			// transport. Never group on the process name or socket address.
+			a := row.app
+			id := fmt.Sprintf("app:%d:%q:%q:%q:%q:%q", row.uid, a.Key, a.Revision, a.Kind, a.Runtime, a.Prefix)
+			if i, ok := byApp[id]; ok {
+				prev := result[i]
+				if prev.proto != row.proto && len(prev.protocols) == 0 &&
+					(prev.sockets == 0 || row.sockets == 0 || sameApplication(prev.app, a)) {
+					result[i] = joinProtocols(prev, *row)
+					continue
+				}
+			} else {
+				byApp[id] = len(result)
+				row.id = id
+			}
 		}
 		result = append(result, *row)
 	}

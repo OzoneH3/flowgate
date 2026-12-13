@@ -232,7 +232,7 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 		m.details = false
 	case "enter":
 		if row := m.currentRow(); row != nil {
-			if row.kind.group() {
+			if row.expandable() && !m.details {
 				m.toggleGroup(row)
 				return nil
 			}

@@ -108,8 +108,10 @@ func TestIncomingReviewAndInspect(t *testing.T) {
 	now := time.Now()
 	m.resetDemo(now)
 	m.key("enter", now, false)
+	m.key("down", now, false)
+	m.key("enter", now, false)
 	s, _ := m.render(80, 24, now)
-	if !strings.Contains(plain(s), "203.0.113.11:443") {
+	if !m.details || !strings.Contains(plain(s), "203.0.113.11:443") || strings.Contains(plain(s), "198.51.100.9:443") {
 		t.Fatal(plain(s))
 	}
 	m.key("p", now, false)

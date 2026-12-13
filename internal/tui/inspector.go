@@ -157,7 +157,15 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		p.ruleScopes(row)
 		return
 	}
-	p.field(row.proto, row.state, stateInk(row.state))
+	if len(row.protocols) > 0 {
+		tcp, udp := row.protocols[0], row.protocols[1]
+		p.field("TCP "+tcp.state, "UDP "+udp.state, stateInk(udp.state))
+		if row.partialRate() {
+			p.line("+ marks a rate from one protocol only", amber)
+		}
+	} else {
+		p.field(row.proto, row.state, stateInk(row.state))
+	}
 	if row.app.Key != "" {
 		p.field(row.app.Kind, fmt.Sprintf("UID %d", row.uid), text)
 	} else {
@@ -167,12 +175,17 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		label, ink := row.fastPath(now)
 		p.field("Fast path", label, ink)
 	}
-	p.section("Saved rules")
-	for _, dir := range []string{"Incoming", "Outgoing"} {
-		label, ink := row.saved.label(dir == "Incoming", false)
-		p.field(dir, label, ink)
+	if row.kind == protocolRow {
+		p.field("Down/s", speed(row.rate.down, row.rate.known), cyan)
+		p.field("Up/s", speed(row.rate.up, row.rate.known), lime)
+	} else {
+		p.section("Saved rules")
+		for _, dir := range []string{"Incoming", "Outgoing"} {
+			label, ink := row.saved.label(dir == "Incoming", false)
+			p.field(dir, label, ink)
+		}
+		p.limits(row, v, now)
 	}
-	p.limits(row, v, now)
 	if row.app.Executable != "" {
 		p.section("Program")
 		p.line(row.app.Executable, text)
@@ -197,7 +210,13 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		p.field("Uploaded", bytesLabel(row.usage.Uploaded), lime)
 	}
 	p.field("Sockets", strconv.Itoa(row.sockets), text)
-	p.ruleScopes(row)
+	if len(row.protocols) > 0 {
+		label, ink := row.fastPath(now)
+		p.field("UDP fast path", label, ink)
+	}
+	if row.kind != protocolRow {
+		p.ruleScopes(row)
+	}
 	if len(row.endpoints) > 0 {
 		p.section("Local / Remote / State")
 		for _, ep := range row.endpoints {

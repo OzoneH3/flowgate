@@ -51,8 +51,10 @@ Use **↑** and **↓** to select an application. **P** shows traffic priority,
 **UL** and **DL** show upload and download limits, and **IR** and **OR**
 show saved incoming and outgoing rules. The right pane follows the selection. Press
 **Tab** to focus the pane and **Tab** again to return to the same cell.
-Press **v** to hide or show the side pane. On the app name, **Enter** opens
-sockets. Select a setting with **← →** and press **Enter** to edit it.
+Press **v** to hide or show the side pane. If an app uses both TCP and UDP,
+**Enter** on its name expands the two protocols. **Enter** on a protocol
+or a single-protocol app opens its sockets. Select a setting on the app
+row with **← →** and press **Enter** to edit it.
 Choose a priority or rule action, or type a limit. Press **Enter** to save
 and close the editor. **Esc** cancels. Rule changes can affect pending requests.
 

@@ -123,7 +123,16 @@ func matches(find string, values ...string) bool {
 	return false
 }
 
-func appMatches(a appRow, find string) bool {
+func (m *model) appMatches(a *appRow, find string) bool {
+	if m.active && a.state != "Active" {
+		return false
+	}
+	if find == "" {
+		return true
+	}
+	if len(a.protocols) > 0 {
+		return slices.ContainsFunc(a.protocols, func(part *appRow) bool { return m.appMatches(part, find) })
+	}
 	if a.app.Key == "" && matches(find, "Unidentified") {
 		return true
 	}
@@ -144,10 +153,14 @@ func (m *model) sortArrow() string {
 
 func (m *model) filterApps() {
 	find := strings.ToLower(m.search[activityTab])
+	var parent string
+	if row := m.currentRow(); row != nil && row.kind == protocolRow {
+		parent = strings.TrimSuffix(row.id, "/"+row.proto)
+	}
 	m.apps = m.apps[:0]
-	for _, a := range m.sourceApps {
-		if (!m.active || a.state == "Active") && appMatches(a, find) {
-			m.apps = append(m.apps, a)
+	for i := range m.sourceApps {
+		if m.appMatches(&m.sourceApps[i], find) {
+			m.apps = append(m.apps, m.sourceApps[i])
 		}
 	}
 	if m.order != sortTraffic || m.reverse {
@@ -160,6 +173,9 @@ func (m *model) filterApps() {
 		})
 	}
 	m.buildTree(find)
+	if parent != "" && m.rowIndex() < 0 {
+		m.selected, m.details, m.paneScroll = parent, false, 0
+	}
 	m.checkSelection()
 }
 
@@ -295,7 +311,7 @@ func (m *model) navKey(key string, now time.Time) bool {
 			m.column = min(m.column+1, outgoingField)
 		}
 	case " ":
-		if row := m.currentRow(); row != nil && row.kind.group() {
+		if row := m.currentRow(); row != nil && row.expandable() {
 			m.toggleGroup(row)
 		}
 	case "left":

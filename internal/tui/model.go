@@ -140,9 +140,18 @@ func (m *model) update(r daemon.Response, now time.Time) {
 
 func (m *model) updateApps() {
 	m.sourceApps = m.meter.apps(m.activity)
+	var open map[string]bool
 	for i := range m.sourceApps {
-		m.rules.describe(&m.sourceApps[i])
+		row := &m.sourceApps[i]
+		m.rules.describe(row)
+		if m.tree.openApps[row.id] {
+			if open == nil {
+				open = make(map[string]bool)
+			}
+			open[row.id] = true
+		}
 	}
+	m.tree.openApps = open
 	m.filterApps()
 }
 

@@ -177,12 +177,23 @@ func (m *model) statsPage() page {
 				p.status += " · partial"
 			}
 		} else if m.demo {
-			for _, a := range m.sourceApps {
-				if a.usage == nil {
-					continue
+			for i := range m.sourceApps {
+				a := &m.sourceApps[i]
+				parts := a.protocols
+				if len(parts) == 0 {
+					parts = []*appRow{a}
 				}
-				entries = append(entries, accounting.Entry{ID: a.id,
-					Application: accounting.Application{Name: a.name, Kind: a.app.Kind, Key: a.app.Key}, UID: a.uid, Source: accounting.TCP, Uploaded: a.usage.Uploaded, Downloaded: a.usage.Downloaded})
+				for _, part := range parts {
+					if part.usage == nil {
+						continue
+					}
+					source := accounting.TCP
+					if part.proto == "UDP" {
+						source = accounting.UDP
+					}
+					entries = append(entries, accounting.Entry{ID: part.id,
+						Application: accounting.Application{Name: a.name, Kind: a.app.Kind, Key: a.app.Key}, UID: a.uid, Source: source, Uploaded: part.usage.Uploaded, Downloaded: part.usage.Downloaded})
+				}
 			}
 		} else {
 			p.empty = m.meter.label

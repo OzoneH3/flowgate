@@ -21,15 +21,18 @@ const (
 	networkRow
 	closingRow
 	inactiveRow
+	protocolRow
 )
 
 func (k activityKind) group() bool { return k >= computerGroup && k <= inactiveGroup }
 
+func (a *appRow) expandable() bool { return a.kind.group() || len(a.protocols) != 0 }
+
 type activityTree struct {
-	rows               []*appRow
-	first              int
-	appStart, appCount int
-	toggled            [inactiveGroup + 1]bool
+	rows            []*appRow
+	first, appCount int
+	toggled         [inactiveGroup + 1]bool
+	openApps        map[string]bool
 }
 
 func countLabel(n int, unit string) string {
@@ -41,6 +44,10 @@ func countLabel(n int, unit string) string {
 
 func (m *model) expanded(k activityKind) bool {
 	return m.search[activityTab] != "" || (k == computerGroup) != m.tree.toggled[k]
+}
+
+func (m *model) appExpanded(row *appRow) bool {
+	return m.search[activityTab] != "" || m.tree.openApps[row.id]
 }
 
 func (m *model) rowIndex() int {
@@ -66,7 +73,17 @@ func (m *model) toggleGroup(row *appRow) {
 		return
 	}
 	m.selected, m.paneFocus, m.paneScroll, m.column = row.id, false, 0, rowField
-	m.tree.toggled[row.kind] = !m.tree.toggled[row.kind]
+	switch {
+	case row.kind.group():
+		m.tree.toggled[row.kind] = !m.tree.toggled[row.kind]
+	case m.tree.openApps[row.id]:
+		delete(m.tree.openApps, row.id)
+	default:
+		if m.tree.openApps == nil {
+			m.tree.openApps = make(map[string]bool)
+		}
+		m.tree.openApps[row.id] = true
+	}
 	m.buildTree("")
 	m.note = ""
 }
@@ -152,6 +169,7 @@ func (m *model) buildTree(find string) {
 		if a.app.Key == "" {
 			unknown = append(unknown, a)
 		} else {
+			a.appNumber = len(running) + 1
 			running = append(running, a)
 		}
 	}
@@ -170,6 +188,15 @@ func (m *model) buildTree(find string) {
 				first = len(rows)
 			}
 			rows = append(rows, child)
+			if len(child.protocols) > 0 && m.appExpanded(child) {
+				for _, part := range child.protocols {
+					if !m.appMatches(part, find) {
+						continue
+					}
+					part.appNumber = child.appNumber
+					rows = append(rows, part)
+				}
+			}
 		}
 	}
 	var live []*appRow
@@ -181,10 +208,10 @@ func (m *model) buildTree(find string) {
 		}
 	}
 	computer.state = countLabel(len(running), "app")
-	m.tree.appStart, m.tree.appCount = 1+len(live), len(running)
+	m.tree.appCount = len(running)
 	add(computer, append(live, running...))
 	if len(running) > 0 && m.expanded(computerGroup) {
-		first = m.tree.appStart
+		first = 1 + len(live)
 	}
 	if len(unknown) > 0 {
 		unresolved := &appRow{id: "group:unknown", name: "Unidentified", kind: unidentifiedGroup, summary: "No single verified application. Open a protocol row to inspect its sockets."}

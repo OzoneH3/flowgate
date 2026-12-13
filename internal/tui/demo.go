@@ -42,9 +42,9 @@ func (m *model) resetDemo(now time.Time) {
 	add("Atlas", "wine", "outgoing", "udp", "192.0.2.10:52318", "203.0.113.7:4040")
 	add("Beacon", "native", "incoming", "tcp", "192.0.2.10:8443", "198.51.100.8:52003")
 	m.apps = []appRow{
-		{id: "web", name: "Browser", proto: "TCP", state: "Active", sockets: 2, pids: []string{"4102", "4140"},
-			usage:     &accounting.Entry{Downloaded: "408380224", Uploaded: "3226670"},
-			endpoints: []string{"192.0.2.10:50802  /  203.0.113.11:443  Established", "192.0.2.10:50803  /  198.51.100.9:443  Established"}},
+		{id: "web", name: "Browser", proto: "TCP", state: "Active", sockets: 1, pids: []string{"4102"},
+			usage:     &accounting.Entry{Downloaded: "367542202", Uploaded: "2904003"},
+			endpoints: []string{"192.0.2.10:50802  /  203.0.113.11:443  Established"}},
 		{id: "sync", name: "Sync", proto: "TCP", state: "Active", sockets: 1, pids: []string{"8010"},
 			usage:     &accounting.Entry{Downloaded: "13094341", Uploaded: "18444"},
 			endpoints: []string{"192.0.2.10:50804  /  198.51.100.6:443  Established"}},
@@ -89,6 +89,13 @@ func (m *model) resetDemo(now time.Time) {
 		}
 		m.rules.describe(row)
 	}
+	udp := m.apps[0]
+	udp.proto, udp.state = "UDP", "Open"
+	udp.pids = []string{"4140"}
+	udp.usage = &accounting.Entry{Downloaded: "40838022", Uploaded: "322667"}
+	udp.endpoints = []string{"192.0.2.10:50803  /  198.51.100.9:443  Connected"}
+	udp.rate.known = true
+	m.apps[0] = joinProtocols(m.apps[0], udp)
 	m.sourceApps = m.apps
 	m.apps = nil
 	// The demo exercises the same zone and closing-socket projection as the
@@ -106,9 +113,11 @@ func (m *model) resetDemo(now time.Time) {
 	closing.Socket.State, closing.State, closing.OwnershipCategory = 6, "TIME_WAIT", "no-userspace-inode"
 	m.activity = &identity.ActivitySnapshot{Complete: true, Rows: []identity.ActivityRow{unknown, closing}}
 	m.sourceApps = append(m.sourceApps, m.meter.apps(m.activity)...)
+	datagram := socket("udp", "192.0.2.10:50803", "198.51.100.9:443", "internet")
+	datagram.State = "Connected"
 	m.activity.Rows = append(m.activity.Rows,
 		socket("tcp", "192.0.2.10:50802", "203.0.113.11:443", "internet"),
-		socket("tcp", "192.0.2.10:50803", "198.51.100.9:443", "internet"),
+		datagram,
 		socket("tcp", "192.0.2.10:50804", "198.51.100.6:443", "internet"))
 	m.log.Records = []decisionlog.Record{
 		{ID: "demo-2", Sequence: "2", Time: now.Add(-4 * time.Second), Kind: "final",
@@ -139,7 +148,8 @@ func (m *model) tickDemo(t time.Time) {
 	for i, p := range []float64{.7, .3} {
 		m.sourceApps[i].rate = rate{v.down * p, v.up * p, true}
 	}
-	for i, share := range []float64{.4, .3, .3} {
+	m.sourceApps[0].protocols[0].rate = m.sourceApps[0].rate
+	for i, share := range []float64{.7, 0, .3} {
 		d, u := share*v.down, share*v.up
 		m.activity.Rows[i+2].Traffic = identity.Traffic{Available: true, DownloadRate: &d, UploadRate: &u}
 	}

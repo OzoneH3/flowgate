@@ -55,10 +55,12 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		hint = "↑↓ row  Space/Enter expand or collapse  Tab details  / find"
 	} else if row != nil && row.kind == inactiveRow {
 		hint = "↑↓ row  Enter saved details  2 Rules  / find  Esc back"
-	} else if row != nil && row.app.Key == "" {
+	} else if row != nil && (row.app.Key == "" || row.kind == protocolRow) {
 		hint = "↑↓ row  Enter sockets  Tab details  / find  Esc back"
 	} else if m.column != 0 {
 		hint = "←→ column  Enter edit " + fieldNames[m.column] + "  Tab details  Esc back"
+	} else if row != nil && len(row.protocols) > 0 {
+		hint = "↑↓ row  Space/Enter TCP + UDP  ←→ column  Tab details"
 	}
 	if m.paneFocus {
 		hint = "↑↓ scroll  PgUp/Dn page  Tab list  Esc back  p pending  q"
@@ -102,8 +104,8 @@ func stateInk(state string) color {
 func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	title := "Applications"
 	idx := m.rowIndex()
-	if idx >= 0 && m.tree.rows[idx].kind == applicationRow && m.tree.rows[idx].app.Key != "" {
-		title += fmt.Sprintf("  %d/%d", idx-m.tree.appStart+1, m.tree.appCount)
+	if idx >= 0 && m.tree.rows[idx].appNumber > 0 {
+		title += fmt.Sprintf("  %d/%d", m.tree.rows[idx].appNumber, m.tree.appCount)
 	}
 	title += " · " + m.sortArrow() + " " + sortNames[m.order]
 	if m.active {
@@ -183,8 +185,18 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 			back = panel
 			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
 		}
-		s.right(down, yy, rateLabel(row.rate.down, row.rate.known, rateW), cyan, back, false)
-		s.right(up, yy, rateLabel(row.rate.up, row.rate.known, rateW), lime, back, false)
+		s.right(down, yy, row.rateText(row.rate.down, rateW), cyan, back, false)
+		s.right(up, yy, row.rateText(row.rate.up, rateW), lime, back, false)
+		if row.kind == protocolRow {
+			branch := "╰─ "
+			if i := start + j + 1; i < len(m.tree.rows) && m.tree.rows[i].kind == protocolRow {
+				branch = "├─ "
+			}
+			s.put(6, yy, branch+row.proto, cyan, back, focused)
+			s.put(13, yy, row.state, stateInk(row.state), back, focused)
+			s.put(23, yy, clip(countLabel(row.sockets, "socket"), down-rateW-24), muted, back, false)
+			continue
+		}
 		if row.kind.group() {
 			marker := "[+]"
 			if m.expanded(row.kind) {
@@ -219,6 +231,19 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 			s.target(x, yy, columns[i+1]-x, 1, "app", i+1, row.id)
 		}
 		indent := min(5, max(name, flow-9))
+		if len(row.protocols) > 0 {
+			marker := "[+]"
+			if m.appExpanded(row) {
+				marker = "[-]"
+			}
+			indent = min(5, max(2, flow-12))
+			if flow < 13 {
+				marker = marker[1:2]
+			}
+			s.put(indent, yy, marker, lime, back, true)
+			s.target(indent, yy, len(marker), 1, "branch", 0, row.id)
+			indent += len(marker) + 1
+		}
 		s.put(indent, yy, clip(row.name, flow-indent-1), text, back, focused)
 		if flow != priority {
 			s.put(flow, yy, row.proto, muted, back, false)

@@ -75,7 +75,7 @@ func newScreen(w, h int) *screen {
 func clean(v string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= ' ' && r <= '~' || r >= 0xa1 && r <= 0x52f && unicode.IsPrint(r) && !unicode.IsMark(r) ||
-			strings.ContainsRune("–—…↑↓←→╭╮╯╰│─▁▂▃▄▅▆▇█›‹", r) {
+			strings.ContainsRune("–—…↑↓←→╭╮╯╰│─├▁▂▃▄▅▆▇█›‹", r) {
 			return r
 		}
 		return '?'

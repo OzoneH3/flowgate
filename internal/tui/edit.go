@@ -62,7 +62,7 @@ func (e *editor) next() string {
 
 func (m *model) editApp(a appRow, col field, now time.Time) {
 	m.note = ""
-	if m.readOnly || col == rowField || !m.live || m.generation == "" {
+	if m.readOnly || a.kind != applicationRow || col == rowField || !m.live || m.generation == "" {
 		m.note = "Read-only · changes disabled"
 		return
 	}
@@ -172,7 +172,9 @@ func (m *model) validateEdit(now time.Time) {
 		} else {
 			row := m.sourceApps[i]
 			valid = valid && row.uid == e.uid && sameApplication(e.app, row.app)
-			if !e.rule() {
+			if e.rule() && e.old.ID == "" {
+				valid = valid && row.target == e.target
+			} else if !e.rule() {
 				valid = valid && m.shapingTarget(row, now)
 			}
 		}

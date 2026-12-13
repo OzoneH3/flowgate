@@ -48,14 +48,14 @@ Log does not observe delivery to the remote application.
 | Key | Dashboard | Permission review |
 |---|---|---|
 | ↑ ↓ or K J | Select an application or scroll the focused view | Choose an action |
-| Enter | Open sockets, or edit the selected column | Confirm the highlighted choice |
+| Enter | Expand an app, open protocol sockets, or edit the selected column | Confirm the highlighted choice |
 | P | Open the earliest expiring request | Return to the dashboard |
 | Tab | Focus app details. Press again to return to the same row and column. | Next request |
 | Shift+Tab | Same as Tab on Activity | Previous request |
 | I | Same as Tab on the dashboard | |
 | ← → or h l | Move between the app name, P, UL, DL, IR and OR. Arrows stop at either end of the row. | Choose Later, Allow once or Deny once |
 | v | Hide or show the side pane. Tab opens details even when hidden. | |
-| Space | Expand or collapse the selected Activity group. Enter or a click on its [+] or [-] marker also works. | |
+| Space | Expand or collapse a group or app. Enter on the name or a click on its [+] or [-] marker also works. | |
 | / | Filter the current list as you type. Enter keeps the filter, Ctrl+U clears the text and Esc cancels. | |
 | s / S | Cycle sort columns / reverse the order | |
 | a | Toggle active applications only | |
@@ -81,6 +81,14 @@ to see its endpoints. A dash means the rate is unavailable. Unclassified
 sockets and differences in sampling can keep zone rates from adding up
 to the chart totals.
 
+An application with **both TCP and UDP** starts folded. Press **Enter** or
+**Space** on its name to see each protocol's state, socket count and rates.
+Press **Enter** on either protocol to inspect just its sockets. A single
+protocol opens directly. Edit priority, limits and rules on the application
+row. The app counts once even when expanded. Its rates add the available
+protocol samples. A trailing **+** on a rate means only one protocol has
+a usable sample.
+
 **Unidentified** groups sockets without a single verified application by
 protocol. **Kernel TCP lifecycle** groups closing sockets by state.
 **Not running** lists saved applications with no observed running instance.
@@ -96,8 +104,8 @@ retransmissions. UDP counts come from successful API operations. Neither
 measurement proves network delivery. Unattributed bytes, when visible, are
 included in the plots and kept separate from named programs.
 
-The table separates traffic sources and the ledger's application identities.
-The same name may appear on several rows. Select one to inspect the available
+The table keeps distinct users, executable revisions and Wine prefixes
+separate even when names match. Select a row to inspect the available
 identity and sockets. **Active** means a recent positive rate and a visible
 socket. **Open** and **Listening** describe socket state. **Sampled** can
 include traffic from a socket that has since closed. The demo also illustrates

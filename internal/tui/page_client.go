@@ -55,6 +55,7 @@ func (m *model) resetSession() {
 	m.pages = pages{}
 	m.access = access{}
 	m.sourceApps = nil
+	m.tree.openApps = nil
 	m.cursor = [tabCount]string{}
 	m.column = 0
 	m.searching = false
