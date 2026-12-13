@@ -2,12 +2,43 @@ import assert from 'node:assert/strict';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { bindDesktopAccount, matchesWindow, readProjectedControls, verifyRequestClock, watchPermissionResult } from './browser.mjs';
+import { backgroundReady, bindDesktopAccount, captureOutput, matchesWindow, readProjectedControls, verifyRequestClock, watchPermissionResult } from './browser.mjs';
 import { identities, recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const expected = JSON.parse(await readFile(new URL('./expected.json', import.meta.url), 'utf8'));
+
+test('capture retains both bounded logs, with endpoint discovery confined to loopback stderr', () => {
+  const stdout = new PassThrough(), stderr = new PassThrough();
+  const output = captureOutput({ stdout, stderr });
+  stdout.write('DevTools listening on ws://127.0.0.1:1234/x\n');
+  stderr.write('DevTools listening on ws://192.0.2.1:1234/x\nDevTools listen');
+  stdout.write('FlowGate: automatic request route KWin\n');
+  assert.equal(output.address(), '');
+  stderr.write('ing on ws://127.0.0.1:4321/x\n');
+  assert.equal(output.address(), '127.0.0.1:4321');
+  stderr.write('x'.repeat(65000) + 'gpu error');
+  assert.match(output.log(), /automatic request route KWin/);
+  assert.match(output.log(), /gpu error$/);
+  stdout.write('y'.repeat(65000) + 'placement failed');
+  assert.match(output.log(), /^\[stdout\]\ny+placement failed\n\[stderr\]\nx+gpu error$/);
+  assert(output.log().length <= 65536 + 32);
+  assert.equal(output.address(), '127.0.0.1:4321');
+});
+
+test('settings wait for desktop checks while reporting every settled route', () => {
+  const ready = (status, help = 'Keep app open') => runInNewContext('(' + backgroundReady + ')()', {
+    document: { querySelector: id => ({ textContent: id === '#backgroundStatus' ? status : help }) },
+  });
+  assert.equal(ready(''), false);
+  assert.equal(ready('Tray available. Checking how this desktop presents permission requests.'), false);
+  assert.equal(ready('System notifications off', 'Checking desktop tray availability.'), false);
+  assert.equal(ready('Tray available. System notifications off; permission requests use the popup and tray.'), true);
+  assert.equal(ready('Tray available. Notifications follow desktop delivery and Do Not Disturb settings.'), true);
+  assert.equal(ready('Desktop notifications unavailable. Open Pending requests in FlowGate.'), true);
+});
 
 test('every source surface has at least one unique expected file', () => {
   const states = expected.journeys.flatMap(j => j.states);

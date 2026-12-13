@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { bindDesktopAccount, renderer, until, verifyRequestClock, watchPermissionResult } from './browser.mjs';
+import { backgroundReady, bindDesktopAccount, captureOutput, renderer, until, verifyRequestClock, watchPermissionResult } from './browser.mjs';
 import { recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const here = import.meta.dirname;
@@ -117,18 +117,16 @@ function startApplication(directory, control, observer) {
   const child = spawn(executable, ['--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1',
     '--force-renderer-accessibility', '--lang=en-US', ...(actualWayland ? ['--ozone-platform=wayland'] : ['--ozone-platform=x11']),
     client, '--show', '--control', control, '--observer', observer],
-  { cwd: directory, env, stdio: ['ignore', 'ignore', 'pipe'] });
-  let log = '', address = '', launchError;
+  { cwd: directory, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const output = captureOutput(child);
+  let launchError;
   child.once('error', error => { launchError = error; });
-  child.stderr.setEncoding('utf8').on('data', chunk => {
-    log = (log + chunk).slice(-32768);
-    address ||= log.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)\//)?.[1];
-  });
   const done = new Promise(resolve => child.once('close', resolve));
-  return { child, log: () => log,
+  return { child, log: output.log,
     endpoint: () => until(() => {
       if (launchError) throw launchError;
       if (child.exitCode !== null || child.signalCode) throw Error('Packaged Electron exited during launch');
+      const address = output.address();
       return address && 'http://' + address;
     }, 'Packaged Electron did not publish a loopback DevTools endpoint', 12000),
     close: async () => {
@@ -338,6 +336,8 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
       }
       await perform(page, state.steps);
       if (state.ready) await until(() => page.verify(state.ready), 'Expected surface not displayed ' + JSON.stringify(state.ready), state.timeout);
+      if (state.id === 'settings-menu')
+        await until(() => page.run(backgroundReady), 'Desktop prompt and tray discovery did not finish', 8000);
       try {
         await nativeShowing(page, window, pid);
       } finally {

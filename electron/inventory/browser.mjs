@@ -1,6 +1,33 @@
 // Read-only DOM projection and trusted Chromium keyboard dispatch.
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Keep placement diagnostics even when Chromium is noisy. Only stderr can
+// supply the loopback debugger address, including across chunk boundaries.
+export function captureOutput(child) {
+  let stdout = '', stderr = '', address = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => {
+    stdout = (stdout + chunk).slice(-32768);
+  });
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    const text = stderr + chunk;
+    address ||= text.match(/DevTools listening on ws:\/\/(127\.0\.0\.1:\d+)\//)?.[1] ?? '';
+    stderr = text.slice(-32768);
+  });
+  return {
+    address: () => address,
+    log: () => '[stdout]\n' + stdout + '\n[stderr]\n' + stderr,
+  };
+}
+
+// Wait only for discovery to finish. Each desktop's actual route must still
+// be captured and compared, including fallback and unavailable states.
+export function backgroundReady() {
+  const status = document.querySelector('#backgroundStatus')?.textContent?.trim();
+  const help = document.querySelector('#keepInTrayHelp')?.textContent?.trim();
+  return Boolean(status && help && !status.includes('Checking how this desktop presents permission requests.') &&
+    help !== 'Checking desktop tray availability.');
+}
+
 export async function until(check, message, timeout = 5000) {
   const end = Date.now() + timeout;
   do {
