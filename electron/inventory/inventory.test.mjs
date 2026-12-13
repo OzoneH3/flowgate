@@ -4,7 +4,7 @@ import net from 'node:net';
 import path from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { bindDesktopAccount, matchesWindow, readProjectedControls } from './browser.mjs';
+import { bindDesktopAccount, matchesWindow, readProjectedControls, watchPermissionResult } from './browser.mjs';
 import { identities, recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const expected = JSON.parse(await readFile(new URL('./expected.json', import.meta.url), 'utf8'));
@@ -176,6 +176,51 @@ test('both automatically opened permission fixtures trace keyboard focus on Allo
     assert.equal(state.tooltipAnchor, 'allowForAWhile');
     assert.deepEqual(state.steps.at(-1), { tabTo: '#allowForAWhile' });
   }
+});
+
+test('permission result clocks use the first matching publication and the visible row', () => {
+  const cases = expected.journeys.flatMap(j => j.states.filter(s => s.resultClock));
+  assert.deepEqual(cases.map(s => s.id), ['pending-results', 'uncertain-decision-result']);
+  const result = { id: '1', eventId: 'atlas', generation: 'g', at: 3999.875, text: 'Result unknown', severity: 'unknown' };
+  const time = { innerText: '12:00:03 AM' }, message = { innerText: result.text };
+  const row = { dataset: { resultId: '1', event: 'atlas' },
+    querySelector: selector => ({ '.result-time': time, '.result-text': message })[selector] };
+  const root = { querySelectorAll: () => [row] };
+  let send, removed = 0;
+  const window = { flowgate: { subscribe(fn) { send = fn; return () => { removed++; }; } } };
+  const begin = () => runInNewContext('(' + watchPermissionResult + ')()', {
+    window, Date: { now: () => 4001 }, // fixture receives the request at 4000 ms
+  });
+  const publish = (record = result, publication = 7) => send({
+    publication, control: { generation: 'g', serverNow: 4000.125, permissionResults: record ? [record] : [] },
+  });
+  const finish = () => window.finishInventoryResult(root, Boolean, String);
+  begin();
+  publish(null);
+  publish();
+  publish({ ...result, at: 4200 }, 8);
+  assert.deepEqual(JSON.parse(JSON.stringify(finish())), { ...result, publication: 7, serverNow: 4000.125, observedAtMs: 4001,
+    row: { id: '1', eventId: 'atlas', time: time.innerText, text: message.innerText } });
+  assert.equal(removed, 1);
+  assert.equal(window.finishInventoryResult, undefined);
+  for (const change of [{ id: '2' }, { eventId: 'other' }, { generation: 'stale' }, { text: 'Allowed' }, { at: NaN }]) {
+    begin();
+    publish({ ...result, ...change });
+    assert.throws(finish, /permission result/i);
+  }
+  begin();
+  assert.throws(finish, /permission result/i);
+  for (const rows of [[], [row, row]]) {
+    begin();
+    publish();
+    assert.throws(() => window.finishInventoryResult({ querySelectorAll: () => rows }, Boolean, String),
+      /permission result/i);
+  }
+  begin();
+  publish();
+  time.innerText = '';
+  assert.throws(finish, /permission result/i);
+  assert.equal(removed, 10);
 });
 
 test('one synchronous projection brackets the selected countdown before reading accessibility names', async () => {

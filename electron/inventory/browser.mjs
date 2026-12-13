@@ -254,6 +254,36 @@ class Page {
   close() { this.cdp.close(); }
 }
 
+// A result is timestamped on the client's projected server clock. Observe
+// the first publication carrying it, without requesting another snapshot.
+export function watchPermissionResult() {
+  let first;
+  const unsubscribe = window.flowgate.subscribe(({ publication, control }) => {
+    if (first || !control.permissionResults?.length) return;
+    const { id, eventId, generation, at, severity, text } = control.permissionResults[0];
+    first = { id, eventId, generation, at, severity, text, publication,
+      serverNow: control.serverNow, observedAtMs: Date.now(), currentGeneration: control.generation };
+  });
+  window.finishInventoryResult = (root, visible, clean) => {
+    unsubscribe();
+    delete window.finishInventoryResult;
+    if (!root) return;
+    const rows = [...root.querySelectorAll('#permissionResultRows li[data-result-id]')].filter(visible);
+    const time = rows[0]?.querySelector('.result-time');
+    const label = rows[0]?.querySelector('.result-text');
+    if (rows.length !== 1 || !time || !label || !visible(time) || !visible(label) || !first)
+      throw Error('Missing or ambiguous permission result');
+    const { currentGeneration, ...clock } = first;
+    const row = { id: rows[0].dataset.resultId, eventId: rows[0].dataset.event,
+      time: clean(time.innerText), text: clean(label.innerText) };
+    if (!row.time || row.id !== clock.id || row.eventId !== clock.eventId || row.text !== clock.text ||
+        currentGeneration !== clock.generation || !Number.isFinite(clock.at) || !Number.isFinite(clock.serverNow) ||
+        !Number.isSafeInteger(clock.publication) || clock.publication < 1)
+      throw Error('Permission result differs from the client publication');
+    return { ...clock, row };
+  };
+}
+
 export async function readProjectedControls(cdp, selector, observe) {
   const ruleEditorReads = [];
   const maxAttempts = 3;
@@ -481,6 +511,8 @@ function projectDOM(selector, snapshotEditor, trackRuleEditor) {
     tooltipTransition: window.finishInventoryTooltip?.(),
   };
   const ruleEditor = snapshotEditor(root);
+  if (window.finishInventoryResult)
+    observation.permissionResultClock = window.finishInventoryResult(root, visible, clean);
   observation.requestTimerAtEnd = requestTimer();
   observation.projectionFinishedAtMs = Date.now();
   return { controls, elements, observation,

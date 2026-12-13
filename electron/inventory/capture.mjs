@@ -3,7 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
-import { bindDesktopAccount, renderer, until } from './browser.mjs';
+import { bindDesktopAccount, renderer, until, watchPermissionResult } from './browser.mjs';
 import { recipeNames, startSeed, verifyDecisionSubmission } from './seeds.mjs';
 
 const here = import.meta.dirname;
@@ -330,6 +330,7 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
         return;
       }
       if (state.tooltipAnchor) await page.watchTooltip(state.tooltipAnchor);
+      if (state.resultClock) await page.run(watchPermissionResult);
       if (process.env.FLOWGATE_INVENTORY_X11_TOOLTIP === '1' &&
           window.document === 'prompt.html' && !state.setup && state.tooltipAnchor === 'allowForAWhile') {
         await until(() => page.verify({selector:'#allowForAWhile', enabled:true}), 'Allow once not ready');
@@ -404,6 +405,7 @@ async function captureState(endpoint, pid, state, fixtureCalls) {
       await publish(state, 'electron', 'blocked', controls, [{ kind: 'blocked', id: state.window, message: error.message }]);
     } finally {
       for (const entry of verification.slice(verifyStart)) entry.state = state.id;
+      if (state.resultClock) await page?.run(() => window.finishInventoryResult?.()).catch(() => {});
       page?.close();
     }
     return;
