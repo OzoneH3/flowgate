@@ -204,6 +204,41 @@ test('queued hover cannot overwrite a newer keyboard action or restore dismissed
   }
 });
 
+for (const timing of ['before focus', 'after focus', 'before paint']) {
+  test('a resize ' + timing + ' rebases a pointer sample from outside the viewport only once', () => {
+    const { Control, tip, emit, setHit, paint } = setup();
+    const button = new Control('Allow this connection only.');
+    const target = new Control('Another row');
+    const event = { target, pointerType: 'mouse', pointerId: 1, clientX: 4.5625, clientY: 495.496,
+      movementX: -1266, movementY: -130, timeStamp: 537 };
+    setHit(button);
+    if (timing === 'before focus') emit('resize', {});
+    emit('focusin', { target: button, timeStamp: 310 });
+    if (timing === 'after focus') emit('resize', {});
+    emit('pointerover', event, false);
+    emit('pointermove', event, false);
+    if (timing === 'before paint') emit('resize', {}, false);
+    paint();
+    assert.equal(button.getAttribute('aria-describedby'), 'flowgateTooltip');
+    assert.equal(tip.textContent, button.title);
+    emit('pointermove', { ...event, clientX: 5.5625, movementX: 1, movementY: 0, timeStamp: 540 });
+    assert.equal(button.getAttribute('aria-describedby'), undefined);
+    assert.equal(tip.textContent, 'Another row');
+  });
+}
+
+test('a resize does not consume a real first move between two points inside the viewport', () => {
+  const { Control, tip, emit, setHit } = setup();
+  const button = new Control('Status');
+  setHit(button);
+  emit('focusin', { target: button, timeStamp: 1400 });
+  emit('resize', {});
+  emit('pointermove', { target: new Control('Local Network'), pointerType: 'mouse',
+    clientX: 10, clientY: 700, movementX: -1100, movementY: 670, timeStamp: 1700 });
+  assert.equal(button.getAttribute('aria-describedby'), undefined);
+  assert.equal(tip.textContent, 'Local Network');
+});
+
 test('a large deliberate movement in a stable window hands hover to the pointer immediately', () => {
   const { Control, tip, emit } = setup();
   const button = new Control('Status');

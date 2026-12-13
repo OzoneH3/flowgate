@@ -10,6 +10,7 @@ export function setupTooltips() {
   let keyboard: { at: number; left: number; top: number } | undefined;
   let previousMotion: { id: number; left: number; top: number } | undefined;
   let pendingHover: PointerEvent | undefined;
+  let resized = false;
   let point: { x: number; y: number } | undefined;
 
   function position() {
@@ -87,6 +88,14 @@ export function setupTooltips() {
   function hover(event: PointerEvent) {
     if (event.pointerType !== 'touch') show(event.target, { x: event.clientX, y: event.clientY });
   }
+  // Tiling can rebase a stationary pointer from another surface while both
+  // windows still report origin (0, 0). Only discount the resize sample if
+  // its movement could not have started inside the current viewport.
+  function startedOutside(event: PointerEvent) {
+    const x = event.clientX - event.movementX;
+    const y = event.clientY - event.movementY;
+    return x < 0 || y < 0 || x >= innerWidth || y >= innerHeight;
+  }
   // Opening a menu or expanding a row can move content under a stationary
   // pointer. Keep keyboard help until the user actually moves the pointer.
   document.addEventListener('pointerover', (event) => {
@@ -100,12 +109,15 @@ export function setupTooltips() {
     const left = window.screenX, top = window.screenY;
     const previous = previousMotion;
     previousMotion = { id: event.pointerId, left, top };
+    const changedSize = resized;
+    resized = false;
     if (!keyboard) return;
     const moved = keyboard.left !== left || keyboard.top !== top ||
       (previous && previous.id === event.pointerId && (previous.left !== left || previous.top !== top));
     keyboard.left = left;
     keyboard.top = top;
-    if (moved || event.timeStamp < keyboard.at || !(event.movementX || event.movementY)) return;
+    if (moved || event.timeStamp < keyboard.at || !(event.movementX || event.movementY) ||
+        (changedSize && startedOutside(event))) return;
     // A compositor can enter and leave a surface without physical motion.
     // Chromium reports a move between them, even at a fixed window origin.
     // Let the pointer take over only if it stays until the next paint.
@@ -146,6 +158,10 @@ export function setupTooltips() {
     hide();
   }
   document.addEventListener('scroll', onLayoutChange, true);
-  window.addEventListener('resize', onLayoutChange);
+  window.addEventListener('resize', () => {
+    resized = true;
+    if (pendingHover && startedOutside(pendingHover)) pendingHover = undefined;
+    onLayoutChange();
+  });
   window.addEventListener('blur', () => hide());
 }
