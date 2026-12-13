@@ -114,8 +114,19 @@ before parsing its manifest or executing packaged code.
 
 A fresh installation starts monitoring. Upgrades check policy compatibility,
 snapshot the stopped writer’s state and verify monitoring before restoring
-the selected protection mode. Configured shaping and retained shaping state
-require a verified transition. Review refusals before proceeding.
+the selected protection mode.
+
+**If you use limits or priorities**, the source updater checks the running
+traffic controller and your saved settings before stopping the service.
+Shaping pauses during the restart. The old controller cleans up its own
+traffic controls. The new daemon loads your limits, priorities and budgets
+from the database and verifies socket ownership again. Coverage may show
+**Partial** while applications reconnect.
+
+The original RC26 installer stops if it finds a shaping ownership journal.
+Use `make update` from the updated source checkout for this upgrade. If the
+updater cannot verify ownership, leave the journal and queue settings intact.
+Check the shaping status and the service log before retrying.
 
 The active release is linked at `/usr/local/lib/flowgate/current`. Check
 `/usr/local/lib/flowgate/current/flowgate version` or **Help → About FlowGate**

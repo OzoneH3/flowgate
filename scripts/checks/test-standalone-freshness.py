@@ -1,9 +1,15 @@
 """Simulate user edits during standalone staging and immediately before quiesce."""
 from copy import deepcopy
+from contextlib import closing
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
+import socket
+import sqlite3
+import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -253,6 +259,195 @@ class StateFreshness(unittest.TestCase):
 
         self.change = enable_shaping
         self.assert_refused('shaping changed')
+
+    def active_shaping(self):
+        self.shape = dict(status='Partial', enabled=True, deployment_mode='host-trial', interface='test0',
+                          configured_caps=[dict(uid=1000, application='fixture', bits_per_second=0,
+                                                traffic_priority='high')],
+                          upload_budget_bits_per_second=0, download_budget_bits_per_second=0,
+                          kernel={'status': 'Partial'}, version=12, applied_version=12,
+                          verification='fresh', coverage_snapshot_expired=False)
+        self.owner = 'b' * 32
+        ownership = patch.dict(scope, owned_journal=lambda: bool(self.owner),
+                               shaping_owner=lambda interface, pid=None: self.owner)
+        ownership.start()
+        self.addCleanup(ownership.stop)
+        self.old_manifest['release'] = OLD
+        self.old_manifest['files'].update(dict.fromkeys(release['SHAPING_HELPERS'], 'a' * 64))
+
+    def write_preferences(self, database):
+        database.parent.mkdir(parents=True, exist_ok=True)
+        config = dict(enabled=self.shape['enabled'], caps=self.shape['configured_caps'])
+        config.update({key: self.shape[key] for key in release['SHAPING_BUDGETS'] if self.shape[key]})
+        with closing(sqlite3.connect(database)) as db:
+            db.execute('CREATE TABLE shaping_preferences (id INTEGER PRIMARY KEY, document TEXT)')
+            db.execute('INSERT INTO shaping_preferences VALUES (1, ?)', (json.dumps(config),))
+            db.commit()
+
+    def test_priority_only_upgrade_releases_only_old_controller_and_restores_both(self):
+        self.active_shaping()
+        def quiesced(host, path, stamp, *, verify_extra, before_quiesce, snapshot_ready, **kwargs):
+            before_quiesce()
+            self.running = False
+            backup = release['recovery_backup'](json.loads(self.pending.read_text()))
+            self.write_preferences(backup / 'rules.db')
+            snapshot_ready()
+            self.assertFalse(self.owner)
+            self.running = True
+            self.owner = 'c' * 32
+            self.shape.update(version=1, applied_version=1, status='Active')
+            self.state['generation'] = 'new-release'
+            verify_extra(deepcopy(self.state))
+
+        def controller(*args):
+            self.assertFalse(self.running)
+            self.assertEqual(args[3], str(self.old / 'controller.py'))
+            self.assertIn('--cleanup-only', args)
+            self.assertEqual(args[args.index('--interface') + 1], 'test0')
+            self.owner = None
+            return '{"stopped":true}'
+
+        self.host.run.side_effect = controller
+        self.host_installer.side_effect = quiesced
+        self.install('update')
+        self.host.run.assert_called_once()
+        self.assertIn('protection-start', self.operations)
+        self.assertEqual(self.state['protection']['desired_mode'], 'both')
+        self.assertNotIn('upload-configure', self.operations)
+        self.assertFalse(self.pending.exists())
+
+    def test_shaping_version_change_and_replaced_controller_refuse_before_stop(self):
+        self.active_shaping()
+        self.change = lambda: self.shape.update(version=13, applied_version=13)
+        self.assert_refused('shaping changed')
+        self.change = lambda: setattr(self, 'owner', 'd' * 32)
+        self.assert_refused('shaping changed')
+        self.host.run.assert_not_called()
+
+    def test_interface_edit_before_quiesce_preserves_edit_and_restores_protection(self):
+        self.active_shaping()
+        self.etc.mkdir()
+        override = self.etc / 'shaping.json'
+        override.write_text('{"interface":"test0"}')
+        self.change_before_quiesce = lambda: override.write_text('{"interface":"other"}')
+        self.assert_refused('interface differs', protection_stopped=True)
+        self.assertEqual(self.state['protection']['desired_mode'], 'both')
+        self.assertEqual(json.loads(override.read_text())['interface'], 'other')
+
+    def test_automatic_restart_waits_for_discovery_and_fresh_observation(self):
+        self.active_shaping()
+        self.shape.update(deployment_mode='automatic')
+        replies = [dict(self.shape, interface_pending=True, status='Unsupported'),
+                   dict(self.shape, status='Applying', applied_version=0),
+                   dict(self.shape, verification='stale'), self.shape]
+        self.host.api.side_effect = [(1, dict(upload_shaping=item)) for item in replies]
+        with patch.object(scope['time'], 'sleep') as pause:
+            result = release['shaping_status'](self.host, 'new-release', starting=True)
+        self.assertEqual(pause.call_count, 3)
+        self.assertEqual(result['owner_token'], self.owner)
+        self.assertTrue(all(call.kwargs['generation'] == 'new-release' for call in self.host.api.call_args_list))
+
+    def test_scoped_limits_and_budgets_are_checked_against_saved_database(self):
+        self.active_shaping()
+        self.shape.update(upload_budget_bits_per_second=20_000_000, download_budget_bits_per_second=30_000_000)
+        self.shape['configured_caps'][0].update(scope='local', download_bits_per_second=6_000_000)
+        db = self.data / 'rules.db'
+        self.write_preferences(db)
+        verify = release['verify_shaping_preferences']
+        verify(db, self.shape)
+        for key in release['SHAPING_BUDGETS']:
+            with self.assertRaisesRegex(RuntimeError, 'Saved shaping policy differs'):
+                verify(db, {**self.shape, key: 0})
+        self.shape['configured_caps'][0]['scope'] = 'internet'
+        with self.assertRaisesRegex(RuntimeError, 'Saved shaping policy differs'):
+            verify(db, self.shape)
+
+    def test_unrelated_or_unsettled_journals_cannot_be_adopted(self):
+        with patch.dict(scope, owned_journal=lambda: True):
+            with self.assertRaisesRegex(RuntimeError, 'Retained shaping'):
+                self.install('update')
+        self.active_shaping()
+        self.owner = None
+        with self.assertRaisesRegex(RuntimeError, 'missing its ownership'):
+            self.install('update')
+        for change in (dict(verification='stale'), dict(applied_version=11), dict(coverage_snapshot_expired=True),
+                       dict(kernel={'status': 'Partial', 'fault': 'ownership changed'})):
+            self.assertIsNone(release['settled_shaping']({**self.shape, **change}, 1))
+        self.assertNotIn('protection-stop', self.operations)
+
+    def test_journal_requires_this_boot_interface_and_a_lock_held_by_a_daemon_child(self):
+        state = self.data / 'upload-experiment'
+        state.mkdir(mode=0o700)
+        path = state / 'owner.json'
+        token = 'a' * 32
+        owner = dict(schema=1, token=token, pin='/sys/fs/bpf/fg-m1-' + token,
+                     boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+                     netns=os.readlink('/proc/self/ns/net'), interface='lo',
+                     ifindex=socket.if_nametoindex('lo'), pending_setup=False)
+        path.touch(mode=0o600)
+        status = Path.stat
+
+        def root_controller(path, *args, **kwargs):
+            if path == Path('/proc') / str(os.getpid()):
+                return SimpleNamespace(st_uid=0)
+            return status(path, *args, **kwargs)
+
+        with patch.dict(scope, check_directory=Mock()), (state / 'lock').open('w') as lock:
+            for change in (dict(boot_id='prior'), dict(ifindex=-1), dict(netns='other'),
+                           dict(interface='other'), dict(token='0' * 32), dict(pending_setup=True)):
+                path.write_text(json.dumps({**owner, **change}))
+                with self.assertRaisesRegex(RuntimeError, 'does not match'):
+                    release['shaping_owner']('lo')
+            path.write_text(json.dumps(owner))
+            with self.assertRaisesRegex(RuntimeError, 'no controller'):
+                release['shaping_owner']('lo', os.getppid())
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with patch.object(Path, 'stat', root_controller):
+                with self.assertRaisesRegex(RuntimeError, 'no controller'):
+                    release['shaping_owner']('lo', os.getpid())
+                self.assertEqual(release['shaping_owner']('lo', os.getppid()), token)
+
+    def test_cleanup_refuses_live_writer_changed_token_helper_and_residue(self):
+        self.active_shaping()
+        policy = dict(self.shape, owner_token=self.owner)
+        cleanup = release['release_shaping']
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected shaping ownership'):
+            cleanup(self.host, self.old_manifest, policy)
+        self.running = False
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected shaping ownership'):
+            cleanup(self.host, self.old_manifest, dict(policy, owner_token='e' * 32))
+        with patch.dict(scope, digest=lambda path: 'f' * 64):
+            with self.assertRaisesRegex(RuntimeError, 'helper changed'):
+                cleanup(self.host, self.old_manifest, policy)
+        self.host.run.assert_not_called()
+        self.host.run.side_effect = lambda *args: '{"stopped":true}'
+        with self.assertRaisesRegex(RuntimeError, 'could not verify cleanup'):
+            cleanup(self.host, self.old_manifest, policy)
+        self.host.run.side_effect = subprocess.CalledProcessError(1, 'controller')
+        with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
+            cleanup(self.host, self.old_manifest, policy)
+
+    def test_restart_requires_new_verified_owner_and_exact_policy(self):
+        self.active_shaping()
+        settings = release['saved_settings'](self.host, self.before)
+        verify = release['verify_saved_settings']
+        with self.assertRaisesRegex(RuntimeError, 'fresh shaping controller'):
+            verify(self.host, settings, self.state)
+        self.owner = 'e' * 32
+        self.shape.update(version=1, applied_version=1)
+        self.shape['configured_caps'][0]['traffic_priority'] = 'low'
+        with self.assertRaisesRegex(RuntimeError, 'Saved shaping differs'):
+            verify(self.host, settings, self.state)
+
+    def test_inactive_saved_only_policy_needs_no_controller(self):
+        self.active_shaping()
+        self.owner = None
+        self.shape.update(enabled=False, status='Disabled', kernel=None)
+        self.shape['configured_caps'][0].update(stored_only=True)
+        settings = release['saved_settings'](self.host, self.before)
+        self.shape.update(version=1, applied_version=1)
+        release['verify_saved_settings'](self.host, settings, self.state)
+        self.host.run.assert_not_called()
 
     def test_recheck_edit_while_monitoring_refuses_before_service_stop(self):
         self.before['protection'] = {'id': 'already-stopped', 'state': 'stopped', 'desired_mode': 'monitoring'}

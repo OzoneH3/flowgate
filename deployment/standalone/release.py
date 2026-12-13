@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 """Install, recover or remove a verified standalone FlowGate release."""
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 import ctypes
 import fcntl
 import json
@@ -13,6 +13,8 @@ import re
 import runpy
 import shutil
 import signal
+import socket
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -29,6 +31,8 @@ STATE = Path('/run/flowgate-enforcement')
 API_DIR = Path('/run/flowgate-api')
 UNITS = ('flowgate.service', 'flowgate-guard.service')
 SHAPING = ETC / 'shaping.json'
+SHAPING_HELPERS = ('controller.py', 'kernel', 'probe', 'classify.bpf.o')
+SHAPING_BUDGETS = ('upload_budget_bits_per_second', 'download_budget_bits_per_second')
 LEGACY = Path('/usr/local/libexec/flowgate-update-helper')
 LEGACY_GRANT = Path('/etc/sudoers.d/flowgate-local-update')
 LOCAL = Path('/usr/local')
@@ -430,6 +434,105 @@ def owned_journal():
     return existing(directory / 'owner.json')
 
 
+def controller_holds_lock(daemon_pid, lock):
+    # Btrfs reports the filesystem device in /proc/locks, but the subvolume
+    # device in stat(). Use the inode to find candidates and compare the
+    # actual locked descriptor to the file, including its device.
+    for line in Path('/proc/locks').read_text().splitlines():
+        fields = line.split()
+        if (len(fields) != 8 or fields[1:4] != ['FLOCK', 'ADVISORY', 'WRITE']
+                or not fields[4].isdigit() or not fields[5].endswith(f':{lock.st_ino}')
+                or fields[6:] != ['0', 'EOF']):
+            continue
+        child = Path('/proc') / fields[4]
+        try:
+            if child.stat().st_uid != 0 or f'PPid:\t{daemon_pid}' not in (child / 'status').read_text().splitlines():
+                continue
+            for fd in (child / 'fd').iterdir():
+                try:
+                    if os.path.samestat(lock, fd.stat()):
+                        info = (child / 'fdinfo' / fd.name).read_text()
+                        if any(row.split()[2:] == fields[1:] for row in info.splitlines() if row.startswith('lock:')):
+                            return True
+                except FileNotFoundError:
+                    continue
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return False
+
+
+def shaping_owner(interface, daemon_pid=None):
+    """Pin one controller generation. Only the controller may reconcile its kernel objects."""
+    directory = DATA / 'upload-experiment'
+    check_directory(directory, directory.lstat())
+    journal = secure_file(directory / 'owner.json')
+    info = journal.stat()
+    if directory.stat().st_mode & 0o077 or info.st_mode & 0o077 or info.st_size > 65536:
+        raise RuntimeError('Unsafe shaping ownership journal')
+    owner = json.loads(journal.read_bytes())
+    token = owner.get('token') if isinstance(owner, dict) else None
+    if (not isinstance(token, str) or not re.fullmatch('[a-f0-9]{32}', token)
+            or owner.get('schema') != 1 or owner.get('pin') != '/sys/fs/bpf/fg-m1-' + token
+            or owner.get('boot_id') != Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+            or owner.get('netns') != os.readlink('/proc/self/ns/net')
+            or owner.get('interface') != interface or owner.get('ifindex') != socket.if_nametoindex(interface)
+            or owner.get('pending_setup') is not False):
+        raise RuntimeError('Shaping journal does not match the settled controller and interface')
+    if daemon_pid is not None and not controller_holds_lock(daemon_pid, secure_file(directory / 'lock').stat()):
+        raise RuntimeError('Shaping journal has no controller owned by the running daemon')
+    return token
+
+
+def configured_shaping(shape):
+    return bool(shape.get('enabled') or shape.get('configured_caps')
+                or any(shape.get(key) for key in SHAPING_BUDGETS))
+
+
+def verify_shaping_preferences(database, shape):
+    """Compare the durable desired policy, never leases, cookies or class IDs."""
+    try:
+        with closing(sqlite3.connect(secure_file(database).as_uri() + '?mode=ro', uri=True)) as db:
+            row = db.execute('SELECT document FROM shaping_preferences WHERE id=1').fetchone()
+    except sqlite3.Error as exc:
+        raise RuntimeError('Could not verify the saved shaping policy') from exc
+    saved = json.loads(row[0]) if row else {}
+    if (not isinstance(saved, dict) or saved.get('enabled') is not shape['enabled']
+            or (saved.get('caps') or []) != shape['configured_caps']
+            or any(saved.get(key, 0) != shape[key] for key in SHAPING_BUDGETS)):
+        raise RuntimeError('Saved shaping policy differs from the verified settings')
+
+
+def check_shaping_interface(shape):
+    if existing(SHAPING) and (shape.get('deployment_mode') == 'automatic'
+                              or read_record(SHAPING).get('interface') != shape.get('interface')):
+        raise RuntimeError('Configured shaping interface differs from the running controller')
+
+
+def release_shaping(host, manifest, shape):
+    # systemd stops the whole cgroup. The controller's workers may exit
+    # before it can restore the original qdisc. Never unlink the journal.
+    if not owned_journal():
+        return
+    token = shape.get('owner_token')
+    if not token or host.daemon_pids() or shaping_owner(shape['interface']) != token:
+        raise RuntimeError('Unexpected shaping ownership after shutdown. Journal retained.')
+    old = current_release()
+    if old is None or old.name != manifest['release']:
+        raise RuntimeError('Shaping controller release changed during shutdown')
+    for name in SHAPING_HELPERS:
+        if digest(secure_file(old / name)) != manifest['files'][name]:
+            raise RuntimeError(f'Shaping helper changed during shutdown: {name}')
+    try:
+        result = host.run('/usr/bin/python3', '-I', '-B', str(old / 'controller.py'), '--cleanup-only',
+                          '--host-trial', '--interface', shape['interface'], '--state', str(DATA / 'upload-experiment'),
+                          '--helpers', str(old))
+        stopped = json.loads(result)
+    except (subprocess.SubprocessError, ValueError) as exc:
+        raise RuntimeError('Shaping cleanup was not confirmed. Inspect the retained state.') from exc
+    if not isinstance(stopped, dict) or stopped.get('stopped') is not True or owned_journal():
+        raise RuntimeError('Shaping controller could not verify cleanup. Inspect the retained state.')
+
+
 def check_mode(api, host, response, selected):
     protection = response.get('protection') or {}
     enforcement = response.get('enforcement') or {}
@@ -456,13 +559,55 @@ def wait_for(host, generation, predicate):
         time.sleep(.25)
 
 
-def shaping_status(host, generation):
-    _, response = host.api('upload-status', generation=generation, allow_error=True)
-    if response.get('error'):
-        if response.get('error_code') == 'unavailable':
-            return {}
-        raise RuntimeError(response['error'])
-    return response.get('upload_shaping') or {}
+def settled_shaping(shape, pid):
+    """Wait for controller evidence, not for individual connections to rebind."""
+    interface = shape.get('interface')
+    if (shape.get('deployment_mode') not in ('host-trial', 'automatic')
+            or not isinstance(interface, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', interface)
+            or shape.get('status') == 'Unsupported' or type(shape.get('enabled')) is not bool
+            or not isinstance(shape.get('configured_caps'), list)
+            or any(not isinstance(cap, dict) for cap in shape['configured_caps'])
+            or any(type(shape.get(key)) is not int for key in SHAPING_BUDGETS)
+            or type(shape.get('version')) is not int or shape['version'] < 1):
+        raise RuntimeError('Configured shaping requires a working controller on the selected interface')
+    if shape.get('applied_version') != shape['version']:
+        return None
+    if not shape['enabled']:
+        if (shape.get('status') != 'Disabled' or owned_journal() or shape.get('kernel')
+                or any(cap.get('stored_only') is not True for cap in shape['configured_caps'])
+                or any(shape[key] for key in SHAPING_BUDGETS)):
+            raise RuntimeError('Disabled shaping has unexpected active state')
+        return shape
+    kernel = shape.get('kernel') or {}
+    if (shape.get('status') in ('Active', 'Partial') and kernel.get('status') in ('Active', 'Partial')
+            and not kernel.get('fault') and shape.get('verification') == 'fresh'
+            and shape.get('coverage_snapshot_expired') is False):
+        if not owned_journal() or not pid:
+            raise RuntimeError('Active shaping is missing its ownership journal or daemon')
+        return dict(shape, owner_token=shaping_owner(interface, pid))
+    return None
+
+
+def shaping_status(host, generation, *, starting=False):
+    deadline = time.monotonic() + (30 if starting else 5)
+    while True:
+        pid, response = host.api('upload-status', generation=generation, allow_error=True)
+        if response.get('error') and response.get('error_code') != 'unavailable':
+            raise RuntimeError(response['error'])
+        shape = response.get('upload_shaping') or {}
+        if not configured_shaping(shape):
+            if owned_journal():
+                raise RuntimeError('Retained shaping ownership journal; verified reconciliation required')
+            if shape.get('status') not in ('Disabled', 'Unsupported', None):
+                raise RuntimeError('Shaping is not settled')
+            return shape
+        if not (starting and shape.get('interface_pending')):
+            settled = settled_shaping(shape, pid)
+            if settled is not None:
+                return settled
+        if time.monotonic() >= deadline:
+            raise RuntimeError('Shaping did not settle with a fresh controller verification')
+        time.sleep(.2)
 
 
 def preflight(api, backend_dir, backend, desktop_config):
@@ -486,8 +631,8 @@ def preflight(api, backend_dir, backend, desktop_config):
         Path('/usr/local/lib/flowgate')
     ) or '.workspace' in Path(desktop_config).parts:
         raise RuntimeError('Desktop config requires a standalone absolute location')
-    if owned_journal():
-        raise RuntimeError('Shaping ownership journal exists. Use verified shaping reconciliation separately.')
+    if not old and owned_journal():
+        raise RuntimeError('Retained shaping ownership journal; verified reconciliation required')
     if any(existing(path) for path in (LEGACY, LEGACY_GRANT)) and not (DATA / 'standalone.json').exists():
         print('Legacy update helper or privilege grant detected. Left for separately verified removal.')
     api['require_rule_schemas'](DATA / 'rules.db', api['manifest_rule_schema'](backend))
@@ -513,13 +658,17 @@ def preflight(api, backend_dir, backend, desktop_config):
         if 'version' in old[1] and live.get('version') != old[1]['version']:
             raise RuntimeError('Running backend version differs from the current release manifest')
         shape = shaping_status(host, response['generation'])
-        if (shape.get('status') not in ('Disabled', 'Unsupported', None) or
-            shape.get('enabled') or shape.get('configured_caps') or
-            shape.get('upload_budget_bits_per_second') or shape.get('download_budget_bits_per_second')):
-            raise RuntimeError('Configured or active shaping requires a verified transition before upgrade')
+        if configured_shaping(shape):
+            for package in (old[1], backend):
+                if (package.get('state_compatibility') != 'flowgate-rules-and-settings-v1'
+                        or not set(SHAPING_HELPERS) <= package['files'].keys()):
+                    raise RuntimeError('Release lacks compatible persistent shaping support')
+            verify_shaping_preferences(DATA / 'rules.db', shape)
+            check_shaping_interface(shape)
         if shape.get('deployment_mode') == 'host-trial':
             interface = shape.get('interface')
-            if shape.get('status') != 'Disabled' or not isinstance(interface, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', interface):
+            if (shape.get('status') not in ('Disabled', 'Active', 'Partial') or not isinstance(interface, str)
+                    or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', interface)):
                 raise RuntimeError('Host shaping interface or state cannot be preserved')
             if not existing(SHAPING):
                 extra_config[SHAPING] = json.dumps({'interface': interface}).encode()
@@ -606,6 +755,8 @@ def install(options, payload, manifest, backend):
               'The installer leaves host SELinux policy and enforcement unchanged.')
     if options.operation == 'preflight':
         print(f"Preflight passed for {release_label(manifest['version'], manifest['release'])}. Current protection: {selected}.")
+        if settings and settings['shaping'].get('enabled'):
+            print('Shaping will pause during the restart. Saved limits and priorities will be verified on startup.')
         if ((before or {}).get('traffic_monitor') or {}).get('state') == 'failed':
             print('Verified legacy UDP helper on a noexec mount. Install requires active UDP collection before restoring protection.')
         return
@@ -673,7 +824,7 @@ def install(options, payload, manifest, backend):
         if settings is not None:
             verify_saved_settings(host, settings, response)
         restore_collector(host, collector, response)
-        if owned_journal():
+        if not (settings and settings['shaping'].get('owner_token')) and owned_journal():
             raise RuntimeError('Shaping journal appeared during install')
 
     try:
@@ -705,18 +856,16 @@ def install(options, payload, manifest, backend):
 
 SHAPE_SETTINGS = (
     'status', 'enabled', 'interface', 'deployment_mode', 'configured_caps',
-    'upload_budget_bits_per_second', 'download_budget_bits_per_second',
+    *SHAPING_BUDGETS,
 )
 ZONE_OBSERVATIONS = {'revision', 'network_revision', 'network_state', 'network'}
 
 
-def saved_settings(host, response, *, shape=None):
+def saved_settings(host, response, *, shape=None, starting=False):
     generation = response['generation']
     if shape is None:
-        shape = shaping_status(host, generation)
-    if (shape.get('deployment_mode') == 'automatic' and not shape.get('enabled')
-            and not shape.get('configured_caps') and not shape.get('upload_budget_bits_per_second')
-            and not shape.get('download_budget_bits_per_second')):
+        shape = shaping_status(host, generation, starting=starting)
+    if shape.get('deployment_mode') == 'automatic' and not configured_shaping(shape):
         # Discovery readiness is transient and an empty automatic controller has
         # no settings to carry across an upgrade from an unconfigured package.
         shape = {}
@@ -726,17 +875,31 @@ def saved_settings(host, response, *, shape=None):
     receipt = host.api('connection-check-status', generation=generation, allow_error=True)[1]
     if receipt.get('error') and receipt.get('error_code') != 'unavailable':
         raise RuntimeError(receipt['error'])
+    policy = {key: shape.get(key) for key in SHAPE_SETTINGS}
+    if configured_shaping(shape):
+        policy.update(version=shape['version'], owner_token=shape.get('owner_token'))
+        if shape['enabled']:
+            # Active/Partial describe individual socket coverage.
+            del policy['status']
     return {
-        'shaping': {key: shape.get(key) for key in SHAPE_SETTINGS},
+        'shaping': policy,
         'zones': zones,
         'connection_checks': receipt.get('connection_checks'),
     }
 
 
 def verify_saved_settings(host, expected, response):
-    actual = saved_settings(host, response)
+    actual = saved_settings(host, response, starting=True)
+    old_owner = expected['shaping'].get('owner_token')
+    if old_owner and actual['shaping'].get('owner_token') in (None, old_owner):
+        raise RuntimeError('New daemon did not establish a fresh shaping controller')
     for name, value in expected.items():
-        if actual[name] != value:
+        # Revision numbers and ownership tokens are local to each daemon.
+        if name == 'shaping':
+            matches = all(value.get(key) == actual[name].get(key) for key in SHAPE_SETTINGS)
+        else:
+            matches = actual[name] == value
+        if not matches:
             raise RuntimeError(f'Saved {name} differs after switching the executable')
 
 
@@ -810,12 +973,16 @@ def verify_before_switch(api, host, before, settings, protection, manifest):
             if (old_collector.get('reason') != new_collector.get('reason') or
                 not legacy_udp_noexec(manifest, new_collector)):
                 raise RuntimeError('legacy collector evidence changed')
-        current = saved_settings(host, fresh)
+        try:
+            shape = shaping_status(host, fresh['generation'])
+            if configured_shaping(shape):
+                check_shaping_interface(shape)
+        except RuntimeError as exc:
+            raise RuntimeError(f'shaping changed: {exc}') from exc
+        current = saved_settings(host, fresh, shape=shape)
         for name, value in settings.items():
             if current[name] != value:
                 raise RuntimeError(f'{name} changed')
-        if owned_journal():
-            raise RuntimeError('shaping ownership journal appeared')
     except (OSError, RuntimeError, ValueError) as exc:
         raise PreflightChanged(f'State changed after preflight: {exc}. Retry from a fresh preflight.') from exc
 
@@ -923,12 +1090,19 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
         def snapshot_ready():
             if intent is not None and intent.writes() != 1:
                 raise PreflightChanged('Protection intent changed before shutdown completed.')
+            shape = settings['shaping'] if settings else {}
+            if configured_shaping(shape):
+                check_shaping_interface(shape)
+                verify_shaping_preferences(recovery_backup(record) / 'rules.db', shape)
+            release_shaping(host, manifest, shape)
             record['phase'] = 'snapshot-ready'
             write_record(pending, record)
 
         try:
             if before is not None:
                 verify_before_switch(api, host, before, settings, expected, manifest)
+                if settings['shaping'].get('enabled'):
+                    print('Shaping will pause during the restart. Saved limits and priorities will be verified on startup.')
             if intent is not None:
                 stop_attempted = True
                 _, stopped = host.api('protection-stop', generation=before['generation'],
