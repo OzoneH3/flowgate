@@ -62,6 +62,14 @@ the IPv6 routing policy. A failed inspection alone does not establish a
 conflicting rule. A later doctor report describes the machine at that
 later time.
 
+For an interface or ruleset inspection, a command can exit successfully
+while FlowGate is still reading its output. The command and its output
+share a two-second deadline, shortened by any earlier caller deadline.
+FlowGate requires the complete result and limits combined standard output
+and standard error to 1 MiB. A timeout or incomplete result cannot certify
+that protection can continue. Keep the inspection error separate from any
+packet queue counters recorded at the same time.
+
 If **Cleanup** says `unconfirmed`, keep local access available and follow
 the [recovery instructions](STANDALONE-RELEASE.md#recovery-and-removal).
 

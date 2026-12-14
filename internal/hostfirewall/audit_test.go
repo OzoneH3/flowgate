@@ -32,6 +32,36 @@ func auditFixture(fail string, cause error) readiness.Environment {
 	}
 }
 
+func TestRuntimeAuditReadsEntireProbe(t *testing.T) {
+	ctx := context.Background()
+	m := NewEvaluation(ctx, daemon.New(time.Second), "unused", "unused", "unused")
+	env := auditFixture("", nil)
+	run := env.Run
+	// Both probes exit successfully. Their last bytes arrive after exit.
+	prefix, suffix := `{"nftables":[]`, "}"
+	env.Run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "nft" && strings.Join(args, " ") == "-j list ruleset" {
+			return readiness.Run(ctx, "sh", "-c",
+				`printf %s "$1"; (sleep 0.25; printf %s "$2") &`, "probe", prefix, suffix)
+		}
+		return run(ctx, name, args...)
+	}
+	if _, err := m.auditEnvironment(ctx, "both", env); err != nil {
+		t.Fatalf("complete ruleset refused: %v", err)
+	}
+	// A valid prefix alone must not make a malformed inspection usable.
+	prefix, suffix = `{"nftables":[]}`, "invalid"
+	checks, err := m.auditEnvironment(ctx, "both", env)
+	var failure *readiness.Failure
+	if !errors.As(err, &failure) || failure.Check.ID != "firewall.ruleset" || !strings.Contains(failure.Check.Detail, "invalid JSON") {
+		t.Fatalf("invalid ruleset suffix was not reported: %v", err)
+	}
+	m.recordAuditFailure(err, checks)
+	if s := m.Status(); s.State != "degraded" || s.Cleanup != "unconfirmed" {
+		t.Fatalf("invalid probe did not degrade protection: %+v", s)
+	}
+}
+
 func TestRuntimeAuditPublishesFailedInspection(t *testing.T) {
 	for _, tc := range []struct {
 		command, id, code, detail string

@@ -68,7 +68,7 @@ func Read(path string) ([]byte, error) {
 var errProbeOutputLimit = errors.New("probe output limit reached")
 
 type limitedBuffer struct {
-	// Only expose Write. A promoted ReadFrom bypasses the bound in os/exec.
+	// Only expose Write. A promoted ReadFrom bypasses the bound in io.Copy.
 	buf  bytes.Buffer
 	over bool
 }
@@ -83,23 +83,12 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	b.buf.Write(p)
 	return n, nil
 }
+
 func Run(parent context.Context, name string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.WaitDelay = 100 * time.Millisecond
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if err == syscall.ESRCH {
-			return os.ErrProcessDone
-		}
-		return err
-	}
 	var b limitedBuffer
-	cmd.Stdout = &b
-	cmd.Stderr = &b
-	err := cmd.Run()
+	err := runProbe(ctx, &b, name, args...)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -115,6 +104,49 @@ func Run(parent context.Context, name string, args ...string) ([]byte, error) {
 	}
 	return b.buf.Bytes(), nil
 }
+
+func runProbe(ctx context.Context, b *limitedBuffer, name string, args ...string) error {
+	// Drain both streams before Wait. With a non-file writer, os/exec races
+	// its copy goroutine against WaitDelay even on a successful exit. Under
+	// CPU contention that can discard a valid inspection still in the pipe.
+	output, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer output.Close()
+	// A blocking fallback pipe cannot reliably be interrupted by Close.
+	// Check poll support before starting, leaving the context as the sole timer.
+	if err := output.SetReadDeadline(time.Time{}); err != nil {
+		_ = writer.Close()
+		return err
+	}
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Stdout, cmd.Stderr = writer, writer
+	// No os/exec copy goroutines remain. Keep the kill fallback on cancellation.
+	cmd.WaitDelay = 100 * time.Millisecond
+	cmd.Cancel = func() error {
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// A descendant outside the group may still hold the write end.
+		_ = output.Close()
+		if err == syscall.ESRCH {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	err = cmd.Start()
+	_ = writer.Close()
+	if err != nil {
+		return err
+	}
+	_, readErr := io.Copy(b, output)
+	err = cmd.Wait()
+	if readErr != nil {
+		return readErr
+	}
+	return err
+}
+
 func ProbeFailure(id string, err error) Check {
 	c := Check{ID: id, Status: Unchecked, Code: "probe_failed", Detail: "Read-only probe failed", Next: "Run doctor --json for individual check states"}
 	var ee *exec.Error
