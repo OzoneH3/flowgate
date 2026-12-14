@@ -591,6 +591,7 @@ test('fields capability: application-only Remember previews, shows summary and c
     fieldsDecision({ fields: DEFAULT_REMEMBER, duration: 0 }, 'block'),
   );
   assert.match(rememberReviewText(p, block), /^Rule: app · In · any address/);
+  assert.match(rememberReviewText(p, block), /Deny can disconnect verified TCP/);
   const result = await b.decide({ ...d, preview_token: p.token });
   assert.equal(result.phase, 'acknowledged');
   const decide = sent.find((q) => q.operation === 'decide');

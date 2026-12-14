@@ -55,11 +55,19 @@ An application may need to retry.
 
 A paired decision requires a verified local pair. A broader saved rule or temporary decision
 can resolve additional matching requests. A pending ID can end while the
-user is reviewing it. Saving a rule afterward affects future traffic.
+user is reviewing it. Saving a rule afterward leaves that request ended.
 
-Starting protection preserves eligible established TCP connections.
-During active protection, creating or enabling a winning TCP Block can
-disconnect an established stream. The [daemon](../internal/daemon/tcp_disconnect.go)
+Starting protection preserves eligible established TCP connections and
+[confirmed UDP flows](../internal/hostfirewall/cutover.go) already tracked
+by the kernel. A UDP flow can outlive its socket. Traffic on the same
+addresses and ports can continue without a new rule evaluation until
+the connection tracking entry expires.
+
+During active protection, creating, enabling or editing a Block can
+disconnect an established stream if that Block now wins where traffic
+was previously permitted. This includes changes to priority and endpoint
+scope. A TCP or combined TCP/UDP rule can trigger the check. A UDP-only
+rule cannot. The [daemon](../internal/daemon/tcp_disconnect.go)
 checks the protected direction, old and new decisions, live owner and exact
 socket before acting. A failed or ambiguous check can leave the connection
 open. Ownership can still change after the final check. Deleting a rule

@@ -10,10 +10,13 @@ import (
 )
 
 func TestUsageHistoryAuthenticatedSettingsAndCompanion(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
+	// t.TempDir includes the full test name, which can exceed sun_path when
+	// the private test root is inside a checkout.
+	dir, err := os.MkdirTemp("", "fg-history-")
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
 	e := New(time.Second)
 	ledger := accounting.New()
 	history, err := accounting.OpenHistory(filepath.Join(dir, "usage.db"), ledger, e.Generation)

@@ -14,6 +14,12 @@ test('reviewed structured scope preserves direction, protocol and any endpoints'
       remote_port: 0,
     },
   };
+  for (const protocol of ['*', 'tcp', 'udp']) {
+    const block = { ...rule, action: 'block', filter: { ...rule.filter, protocol } };
+    assert.equal(reviewedScope(block).includes('disconnect'), protocol !== 'udp');
+    assert.doesNotMatch(reviewedScope({ ...block, disabled: true }), /disconnect/);
+  }
+  assert.match(reviewedScope({ ...rule, action: 'ask' }), /Ask incoming TCP/);
   assert.equal(
     reviewedScope(rule),
     'Application · all instances · Any network · Allow incoming TCP connections · any remote address · any local port · any remote port.',

@@ -44,7 +44,7 @@ import {
   type RuleChip,
   endpointWide,
 } from './rule-chip';
-import { reviewedScope, previewSeconds } from './editor-presentation';
+import { reviewedScope, previewSeconds, tcpBlockWarning } from './editor-presentation';
 import { initiationPresentation } from './initiation';
 import { openRule, confirmRuleDelete, confirmAppRuleDelete } from './workflows';
 // Backend capability letting one observed rule cover TCP and UDP (NetLimiter's Blocker cell is
@@ -628,10 +628,8 @@ export class ActivityPolicy {
       /* overall status already visible */
     } else if (c.enforcement?.state !== 'active')
       notes.push(`Firewall ${c.enforcement?.state || 'state unknown'}`);
-    if (p?.state === 'inactive')
-      notes.push(
-        `PID ${p.target.pid} ended — its rules are inactive and never move to another process`,
-      );
+    if (p?.state === 'inactive' || p?.state === 'unavailable')
+      notes.push(`PID ${p.target.pid} · ${p.reason}`);
     if (!inv.available) notes.push(inv.reason);
     else if (!inv.complete && inv.authoritative)
       notes.push('Partial policy batch · some rules may be unavailable');
@@ -721,10 +719,10 @@ export class ActivityPolicy {
     const card = el('section', '', 'activity-rule');
     card.dataset.ruleId = ref.id;
     if (ref.id === this.saved) card.classList.add('recently-saved');
-    const inactiveTarget =
-      ref.target_state === 'inactive' || c.rule_states?.[ref.id]?.state === 'inactive';
-    const state = inactiveTarget ? 'Inactive' : refState(ref);
-    if (state !== 'Enabled') card.classList.add('rule-off');
+    const targetState = ref.target_state || c.rule_states?.[ref.id]?.state;
+    const inactiveTarget = targetState === 'inactive' || targetState === 'unavailable';
+    const state = targetState === 'inactive' ? 'Inactive' : refState({ ...ref, target_state: targetState });
+    if (state !== 'Enabled' && state !== 'Conditional') card.classList.add('rule-off');
     const title = el('div', '', 'activity-rule-title');
     title.append(
       el('span', short(ref.scope.direction as Direction), 'rule-direction-chip'),
@@ -741,7 +739,7 @@ export class ActivityPolicy {
     const meta = el(
       'p',
       inactiveTarget
-        ? ref.target_reason || c.rule_states?.[ref.id]?.reason || 'Process ended; inactive'
+        ? ref.target_reason || c.rule_states?.[ref.id]?.reason || 'Process identity unavailable'
         : ref.expires.startsWith('0001-')
           ? ref.scope.process
             ? 'Until this process exits (this daemon session)'
@@ -956,7 +954,7 @@ export class ActivityPolicy {
         const only = rules[0],
           rule = this.editable(only);
         const advanced = button('Advanced', 'qs-advanced');
-        advanced.disabled = !!reason || busy || only.target_state === 'inactive';
+        advanced.disabled = !!reason || busy || only.target_state === 'inactive' || only.target_state === 'unavailable';
         advanced.onclick = () =>
           this.openBlockerEditor(inv, only.id, pop.protocol === '*' ? undefined : pop.protocol);
         // Delete stays available for an inactive (exited) target; only edits are blocked.
@@ -1157,7 +1155,7 @@ export class ActivityPolicy {
     }
     const links = el('div', '', 'qs-links');
     const advanced = button('Advanced', 'qs-advanced');
-    advanced.disabled = !!reason || busy || own?.target_state === 'inactive';
+    advanced.disabled = !!reason || busy || own?.target_state === 'inactive' || own?.target_state === 'unavailable';
     advanced.title = own
       ? 'Open the rule editor.'
       : 'Set address, port, and expiry.';
@@ -1227,7 +1225,7 @@ export class ActivityPolicy {
     const isPolicy = policy !== undefined;
     const row = el('div', '', 'qs-row');
     const inactiveTarget =
-      !!ref && (ref.target_state === 'inactive' || c.rule_states?.[ref.id]?.state === 'inactive');
+      !!ref && [ref.target_state, c.rule_states?.[ref.id]?.state].some(s => s === 'inactive' || s === 'unavailable');
     const rule = ref && this.editable(ref);
     const editable = !ref || (!!rule && !rule.preset);
     // An action this daemon cannot write (unknown, or Ask without stored-ask-v1) is shown read-only:
@@ -1248,6 +1246,10 @@ export class ActivityPolicy {
       : isPolicy
         ? 'Choose an action to create an enabled rule.'
         : 'Save the new rule enabled.';
+    if (ref?.disabled && !enabled.disabled) {
+      const effect = tcpBlockWarning({ action: ref.action, filter: ref.scope });
+      if (effect) enabled.title += '. ' + effect;
+    }
     enabled.setAttribute('aria-label', ref ? 'Rule enabled' : 'New rule enabled');
     enabled.onchange = () => {
       if (!ref) {
@@ -1295,6 +1297,13 @@ export class ActivityPolicy {
             ? `Current action: ${what}.`
             : `Set ${actionWord(action)}. Keep scope and expiry.`
           : `Save the ${actionWord(action)} rule shown above.`;
+      if (!b.disabled && action === 'block') {
+        const effect = tcpBlockWarning({
+          action, disabled: !isPolicy && !enabled.checked,
+          filter: { protocol: isPolicy ? '*' : ref?.scope.protocol ?? this.popup!.protocol },
+        });
+        if (effect) b.title += ' ' + effect;
+      }
       b.onclick = () => {
         if (isPolicy) this.review_policy(inv, action);
         else if (ref)

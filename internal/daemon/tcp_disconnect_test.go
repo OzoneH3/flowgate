@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,30 @@ func TestTCPBlockEditDisconnectRequiresNewAndCurrentWinner(t *testing.T) {
 		{name: "enable", want: true, configure: func(_, block *policy.Rule, before *[]policy.Rule) {
 			old := *block
 			old.Disabled = true
+			old.Version--
+			*before = append(*before, old)
+		}},
+		{name: "Allow becomes Block", want: true, configure: func(_, block *policy.Rule, before *[]policy.Rule) {
+			old := *block
+			old.Action = "allow"
+			old.Version--
+			*before = append(*before, old)
+		}},
+		{name: "raise priority above Allow", want: true, configure: func(_, block *policy.Rule, before *[]policy.Rule) {
+			old := *block
+			old.Priority = 50
+			old.Version--
+			*before = append(*before, old)
+		}},
+		{name: "change address to match", want: true, configure: func(_, block *policy.Rule, before *[]policy.Rule) {
+			old := *block
+			old.Filter.RemoteAddress = "10.0.0.3"
+			old.Version--
+			*before = append(*before, old)
+		}},
+		{name: "broader scope already blocked this stream", configure: func(_, block *policy.Rule, before *[]policy.Rule) {
+			old := *block
+			old.Filter.RemoteAddress = "*"
 			old.Version--
 			*before = append(*before, old)
 		}},
@@ -115,4 +140,81 @@ func TestTCPBlockEditDisconnectRequiresNewAndCurrentWinner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTCPBlockEditCensusAtCommitOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*policy.Rule)
+		scans  int
+	}{
+		{"priority", func(r *policy.Rule) { r.Priority++ }, 1},
+		{"remote", func(r *policy.Rule) { r.Filter.RemoteAddress = "192.0.2.5" }, 1},
+		{"protocol", func(r *policy.Rule) { r.Filter.Protocol = "*" }, 1},
+		{"unchanged", func(*policy.Rule) {}, 0},
+		{"disabled", func(r *policy.Rule) { r.Disabled = true }, 0},
+		{"Allow", func(r *policy.Rule) { r.Action = "allow" }, 0},
+		{"UDP", func(r *policy.Rule) { r.Filter.Protocol = "udp" }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, _, now := fixture()
+			old := policy.Rule{ID: "user:edit", Schema: 2, Version: 1, Action: "block", Priority: 100, Created: *now,
+				Filter: policy.Filter{Application: "app", Revision: "rev", UID: 1000, Protocol: "tcp", Direction: "outgoing", RemoteAddress: "192.0.2.4"}}
+			e.rules = []policy.Rule{old}
+			e.SaveRules = func([]policy.Rule) error { return nil }
+			e.Enforcement = func() EnforcementStatus { return EnforcementStatus{State: "active", Profile: "both"} }
+			scans := 0
+			e.ConfigureTCPDisconnect(func(context.Context) ([]EstablishedTCP, error) { scans++; return nil, nil }, nil)
+			edit := old
+			tc.change(&edit)
+			for _, commit := range []bool{false, true} {
+				_, _, err := e.EditRule(old.ID, "", &old.Version, edit, 1000, false, commit)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if (!commit && scans != 0) || (commit && scans != tc.scans) {
+					t.Fatalf("commit=%v: got %d scans", commit, scans)
+				}
+			}
+		})
+	}
+}
+
+func TestTCPBlockPreviewEffects(t *testing.T) {
+	check := func(name, text string, want bool) {
+		t.Helper()
+		if strings.Contains(text, "Approved TCP connections continue") || strings.Contains(text, "existing admissions unchanged") ||
+			strings.Contains(text, "Future connections only") || (strings.Count(text, "disconnect") == 1) != want {
+			t.Errorf("%s: %s", name, text)
+		}
+	}
+	a, _, _, _ := observedAPI(t)
+	for _, protocol := range []string{"tcp", "*", "udp"} {
+		d := observedDraft("outgoing")
+		d.Protocol = protocol
+		p := requirePreview(t, a, d)
+		check("observed "+protocol, p.ScopePreview, protocol != "udp")
+		check("editor "+protocol, RuleSentence(p.Rule), protocol != "udp")
+		r := p.Rule
+		r.Disabled = true
+		check("disabled", RuleSentence(r), false)
+		r.Disabled, r.Action = false, "allow"
+		check("allow", RuleSentence(r), false)
+	}
+	e, _, owner, _, v, _ := requestRuleFixture(t)
+	live, err := e.PreviewDecision(e.Generation, v.ID, "block", "persistent", "any", e.Zones.Revision, 1000, false, appOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("remember TCP+UDP", live.ScopePreview, true)
+	*owner = identity.Attribution{Fingerprint: "ended"}
+	ended, err := e.PreviewRequestRule(e.Generation, v.ID, "block", "persistent", "any", e.Zones.Revision, 1000, false, appOnly())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("ended", ended.ScopePreview, true)
+	endpoint, _, _ := endpointEngine(t)
+	d := endpointDraftFixture()
+	d.Action = "block"
+	check("endpoint", requireEndpointPreview(t, endpoint, d).ScopePreview, true)
 }

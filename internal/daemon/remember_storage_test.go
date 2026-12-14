@@ -14,6 +14,8 @@ import (
 func rememberStorageFixture(t *testing.T, askID string) (*Engine, identity.Flow, policy.Rule, *time.Time, *store.Store) {
 	t.Helper()
 	e, flow, a, now := fixture()
+	// Match the UTC location used by JSON when reloading zero-offset timestamps.
+	*now = now.UTC()
 	a.Application.Executable = "/fixture/program"
 	a.Application.Kind = "native"
 	a.Application.Key = identity.ApplicationKey(1000, *a.Application)
@@ -196,16 +198,118 @@ func TestRepeatedTemporaryRememberReusesOneSlotAcrossReloads(t *testing.T) {
 	permanent := RememberOptions{Fields: &RememberFields{}}
 	for _, action := range []string{"allow", "block"} {
 		p, err := e.PreviewDecision(e.Generation, v.ID, action, "persistent", "any", e.Zones.Revision, 1000, false, permanent)
-		if err != nil || p.Replaces != nil || p.Rule.ID == ask.ID {
-			t.Fatalf("permanent Remember should preview a distinct choice: %+v %v", p, err)
-		}
-		_, _, _, err = e.DecideReviewed(e.Generation, v.ID, action, "persistent", "any", e.Zones.Revision, p.Token, 1000, false, permanent)
 		var refusal *RuleMutationError
-		if !errors.As(err, &refusal) || refusal.Code != "capacity" || len(e.Rules(1000, false)) != 256 {
-			t.Fatalf("permanent Remember must still respect capacity: %v", err)
+		if !errors.As(err, &refusal) || refusal.Code != "capacity" || p.Token != "" || len(e.Rules(1000, false)) != 256 {
+			t.Fatalf("new permanent choice must refuse at preview when full: %v", err)
 		}
 		if got := e.ruleLocked(ask.ID); got == nil || *got != ask {
 			t.Fatalf("refusal changed the original Ask: %+v", got)
 		}
+	}
+}
+
+func TestRememberReplacesOrdinaryRuleAtCapacity(t *testing.T) {
+	for _, status := range []string{"expired", "disabled"} {
+		t.Run(status, func(t *testing.T) {
+			e, flow, old, now, db := rememberStorageFixture(t, "user:replace")
+			old.Action = "block"
+			if status == "expired" {
+				old.Expires = *now
+			} else {
+				old.Disabled = true
+			}
+			seeds := []policy.Rule{old}
+			for i := 1; i < 256; i++ {
+				r := old
+				r.ID, r.Filter.RemotePort = fmt.Sprintf("other-%03d", i), uint16(10000+i)
+				seeds = append(seeds, r)
+			}
+			if err := db.Replace(seeds); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.SetRules(seeds); err != nil {
+				t.Fatal(err)
+			}
+			v := e.Observe(flow, "udp")
+			p, err := e.PreviewDecision(e.Generation, v.ID, "allow", "persistent", "any", e.Zones.Revision, 1000, false, appOnly())
+			if err != nil || p.Replaces == nil || p.Replaces.ID != old.ID || p.Replaces.Version != old.Version {
+				t.Fatal(p.Replaces, err)
+			}
+			_, saved, replay, err := e.DecideReviewed(e.Generation, v.ID, p.Action, p.Scope, "any", e.Zones.Revision, p.Token, 1000, false, appOnly())
+			if err != nil || replay || saved.ID != old.ID || saved.Version != old.Version+1 || saved.Action != "allow" || saved.Disabled || !saved.Expires.IsZero() {
+				t.Fatalf("replacement failed at full inventory: %+v %v", saved, err)
+			}
+			reloaded, err := db.Load()
+			if err != nil || len(reloaded) != 256 {
+				t.Fatal(len(reloaded), err)
+			}
+			if err := e.SetRules(reloaded); err != nil {
+				t.Fatal(err)
+			}
+			seeds[0] = saved
+			for _, rule := range seeds {
+				if got := e.ruleLocked(rule.ID); got == nil || *got != rule {
+					t.Fatalf("unexpected stored rule %s: %+v", rule.ID, got)
+				}
+			}
+		})
+	}
+}
+
+func TestRememberRechecksInventoryAfterPreview(t *testing.T) {
+	for _, change := range []string{"last slot filled", "replacement changed", "replacement removed"} {
+		t.Run(change, func(t *testing.T) {
+			e, flow, old, _, db := rememberStorageFixture(t, "user:reviewed")
+			old.Action, old.Disabled = "block", true
+			var rules []policy.Rule
+			for i := 0; i < 255; i++ {
+				r := old
+				r.ID, r.Filter.RemotePort = fmt.Sprintf("other-%03d", i), uint16(10000+i)
+				rules = append(rules, r)
+			}
+			if change != "last slot filled" {
+				rules = append(rules, old)
+			}
+			if err := e.SetRules(rules); err != nil {
+				t.Fatal(err)
+			}
+			v := e.Observe(flow, "udp")
+			p, err := e.PreviewDecision(e.Generation, v.ID, "allow", "persistent", "any", e.Zones.Revision, 1000, false, appOnly())
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "policy_conflict"
+			switch change {
+			case "last slot filled":
+				want = "capacity"
+				old.ID, old.Filter.RemotePort = "last", 9091
+				rules = append(rules, old)
+			case "replacement changed":
+				rules[255].Version++
+			case "replacement removed":
+				rules = rules[:255]
+			}
+			if err := db.Replace(rules); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.SetRules(rules); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, _, err = e.DecideReviewed(e.Generation, v.ID, p.Action, p.Scope, "any", e.Zones.Revision, p.Token, 1000, false, appOnly()); code(err) != want {
+				t.Fatalf("expected %s, got %v", want, err)
+			}
+			loaded, err := db.Load()
+			if err != nil || len(loaded) != len(rules) || len(e.rules) != len(rules) {
+				t.Fatal("inventory changed after refusal", err)
+			}
+			for _, rule := range loaded {
+				if got := e.ruleLocked(rule.ID); got == nil || *got != rule || !rule.Disabled {
+					t.Fatal("unexpected saved rule", rule.ID)
+				}
+			}
+			if receipt, err := e.DecisionStatus(e.Generation, p.Token, 1000, false); err != nil || receipt.State != "pending" {
+				t.Fatal("a refused save decided the held request", err, receipt.State)
+			}
+		})
 	}
 }

@@ -156,6 +156,21 @@ If the wrapper is missing during a partial installation, use
 restarts the backend selects monitoring and checks interception cleanup.
 Verify the mode after recovery.
 
+With the updated recovery tools, active bandwidth controls can stay
+configured. Recovery and uninstall verify the installed helpers, ownership
+journal, current boot, network namespace and interface before stopping
+the service. A running controller must belong to the verified daemon.
+If the daemon is already stopped, the controller lock must be free.
+The installed controller checks and removes its own traffic controls and
+restores the original queue. Normal recovery starts in monitoring and
+checks the replacement controller and stored shaping preferences.
+`--stop-only` leaves the daemon stopped.
+
+If a journal is incomplete, ownership changes, or the topology cannot be
+verified, keep the journal and recovery tools in place. Inspect the
+reported failure and service log before retrying. An error after shutdown
+can leave protection off. Check the actual mode and cleanup status.
+
 Rollback checks state and rule-schema compatibility before stopping
 protection. It keeps current rules and settings. Restoring an older database
 can discard later edits. Protect the backup and verify a compatible release

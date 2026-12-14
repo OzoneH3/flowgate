@@ -52,8 +52,11 @@ func (e *Engine) targetStateLocked(r policy.Rule) RuleTargetState {
 		return RuleTargetState{"application", "active", "Application/revision/UID rule, all process instances; enabled and expiry are separate"}
 	}
 	state, reason := e.processTargetStateLocked(b)
-	if state != "active" {
+	switch state {
+	case "retired":
 		return RuleTargetState{"process", "inactive", reason}
+	case "unavailable":
+		return RuleTargetState{"process", "unavailable", "Process identity unverified. Enabled Block rules can still block matching traffic unless a different owner is verified. Allow and Ask cannot match. " + reason}
 	}
 	return RuleTargetState{"process", "active", reason}
 }

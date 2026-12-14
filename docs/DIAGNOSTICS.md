@@ -81,6 +81,40 @@ inspect `queue_health` for counters and the queue generation. Userspace
 counts do not measure kernel queue depth. A cleared warning leaves earlier
 decisions unchanged. Check the log at the time of the symptom.
 
+### Measuring a slowdown
+
+Use an isolated machine with local recovery access and a separate receiver.
+Compare the same paced traffic at idle and under CPU contention. Repeat with
+bursts as a separate experiment. Include an explicit Block as a control.
+Record sequence numbers at both ends and compare the received payloads.
+
+Start the measured traffic after protection becomes active. After a
+monitoring-only control, use fresh connections for both test streams.
+For UDP, a new socket can still reuse a flow that the kernel tracked
+before activation. Use a fresh source port within the reviewed scope or
+wait for the old connection tracking entry to expire. Confirm that the
+Block control stops arriving and that the queue sees the new traffic
+before interpreting the load results.
+
+Capture the following on a common time base, including a quiet interval
+before and after the load.
+
+- Record CPU utilization and `/proc/pressure/cpu`, the exact protection
+  state and reason, queue generation and `queue_health` counter deltas.
+- For the matching queue number sample `/proc/net/netfilter/nfnetlink_queue`.
+  In [Linux 6.12](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nfnetlink_queue.c)
+  column 3 is current depth. Columns 6 and 7 count full-queue drops and
+  failures to deliver to userspace respectively. Compare counters within
+  one queue lifetime. Sampling can miss short peaks.
+- Record the daemon's actual inspection commands and elapsed times, including
+  failed checks. In a disposable Linux lab, scheduler fork, exec and exit
+  events can identify the daemon's `nft` and `ip` children and bound their
+  runtimes. Also check interface and receiver socket drops.
+
+A full queue can lose packets before the daemon sees them. A transition
+to degraded protection is a separate observation. Preserve the first
+failed check, its timestamp and the independent receiver log.
+
 ## Profiling
 
 For sustained CPU load, an authorized administrator can compare a quiet

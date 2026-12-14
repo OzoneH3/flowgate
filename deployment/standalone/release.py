@@ -461,8 +461,7 @@ def controller_holds_lock(daemon_pid, lock):
     return False
 
 
-def shaping_owner(interface, daemon_pid=None):
-    """Pin one controller generation. Only the controller may reconcile its kernel objects."""
+def read_shaping_journal():
     directory = DATA / 'upload-experiment'
     check_directory(directory, directory.lstat())
     journal = secure_file(directory / 'owner.json')
@@ -470,15 +469,26 @@ def shaping_owner(interface, daemon_pid=None):
     if directory.stat().st_mode & 0o077 or info.st_mode & 0o077 or info.st_size > 65536:
         raise RuntimeError('Unsafe shaping ownership journal')
     owner = json.loads(journal.read_bytes())
-    token = owner.get('token') if isinstance(owner, dict) else None
+    if (not isinstance(owner, dict) or not isinstance(owner.get('interface'), str)
+            or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', owner['interface'])):
+        raise RuntimeError('Invalid shaping ownership journal')
+    return owner
+
+
+def shaping_owner(interface, daemon_pid=None):
+    """Pin one controller generation. Only the controller may reconcile its kernel objects."""
+    owner = read_shaping_journal()
+    token = owner.get('token')
     if (not isinstance(token, str) or not re.fullmatch('[a-f0-9]{32}', token)
-            or owner.get('schema') != 1 or owner.get('pin') != '/sys/fs/bpf/fg-m1-' + token
+            or type(owner.get('schema')) is not int or owner['schema'] != 1
+            or owner.get('pin') != '/sys/fs/bpf/fg-m1-' + token
             or owner.get('boot_id') != Path('/proc/sys/kernel/random/boot_id').read_text().strip()
             or owner.get('netns') != os.readlink('/proc/self/ns/net')
-            or owner.get('interface') != interface or owner.get('ifindex') != socket.if_nametoindex(interface)
+            or owner.get('interface') != interface or type(owner.get('ifindex')) is not int
+            or owner['ifindex'] != socket.if_nametoindex(interface)
             or owner.get('pending_setup') is not False):
         raise RuntimeError('Shaping journal does not match the settled controller and interface')
-    if daemon_pid is not None and not controller_holds_lock(daemon_pid, secure_file(directory / 'lock').stat()):
+    if daemon_pid is not None and not controller_holds_lock(daemon_pid, secure_file(DATA / 'upload-experiment/lock').stat()):
         raise RuntimeError('Shaping journal has no controller owned by the running daemon')
     return token
 
@@ -508,6 +518,18 @@ def check_shaping_interface(shape):
         raise RuntimeError('Configured shaping interface differs from the running controller')
 
 
+def verified_shaping_helpers(manifest):
+    old = current_release()
+    if old is None or old.name != manifest['release']:
+        raise RuntimeError('Shaping controller release changed during shutdown')
+    check_directory(old.parent, old.parent.lstat())
+    check_directory(old, old.lstat())
+    for name in SHAPING_HELPERS:
+        if digest(secure_file(old / name)) != manifest['files'].get(name):
+            raise RuntimeError(f'Shaping helper changed during shutdown: {name}')
+    return old
+
+
 def release_shaping(host, manifest, shape):
     # systemd stops the whole cgroup. The controller's workers may exit
     # before it can restore the original qdisc. Never unlink the journal.
@@ -516,12 +538,7 @@ def release_shaping(host, manifest, shape):
     token = shape.get('owner_token')
     if not token or host.daemon_pids() or shaping_owner(shape['interface']) != token:
         raise RuntimeError('Unexpected shaping ownership after shutdown. Journal retained.')
-    old = current_release()
-    if old is None or old.name != manifest['release']:
-        raise RuntimeError('Shaping controller release changed during shutdown')
-    for name in SHAPING_HELPERS:
-        if digest(secure_file(old / name)) != manifest['files'][name]:
-            raise RuntimeError(f'Shaping helper changed during shutdown: {name}')
+    old = verified_shaping_helpers(manifest)
     try:
         result = host.run('/usr/bin/python3', '-I', '-B', str(old / 'controller.py'), '--cleanup-only',
                           '--host-trial', '--interface', shape['interface'], '--state', str(DATA / 'upload-experiment'),
@@ -1240,9 +1257,53 @@ def rollback_build(api, host, record):
         print('UDP collector failed as expected: the previous release executes its helper from a noexec mount.')
 
 
-def cleanup(api, host, record):
-    if owned_journal():
+def verify_shaping_daemon(pid, release, manifest):
+    # The control socket may be unavailable during rescue. Verify the running
+    # executable itself, then require its child to hold the journal lock.
+    binary = secure_file(release / 'flowgate')
+    if (not binary.samefile(Path('/proc') / str(pid) / 'exe')
+            or digest(binary) != manifest['files'].get('flowgate')):
+        raise RuntimeError('Shaping daemon differs from the installed release')
+
+
+def verify_idle_controller():
+    # A stopped daemon can leave a journal. Never take over a live orphan.
+    lock = secure_file(DATA / 'upload-experiment/lock')
+    with lock.open('rb') as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError('Shaping controller still holds the journal lock') from exc
+
+
+def recovery_shaping(host, record):
+    if not owned_journal():
+        return record, {}
+    current = current_release() if record.get('release') else None
+    if current is None:
         raise RuntimeError('Retained shaping ownership journal; verified reconciliation required')
+    if current.name == record.get('previous') and record.get('phase') != 'complete':
+        # A failed cutover can still point at the previously installed build.
+        record = read_record(DATA / 'standalone.json')
+    release = verified_shaping_helpers(record)
+    owner = read_shaping_journal()
+    interface = owner['interface']
+    check_shaping_interface({'interface': interface})
+    pids = host.daemon_pids()
+    if len(pids) > 1:
+        raise RuntimeError('Multiple daemons present during shaping recovery')
+    if pids:
+        verify_shaping_daemon(pids[0], release, record)
+    else:
+        verify_idle_controller()
+    token = shaping_owner(interface, pids[0] if pids else None)
+    if token != owner.get('token'):
+        raise RuntimeError('Shaping journal changed during recovery')
+    return record, {'interface': interface, 'owner_token': token}
+
+
+def cleanup(api, host, record):
+    manifest, shape = recovery_shaping(host, record)
     for name in UNITS:
         unit = Path('/etc/systemd/system') / name
         allowed = {record['files'][name], (record.get('previous_unit_hashes') or {}).get(name)}
@@ -1254,13 +1315,25 @@ def cleanup(api, host, record):
     atomic(DATA / 'protection.json', MONITORING)
     # Stop the consumer first. A legacy Requires edge may still bind
     # NetworkManager to the guard during an interrupted first migration.
-    if (Path('/etc/systemd/system') / UNITS[0]).exists():
+    if existing(Path('/etc/systemd/system') / UNITS[0]):
         host.run('systemctl', 'stop', UNITS[0])
     if host.daemon_pids():
         raise RuntimeError('Unexpected FlowGate process remains')
     host.run(str(rescue), 'protection-recover', '--state', str(STATE))
     if api['flowgate_tables'](host):
         raise RuntimeError('Interception remains; install and startup tools retained')
+    release_shaping(host, manifest, shape)
+    return shape
+
+
+def verify_recovered_shaping(host, response, previous):
+    if not previous and not owned_journal():
+        return
+    shape = shaping_status(host, response['generation'], starting=True)
+    if not shape.get('owner_token') or shape['owner_token'] == (previous or {}).get('owner_token'):
+        raise RuntimeError('Recovery could not verify a fresh shaping controller')
+    check_shaping_interface(shape)
+    verify_shaping_preferences(DATA / 'rules.db', shape)
 
 
 def recovery_backup(record):
@@ -1330,8 +1403,7 @@ def recover_unchanged(api, host, previous):
     old, manifest = previous
     if current_release() != old:
         raise RuntimeError('Current changed before the rollback snapshot was ready')
-    if owned_journal():
-        raise RuntimeError('Retained shaping ownership journal; verified reconciliation required')
+    _, shape = recovery_shaping(host, manifest)
     for name in UNITS:
         unit = Path('/etc/systemd/system') / name
         if digest(secure_file(unit)) != manifest['files'][name]:
@@ -1347,7 +1419,9 @@ def recover_unchanged(api, host, previous):
         response = wait_for(host, response['generation'],
                             lambda value: check_mode(api, host, value, value['protection']['desired_mode']))
     else:
+        release_shaping(host, manifest, shape)
         response = api['restart_unchanged'](host, BASE, DATA, previous)
+        verify_recovered_shaping(host, response, shape)
     print(f"Recovered unchanged {old.name}; protection mode {response['protection']['desired_mode']}.")
 
 
@@ -1386,7 +1460,7 @@ def recover(options, api, host, record, pending):
         active = None
     if active not in (selected, None):
         raise RuntimeError('Current points at a different release; use explicit rollback')
-    cleanup(api, host, record)
+    previous_shape = cleanup(api, host, record)
     if active is None:
         with tempfile.TemporaryDirectory(dir=BASE) as folder:
             link = Path(folder) / 'current'
@@ -1395,7 +1469,8 @@ def recover(options, api, host, record, pending):
             fsync_dir(BASE)
     api['reset_failed_units'](host)
     host.run('systemctl', 'start', 'flowgate.service')
-    api['wait_monitoring'](host, manifest, api['rule_inventory'](DATA / 'rules.db'))
+    response = api['wait_monitoring'](host, manifest, api['rule_inventory'](DATA / 'rules.db'))
+    verify_recovered_shaping(host, response, previous_shape)
     if pending:
         write_record(DATA / 'release-receipts' / (record['release'] + '.json'), record)
         finish_install(record, pending)

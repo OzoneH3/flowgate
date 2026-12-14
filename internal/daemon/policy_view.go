@@ -51,7 +51,7 @@ type PolicyCoverage struct {
 }
 type DirectionPolicy struct {
 	Direction          string          `json:"direction"`
-	Configured         string          `json:"configured"`       // absent, inactive_only, scoped, mixed, uniform
+	Configured         string          `json:"configured"`       // absent, inactive_only, conditional, scoped, mixed, uniform
 	Action             string          `json:"action,omitempty"` // only a proven uniform action
 	Reason             string          `json:"reason"`
 	Rules              []PolicyRuleRef `json:"rules"`

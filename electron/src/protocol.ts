@@ -959,14 +959,14 @@ export function parseReply(raw: unknown, operation?: string): Reply {
               const v = object(value);
               if (
                 !['application', 'process', 'zone', 'system', 'network-endpoint'].includes(string(v.target_scope)) ||
-                !['active', 'inactive'].includes(string(v.state))
+                (!['active', 'inactive'].includes(string(v.state)) && !(v.target_scope === 'process' && v.state === 'unavailable'))
               )
                 throw Error('Invalid rule target state');
               return [
                 id,
                 {
                   target_scope: v.target_scope as RuleTargetState['target_scope'],
-                  state: v.state as 'active' | 'inactive',
+                  state: v.state as RuleTargetState['state'],
                   reason: string(v.reason),
                 },
               ];
@@ -1350,7 +1350,7 @@ export interface RuleFilter {
 }
 export interface RuleTargetState {
   target_scope: 'application' | 'process' | 'zone' | 'system' | 'network-endpoint';
-  state: 'active' | 'inactive';
+  state: 'active' | 'inactive' | 'unavailable';
   reason: string;
 }
 export interface Rule {

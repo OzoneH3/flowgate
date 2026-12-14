@@ -1,3 +1,4 @@
+import { refState } from './rule-chip';
 import { accountLabel } from './accounts';
 import { parseNetworkZones, type NetworkZones, type NetworkZone } from './network-zones';
 import { parseProcessTarget, type ProcessTarget } from './process-rules';
@@ -202,12 +203,13 @@ const ownRef = (r: PolicyRuleRef, expected: string) => {
     throw Error('Invalid application rule');
   return r;
 };
-function direction(v: unknown, expected: string): DirectionPolicy {
+function direction(v: unknown, expected: string, processUnverified = false): DirectionPolicy {
   const d = obj(v),
     e = obj(d.enforcement);
   if (
     d.direction !== expected ||
-    !['absent', 'inactive_only', 'scoped', 'mixed', 'uniform'].includes(str(d.configured))
+    (!['absent', 'inactive_only', 'scoped', 'mixed', 'uniform'].includes(str(d.configured)) &&
+      !(processUnverified && d.configured === 'conditional'))
   )
     throw Error('Invalid directional policy');
   if (d.configured === 'uniform' && !['allow', 'block', 'ask'].includes(str(d.action)))
@@ -277,7 +279,7 @@ export function parsePolicyView(raw: unknown): PolicyView {
         : list(v.processes, 2048).map((value) => {
             const p = obj(value),
               target = parseProcessTarget(p.target, true);
-            if (!target || !['active', 'inactive'].includes(str(p.state)))
+            if (!target || !['active', 'inactive', 'unavailable'].includes(str(p.state)))
               throw Error('Invalid process policy');
             return {
               zone_fallback_rule_ids:
@@ -291,8 +293,8 @@ export function parsePolicyView(raw: unknown): PolicyView {
               state: str(p.state),
               reason: str(p.reason),
               precedence: str(p.precedence),
-              incoming: direction(p.incoming, 'incoming'),
-              outgoing: direction(p.outgoing, 'outgoing'),
+              incoming: direction(p.incoming, 'incoming', p.state === 'unavailable'),
+              outgoing: direction(p.outgoing, 'outgoing', p.state === 'unavailable'),
               application_incoming: direction(p.application_incoming, 'incoming'),
               application_outgoing: direction(p.application_outgoing, 'outgoing'),
             };
@@ -499,6 +501,7 @@ export function authoritativeProcessPolicy(
   return result;
 }
 export function policyLabel(d: DirectionPolicy) {
+  if (d.configured === 'conditional') return 'May block · process unverified';
   return d.configured === 'uniform'
     ? `${d.action === 'block' ? 'Block' : d.action === 'allow' ? 'Allow' : d.action === 'ask' ? 'Ask' : d.action}`
     : d.configured === 'absent'
@@ -511,7 +514,7 @@ export function policyLabel(d: DirectionPolicy) {
 }
 export function policyRuleDescription(r: PolicyRuleRef) {
   const f = r.scope;
-  return `${r.root_application ? `${accountLabel(f.uid)} + root · ` : ''}${r.expired ? 'Expired' : r.disabled ? 'Disabled' : r.active ? 'Enabled' : 'Inactive'} ${r.action} · ${f.direction} ${f.protocol} · remote ${f.remote_address || f.remote || 'any'} · local port ${f.local_port || 'any'} · remote port ${f.remote_port || 'any'} · expires ${r.expires.startsWith('0001-') ? 'never' : r.expires} · ${r.id} v${r.version}`;
+  return `${r.root_application ? `${accountLabel(f.uid)} + root · ` : ''}${refState(r)} ${r.action} · ${f.direction} ${f.protocol} · remote ${f.remote_address || f.remote || 'any'} · local port ${f.local_port || 'any'} · remote port ${f.remote_port || 'any'} · expires ${r.expires.startsWith('0001-') ? 'never' : r.expires} · ${r.id} v${r.version}`;
 }
 
 // Exact backend inventory association only; never classify an endpoint or choose a rule.

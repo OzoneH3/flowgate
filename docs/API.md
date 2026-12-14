@@ -83,6 +83,30 @@ A socket disappearing during a write leaves the result unknown.
 - Stop operations have controller-specific identities. Use the identifiers
   from current status. Never substitute an old session or collector ID.
 
+## Remember previews and receipts
+
+`decision-preview` and `request-rule-preview` each allow 16 open reviews
+per caller UID and 256 across callers. The Allow and Block options use
+separate reviews. Completing a decision releases the other reviews for
+that request and principal. Saving a rule for an ended request releases
+the competing reviews of the same filter. Each operation separately keeps
+up to 256 completed tokens for up to five minutes. The oldest completed
+receipts can be evicted first. A decision still settling counts as open.
+
+At 256 stored rules a new rule needs a free slot. An exact reviewed
+replacement can still update the existing ID in place. Save rechecks the
+version and scope. Preserving an Ask by adding a separate rule needs a slot
+unless a suitable temporary rule can be reused.
+
+## Process targets
+
+For process targets, `target_state: unavailable` means the daemon cannot
+currently verify the pinned instance. An enabled, unexpired Block can
+still participate when ownership is uncertain. Its reference can have
+`active: true` and the direction summary reports `configured: conditional`
+without a definitive action. Show the reason and keep application policy
+separate. A retired target reports `inactive`.
+
 ## Lost replies
 
 On a writable primary endpoint with `mutation-receipts-v1`, supported

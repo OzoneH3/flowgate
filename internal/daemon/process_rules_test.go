@@ -94,16 +94,22 @@ func TestProcessActualAPIStorageAndLifecycle(t *testing.T) {
 	a.e.mu.Lock()
 	a.e.processHandles[b].Close()
 	a.e.mu.Unlock()
-	inactive := callResponse(a.path, Request{Version: 1, Operation: "policy-view", Generation: a.e.Generation})
-	if inactive.PolicyView.Snapshot.Token == view.PolicyView.Snapshot.Token || func() bool {
-		for _, x := range inactive.PolicyView.Processes {
-			if x.Target == b {
-				return x.State != "inactive"
-			}
-		}
-		return true
-	}() {
-		t.Fatal(inactive.PolicyView)
+	unknown := callResponse(a.path, Request{Version: 1, Operation: "policy-view", Generation: a.e.Generation})
+	if unknown.Error != "" || unknown.PolicyView.Snapshot.Token == view.PolicyView.Snapshot.Token || len(unknown.PolicyView.Processes) != 1 {
+		t.Fatal("an observed row must not hide an unavailable pinned process", unknown.Error, unknown.PolicyView)
+	}
+	x := unknown.PolicyView.Processes[0]
+	if x.Target != b || x.State != "unavailable" || x.Incoming.Configured != "conditional" || x.Incoming.Active != 1 ||
+		len(x.Incoming.Rules) != 1 || x.Incoming.Rules[0].TargetState != "unavailable" || !x.Incoming.Rules[0].Active ||
+		x.ApplicationIncoming.Active != 1 {
+		t.Fatal("uncertain Block shown as retired or unconditional", x)
+	}
+	if s := a.e.RuleStates(p.UID, true)[preview.Rule.ID]; s.State != "unavailable" || s.Reason == "" {
+		t.Fatal(s)
+	}
+	f, _ = identity.ParseFlow("udp", "incoming", "127.0.0.1:80", "127.0.0.2:2223")
+	if got := a.e.Observe(f, "udp"); got.State != "blocked" || got.Rule != preview.Rule.ID {
+		t.Fatal("uncertain ownership must still honor Block", got)
 	}
 	stored, err := a.s.Load()
 	if err != nil || len(stored) != 2 {
@@ -115,6 +121,38 @@ func TestProcessActualAPIStorageAndLifecycle(t *testing.T) {
 	for _, s := range fresh.RuleStates(p.UID, true) {
 		if s.TargetScope == "process" && s.State != "inactive" {
 			t.Fatal("restart revived process rule")
+		}
+	}
+}
+
+func TestUnavailableProcessSummaryOnlyCountsEnforceableBlocks(t *testing.T) {
+	e, _, _, now := fixture()
+	b := identity.Instance{ID: "pin", Session: e.Generation, PID: 123}
+	a := PolicyIdentity{"app", "rev", 1000}
+	r := policy.Rule{ID: "bound", Version: 1, Action: "block", Filter: policy.Filter{
+		Application: a.Key, Revision: a.Revision, UID: a.UID, Direction: "outgoing", Protocol: "*", RemoteAddress: "*", Process: b,
+	}}
+	for _, action := range []string{"block", "allow", "ask"} {
+		for _, status := range []string{"enabled", "disabled", "expired", "retired"} {
+			t.Run(action+"-"+status, func(t *testing.T) {
+				rule := r
+				rule.Action = action
+				rule.Disabled = status == "disabled"
+				if status == "expired" {
+					rule.Expires = *now
+				}
+				if status == "retired" {
+					rule.Filter.Process.Session = "previous"
+				}
+				state := e.targetStateLocked(rule)
+				want := action == "block" && status == "enabled"
+				d := e.processSummaryLocked(a, rule.Filter.Process, "outgoing", nil, []policy.Rule{rule}, *now, state)
+				if (state.State == "inactive") != (status == "retired") || (d.Configured == "conditional") != want ||
+					(d.Active == 1) != want || d.Action != "" || len(d.Rules) != 1 || d.Rules[0].Active != want ||
+					d.ApplicationRule == nil || *d.ApplicationRule != d.Rules[0] {
+					t.Fatalf("state=%+v direction=%+v", state, d)
+				}
+			})
 		}
 	}
 }

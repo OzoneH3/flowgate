@@ -361,7 +361,7 @@ func (e *Engine) requestRuleSentence(rule policy.Rule, replaces *RuleVersionRef,
 	if replaces != nil {
 		sentence = fmt.Sprintf("Updates existing rule %s (version %d). ", replaces.ID, replaces.Version) + sentence
 	}
-	return "Future connections only: " + sentence + " The ended request was not allowed and stays ended; no held packet is released."
+	return sentence + " The ended request was not allowed and stays ended. No held packet from that request is released."
 }
 
 func (e *Engine) PreviewRequestRule(generation, id, action, scope, zone, revision string, uid uint32, admin bool, o RememberOptions) (RequestRulePreview, error) {
@@ -372,13 +372,17 @@ func (e *Engine) PreviewRequestRule(generation, id, action, scope, zone, revisio
 	if err != nil {
 		return RequestRulePreview{}, err
 	}
-	n := 0
+	own, open := 0, 0
 	for _, p := range e.requestRulePreviews {
+		if p.Saved {
+			continue
+		}
+		open++
 		if p.UID == uid {
-			n++
+			own++
 		}
 	}
-	if n >= 16 || len(e.requestRulePreviews) >= 256 {
+	if own >= maxRememberReviewsPerUID || open >= maxRememberReviews {
 		return RequestRulePreview{}, mutationError("capacity", "Rule preview capacity reached; wait for expiry")
 	}
 	now := e.Now()
@@ -535,5 +539,14 @@ func (e *Engine) saveRequestRuleLocked(generation, token, id, action, scope, zon
 	r.release() // evidence stays for repeat reviews; no open reference remains
 	p.Saved = true
 	p.ReceiptUntil = now.Add(5 * time.Minute)
+	retainRememberReceipt(e.requestRulePreviews, &e.requestRuleReceiptOrder, token)
+	// Both buttons review the same scope. The other review now targets a
+	// stale version, but unrelated scopes and saved receipts remain valid.
+	for key, other := range e.requestRulePreviews {
+		if !other.Saved && other.UID == uid && other.Admin == admin && other.View.EventID == id &&
+			other.View.Rule.Filter == candidate.Filter {
+			delete(e.requestRulePreviews, key)
+		}
+	}
 	return candidate, v.ScopePreview, false, nil
 }

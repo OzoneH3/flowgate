@@ -24,13 +24,19 @@ type ProcessPolicy struct {
 }
 
 func (e *Engine) ruleRefLocked(r policy.Rule, now time.Time) PolicyRuleRef {
+	return ruleRefForTarget(r, now, e.targetStateLocked(r))
+}
+
+func ruleRefForTarget(r policy.Rule, now time.Time, state RuleTargetState) PolicyRuleRef {
 	v := ruleRef(r, now)
 	v.Kind = ruleKind(r.Filter)
-	state := e.targetStateLocked(r)
 	v.TargetScope = state.TargetScope
 	v.TargetState = state.State
 	v.TargetReason = state.Reason
-	v.Active = v.Active && state.State == "active"
+	// Match EvaluateSessionWithTargets. Missing evidence cannot grant access,
+	// but a Block still participates unless the owner is a verified sibling.
+	v.Active = v.Active && (state.State == "active" ||
+		(state.State == "unavailable" && state.TargetScope == "process" && r.Action == "block"))
 	return v
 }
 func (e *Engine) processSummaryLocked(a PolicyIdentity, b identity.Instance, direction string, h *EnforcementStatus, rules []policy.Rule, now time.Time, state RuleTargetState) DirectionPolicy {
@@ -52,8 +58,12 @@ func (e *Engine) processSummaryLocked(a PolicyIdentity, b identity.Instance, dir
 	out.Disabled = 0
 	out.Expired = 0
 	for _, r := range original {
-		v := e.ruleRefLocked(r, now)
+		v := ruleRefForTarget(r, now, state)
 		out.Rules = append(out.Rules, v)
+		if out.ApplicationRule != nil && v.ID == out.ApplicationRule.ID {
+			// Replace the temporary whole-target summary with the actual binding.
+			out.ApplicationRule = &v
+		}
 		if v.Disabled {
 			out.Disabled++
 		}
@@ -67,7 +77,10 @@ func (e *Engine) processSummaryLocked(a PolicyIdentity, b identity.Instance, dir
 	if len(original) > 0 && state.State != "active" {
 		out.Configured = "inactive_only"
 		out.Action = ""
-		out.Reason = "Process target inactive: " + state.Reason + "; application fallback remains separate"
+		out.Reason = state.Reason
+		if state.State == "unavailable" && out.Active > 0 {
+			out.Configured = "conditional"
+		}
 	}
 	endpointSummary(&out, rules, now)
 	return out
@@ -75,11 +88,19 @@ func (e *Engine) processSummaryLocked(a PolicyIdentity, b identity.Instance, dir
 func (e *Engine) processViewsLocked(activity identity.ActivitySnapshot, rules []policy.Rule, h *EnforcementStatus, now time.Time) ([]ProcessPolicy, bool) {
 	targets := map[identity.Instance]PolicyIdentity{}
 	states := map[identity.Instance]RuleTargetState{}
+	pinned := map[identity.Instance]bool{}
 	for _, r := range rules {
 		if !r.Filter.Process.IsZero() {
 			b := r.Filter.Process
+			if _, seen := states[b]; seen {
+				continue
+			}
 			targets[b] = PolicyIdentity{r.Filter.Application, r.Filter.Revision, r.Filter.UID}
 			states[b] = e.targetStateLocked(r)
+			if states[b].State != "inactive" {
+				b.ID = ""
+				pinned[b] = true
+			}
 		}
 	}
 	if activity.Error == "" && !activity.Collected.IsZero() && now.Sub(activity.Collected) <= 45*time.Second {
@@ -98,15 +119,10 @@ func (e *Engine) processViewsLocked(activity identity.ActivitySnapshot, rules []
 			if b.BootID == "" || b.NetNS == "" || b.MountNS == "" || b.PIDNS == "" || b.Start == "" || b.Check() != nil {
 				continue
 			}
-			// Reuse a server-pinned instance when one exists; otherwise metadata alone
-			// advertises a live candidate and still cannot authorize creation.
-			for existing, handle := range e.processHandles {
-				candidate := b
-				candidate.ID = existing.ID
-				if candidate == existing && handle.Check() == nil {
-					b = existing
-					break
-				}
+			// A second, metadata-only candidate would hide an unavailable
+			// pinned target in Activity. Never promote it on observation alone.
+			if pinned[b] {
+				continue
 			}
 			targets[b] = PolicyIdentity{p.Application.Key, p.Application.Revision, p.UID}
 			states[b] = RuleTargetState{"process", "active", "Current supported native Activity process; preview must still verify exclusive ownership and pin its lifetime"}

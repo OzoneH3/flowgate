@@ -40,7 +40,7 @@ func endpointSentence(r policy.Rule) string {
 	if !r.Expires.IsZero() {
 		until = "until " + r.Expires.UTC().Format(time.RFC3339)
 	}
-	return fmt.Sprintf("%s outgoing TCP to %s for all users and programs, including kernel and unidentified traffic; %s. %s Same-host traffic retains existing localhost policy. This is not a CIFS-service, share or application permission. Removal/expiry affects new admissions and reconnects; already admitted TCP connections may continue. Saved to disk.", r.Action, netip.AddrPortFrom(netip.MustParseAddr(r.Filter.RemoteAddress), r.Filter.RemotePort), until, policy.NetworkEndpointPrecedence)
+	return fmt.Sprintf("%s outgoing TCP to %s for all users and programs, including kernel and unidentified traffic; %s. %s Same-host traffic retains existing localhost policy. This is not a CIFS-service, share or application permission. Removal/expiry affects new admissions and reconnects; already admitted TCP connections may continue. Saved to disk.", r.Action, netip.AddrPortFrom(netip.MustParseAddr(r.Filter.RemoteAddress), r.Filter.RemotePort), until, policy.NetworkEndpointPrecedence) + tcpBlockEffect(r)
 }
 func endpointDraft(d EndpointDraft, now time.Time) (EndpointDraft, string, error) {
 	if d.Expires == nil || (d.Action != "allow" && d.Action != "block") || d.RemotePort == 0 || len(d.RemoteAddress) > 64 {

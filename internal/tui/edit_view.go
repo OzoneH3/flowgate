@@ -21,8 +21,8 @@ func (e *editor) editLines(w int) []string {
 			add(fmt.Sprintf("%s · version %d · %s", e.old.ID, e.old.Version, ruleScope(statusRef(e.old, e.old.Created))))
 		}
 		add("Saving re-evaluates matching pending requests.")
-		if e.next() == "block" {
-			add("Block can close matching established TCP connections.")
+		if e.next() == "block" && (e.old.ID == "" || e.old.Filter.Protocol == "tcp" || e.old.Filter.Protocol == "*") {
+			add("With protection active, a newly winning Block can close verified TCP connections.")
 		}
 	} else {
 		if e.currentCap().StoredOnly {

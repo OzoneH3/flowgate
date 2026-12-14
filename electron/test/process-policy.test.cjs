@@ -116,8 +116,40 @@ function fixture() {
       activity: { sequence: 1, collected: now, processes: { [p.id]: p }, rows: [] },
     },
   };
-  return { state, row: { id: 'process:9:start', kind: 'process', process: p, rows: [] } };
+  return { pv, state, row: { id: 'process:9:start', kind: 'process', process: p, rows: [] } };
 }
+test('unverified process Block stays visible without reporting exit or inheriting app policy', () => {
+  const { parseReply } = require('../dist/test/protocol.cjs');
+  const { ownRuleChip, refState } = require('../dist/test/rule-chip.cjs');
+  const { savedRuleState } = require('../dist/test/rule-status.cjs');
+  const { pv, state, row } = fixture();
+  const target = pv.processes[0];
+  target.state = 'unavailable';
+  target.reason = 'Process unverified. Block can still apply.';
+  const incoming = target.incoming;
+  incoming.configured = 'conditional';
+  incoming.reason = target.reason;
+  const deny = incoming.rules[0];
+  deny.target_state = target.state;
+  deny.target_reason = target.reason;
+  const permit = { ...deny, id: 'permit', action: 'allow', active: false, scope: { ...deny.scope, direction: 'outgoing' } };
+  target.outgoing = { ...dir('outgoing', [permit]), active_rules: 0, configured: 'inactive_only', reason: target.reason };
+  state.control.policy = parsePolicyView(pv);
+  const raw = { version: 1, generation: 'g', read_only: false, server_time: new Date().toISOString(),
+    rule_states: { process: { target_scope: 'process', state: target.state, reason: target.reason } } };
+  state.control.rule_states = parseReply(raw).rule_states;
+  const process = selectionInventory(row, state).processPolicy;
+  assert.equal(process.state, 'unavailable');
+  assert.equal(refState(process.incoming.rules[0]), 'Conditional');
+  assert.equal(ownRuleChip(process.incoming).text, 'May deny');
+  assert.match(ownRuleChip(process.incoming).detail, /Block can still apply/);
+  assert.equal(ownRuleChip(process.outgoing).text, 'Unverified');
+  assert.equal(savedRuleState(deny, state.control), 'May block · process unverified');
+  assert.equal(savedRuleState({ ...deny, disabled: true }, state.control), 'Disabled');
+  assert.equal(savedRuleState({ ...deny, expires: '2000-01-01T00:00:00Z' }, state.control), 'Expired');
+  raw.rule_states.process.target_scope = 'application';
+  assert.throws(() => parseReply(raw), /target state/);
+});
 test('process inventory keeps own rules and app fallback independent; app never inherits process override', () => {
   const { state, row } = fixture();
   const inv = selectionInventory(row, state);

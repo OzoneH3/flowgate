@@ -34,8 +34,18 @@ export const actionWord = (action: string) =>
 export const knownAction = (action: string) => action === 'allow' || action === 'block';
 // Presentable stored actions (Ask is shown as Ask even when this daemon cannot write it).
 export const storedAction = (action: string) => knownAction(action) || action === 'ask';
-export const refState = (r: PolicyRuleRef) =>
-  r.expired ? 'Expired' : r.disabled ? 'Disabled' : r.stored_only ? 'Enabled (stored)' : r.active ? 'Enabled' : 'Inactive';
+export function refState(r: PolicyRuleRef) {
+  if (r.expired) return 'Expired';
+  if (r.disabled) return 'Disabled';
+  if (r.target_state === 'unavailable') return r.active && r.action === 'block' ? 'Conditional' : 'Unverified';
+  return r.stored_only ? 'Enabled (stored)' : r.active ? 'Enabled' : 'Inactive';
+}
+function unverifiedChip(d: DirectionPolicy): RuleChip | undefined {
+  if (d.configured === 'conditional')
+    return { glyph: '✕', text: 'May deny', tone: 'block', detail: d.reason };
+  if (d.rules.some(r => r.target_state === 'unavailable' && !r.disabled && !r.expired))
+    return { glyph: '?', text: 'Unverified', tone: 'unavailable', detail: d.reason };
+}
 export function shortScope(r: PolicyRuleRef) {
   const f = r.scope;
   const parts = [
@@ -60,6 +70,8 @@ export function ruleChip(
 ): RuleChip {
   const sep = compact ? ' ' : ' · ';
   if (!d) return { glyph: '', text: 'Unavailable', tone: 'unavailable', detail: '' };
+  const unverified = unverifiedChip(d);
+  if (unverified) return unverified;
   const detail = d.rules
     .map((r) => `${refState(r)} ${actionWord(r.action)} · ${shortScope(r)}`)
     .join('\n');
@@ -147,6 +159,8 @@ export function ownRuleChip(
   compact = false,
 ): RuleChip {
   if (!d) return { glyph: '', text: 'Unavailable', tone: 'unavailable', detail: '' };
+  const unverified = unverifiedChip(d);
+  if (unverified) return unverified;
   const sep = compact ? ' ' : ' · ';
   const line = (r: PolicyRuleRef) => `${refState(r)} ${actionWord(r.action)} · ${shortScope(r)}`;
   const legacy = d.application_rule === undefined;

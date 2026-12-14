@@ -38,6 +38,11 @@ actions and traffic settings.
   verified identity and executable path. Moving a program or changing
   account or Wine prefix can change its identity. Process rules bind a
   specific native process instance. PID reuse does not transfer them.
+  If FlowGate loses proof of the instance, Activity marks the target
+  unverified. A conditional **May deny** can still block a matching flow
+  if FlowGate cannot exclude that instance. A verified sibling keeps its
+  own policy. An unverified process Allow cannot grant access. A retired
+  instance is inactive.
 - [Shared Electron runtimes](ELECTRON-APPS.md) can have a best-effort match.
   Read its limitations. Root sharing requires a separate explicit eligible
   scope. [Administrator access](AUTHORIZATION.md) alone gives no application
@@ -57,5 +62,7 @@ Read the [evaluation order](SEMANTICS.md#which-rule-wins) for exceptions.
 
 Saving a rule changes policy. It can also settle matching pending requests.
 A newly winning Block can close an established TCP connection during active
-protection. Look in the [Decision log](DECISION-LOG.md) for the outcome of
+protection, including after a priority or address edit. This depends on
+[live ownership and socket checks](SEMANTICS.md#pending-and-established-traffic).
+Look in the [Decision log](DECISION-LOG.md) for the outcome of
 a particular request. Current Activity indicators can change after the event.

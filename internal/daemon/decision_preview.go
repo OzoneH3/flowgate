@@ -90,6 +90,23 @@ type decisionPreview struct {
 	settledDone chan struct{}
 }
 
+// A completed write must remain replayable without occupying a review slot.
+// Each operation retains the last 256 completed tokens for at most five minutes.
+// Only completed receipts enter the FIFO, never a review or a settling decision.
+const (
+	maxRememberReviewsPerUID = 16
+	maxRememberReviews       = 256
+	maxRememberReceipts      = 256
+)
+
+func retainRememberReceipt[T any](items map[string]*T, order *[]string, token string) {
+	if len(*order) == maxRememberReceipts {
+		delete(items, (*order)[0])
+		*order = (*order)[1:]
+	}
+	*order = append(*order, token)
+}
+
 func (e *Engine) pruneDecisionPreviews(now time.Time) {
 	for token, p := range e.decisionPreviews {
 		if !now.Before(p.Until) {
@@ -198,13 +215,17 @@ func (e *Engine) PreviewDecision(generation, id, action, scope, zone, revision s
 	}
 	now := e.Now()
 	e.pruneDecisionPreviews(now)
-	n := 0
+	own, open := 0, 0
 	for _, p := range e.decisionPreviews {
+		if p.Committed != nil && p.settledDone == nil {
+			continue
+		}
+		open++
 		if p.UID == uid {
-			n++
+			own++
 		}
 	}
-	if n >= 16 || len(e.decisionPreviews) >= 256 {
+	if own >= maxRememberReviewsPerUID || open >= maxRememberReviews {
 		return DecisionPreview{}, mutationError("capacity", "Decision preview capacity reached; wait for expiry")
 	}
 	v, err := e.pendingDecision(id, uid, admin)
@@ -290,10 +311,11 @@ func (e *Engine) PreviewDecision(generation, id, action, scope, zone, revision s
 	if scope == "persistent" {
 		lifetime = "persistent until disabled/deleted"
 	}
-	sentence := fmt.Sprintf("Remember %s; rule applies to %s; program %s (captured revision %s; saved application permissions follow updates) UID %d, %s %s, peer %s local service %d remote service %d; expiry %s. Current held request decided separately; existing admissions unchanged.", lifetime, zoneLabel, rule.Filter.Application, rule.Filter.Revision, rule.Filter.UID, rule.Filter.Direction, rule.Filter.Protocol, rule.Filter.RemoteAddress, rule.Filter.LocalPort, rule.Filter.RemotePort, rule.Expires.Format(time.RFC3339Nano))
+	sentence := fmt.Sprintf("Remember %s; rule applies to %s; program %s (captured revision %s; saved application permissions follow updates) UID %d, %s %s, peer %s local service %d remote service %d; expiry %s. The held request is decided separately.", lifetime, zoneLabel, rule.Filter.Application, rule.Filter.Revision, rule.Filter.UID, rule.Filter.Direction, rule.Filter.Protocol, rule.Filter.RemoteAddress, rule.Filter.LocalPort, rule.Filter.RemotePort, rule.Expires.Format(time.RFC3339Nano))
 	if !rule.Filter.Process.IsZero() {
 		sentence = processLabel(rule.Filter.Process) + "; same direction and selected peer/protocol scope; ends on process exit or backend restart."
 	}
+	sentence += tcpBlockEffect(rule)
 	if preservedAsk != nil {
 		if rule.Expires.IsZero() {
 			sentence = "Saves a separate rule and keeps the existing Ask rule. " + sentence
@@ -306,15 +328,9 @@ func (e *Engine) PreviewDecision(generation, id, action, scope, zone, revision s
 	}
 	// The remembered rule must actually decide this request; otherwise (for
 	// example a higher-weight Ask/Deny keeps winning) it would be a silent no-op.
-	simulated := append([]policy.Rule{}, e.rules...)
-	if replaces != nil {
-		for i := range simulated {
-			if simulated[i].ID == replaces.ID {
-				simulated[i] = rule
-			}
-		}
-	} else {
-		simulated = append(simulated, rule)
+	simulated, err := e.rememberedRulesLocked(rule, replaces, *a.Application)
+	if err != nil {
+		return DecisionPreview{}, err
 	}
 	if _, winner, _ := e.evaluateLocked(simulated, v.Flow, a, now); winner != rule.ID {
 		w := e.ruleLocked(winner)
@@ -339,6 +355,27 @@ func (e *Engine) PreviewDecision(generation, id, action, scope, zone, revision s
 	e.decisionPreviews[view.Token] = &decisionPreview{View: view, UID: uid, Admin: admin, Fingerprint: a.Fingerprint, Flow: v.Flow, Until: expiry, PreservedAsk: preservedAsk}
 	return view, nil
 }
+
+// Preview and commit use the same inventory check. Only a verified, in-place
+// version change can reuse a slot. Preserve the order of every other rule.
+func (e *Engine) rememberedRulesLocked(r policy.Rule, replace *RuleVersionRef, app identity.Application) ([]policy.Rule, error) {
+	if replace == nil {
+		if len(e.rules) >= 256 {
+			return nil, mutationError("capacity", "Rule capacity reached")
+		}
+		return append(append([]policy.Rule{}, e.rules...), r), nil
+	}
+	for i, old := range e.rules {
+		if old.ID == replace.ID && old.ID == r.ID && old.Version == replace.Version && old.Version+1 == r.Version &&
+			canonicalRuleFilter(old, app) == canonicalRuleFilter(r, app) {
+			next := append([]policy.Rule{}, e.rules...)
+			next[i] = r
+			return next, nil
+		}
+	}
+	return nil, mutationError("policy_conflict", "The remembered rule changed since review; review again")
+}
+
 func (e *Engine) decisionPreviewFor(generation, token string, uid uint32, admin bool) (*decisionPreview, error) {
 	if generation != e.Generation {
 		return nil, mutationError("generation_conflict", "Backend changed; reload")
@@ -380,6 +417,8 @@ func (e *Engine) DecideReviewedSettled(generation, id, action, scope, zone, revi
 		} else if p.settledDone != nil {
 			p.Settled = settled
 			close(p.settledDone)
+			p.settledDone = nil
+			retainRememberReceipt(e.decisionPreviews, &e.decisionReceiptOrder, token)
 		}
 	}
 	return v, r, replayed, settled, err
@@ -435,7 +474,7 @@ func (e *Engine) decideReviewedLocked(generation, id, action, scope, zone, revis
 			return Event{}, policy.Rule{}, false, mutationError("policy_conflict", "The remembered rule changed since review; review again")
 		}
 	}
-	out, err := e.decideLocked(id, action, scope, uid, admin, &v.Rule, v.ScopePreview, v.ExpiresAt, ForAWhileDuration)
+	out, err := e.decideLocked(id, action, scope, uid, admin, &v, ForAWhileDuration)
 	if err != nil {
 		return Event{}, policy.Rule{}, false, err
 	}

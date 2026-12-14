@@ -7,12 +7,16 @@ import path from 'node:path';
 import net from 'node:net';
 import assert from 'node:assert/strict';
 const root = path.resolve(import.meta.dirname, '../..');
-const readyPath = process.env.FLOWGATE_TEST_READY;
-if (!readyPath?.startsWith('/home/flowgate-user/Apps/flowgate/.workspace/'))
+const readyPath = process.env.FLOWGATE_TEST_READY && fs.realpathSync(process.env.FLOWGATE_TEST_READY);
+if (!readyPath?.startsWith(path.join(root, '.workspace') + path.sep))
   throw Error('Disposable workspace fixture ready.json required');
 const ready = JSON.parse(fs.readFileSync(readyPath));
-if (!ready.socket.startsWith(path.dirname(readyPath)))
-  throw Error('Fixture socket outside fixture');
+for (const endpoint of [ready.socket, ready.monitor_socket]) {
+  if (!fs.realpathSync(endpoint).startsWith(path.dirname(readyPath) + path.sep) || !fs.statSync(endpoint).isSocket())
+    throw Error('Expected a private fixture socket');
+}
+if (ready.command !== path.join(path.dirname(readyPath), 'command'))
+  throw Error('Expected the private fixture command file');
 const run = fs.mkdtempSync(path.join(root, '.workspace/rule-status-real-'));
 const prefs = path.join(root, 'build/desktop-session/electron-preferences.json'),
   old = fs.existsSync(prefs) ? fs.readFileSync(prefs) : undefined;
@@ -49,7 +53,7 @@ try {
   app = await _electron.launch({
     chromiumSandbox: true,
     args: [
-      '--ozone-platform=wayland',
+      ...(process.env.WAYLAND_DISPLAY ? ['--ozone-platform=wayland'] : []),
       path.join(root, 'electron'),
       '--observer',
       ready.monitor_socket,
@@ -62,7 +66,6 @@ try {
     ],
     env: {
       ...process.env,
-      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY || 'wayland-0',
       XDG_CACHE_HOME: path.join(run, 'cache'),
       TMPDIR: path.join(root, '.workspace/tmp'),
     },
@@ -132,10 +135,11 @@ try {
   assert.match(
     shown,
     anyProtocol
-      ? /^In · Application · TCP \+ UDP · persistent$/
-      : /^In · Application · (TCP|UDP) · persistent$/,
+      ? /^In · Application · TCP \+ UDP · Any network · persistent$/
+      : /^In · Application · (TCP|UDP) · Any network · persistent$/,
   );
   assert.equal(await p.locator('.quick-popup .qs-endpoint').innerText(), 'Any endpoint');
+  assert.match(await p.locator('[data-focus="qs:new:block"]').getAttribute('title'), /can disconnect verified TCP/);
   await p.locator('[data-focus="qs:new:allow"]').click();
   await wait(async () => appRules(await snapshot()).some((r) => r.filter.direction === 'incoming'));
   await noPending();
@@ -178,7 +182,9 @@ try {
   assert.match(await cell('process', 'outgoing').innerText(), /Not set/);
   assert.match(await cell('application', 'incoming').innerText(), /Allow/);
   const betaIn = rows(beta).locator('.status-slot[data-direction=incoming]');
-  assert(await betaIn.evaluate((e) => e.classList.contains('policy-fallback')), 'dimmed fallback');
+  assert(await betaIn.evaluate((e) => e.classList.contains('policy-inherited')), 'dimmed application fallback');
+  assert(await betaIn.isDisabled(), 'the application fallback is read-only on a process row');
+  assert.match(await betaIn.getAttribute('aria-label'), /Allow.*inherited from the application rule/);
   await p.screenshot({ path: path.join(run, '04-beta-fallback.png') });
 
   step('alpha: flip the existing process rule via the popup pill (exact id/version, scope kept)');

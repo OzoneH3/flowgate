@@ -86,7 +86,7 @@ class StateFreshness(unittest.TestCase):
             directory(path.parent)
             path.write_text(json.dumps(value))
 
-        def atomic(path, data, mode):
+        def atomic(path, data, mode=0o600):
             directory(path.parent)
             path.write_bytes(data)
 
@@ -268,7 +268,7 @@ class StateFreshness(unittest.TestCase):
                           kernel={'status': 'Partial'}, version=12, applied_version=12,
                           verification='fresh', coverage_snapshot_expired=False)
         self.owner = 'b' * 32
-        ownership = patch.dict(scope, owned_journal=lambda: bool(self.owner),
+        ownership = patch.dict(scope, owned_journal=lambda: bool(self.owner), check_directory=Mock(),
                                shaping_owner=lambda interface, pid=None: self.owner)
         ownership.start()
         self.addCleanup(ownership.stop)
@@ -393,7 +393,7 @@ class StateFreshness(unittest.TestCase):
             return status(path, *args, **kwargs)
 
         with patch.dict(scope, check_directory=Mock()), (state / 'lock').open('w') as lock:
-            for change in (dict(boot_id='prior'), dict(ifindex=-1), dict(netns='other'),
+            for change in (dict(schema=True), dict(boot_id='prior'), dict(ifindex=-1), dict(ifindex=True), dict(netns='other'),
                            dict(interface='other'), dict(token='0' * 32), dict(pending_setup=True)):
                 path.write_text(json.dumps({**owner, **change}))
                 with self.assertRaisesRegex(RuntimeError, 'does not match'):
@@ -401,7 +401,10 @@ class StateFreshness(unittest.TestCase):
             path.write_text(json.dumps(owner))
             with self.assertRaisesRegex(RuntimeError, 'no controller'):
                 release['shaping_owner']('lo', os.getppid())
+            release['verify_idle_controller']()
             fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(RuntimeError, 'still holds'):
+                release['verify_idle_controller']()
             with patch.object(Path, 'stat', root_controller):
                 with self.assertRaisesRegex(RuntimeError, 'no controller'):
                     release['shaping_owner']('lo', os.getpid())
@@ -426,6 +429,141 @@ class StateFreshness(unittest.TestCase):
         self.host.run.side_effect = subprocess.CalledProcessError(1, 'controller')
         with self.assertRaisesRegex(RuntimeError, 'not confirmed'):
             cleanup(self.host, self.old_manifest, policy)
+
+    def recovery_fixture(self):
+        self.active_shaping()
+        self.write_preferences(self.data / 'rules.db')
+        self.old_manifest.update(rescue={'flowgate': 'a' * 64})
+        self.api['flowgate_tables'] = Mock(return_value=[])
+        self.reconciled = []
+        self.journal = dict(interface='test0', token=self.owner)
+        patcher = patch.dict(scope, cleanup=release['cleanup'], read_shaping_journal=lambda: self.journal,
+                             existing=lambda p: p.exists() or p.name == 'flowgate.service',
+                             verify_shaping_daemon=Mock(), verify_idle_controller=Mock())
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+        def command(*args):
+            self.run_host(*args)
+            if args == ('systemctl', 'stop', 'flowgate.service'):
+                self.running = False
+                self.change()
+            elif '--cleanup-only' in args:
+                self.assertFalse(self.running)
+                self.assertEqual(args[3], str(self.old / 'controller.py'))
+                self.assertEqual(args[args.index('--interface') + 1], 'test0')
+                self.reconciled.append(self.owner)
+                self.owner = None
+                return '{"stopped":true}'
+            elif args == ('systemctl', 'start', 'flowgate.service'):
+                self.assertFalse(self.owner)
+                self.owner = 'c' * 32
+                self.state['protection'].update(desired_mode='monitoring')
+
+        self.host.run.side_effect = command
+
+    def test_recover_verified_live_shaping_restarts_in_monitoring(self):
+        self.recovery_fixture()
+        before = deepcopy(self.shape)
+        release['recover'](SimpleNamespace(rollback=False, stop_only=False), self.api, self.host,
+                           self.old_manifest, None)
+        self.assertEqual(self.reconciled, ['b' * 32])
+        self.assertTrue(self.running)
+        self.assertEqual(self.owner, 'c' * 32)
+        self.assertEqual(self.shape, before)
+        self.assertEqual((self.data / 'protection.json').read_bytes(), release['MONITORING'])
+        self.assertEqual(self.api['flowgate_tables'].call_count, 1)
+        self.assertIn('upload-status', self.operations)
+
+    def test_recovery_rechecks_controller_generation_and_durable_policy(self):
+        self.recovery_fixture()
+        verify = release['verify_recovered_shaping']
+        with self.assertRaisesRegex(RuntimeError, 'fresh shaping controller'):
+            verify(self.host, self.state, {'owner_token': self.owner})
+        self.shape['configured_caps'][0]['traffic_priority'] = 'low'
+        with self.assertRaisesRegex(RuntimeError, 'Saved shaping policy differs'):
+            verify(self.host, self.state, {'owner_token': 'e' * 32})
+
+    def test_recovery_checks_running_executable_and_digest(self):
+        verify = release['verify_shaping_daemon']
+        binary = self.old / 'flowgate'
+        binary.write_bytes(b'wrong image')
+        with self.assertRaisesRegex(RuntimeError, 'daemon differs'):
+            verify(os.getpid(), self.old, self.old_manifest)
+        # secure_file is stubbed so this fixture can exercise /proc identity
+        # with the current interpreter, without installing a privileged binary.
+        with patch.dict(scope, secure_file=lambda path: Path('/proc/self/exe')):
+            verify(os.getpid(), self.old, self.old_manifest)
+            with patch.dict(scope, digest=lambda path: 'f' * 64):
+                with self.assertRaisesRegex(RuntimeError, 'daemon differs'):
+                    verify(os.getpid(), self.old, self.old_manifest)
+
+    def test_pre_snapshot_recovery_with_live_controller_leaves_it_running(self):
+        self.recovery_fixture()
+        release['recover_unchanged'](self.api, self.host, (self.old, self.old_manifest))
+        self.assertEqual(self.owner, 'b' * 32)
+        self.assertEqual(self.state['protection']['desired_mode'], 'both')
+        self.host.run.assert_not_called()
+        scope['verify_shaping_daemon'].assert_called_once()
+
+    def test_pre_snapshot_recovery_reconciles_stopped_predecessor_before_restart(self):
+        self.recovery_fixture()
+        self.running = False
+        self.state['protection'].update(desired_mode='monitoring')
+
+        def restart(*args):
+            self.assertFalse(self.owner)
+            self.owner = 'c' * 32
+            return self.restart_unchanged(*args)
+
+        self.api['restart_unchanged'] = restart
+        release['recover_unchanged'](self.api, self.host, (self.old, self.old_manifest))
+        self.assertEqual(self.reconciled, ['b' * 32])
+        self.assertEqual(self.owner, 'c' * 32)
+        self.assertTrue(self.running)
+        self.assertIn('upload-status', self.operations)
+
+    def test_stop_only_reconciles_verified_stopped_generation_without_api(self):
+        self.recovery_fixture()
+        self.running = False
+        self.host.api.side_effect = AssertionError('daemon unavailable')
+        release['recover'](SimpleNamespace(rollback=False, stop_only=True), self.api, self.host,
+                           self.old_manifest, None)
+        self.assertEqual(self.reconciled, ['b' * 32])
+        self.assertFalse(self.running)
+        self.assertFalse(self.owner)
+        scope['verify_idle_controller'].assert_called_once()
+
+    def test_normal_controller_shutdown_skips_second_cleanup(self):
+        self.recovery_fixture()
+        self.change = lambda: setattr(self, 'owner', None)
+        release['cleanup'](self.api, self.host, self.old_manifest)
+        self.assertFalse(self.owner)
+        self.assertFalse(self.reconciled)
+
+    def test_recovery_refuses_untrusted_controller_before_service_change(self):
+        self.recovery_fixture()
+        for field in ('verify_shaping_daemon', 'shaping_owner', 'verify_idle_controller'):
+            self.running = field != 'verify_idle_controller'
+            with self.subTest(field=field), patch.dict(scope, {field: Mock(side_effect=RuntimeError('conflict'))}):
+                with self.assertRaisesRegex(RuntimeError, 'conflict'):
+                    release['cleanup'](self.api, self.host, self.old_manifest)
+        with patch.dict(scope, digest=lambda p: 'e' * 64 if p.name == 'controller.py' else 'a' * 64):
+            with self.assertRaisesRegex(RuntimeError, 'helper changed'):
+                release['cleanup'](self.api, self.host, self.old_manifest)
+        self.host.run.assert_not_called()
+        self.assertFalse((self.data / 'protection.json').exists())
+
+    def test_recovery_never_adopts_new_owner_during_shutdown(self):
+        self.recovery_fixture()
+        for initial in (None, 'b' * 32):
+            self.owner = initial
+            self.running = True
+            self.change = lambda: setattr(self, 'owner', 'd' * 32)
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected shaping ownership'):
+                release['cleanup'](self.api, self.host, self.old_manifest)
+            self.assertEqual(self.owner, 'd' * 32)
+            self.assertFalse(self.reconciled)
 
     def test_restart_requires_new_verified_owner_and_exact_policy(self):
         self.active_shaping()

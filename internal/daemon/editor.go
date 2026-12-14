@@ -95,7 +95,7 @@ func RuleSentence(r policy.Rule) string {
 	if !f.TargetsLoopback() {
 		loopback = " " + policy.LoopbackSentence
 	}
-	return zone + ". " + fmt.Sprintf("Target: %s. %s %s %s for %s; remote %s, local port %s, remote port %s; any local address/interface; %s (%s). Priority %d. %s%s Approved TCP connections continue.", target, strings.ToUpper(r.Action), f.Direction, protocolLabel(f.Protocol), identityText, address, port(f.LocalPort), port(f.RemotePort), expiry, state, r.Priority, policy.PrecedenceSentence, loopback)
+	return zone + ". " + fmt.Sprintf("Target: %s. %s %s %s for %s; remote %s, local port %s, remote port %s; any local address/interface; %s (%s). Priority %d. %s%s", target, strings.ToUpper(r.Action), f.Direction, protocolLabel(f.Protocol), identityText, address, port(f.LocalPort), port(f.RemotePort), expiry, state, r.Priority, policy.PrecedenceSentence, loopback) + tcpBlockEffect(r)
 }
 
 // EditRule is used for both authoritative preview and commit. Creation derives

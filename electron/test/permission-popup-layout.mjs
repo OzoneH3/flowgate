@@ -19,6 +19,7 @@ const endpoint = path.join(run, 'api');
 const observer = path.join(run, 'obs');
 const config = path.join(run, 'config');
 const polish = process.env.FLOWGATE_TEST_POPUP_POLISH;
+const kwin = (...args) => execFileSync('qdbus6', ['org.kde.KWin', ...args], { encoding: 'utf8', timeout: 2000 }).trim();
 await fs.mkdir(path.join(config, 'flowgate'), { recursive: true });
 // Exercise the original base layout with window-specific user overrides.
 if (!polish)
@@ -151,7 +152,7 @@ function reply(q) {
       ...(q.preview_token ? { saved_rule: reviewedRules.get(q.preview_token) } : {}),
     };
   }
-  if (q.operation === 'decision-preview') {
+  if (q.operation === 'decision-preview' || q.operation === 'request-rule-preview') {
     const e = events.find((e) => e.id === q.id);
     const result = {
       ...r,
@@ -181,6 +182,10 @@ function reply(q) {
         },
       },
     };
+    if (q.operation === 'request-rule-preview') {
+      assert.equal(e.state, 'expired');
+      return { ...r, request_rule_preview: { ...result.decision_preview, replaces: null } };
+    }
     reviewedRules.set(result.decision_preview.token, result.decision_preview.rule);
     return result;
   }
@@ -576,6 +581,13 @@ try {
   assert(await heading.isVisible());
   assert(await allow.isEnabled());
   assert(await prompt.getByRole('button', { name: /Deny always/ }).isEnabled());
+  assert.match(await prompt.locator('#block').getAttribute('title'), /can disconnect verified TCP connections/);
+  assert.doesNotMatch(await allow.getAttribute('title'), /disconnect/);
+  const popupErrors = [];
+  prompt.on('pageerror', (err) => popupErrors.push(err.message));
+  await prompt.evaluate(() => window.dispatchEvent(new Event('flowgate-account-name')));
+  await prompt.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(popupErrors, [], 'account updates must not access the main Activity tree in a popup');
   assert.equal(await allow.innerText(), 'Allow always');
   assert.equal(await prompt.locator('#promptPending').innerText(), 'Pending requests (2)');
   assert.equal(await allowTemporary.getAttribute('title'), 'Allow this connection only.');
@@ -767,6 +779,30 @@ try {
   assert.equal(decisions[2].scope, 'for-a-while');
   assert.equal(decisions[2].duration_seconds, 60);
   async function verifyDismissed() {
+    // On KDE Wayland the compositor minimizes the warm surface directly.
+    // Electron's isMinimized() can stay false after this transition.
+    if (process.env.WAYLAND_DISPLAY && process.env.XDG_CURRENT_DESKTOP?.split(':').includes('KDE')) {
+      const caption = await native.evaluate((w) => w.getTitle());
+      const name = 'flowgate-fixture-hidden-' + app.process().pid + '-' + Date.now();
+      const script = path.join(run, name + '.js');
+      await fs.writeFile(script, `const matches = workspace.windowList().filter(w =>
+        w.pid === ${app.process().pid} && w.caption === ${JSON.stringify(caption)});
+        if (matches.length === 1 && matches[0].minimized && matches[0].opacity === 0)
+          callDBus('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting', 'unloadScript', ${JSON.stringify(name)});`);
+      const deadline = Date.now() + 5000;
+      while (Date.now() < deadline) {
+        const id = kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', script, name);
+        assert.match(id, /^\d+$/);
+        try {
+          kwin('/Scripting/Script' + id, 'org.kde.kwin.Script.run');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          if (kwin('/Scripting', 'org.kde.kwin.Scripting.isScriptLoaded', name) === 'false') return;
+        } finally {
+          kwin('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name);
+        }
+      }
+      assert.fail('KWin did not confirm a minimized, invisible permission window');
+    }
     const deadline = Date.now() + 5000;
     while (Date.now() < deadline && await native.evaluate((w) => w.isVisible() && !w.isMinimized()))
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -832,8 +868,12 @@ try {
 }
 
 async function verifyPolish(app, requestWindow) {
-  const main = await app.firstWindow();
-  await main.waitForURL('flowgate://app/index.html');
+  // The preloaded permission window may be created before the main page.
+  const deadline = Date.now() + 10000;
+  const findMain = () => app.windows().find((page) => page.url() === 'flowgate://app/index.html');
+  while (!findMain() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+  const main = findMain();
+  assert(main, 'main page must load');
   await main.locator('#requestsTab').waitFor();
   const mainNative = await app.browserWindow(main);
   async function activate(native) {
@@ -843,7 +883,6 @@ async function verifyPolish(app, requestWindow) {
     await fs.writeFile(script, `for (const w of workspace.windowList()) {
       if (w.pid === ${app.process().pid} && w.caption === ${JSON.stringify(caption)}) workspace.activeWindow = w;
     }`);
-    const kwin = (...args) => execFileSync('qdbus6', ['org.kde.KWin', ...args], { encoding: 'utf8' }).trim();
     const id = kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', script, name);
     try {
       kwin('/Scripting/Script' + id, 'org.kde.kwin.Script.run');
@@ -962,7 +1001,10 @@ async function verifyPolish(app, requestWindow) {
   assert.match(await status.innerText(), /ended.*Allow always.*future connections/);
   assert.doesNotMatch(await status.innerText(), /Remember/);
   assert.equal(await prompt.locator('#promptCountdown').innerText(), 'Request expired');
-  assert.match(await prompt.locator('#allow').getAttribute('title'), /future connections only/);
+  assert.match(await prompt.locator('#allow').getAttribute('title'), /This request has ended/);
+  assert.match(await prompt.locator('#block').getAttribute('title'), /can disconnect verified TCP/);
+  assert(await prompt.locator('#allow').isEnabled());
+  assert(await prompt.locator('#block').isEnabled());
   await captureCard('expired-running.png');
   second.request_rule.process_state = 'ended';
   second.request_rule.process_lease_available = false;

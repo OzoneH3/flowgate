@@ -1,3 +1,4 @@
+import { tcpBlockWarning } from './editor-presentation';
 import { runtimeProcessLabel } from './prompt-summary';
 import { parseConnectionZone } from './connection-presentation';
 import { canManageRules, parseRule, type ClientState, type Decision, type ObservedSource, type RequestEvent, type Rule } from './protocol';
@@ -322,7 +323,8 @@ export function rememberReviewText(
     : askRule && askRule.id === r.id
       ? ` · replaces Ask rule ${r.id} (Ask → Allow/Deny)`
       : ` · updates existing rule ${r.id}`;
-  return `Rule: ${scope}${note}`;
+  const effect = tcpBlockWarning(block.rule);
+  return `Rule: ${scope}${effect ? ' · ' + effect : ''}${note}`;
 }
 // The wire may project this read-only label on saved_rule but not on the
 // nested preview/receipt rule. Compare every stored permission field exactly;

@@ -71,6 +71,102 @@ func TestRememberZonePreviewCommitReceipt(t *testing.T) {
 		t.Fatal("expired receipt")
 	}
 }
+
+func TestRememberPairedPreviewsIgnoreCommittedReceipts(t *testing.T) {
+	e, f, a, now := fixture()
+	e.Timeout = time.Minute
+	preview := func(v Event, action string) DecisionPreview {
+		t.Helper()
+		p, err := e.PreviewDecision(e.Generation, v.ID, action, "application", "any", e.Zones.Revision, 1000, false)
+		if err != nil {
+			t.Fatalf("after %d paired decisions, %s review: %v", len(e.rules), action, err)
+		}
+		return p
+	}
+	var first DecisionPreview
+	for i := 0; i < 40; i++ {
+		*now = now.Add(time.Second) // Stay below the independent prompt rate limit.
+		f.Local = netip.AddrPortFrom(f.Local.Addr(), uint16(10000+i))
+		a.Fingerprint = f.Local.String()
+		v := e.Observe(f, "udp")
+		allow, block := preview(v, "allow"), preview(v, "block")
+		if i == 0 {
+			first = allow
+		}
+		if _, _, replay, err := e.DecideReviewed(e.Generation, v.ID, "allow", "application", "any", e.Zones.Revision, allow.Token, 1000, false); err != nil || replay {
+			t.Fatal(err, replay)
+		}
+		if _, err := e.DecisionStatus(e.Generation, block.Token, 1000, false); err == nil {
+			t.Fatal("unused review survived a decision")
+		}
+	}
+	if _, r, replay, err := e.DecideReviewed(e.Generation, first.EventID, "allow", "application", "any", e.Zones.Revision, first.Token, 1000, false); err != nil || !replay || r.ID != first.Rule.ID || len(e.rules) != 40 {
+		t.Fatal("lost the original receipt", err, replay, r.ID)
+	}
+	f.Local = netip.AddrPortFrom(f.Local.Addr(), 20000)
+	v := e.Observe(f, "udp")
+	for i := 0; i < 16; i++ {
+		preview(v, "block")
+	}
+	if _, err := e.PreviewDecision(e.Generation, v.ID, "allow", "application", "any", e.Zones.Revision, 1000, false); code(err) != "capacity" {
+		t.Fatalf("missing per-user bound on open reviews: %v", err)
+	}
+	*now = now.Add(31 * time.Second)
+	preview(v, "allow")
+	if receipt, err := e.DecisionStatus(e.Generation, first.Token, 1000, false); err != nil || receipt.State != "committed" {
+		t.Fatal("receipt lost with expired reviews", err)
+	}
+}
+
+func TestRememberOpenReviewLimitAcrossPrincipals(t *testing.T) {
+	e, f, _, now := fixture()
+	e.Timeout = time.Minute
+	v := e.Observe(f, "udp")
+	preview := func(uid uint32) error {
+		_, err := e.PreviewDecision(e.Generation, v.ID, "allow", "application", "any", e.Zones.Revision, uid, true)
+		return err
+	}
+	for i := 0; i < 256; i++ {
+		if err := preview(uint32(2000 + i/16)); err != nil {
+			t.Fatalf("open review %d: %v", i, err)
+		}
+	}
+	if err := preview(1000); code(err) != "capacity" {
+		t.Fatal("global bound missing", err)
+	}
+	*now = now.Add(31 * time.Second)
+	if err := preview(1000); err != nil || len(e.decisionPreviews) != 1 {
+		t.Fatal("open reviews did not expire", err)
+	}
+}
+
+func TestEndedRequestReviewsHaveBoundedIndependentReceipts(t *testing.T) {
+	e, _, a, _, v, _ := requestRuleFixture(t)
+	*a = identity.Attribution{Fingerprint: "gone"}
+	var first, last RequestRulePreview
+	for i := 0; i < 260; i++ {
+		if _, err := e.PreviewRequestRule(e.Generation, v.ID, "allow", "persistent", "any", e.Zones.Revision, 1000, false, appOnly()); err != nil {
+			t.Fatalf("paired Allow review %d: %v", i, err)
+		}
+		p, err := e.PreviewRequestRule(e.Generation, v.ID, "block", "persistent", "any", e.Zones.Revision, 1000, false, appOnly())
+		if err != nil {
+			t.Fatalf("review %d: %v", i, err)
+		}
+		if _, _, replay, err := e.SaveRequestRule(e.Generation, p.Token, v.ID, p.Action, p.Scope, "any", e.Zones.Revision, 1000, false, appOnly()); err != nil || replay {
+			t.Fatal(err, replay)
+		}
+		if i == 0 {
+			first = p
+		}
+		last = p
+	}
+	if len(e.requestRulePreviews) != 256 || e.requestRulePreviews[first.Token] != nil {
+		t.Fatal("old receipts did not age out at the bound")
+	}
+	if _, _, replay, err := e.SaveRequestRule(e.Generation, last.Token, v.ID, last.Action, last.Scope, "any", e.Zones.Revision, 1000, false, appOnly()); err != nil || !replay || len(e.rules) != 1 {
+		t.Fatal("latest receipt unavailable", err)
+	}
+}
 func TestRememberZoneStaleAndUnknown(t *testing.T) {
 	for _, test := range []string{"wrongzone", "unknown", "revision", "identity", "expired", "expired-during-resolve", "generation", "foreign", "persist", "once", "flowchanged"} {
 		t.Run(test, func(t *testing.T) {

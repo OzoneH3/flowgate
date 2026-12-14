@@ -50,7 +50,16 @@ func (e *Engine) publishRuleStateLocked(next []policy.Rule) {
 	}
 	var blocks map[string]uint64
 	for _, r := range next {
-		if !activeTCPBlock(r, now) || activeTCPBlock(old[r.ID], now) {
+		if !activeTCPBlock(r, now) {
+			continue
+		}
+		// An already enabled Block can gain new matches or outrank an Allow.
+		// A version bump, display change or extension of a still-live expiry
+		// alone cannot change the current winner.
+		prior := old[r.ID]
+		if activeTCPBlock(prior, now) && prior.Filter == r.Filter && prior.Priority == r.Priority &&
+			prior.ShareWithRoot == r.ShareWithRoot && prior.RootApplication == r.RootApplication &&
+			prior.Executable == r.Executable && prior.Created.Equal(r.Created) {
 			continue
 		}
 		if blocks == nil {
@@ -65,9 +74,22 @@ func (e *Engine) publishRuleStateLocked(next []policy.Rule) {
 	}
 }
 
+func enabledTCPBlock(r policy.Rule) bool {
+	return r.Action == "block" && !r.Disabled && policy.ProtocolMatches(r.Filter.Protocol, "tcp")
+}
+
 func activeTCPBlock(r policy.Rule, now time.Time) bool {
-	return r.Action == "block" && !r.Disabled && policy.ProtocolMatches(r.Filter.Protocol, "tcp") &&
-		(r.Expires.IsZero() || now.Before(r.Expires))
+	return enabledTCPBlock(r) && (r.Expires.IsZero() || now.Before(r.Expires))
+}
+
+// TCPBlockEffect describes the conditional, best-effort effect of saving a Block.
+const TCPBlockEffect = "During active protection, a newly winning Block can disconnect verified established TCP connections in the protected direction."
+
+func tcpBlockEffect(r policy.Rule) string {
+	if enabledTCPBlock(r) {
+		return " " + TCPBlockEffect
+	}
+	return ""
 }
 
 func (e *Engine) disconnectBlockedTCP(edit *tcpBlockEdit) {

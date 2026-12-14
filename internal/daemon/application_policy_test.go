@@ -198,20 +198,32 @@ func TestRememberProcessBindsRequestingInstance(t *testing.T) {
 	if err != nil {
 		t.Skip("own process identity unavailable:", err)
 	}
+	// Use a fresh request with one socket and its verified process. Reusing
+	// the incomplete fixture above made the winner check reject every Allow.
+	e, f, a, _ = fixture()
+	defer e.CloseProcessTargets()
+	e.Timeout = time.Minute
+	e.SaveRules = func([]policy.Rule) error { return nil }
 	a.VisibilityComplete, a.Owners = true, []identity.Process{self}
+	a.Sockets = []identity.Socket{{}}
 	a.Application = &self.Application
-	self.UID = 1000
-	a.Owners[0].UID = 1000
 	v2 := e.Observe(f, "udp")
-	p, err := e.PreviewDecision(e.Generation, v2.ID, "allow", "persistent", "any", e.Zones.Revision, 1000, false, opts)
-	if err != nil {
+	p, err := e.PreviewDecision(e.Generation, v2.ID, "allow", "persistent", "any", e.Zones.Revision, self.UID, false, opts)
+	if code(err) == "unsupported_process" {
 		t.Skip("process binding unsupported in this environment:", err)
+	}
+	if err != nil {
+		t.Fatal(err)
 	}
 	if p.Rule.Filter.Process.IsZero() || p.Rule.Filter.Process.PID != os.Getpid() || p.Rule.Filter.RemoteAddress != "*" {
 		t.Fatalf("process remember not bound to the requesting instance: %+v", p.Rule.Filter)
 	}
-	if _, err := e.PreviewDecision(e.Generation, v2.ID, "allow", "persistent", "local", e.Zones.Revision, 1000, false, opts); err == nil {
+	if _, err := e.PreviewDecision(e.Generation, v2.ID, "allow", "persistent", "local", e.Zones.Revision, self.UID, false, opts); err == nil {
 		t.Fatal("process remember with zone accepted")
+	}
+	_, saved, replayed, err := e.DecideReviewed(e.Generation, v2.ID, p.Action, p.Scope, p.NetworkZone, p.ZoneRevision, p.Token, self.UID, false, opts)
+	if err != nil || replayed || saved.Filter.Process != p.Rule.Filter.Process {
+		t.Fatal("process binding changed after review", saved.Filter.Process, err)
 	}
 }
 

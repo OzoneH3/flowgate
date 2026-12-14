@@ -28,6 +28,7 @@ import {
   type DecisionPreview,
   type RememberFields,
 } from './decision-remember';
+import { tcpBlockWarning } from './editor-presentation';
 import { askSource, awaiting, DEFAULT_PROMPT_SCALE, groupKey, isPromptScale, requestGroups } from './automatic-prompts';
 import { compactUDPOnce, permissionTarget, scopeZoneText } from './connection-presentation';
 import {
@@ -661,7 +662,6 @@ function statusStrip(r: Row) {
       r.kind === 'socket' ||
       (r.kind === 'network' && !state.control.capabilities?.includes(ZONE_CAPABILITY));
     let chip: RuleChip = { glyph: '', text: 'Not set', tone: 'none', detail: '' };
-    let fallbackShown = false;
     // A process row without its own rule shows its application's rule as inherited:
     // a different colour, not editable here (no hover, no click).
     let inherited = false;
@@ -745,7 +745,7 @@ function statusStrip(r: Row) {
       const appNote =
         fallback && fallback.tone !== 'none' ? `\nApplication rule applies: ${fallback.text}` : '';
       title = summary
-        ? `${slot.label}: ${chip.text}${appNote}\nEnforcement: ${summary.enforcement.state}`
+        ? `${slot.label}: ${chip.text}${appNote}${processPolicy?.state === 'unavailable' ? '\n' + processPolicy.reason : ''}\nEnforcement: ${summary.enforcement.state}`
         : `${slot.label}: ${result?.reason || 'unavailable'}`;
       if (!summary) chip = { glyph: '', text: 'Unavailable', tone: 'unavailable', detail: '' };
     } else if (status.available) {
@@ -763,15 +763,14 @@ function statusStrip(r: Row) {
     if (['allow', 'block', 'ask', 'mixed', 'off'].includes(chip.tone))
       button.append(blockerGlyph(chip));
     else button.append(element('span', '·', 'slot-dot'), statusFamilyGlyph(slot.key));
-    if (chip.scoped && !fallbackShown)
+    if (chip.scoped && !inherited)
       button.append(element('span', '+' + chip.scoped, 'scoped-hint'));
     button.classList.add('tone-' + chip.tone);
-    if (fallbackShown) button.classList.add('policy-fallback');
     if (inherited) {
       button.classList.add('policy-inherited');
       button.disabled = true;
     }
-    if (button.disabled) {
+    if (button.disabled && !inherited) {
       const empty = element('span', '', 'status-slot');
       empty.setAttribute('aria-hidden', 'true');
       strip.append(empty);
@@ -2951,10 +2950,11 @@ function updateDecisions() {
         !canManageRules(state.control) ||
         (rememberFields.process && instanceEnded) ||
         (pinned ? pinned.action !== id : !endedFlow.fresh(ruleChoice(e!, id), now));
-      if (promptID) b.title = `Save a rule to ${id === 'allow' ? 'allow' : 'deny'} future connections only.`;
+      const effect = tcpBlockWarning(endedFlow.reviews[id]?.rule);
+      if (promptID) b.title = [ruleHint, 'This request has ended.', effect].filter(Boolean).join(' ');
       else if (!keepPresentation)
         b.title = !remembering ? ENDED_NEEDS_REMEMBER : unverifiable ? unverifiableHint
-          : `${id === 'allow' ? 'Allow' : 'Deny'} future connections. This request has ended.`;
+          : [ruleHint, 'This request has ended.', effect].filter(Boolean).join(' ');
       continue;
     }
     b.disabled =
@@ -2965,7 +2965,7 @@ function updateDecisions() {
         (reviewFor !== reviewKey() ||
           !review ||
           Date.parse(review.expires_at) <= now));
-    b.title = promptID ? ruleHint : needsDecisionReview()
+    b.title = promptID ? [ruleHint, tcpBlockWarning(review?.rule)].filter(Boolean).join(' ') : needsDecisionReview()
       ? rememberBlockReason(e, now) || splitPreview(review?.scope_preview || '').preview || 'Review required'
       : temporary
         ? liveLeaseUnavailable || FOR_A_WHILE_TOOLTIP
@@ -3090,7 +3090,7 @@ function updateDecisions() {
           : ruleChecking
             ? 'Checking rule…'
             : allowReview && endedFlow.fresh(ruleChoice(e!, 'allow'), now)
-              ? 'Future connections only; this request has ended.'
+              ? ['This request has ended.', tcpBlockWarning(endedFlow.reviews.block?.rule)].filter(Boolean).join(' ')
               : ruleMessage
                 ? ''
                 : 'Rule review required.'
@@ -3111,12 +3111,12 @@ function updateDecisions() {
     refresh.disabled = ruleMode ? ruleChecking || rulePinned : reviewChecking || !actionable(e);
   }
   if ($('scopePreview')) {
-    // One preview (the Allow review; Deny differs only in its verb) and its overlap list.
-    const text = ruleMode
-      ? (endedFlow.reviews.allow ?? endedFlow.reviews.block)?.scope_preview || ''
-      : needsDecisionReview()
-        ? (decisionReviews.allow ?? decisionReviews.block)?.scope_preview || 'Review required'
-        : e?.scope_previews[chosenScope] || 'Authoritative scope unavailable; decisions disabled.';
+    // Include the Deny effect even when the shared scope comes from Allow.
+    const reviews = ruleMode ? endedFlow.reviews : needsDecisionReview() ? decisionReviews : undefined;
+    const text = reviews
+      ? [reviews.allow?.scope_preview ?? reviews.block?.scope_preview ?? 'Review required',
+          reviews.allow && tcpBlockWarning(reviews.block?.rule)].filter(Boolean).join(' ')
+      : e?.scope_previews[chosenScope] || 'Authoritative scope unavailable; decisions disabled.';
     const split = splitPreview(text);
     $('scopePreview').textContent = split.preview || '—';
     if ($('ruleOverlaps')) $('ruleOverlaps').textContent = split.overlaps.join('\n') || 'None reported';
@@ -3170,6 +3170,14 @@ function updateDecisions() {
   }
   if ($('decisionNote')) {
     const own = cardNote && e && cardNote.id === e.id ? cardNote : undefined;
+    const endedChoices = promptID && ruleMode && e && remembering && !ruleChecking &&
+      endedFlow.fresh(ruleChoice(e, 'allow'), now) && endedFlow.fresh(ruleChoice(e, 'block'), now)
+      ? [
+          'This request has ended. Allow always saves a rule for future connections.',
+          tcpBlockWarning(endedFlow.reviews.block?.rule),
+          leaseMode ? 'A temporary decision can still cover the running process.' : '',
+        ].filter(Boolean).join(' ')
+      : '';
     $('decisionNote').textContent = ruleDone
       ? ''
       : own?.text ||
@@ -3185,7 +3193,7 @@ function updateDecisions() {
               ? unverifiableHint
             : ruleMode && ruleMessage
               ? shortError(ruleMessage) + ' · Selections kept.'
-              : ''); // live Remember: the reason is the panel's summary line
+              : endedChoices); // live Remember: the reason is the panel's summary line
     $('decisionNote').hidden = !$('decisionNote').textContent;
   }
   if ($('requestStatus') && e) {
@@ -3216,8 +3224,7 @@ function updateDecisions() {
     $('permissionTarget').textContent = ended && temporary && leaseMode
       ? `Ended request: For a while covers new ${e!.flow.direction} connections of process ${e!.request_rule?.pid ?? ''} only; this request is not delivered.`
       : ruleMode
-      ? promptID ? 'Ended request: saved rules apply to future connections only.'
-        : 'Ended request: Allow/Deny with Remember saves a rule for future connections only.'
+      ? 'Saving a rule leaves this request closed.'
       : failure
         ? 'No rule saved · the original connection was not allowed.'
         : temporary
@@ -3547,12 +3554,13 @@ if (!promptID) {
     if (details) details.open = true;
     button.click();
   });
+  // The permission window shares this renderer but has no Activity tree.
+  void window.flowgate.hostIdentity?.().then(label => {
+    hostLabel = label;
+    if (state) buildTree();
+  }).catch(() => {});
+  window.addEventListener('flowgate-account-name', () => { if (state) buildTree(); });
 }
-void window.flowgate.hostIdentity?.().then(label => {
-  hostLabel = label;
-  if (state) { buildTree(); renderTree(); }
-}).catch(() => {});
-window.addEventListener('flowgate-account-name', () => { if (state) { buildTree(); renderInfo(); } });
 window.flowgate.subscribe(consume);
 if (!promptID) window.setInterval(() => { if(state) refreshUpload(state); }, 1000);
 window.flowgate.onClock((clock) => {

@@ -92,7 +92,9 @@ export function isRuleMasked(rule: Rule, control: ClientState['control']): boole
 export function savedRuleState(rule: Rule, control: ClientState['control']): string {
   if (ruleState(rule, control.serverNow ?? NaN) === 'expired') return 'Expired';
   if (rule.disabled) return 'Disabled';
-  if (control.rule_states?.[rule.id]?.state === 'inactive') return 'Inactive target';
+  const target = control.rule_states?.[rule.id]?.state;
+  if (target === 'inactive') return 'Inactive target';
+  if (target === 'unavailable') return rule.action === 'block' ? 'May block · process unverified' : 'Process unverified';
   const masked = isRuleMasked(rule, control);
   if (masked === true) return 'Masked by newer rule';
   return masked === false ? 'Enabled' : 'Enabled (stored)';

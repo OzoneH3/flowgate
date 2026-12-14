@@ -299,7 +299,7 @@ export async function openRule(source: RuleSource, options: EditorOptions = {}) 
     );
     if (options.futureOnly) {
       $('editorMode').textContent = 'Future application rule';
-      $('scopeSummary').textContent = 'Application · all instances · future matching connections only. The ended connection is not approved. Preview independently verifies the current application identity.';
+      $('scopeSummary').textContent = 'Application · all instances. The original request stays closed. Preview independently verifies the current application identity.';
       editorMessage('The original connection is unaffected. Review the scope and lifetime before saving.');
     }
     updateButtons();
@@ -557,7 +557,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   const view = node('main', '');
   view.id = 'rulesView';
   view.hidden = true;
-  view.innerHTML = `<section class="rules-main"><div class="filterbar"><button id="editRule">Edit selected</button><button id="toggleRule">Enable / Disable…</button><button id="deleteRule">Delete…</button></div><div class="table-scroll"><div id="ruleListEmpty" class="hint" hidden><p>No saved rules yet.</p><button id="ruleListReturn" type="button" hidden>Back to app rules</button></div><table id="rulesTable" tabindex="0" aria-label="Saved rules"><thead><tr><th>Application</th><th>Action</th><th>Direction</th><th>Protocol</th><th>Endpoint scope</th><th>Expiry</th><th>State</th></tr></thead><tbody id="ruleRows"></tbody></table></div><p class="hint">Rules are evaluated by Go. Changing rules does not necessarily disconnect already-approved TCP sessions.</p><p id="deleteCompatibility" class="hint"></p><p id="ruleFeedback" role="status"></p></section><aside><h2>Rule information</h2><dl id="ruleInfo"></dl></aside>`;
+  view.innerHTML = `<section class="rules-main"><div class="filterbar"><button id="editRule">Edit selected</button><button id="toggleRule">Enable / Disable…</button><button id="deleteRule">Delete…</button></div><div class="table-scroll"><div id="ruleListEmpty" class="hint" hidden><p>No saved rules yet.</p><button id="ruleListReturn" type="button" hidden>Back to app rules</button></div><table id="rulesTable" tabindex="0" aria-label="Saved rules"><thead><tr><th>Application</th><th>Action</th><th>Direction</th><th>Protocol</th><th>Endpoint scope</th><th>Expiry</th><th>State</th></tr></thead><tbody id="ruleRows"></tbody></table></div><p class="hint">Rules are evaluated by Go. During active protection, a newly winning Deny can disconnect verified TCP connections.</p><p id="deleteCompatibility" class="hint"></p><p id="ruleFeedback" role="status"></p></section><aside><h2>Rule information</h2><dl id="ruleInfo"></dl></aside>`;
   $('requestsView').after(view);
   endpointUI = setupEndpointPermissions();
   for (const [id, label] of [
@@ -1000,7 +1000,8 @@ function selectRule() {
   const presetSelected = r?.schema === 5;
   if (endpointSelected && !canManageEndpoints(state.control)) $<HTMLButtonElement>('deleteRule').disabled = true;
   for (const id of ['editRule', 'toggleRule']) {
-    $<HTMLButtonElement>(id).disabled ||= presetSelected || endpointSelected || isWineConsentSchema(r?.schema);
+    $<HTMLButtonElement>(id).disabled ||= presetSelected || endpointSelected || isWineConsentSchema(r?.schema) ||
+      (!!r?.filter.process && state.control.rule_states?.[r.id]?.state !== 'active');
     $<HTMLButtonElement>(id).title = endpointSelected ? 'Recreate through Endpoint permission to change scope.' : presetSelected
       ? 'Manage this legacy preset through the Essential API.'
       : '';

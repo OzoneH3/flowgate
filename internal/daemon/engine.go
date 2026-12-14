@@ -125,6 +125,9 @@ type Engine struct {
 	zoneMigrations    map[string]*zoneMigration
 	decisionPreviews  map[string]*decisionPreview
 	processHandles    map[identity.Instance]*identity.ProcessHandle
+
+	decisionReceiptOrder, requestRuleReceiptOrder []string
+
 	// Decisions records decision-time evidence; nil disables recording.
 	Decisions      *decisionlog.Log
 	capacityLogged map[string]*capacityAggregate
@@ -670,12 +673,12 @@ func (e *Engine) DecideSettled(id, action, scope string, leaseSeconds int64, uid
 	if err != nil {
 		return Event{}, nil, err
 	}
-	v, err := e.decideLocked(id, action, scope, uid, admin, nil, "", time.Time{}, d)
+	v, err := e.decideLocked(id, action, scope, uid, admin, nil, d)
 	e.followUpSettleLocked()
 	return v, e.settledLocked(), err
 }
 
-func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, reviewed *policy.Rule, sentence string, reviewDeadline time.Time, leaseDuration time.Duration) (Event, error) {
+func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, reviewed *DecisionPreview, leaseDuration time.Duration) (Event, error) {
 	e.refreshZonesLocked()
 	now := e.Now()
 	e.expire(now)
@@ -703,7 +706,7 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		if !e.Now().Before(v.Deadline) {
 			return Event{}, e.rejectPendingDeadlineLocked(v)
 		}
-		if reviewed != nil && !e.Now().Before(reviewDeadline) {
+		if reviewed != nil && !e.Now().Before(reviewed.ExpiresAt) {
 			return Event{}, mutationError("preview_expired", "Preview expired during identity revalidation; review again")
 		}
 		if (a.Application == nil && a.ReportedWine == nil) || a.Fingerprint != v.Attribution.Fingerprint {
@@ -735,15 +738,16 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		}
 		var remembered *policy.Rule
 		if remember {
-			if why := identity.RuntimeRuleBlocked(a.Application); why != "" && !(reviewed != nil && !reviewed.Filter.Process.IsZero() && identity.NativeProcessAuthority(a) && reviewed.Filter.Process.Matches(a.Owners[0])) {
+			if why := identity.RuntimeRuleBlocked(a.Application); why != "" && !(reviewed != nil && !reviewed.Rule.Filter.Process.IsZero() && identity.NativeProcessAuthority(a) && reviewed.Rule.Filter.Process.Matches(a.Owners[0])) {
 				return Event{}, mutationError(identity.CodeIdentityUnverifiable, why)
 			}
 			r := policy.Rule{Version: 1, Executable: a.Application.KeyPath(), Invocation: attributionInvocation(a), Schema: 2, ID: "user:" + v.ID, Priority: 100, Action: action, Filter: policy.Remembered(v.Flow, a), Created: now, Expires: now.Add(time.Hour)}
 			if scope == "persistent" {
 				r.Expires = time.Time{}
 			}
+			var replaces *RuleVersionRef
 			if reviewed != nil {
-				r = *reviewed
+				r, replaces = reviewed.Rule, reviewed.Replaces
 			}
 			r = e.rootScope(r)
 			old := e.ruleLocked(duplicate(e.rules, r, now, *a.Application))
@@ -751,20 +755,9 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 			if overlay && (reviewed == nil || !preservesPromptAsk(v, old, r, now) || r.Priority != old.Priority) {
 				return Event{}, fmt.Errorf("duplicate scope exists as %s; edit the existing rule", old.ID)
 			}
-			reuse := overlay && !r.Expires.IsZero() && reusableRememberOverlay(e.ruleLocked(r.ID), old, now)
-			if len(e.rules) >= 256 && !reuse {
-				return Event{}, mutationError("capacity", "rule capacity reached")
-			}
-			next := append(append([]policy.Rule{}, e.rules...), r)
-			for i, old := range e.rules {
-				if reviewed != nil && old.ID == r.ID {
-					if old.Version+1 != r.Version || canonicalRuleFilter(old, *a.Application) != canonicalRuleFilter(r, *a.Application) {
-						return Event{}, mutationError("policy_conflict", "The remembered rule changed since review; review again")
-					}
-					next = append([]policy.Rule{}, e.rules...)
-					next[i] = r
-					break
-				}
+			next, err := e.rememberedRulesLocked(r, replaces, *a.Application)
+			if err != nil {
+				return Event{}, err
 			}
 			if overlay {
 				if _, winner, _ := e.evaluateLocked(next, v.Flow, a, now); winner != r.ID {
@@ -869,7 +862,7 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 			v.decided = remembered
 			v.Permission = v.ScopePreviews[scope]
 			if reviewed != nil {
-				v.Permission = sentence
+				v.Permission = reviewed.ScopePreview
 			}
 
 			// The retained packet worker rechecks each eligible Wine socket. Do
