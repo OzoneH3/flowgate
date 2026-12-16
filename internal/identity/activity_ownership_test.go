@@ -5,6 +5,7 @@ import (
 	"golang.org/x/sys/unix"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -193,7 +194,39 @@ func TestMappedIPv6OwnershipUsesSocketIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer accepted.Close()
+	// Keep the socket in a stable, single-threaded holder. Go may start a
+	// new thread while collecting, which correctly invalidates the runner's
+	// own membership proof on machines with an incomplete global census.
+	socket, err := accepted.(*net.TCPConn).File()
+	accepted.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(int(socket.Fd()), &stat); err != nil {
+		socket.Close()
+		t.Fatal(err)
+	}
+	holder := exec.Command("cat")
+	holder.ExtraFiles = []*os.File{socket}
+	input, err := holder.StdinPipe()
+	if err != nil {
+		socket.Close()
+		t.Fatal(err)
+	}
+	err = holder.Start()
+	socket.Close() // Only the child may be reported for this socket.
+	if err != nil {
+		input.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		input.Close()
+		if err := holder.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+
 	s := (&ActivityCollector{}).Collect()
 	found := false
 	for _, r := range s.Rows {
@@ -203,8 +236,8 @@ func TestMappedIPv6OwnershipUsesSocketIdentity(t *testing.T) {
 		if !r.Socket.Local.Addr().Is4() {
 			t.Fatal("mapped IPv6 address not unmapped")
 		}
-		if len(r.Owners) != 1 || s.Processes[r.Owners[0]].PID != os.Getpid() {
-			t.Fatalf("mapped socket lost FD owner: complete=%v issues=%v row=%+v processes=%+v", s.Complete, s.Issues, r, s.Processes)
+		if uint64(r.Socket.Inode) != stat.Ino || len(r.Owners) != 1 || s.Processes[r.Owners[0]].PID != holder.Process.Pid {
+			t.Fatalf("mapped socket lost FD owner: inode match=%t owners=%d complete=%v issues=%v", uint64(r.Socket.Inode) == stat.Ino, len(r.Owners), s.Complete, s.Issues)
 		}
 		found = true
 	}
