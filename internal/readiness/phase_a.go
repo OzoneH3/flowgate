@@ -121,38 +121,65 @@ func PhaseACompatibility(ctx context.Context, boundary string) error {
 	if err != nil {
 		return err
 	}
-	return guestRules(b, boundary)
+	// Keep the native path independent of xt and the extra inspection.
+	if err = guestRules(b, boundary); err != needMarkProof {
+		return err
+	}
+	return checkOpaqueRules(ctx, boundary)
 }
 
 func guestRules(b []byte, boundary string) error {
+	return inspectGuestRules(b, boundary, nil)
+}
+
+func inspectGuestRules(b []byte, boundary string, prove func(markRule) error) error {
 	var list struct {
 		Nftables []struct {
 			Rule *struct {
-				Family, Table string
-				Expr          []map[string]any
+				Family, Table, Chain string
+				Handle               uint64
+				Expr                 []map[string]any
 			}
 		}
 	}
 	if err := json.Unmarshal(b, &list); err != nil {
 		return err
 	}
+	if list.Nftables == nil {
+		return fmt.Errorf("phase-a missing ruleset")
+	}
 	for _, item := range list.Nftables {
 		r := item.Rule
 		if r == nil || r.Family == "inet" && (r.Table == boundary || r.Table == Table) {
 			continue
 		}
+		owner := markRule{family: r.Family, table: r.Table, chain: r.Chain, handle: r.Handle}
 		for _, stmt := range r.Expr {
 			if priorityUse(stmt) {
 				return fmt.Errorf("phase-a skb priority in use by %s", r.Table)
 			}
 			if xt, ok := stmt["xt"].(map[string]any); ok {
 				switch xt["name"] {
-				case "CONNMARK", "connmark", "CLASSIFY":
+				case "CONNMARK", "connmark":
+					if len(stmt) != 1 || len(xt) != 2 || (xt["type"] != "match" || xt["name"] != "connmark") &&
+						(xt["type"] != "target" || xt["name"] != "CONNMARK") {
+						return fmt.Errorf("phase-a malformed mark owner in %s", r.Table)
+					}
+					owner.names = append(owner.names, xt["name"].(string))
+				case "CLASSIFY":
 					return fmt.Errorf("phase-a opaque owner %s", r.Table)
 				}
 			}
 			if hasMark(stmt) && !desktopMark(stmt) {
 				return fmt.Errorf("phase-a overlapping or unproved mark use in %s", r.Table)
+			}
+		}
+		if len(owner.names) > 0 {
+			if prove == nil {
+				return needMarkProof
+			}
+			if err := prove(owner); err != nil {
+				return fmt.Errorf("phase-a opaque owner %s: %w", r.Table, err)
 			}
 		}
 	}
