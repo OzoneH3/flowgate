@@ -74,6 +74,7 @@ import "C"
 
 import (
 	"crypto/sha256"
+	"embed"
 	"errors"
 
 	"fmt"
@@ -84,6 +85,13 @@ import (
 	"syscall"
 	"unsafe"
 )
+
+// The generated BPF skeleton lives outside this package, so cgo cannot
+// see when its inputs change. Include them in the Go build cache key
+// without linking a second copy into the daemon.
+//
+//go:embed bpf/*.c bpf/*.h
+var _ embed.FS
 
 type provider func(string) (int, error)
 

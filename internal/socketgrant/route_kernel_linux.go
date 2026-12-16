@@ -9,6 +9,7 @@ package socketgrant
 */
 import "C"
 import (
+	"embed"
 	"errors"
 	"fmt"
 	"log"
@@ -16,6 +17,13 @@ import (
 	"syscall"
 	"unsafe"
 )
+
+// The generated BPF skeleton lives outside this package, so cgo cannot
+// see when its inputs change. Include them in the Go build cache key
+// without linking a second copy into the daemon.
+//
+//go:embed bpf/*.c bpf/*.h
+var _ embed.FS
 
 // RoutedKernel is prepared for an already-owned private firewall chain. It does
 // not establish chain ownership, install a hook, or track link generations. The
