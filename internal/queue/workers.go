@@ -19,12 +19,12 @@ const MaxAttributionBytes = 1 << 20
 const MaxAttributionPerEndpoint = 16
 
 // SharedAttributionReserve is the reclaimable part of MaxAttributionPackets.
-// Idle slots may be borrowed by packets behind an in-flight batch; an endpoint
-// within its base allowance can reclaim a borrowed tail before displacing base
-// work, including from a recently progressing endpoint. Waiting packets,
-// not the frozen active batch, count toward MaxAttributionPerEndpoint, so a busy
-// endpoint can prepare its next batch while one resolves; that second batch only
-// uses the unchanged global capacity. Active batches are never reclaimed.
+// An endpoint within its base allowance can reclaim a borrowed tail before
+// displacing base work, including from a recently progressing endpoint.
+// Usually only waiting jobs count toward MaxAttributionPerEndpoint. Ordinary
+// incoming UDP can also borrow idle slots up to the same combined limit when
+// the active dispatch is short or has yet to start (see inboundRoomLocked).
+// Active batches are never reclaimed. All jobs count toward global limits.
 const SharedAttributionReserve = MaxAttributionPerEndpoint
 
 // SharedAttributionByteReserve is the matching share of MaxAttributionBytes
@@ -293,6 +293,28 @@ func (w *packetWorkers) endpointFullLocked(key string, size int) bool {
 		return true
 	}
 	return total >= MaxAttributionPerEndpoint && (w.count >= MaxAttributionPackets || size > MaxAttributionBytes-SharedAttributionByteReserve-w.bytes)
+}
+
+// A worker can start with one incoming packet just before a burst, or still
+// be waiting for a turn. In either case let a compatible train borrow the
+// unused part of one dispatch. Leave both global reserves free and keep
+// all additional jobs reclaimable, outside every existing observation.
+func (w *packetWorkers) inboundRoomLocked(key string, p packetJob) bool {
+	q := w.jobs[key]
+	if w.processBatch == nil || w.reject == nil || w.census[key] || !peerDispatch(p) {
+		return false
+	}
+	if len(q) >= MaxAttributionPerEndpoint+daemon.MaxUDPObservationBatch ||
+		w.count >= MaxAttributionPackets-SharedAttributionReserve ||
+		p.size > MaxAttributionBytes-SharedAttributionByteReserve-w.bytes {
+		return false
+	}
+	for _, prev := range q {
+		if !sameDispatch(p, prev) {
+			return false
+		}
+	}
+	return true
 }
 
 func (w *packetWorkers) endpointWaitBudgetLocked(now time.Time) time.Duration {

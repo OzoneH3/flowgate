@@ -52,7 +52,8 @@ func (w *packetWorkers) firstEligibleLocked(p packetJob) bool {
 }
 func (w *packetWorkers) endpointFullForLocked(p packetJob) bool {
 	if !w.firstEligibleLocked(p) {
-		return w.endpointFullLocked(p.key(), p.size)
+		key := p.key()
+		return w.endpointFullLocked(key, p.size) && !w.inboundRoomLocked(key, p)
 	}
 	count, bytes := 0, 0
 	for _, j := range w.jobs[p.key()] {
