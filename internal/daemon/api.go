@@ -13,6 +13,7 @@ import (
 	"flowgate/internal/queuehealth"
 	"flowgate/internal/readiness"
 	diagnostics "flowgate/internal/serveprofile"
+	"flowgate/internal/temporaryudp"
 	"flowgate/internal/udpaccount"
 	"flowgate/internal/uploadshape"
 	"fmt"
@@ -31,6 +32,7 @@ const DaemonProfileCapability = "daemon-profile-v1"
 var apiProfileContext = pprof.WithLabels(context.Background(), pprof.Labels("flowgate_work", "api"))
 
 type Request struct {
+	TemporaryUDP          *temporaryudp.Request  `json:"temporary_udp,omitempty"`
 	AfterSnapshot         string                 `json:"after_snapshot,omitempty"`
 	MutationID            string                 `json:"mutation_id,omitempty"`
 	ApplicationRuleDelete *ApplicationRuleDelete `json:"application_rule_delete,omitempty"`
@@ -83,6 +85,8 @@ type EnforcementStatus struct {
 	StopsAt time.Time `json:"stops_at"`
 }
 type Response struct {
+	TemporaryUDP     *temporaryudp.Response      `json:"temporary_udp,omitempty"`
+	PreviewToken     string                      `json:"preview_token,omitempty"`
 	WineRetryScope   string                      `json:"wine_retry_scope,omitempty"`
 	MutationReceipt  *MutationReceipt            `json:"mutation_receipt,omitempty"`
 	DeletedRules     []DeletedRule               `json:"deleted_rules,omitempty"`
@@ -243,7 +247,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					if err != nil || cred == nil {
 						return
 					}
-					r := Response{Build: e.Build, Capabilities: []string{ConditionalDeleteCapability, ConditionalMutationCapability, "explicit-administrator-v1"}, Version: 1, Generation: e.Generation, ReadOnly: readonly, Mode: e.Mode, ServerTime: time.Now(), PeerUID: cred.Uid}
+					r := Response{Build: e.Build, Capabilities: []string{ConditionalDeleteCapability, ConditionalMutationCapability, "explicit-administrator-v1", temporaryudp.Capability, temporaryudp.WakeCapability}, Version: 1, Generation: e.Generation, ReadOnly: readonly, Mode: e.Mode, ServerTime: time.Now(), PeerUID: cred.Uid}
 					if e.APIUID != nil && cred.Uid != *e.APIUID && cred.Uid != 0 {
 						continueResponse(c, r)
 						return
@@ -255,6 +259,11 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						return
 					}
 					valid := json.Unmarshal(scanner.Bytes(), &q) == nil && q.Version == 1
+					if valid && (strings.HasPrefix(q.Operation, temporaryudp.Prefix) || q.TemporaryUDP != nil) {
+						e.temporaryUDPRequest(scanner.Bytes(), q, &r)
+						writeAPIResponse(c, &r)
+						return
+					}
 					if valid && q.Operation == "pending-wait" {
 						// No activity, policy, health or runtime queries on an idle wait.
 						hint := e.pendingHint(q, cred.Uid, e.administrator(cred.Uid), readonly)

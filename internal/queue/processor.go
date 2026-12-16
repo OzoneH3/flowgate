@@ -14,6 +14,8 @@ import (
 // Function boundaries allow testing packet lifetime without a privileged queue.
 // Only observe may create a prompt; verdict reports the action actually sent.
 type packetProcessor struct {
+	rejectPhase      func(uint32, string)
+	preparePhase     func(uint32, *daemon.Event, time.Time) bool
 	decisionObserved func(daemon.Event, bool)
 	batchObserve     func(identity.Flow, string, int, bool) (func() daemon.Event, bool)
 	ctx              context.Context
@@ -36,7 +38,7 @@ func (p *packetProcessor) process(j packetJob, stopping bool) {
 func (p *packetProcessor) processStage(j packetJob, stopping, census bool) bool {
 	if stopping || p.ctx.Err() != nil || !time.Now().Before(j.deadline) {
 		p.expired.Add(1)
-		p.rejection(stoppingOrCancelled(p.ctx, stopping))
+		p.expiredJob(j.id, stopping)
 		p.verdict(j.id, false, nil)
 		return true
 	}
@@ -75,6 +77,7 @@ func (p *packetProcessor) finish(j packetJob, v daemon.Event) {
 	horizon := eventHorizon(v)
 	now := time.Now()
 	live := p.ctx.Err() == nil && now.Before(j.deadline) && (horizon.IsZero() || now.Before(horizon))
+	exception := live && p.preparePhase != nil && p.preparePhase(j.id, &v, j.deadline)
 	if live && v.State == "awaiting-decision" {
 		if p.retain(j.id, j.size, v) {
 			if p.decisionObserved != nil {
@@ -87,7 +90,7 @@ func (p *packetProcessor) finish(j packetJob, v daemon.Event) {
 	}
 	if !live {
 		p.expired.Add(1)
-		p.rejection(stoppingOrCancelled(p.ctx, false))
+		p.expiredJob(j.id, false)
 	}
 	// A write-timeout retry may re-send Allow only while the decision still holds.
 	valid := func() bool {
@@ -97,9 +100,9 @@ func (p *packetProcessor) finish(j packetJob, v daemon.Event) {
 		return p.ctx.Err() == nil && p.policyEpoch != nil && p.policyEpoch() == epoch &&
 			now.Before(j.deadline) && (until.IsZero() || now.Before(until))
 	}
-	allowed, err := p.verdict(j.id, live && v.State == "allowed", valid)
+	allowed, err := p.verdict(j.id, live && (v.State == "allowed" || exception), valid)
 	if p.decisionObserved != nil && err == nil {
-		p.decisionObserved(v, allowed)
+		p.decisionObserved(v, allowed && !exception)
 	}
 	outcome := daemon.VerdictDropped
 	if err != nil {
@@ -141,11 +144,25 @@ func (p *packetProcessor) processBatchProfiled(jobs []packetJob, stopping, censu
 			index++
 		} else {
 			p.expired.Add(1)
-			p.rejection(stoppingOrCancelled(p.ctx, stopping))
+			p.expiredJob(j.id, stopping)
 			p.verdict(j.id, false, nil)
 		}
 	}
 	return true
+}
+
+// Only emit a review diagnostic for a packet already linked to its watch
+// or permission at capture. This does not start a review for uninspected work.
+func (p *packetProcessor) expiredJob(id uint32, stopping bool) {
+	cause := stoppingOrCancelled(p.ctx, stopping)
+	p.rejection(cause)
+	if p.rejectPhase != nil {
+		if cause == queuehealth.Shutdown {
+			p.rejectPhase(id, "shutdown")
+		} else {
+			p.rejectPhase(id, "deadline")
+		}
+	}
 }
 
 func stoppingOrCancelled(ctx context.Context, stopping bool) queuehealth.Cause {

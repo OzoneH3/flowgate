@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 	"fmt"
 	"strings"
@@ -226,6 +227,8 @@ func (e *Engine) settleCurrentPolicyLocked(v *Event, a identity.Attribution, now
 // Settling awaiting requests is requested here and runs after e.mu is released
 // (see requestSettleLocked); they keep waiting meanwhile and nothing is admitted.
 func (e *Engine) resetCachedLocked(reason string) {
+	// Invalidating the ephemeral plane also stops its heartbeat on failure.
+	_ = phasea.Invalidate()
 	e.resetDecisionsLocked(reason, false)
 }
 func (e *Engine) resetDecisionsLocked(reason string, zoneRefresh bool) {
@@ -335,6 +338,12 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 		bucket := e.capacityLogged[key]
 		bucket.count++
 		bucket.last = now
+		return
+	}
+	if v.State == "phase-release" {
+		v.finalLogged = false
+		v.logAttemptID = v.ID
+		e.recordFinal(&v, "allow", "phase_a_temporary", "datagram", v.Reason, nil, nil, verdict, detail)
 		return
 	}
 	stored := e.events[v.Flow.Key()+"|"+v.Token]

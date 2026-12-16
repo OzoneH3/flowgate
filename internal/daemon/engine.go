@@ -8,6 +8,7 @@ import (
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/essential"
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 	"flowgate/internal/queuehealth"
 	"flowgate/internal/readiness"
@@ -468,8 +469,15 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	e.refreshZonesLocked()
 	f.NetworkScope = e.Zones.ClassifyFlow(f)
 	now := e.Now()
+	if phasea.Live != nil && token == phasea.Reply && f.Direction == "incoming" && f.Protocol == "udp" {
+		return e.phaseReply(f, a, now)
+	}
 	e.expire(now)
 	e.pruneLeasesLocked(now, false)
+	ordinaryReply := phasea.Live != nil && token == phasea.OrdinaryReply && f.Direction == "incoming" && f.Protocol == "udp"
+	if ordinaryReply {
+		token = "udp"
+	}
 	key := f.Key() + "|" + token
 	var processEvaluation *decisionlog.ProcessEvaluation
 	if e.Decisions != nil {
@@ -477,6 +485,19 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	}
 	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
 	action, rule, lease := e.leaseOverlayLocked(base, rule, f, a, now)
+	if ordinaryReply && action == "ask" && rule == "default-ask" && !phaseRefusal(e.events[key], now) {
+		if until, ok := e.outgoingRightLocked(f, a, now); ok {
+			return Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a,
+				State: "allowed", Token: phasea.OrdinaryReply, FirstSeen: now, Deadline: now.Add(e.Timeout),
+				Rule: phasea.OrdinaryReply, Reason: "current ordinary outgoing permission, pending receiver check",
+				retryUntil: until, historyOnly: true}
+		}
+		// A refused return cannot become a new listener request. It would
+		// otherwise leave a default prompt over the next authorized exchange.
+		return Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a,
+			State: "blocked", Token: phasea.OrdinaryReply, FirstSeen: now, Deadline: now.Add(e.Timeout),
+			Rule: phasea.OrdinaryReply, Reason: "no current ordinary outgoing permission", historyOnly: true}
+	}
 	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && (a.Application != nil || a.ReportedWine != nil) {
 		valid := old.Rule == rule && ((old.State == "allowed" && action == "allow") || (old.State == "blocked" && action == "block") || (old.State == "awaiting-decision" && action == "ask"))
 		// Once and For-a-while flow admissions keep their own flow lease while no
@@ -639,6 +660,11 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		e.created = 0
 	}
 	v.historyOnly = action != "ask" && pair == nil && lease == nil
+	// An ambiguous retry must not replace a live explicit refusal or pending
+	// decision before the secondary UDP policy has had a chance to see it.
+	if phasea.Live != nil && f.Protocol == "udp" && rule == "unsafe-attribution" && phaseRefusal(e.events[key], now) {
+		return v
+	}
 	// Immediate verdicts do not spend prompt budget. At capacity, discard only
 	// replaceable policy history; pending and explicitly decided flow leases stay.
 	if e.liveEventsLocked() >= e.Max {
@@ -1000,6 +1026,10 @@ func (e *Engine) SetRules(rules []policy.Rule) error {
 // Ownership is resolved outside e.mu; the same event must still be allowed with
 // an unchanged deadline afterwards, so a decision or Block made meanwhile wins.
 func (e *Engine) RetainedState(id, fingerprint string) string {
+	return e.retainedState(id, fingerprint, nil)
+}
+
+func (e *Engine) retainedState(id, fingerprint string, permit func(*Event, identity.Attribution) bool) string {
 	e.mu.Lock()
 	v, state := e.retainedEventLocked(id, fingerprint)
 	pendingRetry := state == "pending" && e.waitingWineRuleLocked(v, e.Now()) != ""
@@ -1069,6 +1099,9 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 		if flow.Protocol == "udp" && flow.Direction == "outgoing" {
 			e.trackConfiguredSocketLocked(v.Flow, a, e.ruleLocked(rule))
 		}
+	}
+	if permit != nil && !permit(v, a) {
+		return "drop"
 	}
 	return "allow"
 }

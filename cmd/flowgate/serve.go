@@ -10,6 +10,7 @@ import (
 	"flowgate/internal/hostfirewall"
 	"flowgate/internal/identity"
 	"flowgate/internal/monitor"
+	"flowgate/internal/phasea"
 	"flowgate/internal/readiness"
 	diagnostics "flowgate/internal/serveprofile"
 	"flowgate/internal/socketgrant"
@@ -57,6 +58,8 @@ func serveCommand(args []string) error {
 	tcpCgroup := fs.String("tcp-initiation-cgroup", "/sys/fs/cgroup", "cgroup-v2 observation coverage; current network namespace only")
 	helper := fs.String("udp-helper", "", "reviewed UDP native helper; pinned at startup but never implicitly attached")
 	iteratorHelper := fs.String("holder-iterator-helper", "", "explicit reviewed task_file iterator loader; capability failure retains /proc")
+	udpInterfaces := fs.String("udp-receiver-interfaces", "", "two named Ethernet interfaces for verified IPv4 UDP delivery, separated by a comma")
+	temporaryUDP := fs.Bool("temporary-udp", false, "allow administrator-reviewed temporary outgoing UDP on the enrolled pair (default Block)")
 	socketAuthorization := fs.Bool("socket-authorization", false, "opt-in connection-lifetime socket-bound IPv4 UDP output authorization; requires supported build and continuous protection")
 	allowProtection := fs.Bool("allow-protection", false, "explicit selected administrator authority for continuous Start/Stop")
 	protectionState := fs.String("protection-state", "/var/lib/flowgate/protection.json", "durable desired protection mode")
@@ -80,6 +83,12 @@ func serveCommand(args []string) error {
 	}
 	if (*allowEvaluation || *allowProtection) && !*administrator {
 		return fmt.Errorf("--allow-evaluation requires --administrator")
+	}
+	if *temporaryUDP && *udpInterfaces == "" {
+		return fmt.Errorf("--temporary-udp requires --udp-receiver-interfaces")
+	}
+	if *udpInterfaces != "" && !*allowProtection {
+		return fmt.Errorf("--udp-receiver-interfaces requires --allow-protection and --administrator")
 	}
 	if *socketAuthorization && !*allowProtection {
 		return fmt.Errorf("--socket-authorization requires --allow-protection")
@@ -257,6 +266,11 @@ func serveCommand(args []string) error {
 			defer manager.Close()
 		}
 	}
+	if *udpInterfaces != "" {
+		if err = phasea.Configure(ctx, hostfirewall.PhaseBoundary, *udpInterfaces, *temporaryUDP); err != nil {
+			return err
+		}
+	}
 	hostfirewall.ConfigureEstablishedTCP(e, socketResolvers.Fresh)
 	// Construct outside Engine.mu: the initial refresh publishes through Engine.
 	zoneManager := identity.NewZoneManagerWithPublisher(zones.Legacy(), e.NetworkZonePublisher())
@@ -271,6 +285,11 @@ func serveCommand(args []string) error {
 			err = retained
 		}
 		return append(checks, zonePublicationChecks(err)...)
+	}
+	if phasea.Live != nil {
+		if err := phasea.Live.PublishZones(zoneManager.Snapshot()); err != nil {
+			return err
+		}
 	}
 	e.ZoneSource = zoneManager.Snapshot
 	observer.ZoneSource = zoneManager.Snapshot

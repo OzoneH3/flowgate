@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flowgate/internal/daemon"
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"flowgate/internal/queuehealth"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
@@ -114,11 +115,30 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		reason := err.Error()
 		selfFailureReason.Store(&reason)
 	}
+	var phaseItems sync.Map  // Local to this NFQUEUE consumer, including retained packets.
 	var selfUpdates sync.Map // packet ID -> exact kernel connection update; removed on every verdict
 	// valid reports whether a decided Allow may still be re-sent after a write
 	// timeout; nil means no such evidence, so a retried Allow becomes Drop.
 	submitVerdict := func(id uint32, allow bool, valid func() bool) (bool, error) {
 		defer diagnostics.Begin(diagnostics.Verdict).End()
+		var item *phasea.Item
+		if phasea.Live != nil {
+			if current, ok := phaseItems.LoadAndDelete(id); ok {
+				item = current.(*phasea.Item)
+			}
+		}
+		if item != nil && item.Held() {
+			defer phasea.Live.Finish(item)
+		}
+		if item != nil && allow && (item.Ordinary() || item.Held()) && item.Issued != 0 && valid == nil {
+			valid = func() bool { return e.QueuePolicyEpoch() == item.ReleaseEpoch && time.Now().Before(item.ReleaseUntil) }
+		}
+		if item != nil && allow && (item.Reply || item.Ordinary() || item.Held()) && item.Issued == 0 {
+			allow = false
+		}
+		if item != nil && item.Issued != 0 && (valid == nil || !valid() || !phasea.Live.Valid(item)) {
+			allow = false
+		}
 		if allow && ctx.Err() != nil {
 			health.Add(queuehealth.Shutdown)
 			allow = false
@@ -135,6 +155,16 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			allow = false
 		}
 		send := func(allow bool) error {
+			if allow && item != nil {
+				priority := item.Original
+				if item.Quarantined {
+					priority |= phasea.ResumeOrdinary
+				}
+				if item.Issued != 0 {
+					priority = item.Issued
+				}
+				return priorityVerdict(nf, number, id, priority)
+			}
 			if allow && labMark {
 				return nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithConnMark(Mark))
 			} else if allow {
@@ -142,8 +172,18 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			}
 			return nf.SetVerdict(id, nfqueue.NfDrop)
 		}
-		keep := func() bool { return ctx.Err() == nil && valid != nil && valid() }
+		keep := func() bool {
+			return ctx.Err() == nil && valid != nil && valid() && (item == nil || item.Issued == 0 || phasea.Live.Valid(item))
+		}
 		allow, err = retryVerdictWrite(send, allow, keep, func() { health.Add(queuehealth.VerdictWriteRetry) })
+		if item != nil {
+			if err != nil || !allow {
+				phasea.Live.Cancel(item)
+			} else if item.OriginCookie != 0 {
+				phasea.Live.Sent(item)
+			}
+			phasea.Live.Outcome(item, allow, err)
+		}
 		if err != nil {
 			health.Add(queuehealth.VerdictFailure)
 			fail(err)
@@ -168,7 +208,48 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 	var overloadedSample atomic.Pointer[identity.Flow]
 	var admissionLimits [32]atomic.Uint64
 	processor := packetProcessor{policyEpoch: e.QueuePolicyEpoch, batchObserve: e.PrepareUDPBatch, ctx: ctx, observe: e.Observe, tryObserve: e.TryObserve, retain: retained.Add, record: e.RecordPacketOutcome, verdict: submitVerdict, expired: &expired, diagnostic: health.Add}
+	if phasea.Live != nil && direction == "both" && !labMark {
+		processor.rejectPhase = func(id uint32, reason string) {
+			if current, ok := phaseItems.Load(id); ok {
+				current.(*phasea.Item).Refusal(reason)
+			}
+		}
+		retained.admit = func(id uint32) bool {
+			current, ok := phaseItems.Load(id)
+			return ok && phasea.Live.Retain(current.(*phasea.Item))
+		}
+		retained.resolve = func(p held) string {
+			if current, ok := phaseItems.Load(p.id); ok {
+				item := current.(*phasea.Item)
+				if item.Held() {
+					return e.RetainedUDP(item, p.deadline)
+				}
+				if item.Ordinary() {
+					return e.RetainedReceiver(item, p.event, p.fingerprint, p.deadline)
+				}
+			}
+			return e.RetainedState(p.event, p.fingerprint)
+		}
+		processor.preparePhase = func(id uint32, v *daemon.Event, deadline time.Time) bool {
+			current, ok := phaseItems.Load(id)
+			if !ok {
+				return false
+			}
+			item := current.(*phasea.Item)
+			return e.PreparePhaseA(item, v, deadline)
+		}
+	}
 	workers := newPacketBatchLanes(AttributionWorkers, CensusWorkers, processor.processStage, processor.processBatch, func(p packetJob, cause rejectionCause) {
+		if processor.rejectPhase != nil {
+			reason := "census_capacity"
+			switch cause {
+			case rejectShutdown:
+				reason = "shutdown"
+			case rejectAdmission:
+				reason = "fairness_displacement"
+			}
+			processor.rejectPhase(p.id, reason)
+		}
 		if cause == rejectShutdown {
 			health.Add(queuehealth.Shutdown)
 			expired.Add(1)
@@ -282,6 +363,20 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 				if packetDirection == "outgoing" && a.OutDev != nil {
 					f = identity.WithQueueOutputInterface(f, *a.OutDev)
 				}
+				if processor.preparePhase != nil && a.SkbPrio != nil {
+					if item := phasea.Live.Capture(*a.PacketID, *a.SkbPrio, f, a.Timestamp); item != nil {
+						phaseItems.Store(*a.PacketID, item)
+						if item.Reply {
+							token = phasea.Reply
+						} else if item.Response {
+							token = phasea.OrdinaryReply
+						}
+
+					} else if f.Direction == "incoming" && f.Protocol == "udp" && phasea.ReceiverMark(*a.SkbPrio) {
+						verdictPacket(*a.PacketID, false)
+						return 0
+					}
+				}
 				if selfConnect(f) {
 					var raw []byte
 					if a.Ct != nil {
@@ -299,6 +394,13 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 				if workers.submitWait(ctx, packetJob{id: *a.PacketID, size: len(*a.Payload), flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
 					diagnostics.Count(diagnostics.Admitted, 1)
 					return 0
+				}
+				if processor.rejectPhase != nil {
+					reason := "admission_capacity"
+					if ctx.Err() != nil {
+						reason = "shutdown"
+					}
+					processor.rejectPhase(*a.PacketID, reason)
 				}
 				diagnostics.Count(diagnostics.AdmissionRejected, 1)
 				overloadedSample.CompareAndSwap(nil, &f)

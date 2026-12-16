@@ -2,6 +2,7 @@ package queue
 
 import (
 	"flowgate/internal/daemon"
+	"flowgate/internal/phasea"
 	"flowgate/internal/queuehealth"
 	"sync"
 	"time"
@@ -14,6 +15,7 @@ const MaxFlowPackets = 4
 
 // No payload copy is retained in Go. The kernel retains the packet until verdict.
 type held struct {
+	order       string
 	flow        string
 	id          uint32
 	size        int
@@ -22,6 +24,8 @@ type held struct {
 	deadline    time.Time
 }
 type Retainer struct {
+	admit      func(uint32) bool
+	resolve    func(held) string
 	diagnostic func(queuehealth.Cause)
 	flushMu    sync.Mutex // serialize flushes, never block Add on attribution
 	mu         sync.Mutex
@@ -46,7 +50,14 @@ func (r *Retainer) Add(id uint32, size int, v daemon.Event) bool {
 	if size < 0 || len(r.packets) >= MaxRetainedPackets || r.bytes+size > MaxRetainedBytes || count >= max || bytes+size > MaxFlowBytes {
 		return false
 	}
-	r.packets = append(r.packets, held{v.Flow.Key() + "|" + v.Token, id, size, v.ID, v.Attribution.Fingerprint, v.Deadline})
+	var order string
+	if v.Rule == phasea.NetworkReview {
+		if r.admit != nil && !r.admit(id) {
+			return false
+		}
+		order = v.Flow.NetNS + "|" + v.Flow.Local.String()
+	}
+	r.packets = append(r.packets, held{order, v.Flow.Key() + "|" + v.Token, id, size, v.ID, v.Attribution.Fingerprint, v.Deadline})
 	r.bytes += size
 	return true
 }
@@ -59,15 +70,30 @@ func (r *Retainer) Flush(now time.Time, state func(string, string) string, verdi
 	var remaining []held
 	releasedBytes := 0
 	var first error
+	var pending map[string]bool
 	for _, p := range batch {
 		s := "drop"
 		// The supplied tick may be stale after an earlier packet's slow check
 		// (or after waiting for another flush). Never resolve an expired packet.
 		if !stop && now.Before(p.deadline) && time.Now().Before(p.deadline) {
-			s = state(p.event, p.fingerprint)
+			// An approval can land in the middle of a flush. A later
+			// peer on the same socket may not pass an earlier pending send.
+			if pending[p.order] {
+				s = "pending"
+			} else if r.resolve != nil {
+				s = r.resolve(p)
+			} else {
+				s = state(p.event, p.fingerprint)
+			}
 		}
 		// Deadline is independently checked after potentially slow attribution.
 		if !stop && s == "pending" && time.Now().Before(p.deadline) {
+			if p.order != "" {
+				if pending == nil {
+					pending = map[string]bool{}
+				}
+				pending[p.order] = true
+			}
 			remaining = append(remaining, p)
 			continue
 		}

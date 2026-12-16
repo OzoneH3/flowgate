@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 )
 
@@ -26,6 +27,9 @@ func (e *Engine) refreshZonesLocked() {
 	// ownership, so it runs as its own operation instead of resolving inside
 	// whichever caller (packet, snapshot, API) noticed the revision change.
 	// Requests simply keep waiting meanwhile; nothing is admitted by deferral.
+	if phasea.Live != nil {
+		_ = phasea.Live.PublishZones(next)
+	}
 	e.resetDecisionsLocked("network classification revision changed", true)
 	if e.prefetched == nil && !e.settling {
 		e.settleLaterLocked() // noticed outside an interaction operation
@@ -77,6 +81,9 @@ func (e *Engine) PublishNetworkZones(next identity.NetworkZones, commit func()) 
 	e.Zones = next
 	for _, v := range e.events {
 		v.Flow.NetworkScope = next.ClassifyFlow(v.Flow)
+	}
+	if phasea.Live != nil {
+		_ = phasea.Live.PublishZones(next)
 	}
 	e.resetDecisionsLocked("network classification revision changed", true)
 	if e.prefetched == nil && !e.settling {

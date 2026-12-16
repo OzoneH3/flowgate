@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 	"flowgate/internal/socketgrant"
 	"fmt"
@@ -273,6 +274,9 @@ func snapshotConnectionPolicy(a identity.Attribution) *identity.Attribution {
 // established connections through identity discovery again. The engine lock
 // covers evaluation, confirmed kernel changes and policy publication.
 func (e *Engine) reconcileSocketPolicyLocked(next []policy.Rule) error {
+	if err := phasea.Invalidate(); err != nil {
+		return err
+	}
 	e.queuePolicyEpoch.Add(1)
 	s := e.socketAuthorization
 	if s == nil || !s.connectionScoped || s.disabled || s.failure != nil {
