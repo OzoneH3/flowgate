@@ -49,6 +49,7 @@ type Request struct {
 	ZoneTarget          *ZoneTarget                `json:"zone_target,omitempty"`
 	ZoneRevision        string                     `json:"zone_revision,omitempty"`
 	Remember            *RememberFields            `json:"remember,omitempty"`
+	ReviewImpact        bool                       `json:"review_impact,omitempty"`
 	DurationSeconds     int64                      `json:"duration_seconds,omitempty"`
 	ProtectionID        string                     `json:"protection_id,omitempty"`
 	EvaluationID        string                     `json:"evaluation_id,omitempty"`
@@ -284,7 +285,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						}
 					}
 					if !readonly && e.Mode != "host-monitor" {
-						r.Capabilities = append(r.Capabilities, "explicit-root-sharing-v1", PolicyExplanationCapability, ObservedRuleCapability, ProcessRuleCapability, ObservedAnyProtocolCapability, DecisionZoneCapability, ApplicationPolicyCapability, DecisionRememberFieldsCapability, StoredAskCapability, RequestApplicationRuleCapability, ForAWhileCapability, ForAWhileDurationsCapability, QueueReconcileCapability, RequestForAWhileCapability, LocalPairCapability, RequestSandboxIdentityCapability, RuleFromBasisCapability)
+						r.Capabilities = append(r.Capabilities, "explicit-root-sharing-v1", PolicyExplanationCapability, ObservedRuleCapability, ProcessRuleCapability, ObservedAnyProtocolCapability, DecisionZoneCapability, ApplicationPolicyCapability, DecisionRememberFieldsCapability, DecisionImpactCapability, StoredAskCapability, RequestApplicationRuleCapability, ForAWhileCapability, ForAWhileDurationsCapability, QueueReconcileCapability, RequestForAWhileCapability, LocalPairCapability, RequestSandboxIdentityCapability, RuleFromBasisCapability)
 						r.ForAWhileDurations = ForAWhileDurations
 					}
 					if e.Evaluation != nil {
@@ -986,7 +987,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								var err error
 								if q.Operation == "decision-preview" {
 									var v DecisionPreview
-									v, err = e.PreviewDecision(q.Generation, q.ID, q.Action, q.Scope, q.NetworkZone, q.ZoneRevision, cred.Uid, admin, RememberOptions{q.Remember, q.DurationSeconds})
+									v, err = e.previewDecision(q.Generation, q.ID, q.Action, q.Scope, q.NetworkZone, q.ZoneRevision, cred.Uid, admin, q.ReviewImpact, RememberOptions{q.Remember, q.DurationSeconds})
 									if err == nil {
 										r.DecisionPreview = &v
 									}

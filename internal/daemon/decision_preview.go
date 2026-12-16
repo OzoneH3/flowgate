@@ -4,6 +4,7 @@ import (
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,6 +15,10 @@ const DecisionZoneCapability = "decision-zone-remember-v1"
 // properties (source application always; remote address, port, protocol) the
 // remembered rule keeps, and how long a temporary rule lives.
 const DecisionRememberFieldsCapability = "decision-remember-fields-v1"
+
+// DecisionImpactCapability lets a client opt in to reviewing the pending
+// requests matching the proposed rule. Older clients keep their token semantics.
+const DecisionImpactCapability = "decision-impact-v1"
 
 // RememberFields true = keep that property exactly; false = any.
 type RememberFields struct {
@@ -65,6 +70,8 @@ type DecisionPreview struct {
 	ScopePreview      string                `json:"scope_preview"`
 	Remember          RememberFields        `json:"remember"`
 	DurationSeconds   int64                 `json:"duration_seconds,omitempty"`
+	// Includes EventID. A match is not a prediction of final settlement.
+	MatchingPending int `json:"matching_pending,omitempty"`
 	// Summary is the compact scope shown before submission.
 	Summary  string          `json:"summary"`
 	Replaces *RuleVersionRef `json:"replaces"`
@@ -83,6 +90,7 @@ type decisionPreview struct {
 	Flow         identity.Flow
 	Until        time.Time
 	PreservedAsk *RuleVersionRef
+	matching     []string
 	Committed    *Event
 	Settled      []SettledRequest
 	// settledDone closes once Settled is final for a committed decision; the
@@ -194,6 +202,42 @@ func (e *Engine) rememberTarget(rule policy.Rule, now time.Time, app identity.Ap
 }
 
 func (e *Engine) PreviewDecision(generation, id, action, scope, zone, revision string, uid uint32, admin bool, opts ...RememberOptions) (DecisionPreview, error) {
+	return e.previewDecision(generation, id, action, scope, zone, revision, uid, admin, false, opts...)
+}
+
+// Only test the proposed rule against visible, already captured evidence.
+// No new socket, process, interface or name lookups. Actual settlement still
+// revalidates ownership, loopback policy, competing rules and leases.
+func (e *Engine) matchingPendingLocked(rule policy.Rule, uid uint32, admin bool, now time.Time) []string {
+	var ids []string
+	for _, v := range e.events {
+		if v.State != "awaiting-decision" || !now.Before(v.Deadline) || (!admin && !owned(v.Attribution, uid)) {
+			continue
+		}
+		_, winner, _ := policy.EvaluateSessionObserved([]policy.Rule{rule}, v.Flow, v.Attribution, now, e.Generation, func(identity.Flow) bool { return false })
+		if winner == rule.ID {
+			ids = append(ids, v.ID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// Check membership, not just its size. Once stale, a review must not become
+// usable again if a second queue change happens to restore the previous set.
+func (e *Engine) checkImpactLocked(view *DecisionPreview) error {
+	if view == nil || view.MatchingPending == 0 {
+		return nil
+	}
+	p := e.decisionPreviews[view.Token]
+	if p == nil || !slices.Equal(p.matching, e.matchingPendingLocked(view.Rule, p.UID, p.Admin, e.Now())) {
+		delete(e.decisionPreviews, view.Token)
+		return mutationError("impact_changed", "Matching requests changed. Review the new preview before deciding")
+	}
+	return nil
+}
+
+func (e *Engine) previewDecision(generation, id, action, scope, zone, revision string, uid uint32, admin, reviewImpact bool, opts ...RememberOptions) (DecisionPreview, error) {
 	var o RememberOptions
 	if len(opts) > 0 {
 		o = opts[0]
@@ -349,10 +393,18 @@ func (e *Engine) PreviewDecision(generation, id, action, scope, zone, revision s
 		summary += " · keeps Ask rule " + preservedAsk.ID + " (saves a separate rule)"
 	}
 	view := DecisionPreview{Token: randomID(), ExpiresAt: expiry, Generation: generation, EventID: id, Action: action, Scope: scope, NetworkZone: zone, ZoneRevision: revision, ConnectionNetwork: network, Rule: rule, ScopePreview: sentence, Remember: *o.Fields, DurationSeconds: duration, Summary: summary, Replaces: replaces}
+	var matching []string
+	if reviewImpact {
+		matching = e.matchingPendingLocked(rule, uid, admin, e.Now())
+		if !slices.Contains(matching, id) {
+			return DecisionPreview{}, mutationError("impact_changed", "Pending scope changed during preview. Review again")
+		}
+		view.MatchingPending = len(matching)
+	}
 	if e.decisionPreviews == nil {
 		e.decisionPreviews = map[string]*decisionPreview{}
 	}
-	e.decisionPreviews[view.Token] = &decisionPreview{View: view, UID: uid, Admin: admin, Fingerprint: a.Fingerprint, Flow: v.Flow, Until: expiry, PreservedAsk: preservedAsk}
+	e.decisionPreviews[view.Token] = &decisionPreview{View: view, UID: uid, Admin: admin, Fingerprint: a.Fingerprint, Flow: v.Flow, Until: expiry, PreservedAsk: preservedAsk, matching: matching}
 	return view, nil
 }
 
@@ -479,6 +531,7 @@ func (e *Engine) decideReviewedLocked(generation, id, action, scope, zone, revis
 		return Event{}, policy.Rule{}, false, err
 	}
 	p.Committed = &out
+	p.matching = nil
 	p.settledDone = make(chan struct{})
 	p.Until = e.Now().Add(5 * time.Minute)
 	// The request has been decided. Keep receipts for committed tokens and

@@ -85,6 +85,39 @@ A socket disappearing during a write leaves the result unknown.
 
 ## Remember previews and receipts
 
+Pending application events may include `decision_effects`. Its
+`once_window_seconds` is the TCP admission window or UDP flow window.
+The event `deadline` is the deadline to answer. The window does not
+describe a remembered rule's lifetime. Use the reviewed rule's expiry
+and process binding for that. The fields `allow_once`, `block_once`,
+`allow_remember` and `block_remember` describe packets still held when the
+decision is accepted.
+
+| Value | Meaning |
+|---|---|
+| `recheck` | Held packets may proceed after final checks. |
+| `discard` | Held packets are discarded. |
+| `discard_future_only` | Only future sends on the flow are eligible. The application must send again. |
+| `discard_may_reprompt` | Drop held packets. The next datagram can prompt again. |
+
+These fields grant no authority and do not report delivery. A complete
+effect can be paired with `once_scope`, the target description common to
+both actions. Treat missing or unfamiliar effects as unknown and keep
+the original `scope_previews.once` explanation available in that case.
+
+With `decision-impact-v1`, clients can send `review_impact: true` on
+`decision-preview`. The returned `matching_pending` counts visible,
+unexpired requests matching this proposed rule against captured evidence,
+including the reviewed ID. No additional ownership or network lookup runs
+for the count. Final policy evaluation, ownership and packet checks still
+apply. Only `decide` reports the other requests actually settled.
+
+The preview token binds the matching set. A changed set at confirmation
+invalidates the token with `impact_changed` before the rule is written,
+even if the total is unchanged. Request another preview and obtain fresh
+confirmation. Committed receipts remain replayable. Clients that omit the
+option keep the original preview behavior. A missing count means unknown.
+
 `decision-preview` and `request-rule-preview` each allow 16 open reviews
 per caller UID and 256 across callers. The Allow and Block options use
 separate reviews. Completing a decision releases the other reviews for

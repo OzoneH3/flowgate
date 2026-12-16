@@ -35,6 +35,7 @@ type Event struct {
 	Deadline         time.Time            `json:"deadline"`
 	RememberedFilter *policy.Filter       `json:"remembered_filter,omitempty"`
 	ScopePreviews    map[string]string    `json:"scope_previews,omitempty"`
+	DecisionEffects  *DecisionEffects     `json:"decision_effects,omitempty"`
 	Permission       string               `json:"permission"`
 	// RequestGroup groups destination bursts (same verified application
 	// identity/UID, direction and protocol) for presentation only.
@@ -89,8 +90,51 @@ func wholeApplicationUDPAsk(v *Event) bool {
 			Direction: v.Flow.Direction, Protocol: "*", RemoteAddress: "*"})
 }
 
-const outboundUDPOnceDetail = "Allow Once permits later datagrams on this UDP tuple for 30 seconds. Already queued datagrams will be discarded."
+var outboundUDPOnceDetail = fmt.Sprintf("Allow Once permits later datagrams on this UDP tuple for %d seconds. Already queued datagrams will be discarded.", OnceWindow/time.Second)
+
 const inboundUDPBlockOnceDetail = "Block Once drops queued datagrams. The next datagram can open a new request."
+
+// OnceWindow is an admission window for TCP and a fixed flow lease for UDP.
+// Neither the decision deadline nor the lifetime of a saved rule uses it.
+const OnceWindow = 30 * time.Second
+
+// DecisionEffects describes what happens to any packets still held when the
+// decision is accepted. Recheck is eligibility only, never proof of delivery.
+type DecisionEffects struct {
+	OnceScope         string `json:"once_scope,omitempty"`
+	OnceWindowSeconds int64  `json:"once_window_seconds"`
+	AllowOnce         string `json:"allow_once"`
+	BlockOnce         string `json:"block_once"`
+	AllowRemember     string `json:"allow_remember"`
+	BlockRemember     string `json:"block_remember"`
+}
+
+const (
+	QueueRecheck    = "recheck"
+	QueueDiscard    = "discard"
+	QueueFutureOnly = "discard_future_only"
+	QueueReprompt   = "discard_may_reprompt"
+)
+
+func decisionEffects(v *Event) *DecisionEffects {
+	if v.RememberedFilter == nil || v.Attribution.ReportedWine != nil {
+		return nil
+	}
+	d := &DecisionEffects{
+		OnceScope:         "This flow, user and app version only.",
+		OnceWindowSeconds: int64(OnceWindow / time.Second),
+		AllowOnce:         QueueRecheck, BlockOnce: QueueDiscard,
+		AllowRemember: QueueRecheck, BlockRemember: QueueDiscard,
+	}
+	if wholeApplicationUDPAsk(v) {
+		if v.Flow.Direction == "outgoing" {
+			d.AllowOnce = QueueFutureOnly
+		} else {
+			d.BlockOnce = QueueReprompt
+		}
+	}
+	return d
+}
 
 type TrafficManager interface {
 	Status() udpaccount.Status
@@ -481,7 +525,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 			service = fmt.Sprintf("remote service port %d; any local source port", filter.RemotePort)
 		}
 		v.ScopePreviews = map[string]string{
-			"once": fmt.Sprintf("Once: %s %s, local %s, remote %s; this application/revision/user only. TCP: one connection (30 seconds to admit); UDP: fixed 30-second flow lease.", f.Direction, f.Protocol, f.Local, f.Remote),
+			"once": fmt.Sprintf("Once: %s %s, local %s, remote %s; this application/revision/user only. TCP: one connection (%d seconds to admit); UDP: fixed %[5]d-second flow lease.", f.Direction, f.Protocol, f.Local, f.Remote, OnceWindow/time.Second),
 		}
 		if identity.RuntimeRuleBlocked(a.Application) == "" {
 			v.ScopePreviews["application"] = fmt.Sprintf("Remember for one hour (memory only): program %s; captured revision %s; user %d; %s %s; remote address %s; %s. Other local addresses may match. Saved application permissions follow updates of the same verified program; other programs, users and prefixes stay separate.", filter.Application, filter.Revision, filter.UID, filter.Direction, filter.Protocol, filter.RemoteAddress, service)
@@ -566,6 +610,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 				}
 			}
 		}
+		v.DecisionEffects = decisionEffects(&v)
 	}
 	if strings.HasPrefix(rule, wineRetryPrefix) {
 		c, _ := e.retryConsent(f, a, now)
@@ -764,6 +809,9 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 					return Event{}, mutationError("policy_conflict", "Remembered rule no longer wins; review again")
 				}
 			}
+			if err := e.checkImpactLocked(reviewed); err != nil {
+				return Event{}, err
+			}
 			if err := e.reconcileSocketPolicyLocked(next); err != nil {
 				return Event{}, err
 			}
@@ -816,7 +864,7 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
 		v.Reason = "explicit client decision; FlowGate permission is not proof of network delivery"
 		v.Rule = "once:" + v.ID
-		v.Deadline = now.Add(30 * time.Second)
+		v.Deadline = now.Add(OnceWindow)
 		reason := "explicit user decision"
 		if savedWineScope(scope) {
 			v.decided = remembered
