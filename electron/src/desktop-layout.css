@@ -784,7 +784,7 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
 /* Size to the queue pane, which can also be narrowed by the sidebar grip.
    Preserve both the live UDP row and ordinary request groups. */
 #requestsView .request-list { container: pending / inline-size; }
-@container pending (max-width: 490px) {
+@container pending (max-width: 722px) {
   #requests { display: block; min-width: 0; }
   #requests thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   #requests tbody:not([hidden]) { display: block; }
@@ -804,10 +804,14 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
     text-overflow: ellipsis;
   }
   #requests td:first-child { grid-column: 1 / 4; font-weight: 600; }
-  #requests td:nth-child(4) { grid-row: 3; grid-column: 1 / -1; color: var(--fg-muted); }
+  #requests td:nth-child(4) { color: var(--fg-muted); }
   #requests td:nth-child(5) { grid-row: 1; grid-column: 4; font-weight: 600; }
   #requests td:nth-child(5)::before { content: '×'; }
-  #requests td:nth-child(6) { grid-column: 3 / -1; text-align: right; }
+  #requests td:nth-child(n+5) { text-align: right; }
+}
+@container pending (max-width: 440px) {
+  #requests td:nth-child(4) { grid-row: 3; grid-column: 1 / -1; }
+  #requests td:nth-child(6) { grid-column: 3 / -1; }
 }
 @media (max-height: 600px), (max-width: 760px) {
   #requestsView .request-list {

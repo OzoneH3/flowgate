@@ -4,8 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import assert from 'node:assert/strict';
+import { resizeDashboard, waylandDashboard } from './wayland-window.mjs';
 const root = path.resolve(import.meta.dirname, '../..');
 const run = fs.mkdtempSync(path.join(root, '.workspace/connection-compact-'));
+const client = process.env.APP_PATH || path.join(run, 'electron');
+if (!process.env.APP_PATH) {
+  fs.cpSync(path.join(root, 'electron/dist'), path.join(client, 'dist'), { recursive: true });
+  fs.copyFileSync(path.join(root, 'electron/package.json'), path.join(client, 'package.json'));
+}
 const endpoint = path.join(run, 'api');
 let direction = 'incoming',
   disconnected = false,
@@ -13,23 +19,27 @@ let direction = 'incoming',
   mutations = 0;
 const appIdentity = {
   key: 'fixture',
+  kind: 'native',
   revision: 'r',
   name: 'SYNTHETIC dedicated app',
   executable: '/synthetic/fixture',
   display_name: 'SYNTHETIC dedicated app',
 };
 const deadline = new Date(Date.now() + 120000).toISOString();
+const firstSeen = new Date().toISOString();
+const remote = (id) => (id === 'first' ? '2001:db8::2' : '2001:db8::3');
 const event = (id) => ({
   id,
   state: resolved ? 'expired' : 'awaiting-decision',
+  ask_rule: { id: 'application-ask', version: 1 },
   reason: 'SYNTHETIC presentation fixture',
   deadline,
-  first_seen: new Date().toISOString(),
+  first_seen: firstSeen,
   flow: {
     direction,
     protocol: 'udp',
     local: '[2001:db8::1]:44001',
-    remote: '[2001:db8::2]:50000',
+    remote: `[${remote(id)}]:50000`,
     network_scope: {
       state: 'known',
       zone: direction === 'incoming' ? 'local' : 'internet',
@@ -42,11 +52,44 @@ const event = (id) => ({
     status: 'directly-associated',
     visibility_complete: true,
     application: appIdentity,
-    owners: [],
+    permission_target: {
+      kind: 'application',
+      label: appIdentity.name,
+      once: 'This UDP flow.',
+      remember: 'This application',
+      key_basis: 'verified executable',
+    },
+    owners: [
+      {
+        pid: 44,
+        uid: 1000,
+        application: appIdentity,
+        start_ticks: '7',
+        executable: appIdentity.executable,
+      },
+    ],
+  },
+  remembered_filter: {
+    application: appIdentity.key,
+    revision: appIdentity.revision,
+    uid: 1000,
+    direction,
+    protocol: 'udp',
+    remote_address: remote(id),
+    ...(direction === 'incoming' ? { local_port: 44001 } : { remote_port: 50000 }),
+  },
+  decision_effects: {
+    once_scope: 'This app version, account and UDP flow.',
+    once_window_seconds: 47,
+    allow_once: direction === 'outgoing' ? 'discard_future_only' : 'recheck',
+    block_once: direction === 'incoming' ? 'discard_may_reprompt' : 'discard',
+    allow_remember: 'recheck',
+    block_remember: 'discard',
   },
   scope_previews: {
-    once: 'Only this held connection.',
-    application: 'Backend preview: application and peer/service, any network, one hour.',
+    once: 'This UDP flow.',
+    application: 'This application for one hour.',
+    persistent: 'This application. Any network.',
   },
 });
 const server = net.createServer((s) =>
@@ -56,12 +99,56 @@ const server = net.createServer((s) =>
       return;
     }
     const req = JSON.parse(raw);
+    if (req.operation === 'decision-preview') {
+      const current = event(req.id);
+      s.end(
+        JSON.stringify({
+          version: 1,
+          generation: 'synthetic',
+          server_time: new Date().toISOString(),
+          mode: 'isolated-lab',
+          read_only: false,
+          decision_preview: {
+            ...req,
+            event_id: req.id,
+            token: 'preview-' + req.action,
+            expires_at: new Date(Date.now() + 30000).toISOString(),
+            connection_network: current.flow.network_scope,
+            scope_preview: current.scope_previews[req.scope],
+            summary: 'This application. Any network.',
+            rule: {
+              id: 'preview',
+              version: 1,
+              action: req.action,
+              created: firstSeen,
+              expires: '0001-01-01T00:00:00Z',
+              filter: {
+                ...current.remembered_filter,
+                protocol: req.remember.protocol ? 'udp' : '*',
+                remote_address: req.remember.address ? remote(req.id) : '*',
+                local_port: req.remember.port && direction === 'incoming' ? 44001 : 0,
+                remote_port: req.remember.port && direction === 'outgoing' ? 50000 : 0,
+              },
+            },
+          },
+        }) + '\n',
+      );
+      return;
+    }
     if (!['list', 'policy-view'].includes(req.operation)) mutations++;
     s.end(
       JSON.stringify({
         version: 1,
         generation: 'synthetic',
         mode: 'isolated-lab',
+        capabilities: ['decision-remember-fields-v1', 'network-zone-policy-v1'],
+        network_zones: {
+          model: 'configured-prefix-v1',
+          revision: 'r',
+          local_prefixes: [],
+          internet_prefixes: [],
+          reason: 'Synthetic',
+        },
         read_only: false,
         server_time: new Date().toISOString(),
         permissions: {
@@ -69,7 +156,26 @@ const server = net.createServer((s) =>
           policy_scope: 'machine',
           observation_scope: 'machine',
           can_manage_rules: true,
+          can_manage_machine_rules: true,
           can_decide: true,
+        },
+        queue_health: {
+          state: 'pressure',
+          sampled_at: new Date().toISOString(),
+          counter_units: { retained_deadline_rejections: 'packets' },
+          sessions: [
+            {
+              generation: 'a'.repeat(32),
+              queue: 101,
+              direction: 'both',
+              started_at: firstSeen,
+              last_issue_at: firstSeen,
+              counters: { retained_deadline_rejections: '2' },
+              recent_counters: { retained_deadline_rejections: '2' },
+              gauges: {},
+              saturated: false,
+            },
+          ],
         },
         events: [event('first'), event('second')],
         rules: [],
@@ -85,28 +191,20 @@ const server = net.createServer((s) =>
   }),
 );
 await new Promise((r) => server.listen(endpoint, r));
-const prefs = path.join(root, 'build/desktop-session/electron-preferences.json'),
-  old = fs.existsSync(prefs) ? fs.readFileSync(prefs) : undefined;
 let app, page;
 try {
-  fs.writeFileSync(prefs, '{}');
   app = await _electron.launch({
     chromiumSandbox: true,
-    args: [
-      '--ozone-platform=wayland',
-      process.env.APP_PATH || path.join(root, 'electron'),
-      '--observer',
-      endpoint,
-      '--control',
-      endpoint,
-    ],
+    args: ['--ozone-platform=wayland', client, '--observer', endpoint, '--control', endpoint],
     env: {
       ...process.env,
-      TMPDIR: path.join(root, '.workspace/tmp'),
+      XDG_CONFIG_HOME: path.join(run, 'config'),
+      FLOWGATE_INSTALLED: '0',
       XDG_CACHE_HOME: path.join(run, 'cache'),
     },
   });
-  page = await app.firstWindow();
+  page = process.env.BASELINE ? await app.firstWindow() : await waylandDashboard(app);
+  if (!process.env.BASELINE) await resizeDashboard(app, page, 800, 550);
   await page.click('#requestsTab');
   await page.locator('#requestRows tr').first().waitFor();
   await page.locator('#requestRows tr').first().click();
@@ -117,50 +215,93 @@ try {
     prompt = await opened;
   } else {
     for (let i = 0; i < 100 && !prompt; i++) {
-      prompt = app.windows().find((w) => w.url().includes('?request='));
+      prompt = app
+        .windows()
+        .find((w) => w.url() && new URL(w.url()).searchParams.get('request') === 'first');
       if (!prompt) await new Promise((r) => setTimeout(r, 50));
     }
     assert(prompt, 'Automatic independent prompt appeared');
   }
   await prompt.locator('#allow').waitFor();
-  await new Promise(r=>setTimeout(r,500));
-  const placement=await app.evaluate(({BrowserWindow,screen})=>({workArea:screen.getPrimaryDisplay().workArea,prompt:BrowserWindow.getAllWindows().filter(w=>w.webContents.getURL().includes('?request=')).map(w=>({bounds:w.getBounds(),parent:!!w.getParentWindow()}))}));
-  fs.writeFileSync(path.join(run,'placement.json'),JSON.stringify(placement,null,2));
+  if (!process.env.BASELINE) {
+    await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  }
+  const placement = await app.evaluate(({ BrowserWindow, screen }) => ({
+    workArea: screen.getPrimaryDisplay().workArea,
+    prompt: BrowserWindow.getAllWindows()
+      .filter((w) => w.webContents.getURL().includes('?request='))
+      .map((w) => ({ bounds: w.getBounds(), parent: !!w.getParentWindow() })),
+  }));
+  fs.writeFileSync(path.join(run, 'placement.json'), JSON.stringify(placement, null, 2));
 
   await prompt.screenshot({ path: path.join(run, 'incoming.png') });
   if (process.env.BASELINE) {
     console.log('BASELINE', run);
   } else {
-    assert.match(await prompt.locator('#requestDetails').innerText(), /Local Network/);
-    assert.equal(await prompt.locator('#block').innerText(), 'Block');
-    await prompt.locator('#requestDetails').focus();
+    prompt.setDefaultTimeout(7500);
+    const details = prompt.locator('#requestDetails');
+    const rule = prompt.locator('details[data-section="rule"]');
+    const scope = prompt.locator('#rememberPanel input[data-field="address"]');
+    const enabled = () =>
+      prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+    const disabled = () =>
+      prompt.waitForFunction(() =>
+        ['allow', 'block', 'allowForAWhile', 'blockForAWhile'].every(
+          (id) => document.getElementById(id)?.disabled,
+        ),
+      );
+    await enabled();
+    assert.equal(await page.locator('#queueHealth').innerText(), 'Held packets expired');
+    const pane = page.locator('.request-list .table-scroll');
+    assert(
+      await pane.evaluate((el) => el.scrollWidth <= el.clientWidth),
+      'the compact queue needs horizontal scrolling',
+    );
+    assert.equal(await page.locator('#requestRows tr').count(), 2);
+    await page.locator('#requestRows tr').last().click({ trial: true });
+    assert.equal(await page.locator('#block').innerText(), 'Block');
+    assert.equal(await prompt.locator('#block').innerText(), 'Block always');
+    assert.equal(await prompt.locator('#blockForAWhile').innerText(), 'Block once');
+    for (const window of [page, prompt]) {
+      const once = await window.locator('#udpOnceNote').innerText();
+      assert.match(once, /47 s .*may proceed after checks/);
+      assert.match(once, /Held packets only.*may prompt again/);
+    }
+    await page.screenshot({ path: path.join(run, 'dashboard.png') });
+    await prompt.locator('#requestApplication').focus();
     await prompt.keyboard.press('Enter');
     await prompt.keyboard.press('Enter');
     assert.equal(mutations, 0);
-    await prompt.locator('#scope').selectOption('application');
-    assert.match(await prompt.locator('#permissionTarget').innerText(), /Any network/);
-    await prompt.locator('details').evaluate((n) => (n.open = true));
-    await prompt.locator('#scope').focus();
+    await prompt.locator('#detailsToggle').click();
+    assert.match(await details.innerText(), /Local Network/);
+    await rule.locator('summary').click();
+    await scope.check();
+    await enabled();
+    assert(await scope.isChecked());
+    assert.match(await prompt.locator('#scopePreview').innerText(), /Any network/);
+    await scope.focus();
     await new Promise((r) => setTimeout(r, 1100));
-    assert.equal(
-      await prompt.locator('#scope').evaluate((n) => document.activeElement === n),
-      true,
-    );
-    assert.equal(await prompt.locator('details').evaluate((n) => n.open), true);
+    assert(await scope.evaluate((n) => document.activeElement === n));
+    assert(await rule.evaluate((n) => n.open));
     resolved = true;
-    await new Promise((r) => setTimeout(r, 1000));
-    assert.equal(await prompt.locator('#allow').isDisabled(), true);
-    assert.equal(await prompt.locator('details').evaluate((n) => n.open), true);
+    await disabled();
+    assert(await rule.evaluate((n) => n.open));
     resolved = false;
     direction = 'outgoing';
-    await new Promise((r) => setTimeout(r, 1100));
+    await enabled();
+    assert.match(await details.textContent(), /This program → remote peer/);
+    assert.match(
+      await prompt.locator('#udpOnceNote').innerText(),
+      /47 s .*Future sends only.*must retry/,
+    );
     await prompt.screenshot({ path: path.join(run, 'outgoing.png') });
-    assert.match(await prompt.locator('#requestDetails').textContent(), /This program → remote peer/);
     await prompt.setViewportSize({ width: 480, height: 500 });
+    for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'forAWhileDuration']) {
+      await prompt.locator('#' + id).click({ trial: true });
+    }
     await prompt.screenshot({ path: path.join(run, 'narrow.png') });
     disconnected = true;
-    await new Promise((r) => setTimeout(r, 1800));
-    assert.equal(await prompt.locator('#allow').isDisabled(), true);
+    await disabled();
     assert.match(await prompt.locator('#requestDetails').innerText(), /SYNTHETIC dedicated app/);
     await prompt.keyboard.press('Escape').catch((error) => {
       if (!prompt.isClosed()) throw error;
@@ -170,12 +311,10 @@ try {
     console.log('PASS synthetic focus/expiry/disconnect/no Enter decisions', run);
   }
 } catch (error) {
-  console.log('FAIL', run, await page?.evaluate(() => window.flowgate.snapshot()));
+  console.log('FAIL', run);
   if (page) await page.screenshot({ path: path.join(run, 'failure.png') });
   throw error;
 } finally {
   if (app) await app.close();
   server.close();
-  if (old) fs.writeFileSync(prefs, old);
-  else fs.rmSync(prefs, { force: true });
 }
