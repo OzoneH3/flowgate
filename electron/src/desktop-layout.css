@@ -777,6 +777,8 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
 @media (max-width: 760px) {
   #app > .toolbar { flex: none; height: auto; flex-wrap: wrap; }
   #app > .toolbar :is(#controlMenu, #monitoringMenu, #runtimeHealth, #queueHealth, #udpEntry) { order: 10; }
+  /* Keep the status row steady when a two-line warning clears. */
+  #app > .toolbar #udpEntry { min-height: 30px; }
   #app > .toolbar #search { flex-grow: 1; }
   #app > .tabs > button { padding-inline: 5px; }
 }

@@ -1345,7 +1345,17 @@ body.preset-status #tree th.col-filler, body.preset-status #tree td.filler { dis
 .toolbar .runtime-health { flex: 0 1 auto; min-width: 0; max-width: 320px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 1px 6px; border: 1px solid #c9a227; border-radius: 3px; color: #ffd27a; background: #3a3110; font-size: 11px; }
 .toolbar .runtime-health[hidden] { display: none; }
 #queueDiagnostics { width: min(560px, calc(100vw - 36px)); max-height: calc(100vh - 36px); overflow: auto; }
-.queue-diagnostics-details { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+#queueDiagnostics[open] { display: flex; flex-direction: column; gap: 10px; }
+#queueDiagnostics > :is(h2, #queueDiagnosticsLive, button) { flex: none; margin: 0; }
+#queueDiagnostics > button { align-self: flex-start; }
+.queue-diagnostics-details {
+  margin: 0;
+  min-height: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
 .toolbar:has(> .runtime-health:not([hidden])) #search { min-width: 60px; }
 .toolbar #controlStatus { display: none; } /* Same state remains in the firewall menu. */
 .graph-sample { position: absolute; z-index: 7; left: 8px; bottom: 16px; max-width: min(350px, calc(100% - 16px)); }

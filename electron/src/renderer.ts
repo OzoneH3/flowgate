@@ -1464,7 +1464,10 @@ function setupMainMenus(windowMenu: HTMLElement, units: HTMLSelectElement) {
   const queueTitle = element('h2', 'Queue diagnostics');
   queueTitle.id = 'queueDiagnosticsTitle';
   queueDialog.setAttribute('aria-labelledby', queueTitle.id);
-  const queueDetails = element('p', '', 'queue-diagnostics-details');
+  const queueDetails = element('div', '', 'queue-diagnostics-details');
+  queueDetails.tabIndex = 0;
+  queueDetails.setAttribute('role', 'region');
+  queueDetails.setAttribute('aria-label', 'Queue snapshot');
   const queueLive = element('p');
   queueLive.id = 'queueDiagnosticsLive';
   queueLive.setAttribute('role', 'status');
@@ -1478,6 +1481,7 @@ function setupMainMenus(windowMenu: HTMLElement, units: HTMLSelectElement) {
     if (!warning) return;
     queueDetails.textContent = warning.title;
     queueDialog.showModal();
+    queueDetails.scrollTop = 0;
   };
   updateFirewallStatus();
   document.addEventListener('keydown', (e) => {

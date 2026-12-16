@@ -86,6 +86,28 @@ try {
   assert.equal((await tabs.boundingBox()).y, tabsTop);
   // The dialog dispatches close after it becomes hidden.
   await page.waitForFunction(() => document.activeElement?.id === 'extendedBadge', null, { timeout: 3000 });
+  // At high zoom the snapshot scrolls. Its title, live status and Close button
+  // must remain visible while the user reads the last counters.
+  const window = await app.browserWindow(page);
+  await window.evaluate((w) => w.webContents.setZoomFactor(1.5));
+  await page.waitForFunction(() => innerWidth < 550);
+  queueState = 'pressure';
+  await badge.waitFor({ state: 'visible', timeout: 10000 });
+  const zoomTop = (await tabs.boundingBox()).y;
+  await badge.click();
+  const region = diagnostics.getByRole('region', { name: 'Queue snapshot' });
+  const zoomSnapshot = await region.textContent();
+  assert.equal(await region.evaluate((el) => el.scrollTop), 0);
+  await region.press('End');
+  await page.waitForFunction(() => document.querySelector('.queue-diagnostics-details').scrollTop > 0);
+  queueState = 'ready';
+  await badge.waitFor({ state: 'hidden', timeout: 10000 });
+  assert.equal((await tabs.boundingBox()).y, zoomTop);
+  assert(await diagnostics.evaluate((el) => el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth));
+  assert.equal(await region.textContent(), zoomSnapshot);
+  await page.keyboard.press('Escape');
+  await diagnostics.waitFor({ state: 'hidden' });
+  await window.evaluate((w) => w.webContents.setZoomFactor(1));
   console.log('PASS queue diagnostics open after UDP and remain readable after recovery on Wayland', run);
 } finally {
   if (app) await app.evaluate(({ app }) => app.exit()).catch(() => {});
