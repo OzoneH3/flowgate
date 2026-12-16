@@ -66,6 +66,8 @@ func TestRememberZonePreviewCommitReceipt(t *testing.T) {
 	if r, err := e.DecisionStatus(e.Generation, p.Token, 1000, false); err != nil || r.State != "committed" {
 		t.Fatal("historical receipt lost after deletion", err)
 	}
+	// DeleteRule schedules a settlement that also reads the fixture clock.
+	waitRememberedSettlement(t, e)
 	*now = now.Add(5 * time.Minute)
 	if _, err = e.DecisionStatus(e.Generation, p.Token, 1000, false); err == nil {
 		t.Fatal("expired receipt")
