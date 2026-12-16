@@ -3,6 +3,7 @@ package readiness
 import (
 	"context"
 	"encoding/json"
+	"flowgate/internal/phasea"
 	"fmt"
 	"reflect"
 	"strings"
@@ -18,7 +19,8 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 		check.Detail = operation + " — " + check.Detail
 		return check
 	}
-	if err := compatibleNFT(nft); err != nil {
+	guest := phasea.Live != nil
+	if err := nftMarks(nft, guest); err != nil {
 		return fail(err)
 	}
 	kernel, err := opaqueMarkCounts(nft)
@@ -91,7 +93,7 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 		if err != nil {
 			return probeFailure("Ruleset recheck", err)
 		}
-		if err = compatibleNFT(latest); err != nil {
+		if err = nftMarks(latest, guest); err != nil {
 			return fail(err)
 		}
 		latestCounts, err := opaqueMarkCounts(latest)
@@ -104,7 +106,7 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 		if err != nil {
 			return probeFailure("IPv"+family[1:]+" policy routing", err)
 		}
-		if err = compatibleRouting(b); err != nil {
+		if err = routingSelectors(b, guest); err != nil {
 			return fail(err)
 		}
 	}
@@ -112,6 +114,9 @@ func compatibleFirewallRules(ctx context.Context, env Environment, nft []byte) C
 	c.Code = "mark_masks_disjoint"
 	c.Next = ""
 	c.Detail = "Packet/conntrack mark masks and routing selectors are disjoint from reserved bits. Tunnel and transport traffic remain subject to ordinary application permissions."
+	if guest {
+		c.Detail = "The isolated UDP gate preserves packet marks. Its connection-mark and priority ownership are checked separately."
+	}
 	return c
 }
 

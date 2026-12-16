@@ -102,7 +102,8 @@ func compatibleExport(b []byte) error {
 	return nil
 }
 
-func compatibleRouting(b []byte) error {
+func compatibleRouting(b []byte) error { return routingSelectors(b, false) }
+func routingSelectors(b []byte, packetIndependent bool) error {
 	var rows []map[string]any
 	if json.Unmarshal(b, &rows) != nil {
 		return fmt.Errorf("invalid routing selectors")
@@ -117,6 +118,16 @@ func compatibleRouting(b []byte) error {
 		}
 		v, vok := markNumber(value)
 		m, mok := markNumber(r["fwmask"])
+		if packetIndependent {
+			// ip rule tests skb->mark only. With no mask, it is an exact selector.
+			if _, given := r["fwmask"]; !given {
+				m, mok = math.MaxUint32, true
+			}
+			if vok && mok && m != 0 && v & ^m == 0 {
+				continue
+			}
+			return fmt.Errorf("invalid routing mark selector")
+		}
 		if !vok || !mok || !disjoint(m) || v & ^m != 0 {
 			return fmt.Errorf("routing mark selector overlaps reserved bits or lacks an explicit mask")
 		}
@@ -207,7 +218,8 @@ func hasPreroutingFilterChain(objects []map[string]json.RawMessage, table, name 
 	return false
 }
 
-func compatibleNFT(b []byte) error {
+func compatibleNFT(b []byte) error { return nftMarks(b, false) }
+func nftMarks(b []byte, packetIndependent bool) error {
 	var n struct {
 		Nftables []map[string]json.RawMessage `json:"nftables"`
 	}
@@ -274,6 +286,9 @@ func compatibleNFT(b []byte) error {
 					default:
 						return fmt.Errorf("unsupported opaque expression %v", xt["name"])
 					}
+					return nil
+				}
+				if packetIndependent && hasMark(x) && desktopMark(x) {
 					return nil
 				}
 				if _, ok := x["mangle"]; ok {
