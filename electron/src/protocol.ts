@@ -342,6 +342,8 @@ export interface Permissions {
   can_decide: boolean;
 }
 export interface Reply {
+  temporary_udp?: unknown;
+  preview_token?: string;
   wine_retry_scope?: string;
  connection_checks?:unknown;
   upload_shaping?: unknown;
@@ -928,6 +930,8 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     snapshotRevision = r.snapshot_revision;
   }
   const result: Reply = {
+    temporary_udp: r.temporary_udp,
+    preview_token: r.preview_token === undefined ? undefined : string(r.preview_token),
     snapshot_revision: snapshotRevision,
     snapshot_at: snapshotRevision ? string(r.snapshot_at) : undefined,
     essential_status: r.essential_status,

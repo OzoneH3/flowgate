@@ -1,0 +1,1731 @@
+{
+  "read_only": {
+    "features": {
+      "protocol": "udp4",
+      "reply": "same-socket",
+      "default_decision": "block",
+      "machine_wide": true,
+      "policies": [
+        "positive-clearance",
+        "informed"
+      ],
+      "zones": [
+        "local",
+        "internet"
+      ],
+      "targets": [
+        "exact",
+        "one-port"
+      ],
+      "watch_modes": [
+        "retained",
+        "retry-only"
+      ],
+      "max_flows": 32,
+      "max_permissions": 8,
+      "watch_duration_ms": 120000,
+      "preview_lifetime_ms": 3000,
+      "default_duration_ms": 120000,
+      "min_duration_ms": 1000,
+      "max_duration_ms": 900000,
+      "reply_idle_ms": 30000,
+      "outcome_limit": 256
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": false,
+    "available": false,
+    "state": "unavailable",
+    "reason": "forbidden",
+    "actions": [],
+    "permissions": []
+  },
+  "inactive": {
+    "features": {
+      "protocol": "udp4",
+      "reply": "same-socket",
+      "default_decision": "block",
+      "machine_wide": true,
+      "policies": [
+        "positive-clearance",
+        "informed"
+      ],
+      "zones": [
+        "local",
+        "internet"
+      ],
+      "targets": [
+        "exact",
+        "one-port"
+      ],
+      "watch_modes": [
+        "retained",
+        "retry-only"
+      ],
+      "max_flows": 32,
+      "max_permissions": 8,
+      "watch_duration_ms": 120000,
+      "preview_lifetime_ms": 3000,
+      "default_duration_ms": 120000,
+      "min_duration_ms": 1000,
+      "max_duration_ms": 900000,
+      "reply_idle_ms": 30000,
+      "outcome_limit": 256
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": false,
+    "state": "unavailable",
+    "reason": "protection_inactive",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait"
+    ],
+    "session": "0",
+    "revision": "4093655417389894225",
+    "at_ns": "1146260999822",
+    "sequence": "4",
+    "permissions": []
+  },
+  "idle": {
+    "features": {
+      "protocol": "udp4",
+      "reply": "same-socket",
+      "default_decision": "block",
+      "machine_wide": true,
+      "policies": [
+        "positive-clearance",
+        "informed"
+      ],
+      "zones": [
+        "local",
+        "internet"
+      ],
+      "targets": [
+        "exact",
+        "one-port"
+      ],
+      "watch_modes": [
+        "retained",
+        "retry-only"
+      ],
+      "max_flows": 32,
+      "max_permissions": 8,
+      "watch_duration_ms": 120000,
+      "preview_lifetime_ms": 3000,
+      "default_duration_ms": 120000,
+      "min_duration_ms": 1000,
+      "max_duration_ms": 900000,
+      "reply_idle_ms": 30000,
+      "outcome_limit": 256
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "2545975258909318618",
+    "at_ns": "1146484254768",
+    "sequence": "7",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": []
+  },
+  "waiting": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "waiting",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline"
+    ],
+    "session": "1176518669338259839",
+    "revision": "621297882987067601",
+    "at_ns": "1146485215608",
+    "sequence": "8",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "947433449179285105",
+      "state": "waiting",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retained",
+      "created_ns": "1146485212948",
+      "end_ns": "1266485212948",
+      "flow_count": 0,
+      "flows": [],
+      "peers": [],
+      "retained": 0,
+      "original": "listening",
+      "first_cutoff_ns": "0",
+      "retry_required": false,
+      "actions": [
+        "decline"
+      ]
+    },
+    "permissions": []
+  },
+  "notification": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "pending",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4029553907971116001",
+    "at_ns": "1146494638012",
+    "sequence": "10",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "947433449179285105",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retained",
+      "created_ns": "1146485212948",
+      "end_ns": "1266485212948",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 1,
+      "original": "first-window-open",
+      "first_cutoff_ns": "1151486135438",
+      "retry_required": false,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "permissions": [],
+    "notification": {
+      "sequence": "9",
+      "at_ns": "1146494606602",
+      "code": "review_created",
+      "reason": "multiple_candidates",
+      "review_id": "947433449179285105",
+      "item_id": "4058099585174435278"
+    },
+    "next": "9",
+    "more": true
+  },
+  "pending": {
+    "inspection": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "947433449179285105",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retained",
+      "created_ns": "1146485212948",
+      "end_ns": "1266485212948",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 1,
+      "original": "first-window-open",
+      "first_cutoff_ns": "1151486135438",
+      "retry_required": false,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "pending",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4029553907971116001",
+    "at_ns": "1146670505617",
+    "sequence": "10",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "947433449179285105",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retained",
+      "created_ns": "1146485212948",
+      "end_ns": "1266485212948",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 1,
+      "original": "first-window-open",
+      "first_cutoff_ns": "1151486135438",
+      "retry_required": false,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "permissions": []
+  },
+  "preview": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "pending",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline",
+      "preview",
+      "confirm"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4029553907971116001",
+    "at_ns": "1146671691077",
+    "sequence": "10",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "947433449179285105",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retained",
+      "created_ns": "1146485212948",
+      "end_ns": "1266485212948",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 1,
+      "original": "first-window-open",
+      "first_cutoff_ns": "1151486135438",
+      "retry_required": false,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "permissions": [],
+    "preview": {
+      "kind": "answer",
+      "review_id": "947433449179285105",
+      "scope": {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true
+      },
+      "expires_ns": "1149671669508",
+      "requires": [
+        "machine_acknowledged",
+        "hidden_risk_acknowledged"
+      ],
+      "warnings": [
+        "machine_wide",
+        "current_attachment_only",
+        "same_socket_after_send",
+        "no_resend",
+        "delivery_unconfirmed",
+        "hidden_restriction_possible"
+      ],
+      "notice": "Machine-wide UDP permission for every account. An unidentified app may have a hidden Block or Ask. Confirmed restrictions still apply. Replies go only to the same socket. End stops new gate authorizations. Packets already released may still arrive.",
+      "original": "first-window-open",
+      "first_cutoff_ns": "1151486135438",
+      "retained": 1,
+      "retry_required": false,
+      "future": "eligible_unidentified_sends_only"
+    }
+  },
+  "active": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "active",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview",
+      "end"
+    ],
+    "session": "1176518669338259839",
+    "revision": "3391603271504696897",
+    "at_ns": "1146672767668",
+    "sequence": "12",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "review_id": "947433449179285105",
+        "start_ns": "1146672760508",
+        "end_ns": "1266672760508"
+      }
+    ],
+    "receipt": {
+      "code": "permission_activated",
+      "at_ns": "1146672767168",
+      "review_id": "947433449179285105",
+      "permission": {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "review_id": "947433449179285105",
+        "start_ns": "1146672760508",
+        "end_ns": "1266672760508"
+      }
+    }
+  },
+  "receipt": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "active",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview",
+      "end"
+    ],
+    "session": "1176518669338259839",
+    "revision": "3391603271504696897",
+    "at_ns": "1146673688838",
+    "sequence": "12",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "review_id": "947433449179285105",
+        "start_ns": "1146672760508",
+        "end_ns": "1266672760508"
+      }
+    ],
+    "receipt": {
+      "code": "permission_activated",
+      "at_ns": "1146672767168",
+      "review_id": "947433449179285105",
+      "permission": {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "review_id": "947433449179285105",
+        "start_ns": "1146672760508",
+        "end_ns": "1266672760508"
+      }
+    }
+  },
+  "permissions": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "active",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview",
+      "end"
+    ],
+    "session": "1176518669338259839",
+    "revision": "3391603271504696897",
+    "at_ns": "1146698160568",
+    "sequence": "16",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "review_id": "947433449179285105",
+        "start_ns": "1146672760508",
+        "end_ns": "1266672760508"
+      }
+    ]
+  },
+  "ended": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "3378933774222730119",
+    "at_ns": "1146698715519",
+    "sequence": "17",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": []
+  },
+  "advance": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview",
+      "confirm"
+    ],
+    "session": "1176518669338259839",
+    "revision": "3378933774222730119",
+    "at_ns": "1146872674103",
+    "sequence": "19",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [],
+    "preview": {
+      "kind": "advance",
+      "scope": {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "one-port",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 1100,
+        "machine_wide": true
+      },
+      "expires_ns": "1149872651163",
+      "requires": [
+        "machine_acknowledged",
+        "hidden_risk_acknowledged",
+        "changing_acknowledged",
+        "duration_chosen"
+      ],
+      "warnings": [
+        "machine_wide",
+        "current_attachment_only",
+        "same_socket_after_send",
+        "no_resend",
+        "delivery_unconfirmed",
+        "hidden_restriction_possible",
+        "changing_addresses"
+      ],
+      "notice": "Machine-wide UDP permission for every account. An unidentified app may have a hidden Block or Ask. Confirmed restrictions still apply. Replies go only to the same socket. End stops new gate authorizations. Packets already released may still arrive.",
+      "original": "no-live-question",
+      "first_cutoff_ns": "0",
+      "retained": 0,
+      "retry_required": false,
+      "future": "eligible_unidentified_sends_only"
+    }
+  },
+  "short": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "active",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview",
+      "end"
+    ],
+    "session": "1176518669338259839",
+    "revision": "793087848497859616",
+    "at_ns": "1146873578394",
+    "sequence": "21",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "one-port",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 1100,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "start_ns": "1146873573003",
+        "end_ns": "1147973573003"
+      }
+    ],
+    "receipt": {
+      "code": "permission_activated",
+      "at_ns": "1146873578114",
+      "permission": {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "one-port",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 1100,
+        "machine_wide": true,
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "start_ns": "1146873573003",
+        "end_ns": "1147973573003"
+      }
+    }
+  },
+  "expired": {
+    "features": {
+      "protocol": "udp4",
+      "reply": "same-socket",
+      "default_decision": "block",
+      "machine_wide": true,
+      "policies": [
+        "positive-clearance",
+        "informed"
+      ],
+      "zones": [
+        "local",
+        "internet"
+      ],
+      "targets": [
+        "exact",
+        "one-port"
+      ],
+      "watch_modes": [
+        "retained",
+        "retry-only"
+      ],
+      "max_flows": 32,
+      "max_permissions": 8,
+      "watch_duration_ms": 120000,
+      "preview_lifetime_ms": 3000,
+      "default_duration_ms": 120000,
+      "min_duration_ms": 1000,
+      "max_duration_ms": 900000,
+      "reply_idle_ms": 30000,
+      "outcome_limit": 256
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "508542115672859812",
+    "at_ns": "1148210917563",
+    "sequence": "28",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": []
+  },
+  "retry_watch": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "waiting",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline"
+    ],
+    "session": "1176518669338259839",
+    "revision": "962212818961036495",
+    "at_ns": "1148211638743",
+    "sequence": "29",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "2986919302502347466",
+      "state": "waiting",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retry-only",
+      "created_ns": "1148211636372",
+      "end_ns": "1268211636372",
+      "flow_count": 0,
+      "flows": [],
+      "peers": [],
+      "retained": 0,
+      "original": "listening",
+      "first_cutoff_ns": "0",
+      "retry_required": false,
+      "actions": [
+        "decline"
+      ]
+    },
+    "permissions": []
+  },
+  "retry_only": {
+    "inspection": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "2986919302502347466",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retry-only",
+      "created_ns": "1148211636372",
+      "end_ns": "1268211636372",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 0,
+      "original": "retry-required",
+      "first_cutoff_ns": "0",
+      "retry_required": true,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "pending",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "1403119716988594521",
+    "at_ns": "1148385973526",
+    "sequence": "31",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "2986919302502347466",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retry-only",
+      "created_ns": "1148211636372",
+      "end_ns": "1268211636372",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 0,
+      "original": "retry-required",
+      "first_cutoff_ns": "0",
+      "retry_required": true,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "permissions": []
+  },
+  "retry_preview": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "pending",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline",
+      "preview",
+      "confirm"
+    ],
+    "session": "1176518669338259839",
+    "revision": "1403119716988594521",
+    "at_ns": "1148386759107",
+    "sequence": "31",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "2986919302502347466",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retry-only",
+      "created_ns": "1148211636372",
+      "end_ns": "1268211636372",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 0,
+      "original": "retry-required",
+      "first_cutoff_ns": "0",
+      "retry_required": true,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "permissions": [],
+    "preview": {
+      "kind": "answer",
+      "review_id": "2986919302502347466",
+      "scope": {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859",
+        "policy": "informed",
+        "protocol": "udp4",
+        "zone": "local",
+        "target": "exact",
+        "peer": "10.77.1.2",
+        "port": 37001,
+        "reply": "same-socket",
+        "reply_idle_ms": 30000,
+        "duration_ms": 120000,
+        "machine_wide": true
+      },
+      "expires_ns": "1151386744747",
+      "requires": [
+        "machine_acknowledged",
+        "hidden_risk_acknowledged",
+        "future_acknowledged"
+      ],
+      "warnings": [
+        "machine_wide",
+        "current_attachment_only",
+        "same_socket_after_send",
+        "no_resend",
+        "delivery_unconfirmed",
+        "hidden_restriction_possible",
+        "original_not_assured"
+      ],
+      "notice": "Machine-wide UDP permission for every account. An unidentified app may have a hidden Block or Ask. Confirmed restrictions still apply. Replies go only to the same socket. End stops new gate authorizations. Packets already released may still arrive.",
+      "original": "retry-required",
+      "first_cutoff_ns": "0",
+      "retained": 0,
+      "retry_required": true,
+      "future": "eligible_unidentified_sends_only"
+    }
+  },
+  "refused": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "pending",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "decline",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "1403119716988594521",
+    "at_ns": "1148388104898",
+    "sequence": "32",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "review": {
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "2986919302502347466",
+      "state": "pending",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retry-only",
+      "created_ns": "1148211636372",
+      "end_ns": "1268211636372",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 0,
+      "original": "retry-required",
+      "first_cutoff_ns": "0",
+      "retry_required": true,
+      "actions": [
+        "decline",
+        "preview"
+      ]
+    },
+    "permissions": [],
+    "receipt": {
+      "code": "permission_refused",
+      "at_ns": "1148387397217",
+      "reason": "acknowledgement_required",
+      "review_id": "2986919302502347466"
+    }
+  },
+  "declined": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4169579419036926562",
+    "at_ns": "1148388603218",
+    "sequence": "33",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": []
+  },
+  "closed": {
+    "inspection": {
+      "reason": "operator_declined",
+      "network": "ens18",
+      "interface": "ens18",
+      "attachment": "3153269859",
+      "review_id": "2986919302502347466",
+      "state": "declined",
+      "decision": "block",
+      "protocol": "udp4",
+      "zone": "local",
+      "policy": "informed",
+      "port": 37001,
+      "mode": "retry-only",
+      "created_ns": "1148211636372",
+      "end_ns": "1268211636372",
+      "flow_count": 1,
+      "flows": [
+        {
+          "local": "10.77.1.1:39486",
+          "remote": "10.77.1.2:37001",
+          "reason": "multiple_candidates"
+        }
+      ],
+      "peers": [
+        "10.77.1.2"
+      ],
+      "retained": 0,
+      "original": "no-live-question",
+      "first_cutoff_ns": "0",
+      "retry_required": true,
+      "actions": []
+    },
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4169579419036926562",
+    "at_ns": "1148389165538",
+    "sequence": "33",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": []
+  },
+  "outcomes": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4169579419036926562",
+    "at_ns": "1148389680698",
+    "sequence": "33",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [],
+    "outcomes": [
+      {
+        "sequence": "1",
+        "at_ns": "1146224305767",
+        "code": "state_changed",
+        "reason": "scope_changed"
+      },
+      {
+        "sequence": "2",
+        "at_ns": "1146224947057",
+        "code": "state_changed",
+        "reason": "scope_changed"
+      },
+      {
+        "sequence": "3",
+        "at_ns": "1146224953238",
+        "code": "state_changed",
+        "reason": "attachment_changed"
+      },
+      {
+        "sequence": "4",
+        "at_ns": "1146224958067",
+        "code": "state_changed",
+        "reason": "attachment_changed"
+      },
+      {
+        "sequence": "5",
+        "at_ns": "1146308245642",
+        "code": "state_changed",
+        "reason": "attachment_changed"
+      },
+      {
+        "sequence": "6",
+        "at_ns": "1146308261433",
+        "code": "state_changed",
+        "reason": "attachment_changed"
+      },
+      {
+        "sequence": "7",
+        "at_ns": "1146456733196",
+        "code": "protection_changed",
+        "reason": "protection_started"
+      },
+      {
+        "sequence": "8",
+        "at_ns": "1146485215368",
+        "code": "watch_started",
+        "review_id": "947433449179285105"
+      },
+      {
+        "sequence": "9",
+        "at_ns": "1146494606602",
+        "code": "review_created",
+        "reason": "multiple_candidates",
+        "review_id": "947433449179285105",
+        "item_id": "4058099585174435278"
+      },
+      {
+        "sequence": "10",
+        "at_ns": "1146494617412",
+        "code": "traffic_retained",
+        "review_id": "947433449179285105",
+        "item_id": "4058099585174435278"
+      },
+      {
+        "sequence": "11",
+        "at_ns": "1146672766488",
+        "code": "review_approved",
+        "reason": "operator_approved",
+        "review_id": "947433449179285105"
+      },
+      {
+        "sequence": "12",
+        "at_ns": "1146672767048",
+        "code": "permission_activated",
+        "review_id": "947433449179285105",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "13",
+        "at_ns": "1146683712463",
+        "code": "verdict_submitted",
+        "review_id": "947433449179285105",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "item_id": "4058099585174435278"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "14",
+        "at_ns": "1146684694493",
+        "code": "packet_released",
+        "review_id": "947433449179285105",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "item_id": "4058099585174435278"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "15",
+        "at_ns": "1146684695293",
+        "code": "delivery_unconfirmed",
+        "reason": "no_independent_receipt",
+        "review_id": "947433449179285105",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "item_id": "4058099585174435278"
+      },
+      {
+        "direction": "incoming",
+        "sequence": "16",
+        "at_ns": "1146697580759",
+        "code": "verdict_submitted",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "item_id": "2845191141274322714"
+      },
+      {
+        "sequence": "17",
+        "at_ns": "1146698715249",
+        "code": "permission_ended",
+        "reason": "operator_ended",
+        "review_id": "947433449179285105",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052"
+      },
+      {
+        "direction": "incoming",
+        "sequence": "18",
+        "at_ns": "1146704535891",
+        "code": "socket_verified",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "item_id": "2845191141274322714"
+      },
+      {
+        "direction": "incoming",
+        "sequence": "19",
+        "at_ns": "1146704536442",
+        "code": "delivery_unconfirmed",
+        "reason": "no_independent_receipt",
+        "permission_id": "s0",
+        "epoch": "1683685232478846052",
+        "item_id": "2845191141274322714"
+      },
+      {
+        "sequence": "20",
+        "at_ns": "1146873577763",
+        "code": "permission_activated",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090"
+      },
+      {
+        "sequence": "21",
+        "at_ns": "1146873578013",
+        "code": "future_send_required",
+        "reason": "no-live-question",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "22",
+        "at_ns": "1146887220839",
+        "code": "verdict_submitted",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "item_id": "2268921572832874223"
+      },
+      {
+        "direction": "incoming",
+        "sequence": "23",
+        "at_ns": "1146903463586",
+        "code": "verdict_submitted",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "item_id": "3118328095730926169"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "24",
+        "at_ns": "1146904440997",
+        "code": "packet_released",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "item_id": "2268921572832874223"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "25",
+        "at_ns": "1146904441496",
+        "code": "delivery_unconfirmed",
+        "reason": "no_independent_receipt",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "item_id": "2268921572832874223"
+      },
+      {
+        "direction": "incoming",
+        "sequence": "26",
+        "at_ns": "1146904442066",
+        "code": "socket_verified",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "item_id": "3118328095730926169"
+      },
+      {
+        "direction": "incoming",
+        "sequence": "27",
+        "at_ns": "1146904442186",
+        "code": "delivery_unconfirmed",
+        "reason": "no_independent_receipt",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090",
+        "item_id": "3118328095730926169"
+      },
+      {
+        "sequence": "28",
+        "at_ns": "1148024963533",
+        "code": "permission_expired",
+        "reason": "duration_elapsed",
+        "permission_id": "s0",
+        "epoch": "3598181740854194090"
+      },
+      {
+        "sequence": "29",
+        "at_ns": "1148211638532",
+        "code": "watch_started",
+        "review_id": "2986919302502347466"
+      },
+      {
+        "sequence": "30",
+        "at_ns": "1148219319916",
+        "code": "review_created",
+        "reason": "multiple_candidates",
+        "review_id": "2986919302502347466",
+        "item_id": "525656795961686334"
+      },
+      {
+        "direction": "outgoing",
+        "sequence": "31",
+        "at_ns": "1148219342346",
+        "code": "original_discarded",
+        "reason": "retry_only",
+        "review_id": "2986919302502347466",
+        "item_id": "525656795961686334"
+      },
+      {
+        "sequence": "32",
+        "at_ns": "1148387397427",
+        "code": "permission_refused",
+        "reason": "acknowledgement_required",
+        "review_id": "2986919302502347466"
+      }
+    ],
+    "next": "32",
+    "more": true
+  },
+  "outcomes_next": {
+    "version": 1,
+    "supported": true,
+    "authorized": true,
+    "available": true,
+    "state": "idle",
+    "actions": [
+      "status",
+      "outcomes",
+      "permissions",
+      "receipt",
+      "wait",
+      "watch",
+      "preview"
+    ],
+    "session": "1176518669338259839",
+    "revision": "4169579419036926562",
+    "at_ns": "1148390315879",
+    "sequence": "33",
+    "attachments": [
+      {
+        "network": "ens18",
+        "interface": "ens18",
+        "attachment": "3153269859"
+      },
+      {
+        "network": "ens19",
+        "interface": "ens19",
+        "attachment": "2409056311"
+      }
+    ],
+    "permissions": [],
+    "outcomes": [
+      {
+        "sequence": "33",
+        "at_ns": "1148388603028",
+        "code": "permission_declined",
+        "reason": "operator_declined",
+        "review_id": "2986919302502347466"
+      }
+    ],
+    "next": "33"
+  }
+}

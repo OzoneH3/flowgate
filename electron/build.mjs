@@ -87,6 +87,7 @@ await build({
     'src/notifications.ts',
     'src/history.ts',
     'src/decision-log.ts',
+    'src/temporary-udp.ts',
     'src/evaluation-model.ts',
     'src/daemon-evaluation.ts',
     'src/evaluation.ts',
