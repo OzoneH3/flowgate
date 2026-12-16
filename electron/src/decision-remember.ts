@@ -326,12 +326,15 @@ export function rememberReviewText(
   const effect = tcpBlockWarning(block.rule);
   return `Rule: ${scope}${effect ? ' · ' + effect : ''}${note}`;
 }
-// The wire may project this read-only label on saved_rule but not on the
-// nested preview/receipt rule. Compare every stored permission field exactly;
-// presentation metadata cannot turn a valid acknowledgement into an unknown save.
-export const sameRememberedRule = (a: Rule, b: Rule) => {
-  const storedA = { ...a }, storedB = { ...b };
-  delete storedA.follows_updates;
-  delete storedB.follows_updates;
-  return JSON.stringify(storedA) === JSON.stringify(storedB);
-};
+// Response.MarshalJSON adds these three read-only labels to top-level
+// saved_rule. Nested previews and receipts carry the stored rule alone.
+// Compare all stored fields and leave the returned rule intact for the UI.
+function storedRule(rule: Rule) {
+  const stored = { ...rule };
+  delete stored.follows_updates;
+  delete stored.native_shaping_identity;
+  delete stored.wine_shaping_candidate;
+  return stored;
+}
+export const sameRememberedRule = (a: Rule, b: Rule) =>
+  JSON.stringify(storedRule(a)) === JSON.stringify(storedRule(b));
