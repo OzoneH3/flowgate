@@ -50,7 +50,10 @@ func boundaryRules() string {
 // privileged startup and cannot be changed through the desktop API.
 func udpScopes() (string, string, string) {
 	pair := phasea.Live.Interfaces()
-	links := fmt.Sprintf(" { %q, %q } ", pair[0], pair[1])
+	links := fmt.Sprintf(" %q ", pair[0])
+	if pair[1] != "" {
+		links = fmt.Sprintf(" { %q, %q } ", pair[0], pair[1])
+	}
 	return links, "iifname" + links + "meta nfproto ipv4 meta l4proto udp fib daddr type local ", "oifname" + links + "meta nfproto ipv4 meta l4proto udp "
 }
 

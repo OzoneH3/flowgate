@@ -27,8 +27,10 @@ static struct phase_gate *stage_gate(int first, int second) {
     if (!s->links.release_gate) goto fail;
     s->links.wire_first=bpf_program__attach_tcx(s->progs.wire_first,first,NULL);
     if (!s->links.wire_first) goto fail;
-    s->links.wire_second=bpf_program__attach_tcx(s->progs.wire_second,second,NULL);
-    if (!s->links.wire_second) goto fail;
+    if (second) {
+        s->links.wire_second=bpf_program__attach_tcx(s->progs.wire_second,second,NULL);
+        if (!s->links.wire_second) goto fail;
+    }
     close(cg);
     return s;
 fail: {
@@ -45,7 +47,7 @@ static int stage_fd(struct phase_gate *s, const char* name) {
     else if (!strcmp(name,"reply_gate")) fd=bpf_link__fd(s->links.reply_gate);
     else if (!strcmp(name,"release_gate")) fd=bpf_link__fd(s->links.release_gate);
     else if (!strcmp(name,"wire_first")) fd=bpf_link__fd(s->links.wire_first);
-    else if (!strcmp(name,"wire_second")) fd=bpf_link__fd(s->links.wire_second);
+    else if (!strcmp(name,"wire_second")) fd=s->links.wire_second ? bpf_link__fd(s->links.wire_second) : -1;
     else fd=bpf_object__find_map_fd_by_name(s->obj,name);
     if(fd<0) return -1;
     return fcntl(fd,F_DUPFD_CLOEXEC,3);
@@ -209,7 +211,11 @@ func (m *maps) inspect(getFD provider, pair [2]string) (map[string]int, error) {
 	if err := syscall.Stat("/sys/fs/cgroup", &st); err != nil {
 		return nil, err
 	}
-	for name, kind := range linkKinds {
+	for _, name := range enrolledObjects(pair) {
+		kind, link := linkKinds[name]
+		if !link {
+			continue
+		}
 		target, err := targetID(name, st.Ino, pair)
 		if err != nil {
 			return nil, err
@@ -240,7 +246,33 @@ func (m *maps) inspect(getFD provider, pair [2]string) (map[string]int, error) {
 	return ids, nil
 }
 
-var objects = []string{"send_gate", "reply_gate", "release_gate", "wire_first", "wire_second", "arrivals", "recipients", "serial", "ordinary", "wires", "active", "pending", "bindings", "returns", "liveness", "denied", "audit"}
+// Installation, restart and removal must agree on every owned object. Each
+// selected interface gets exactly one ingress hook. The cgroup gates and
+// maps are common to the enrollment and never depend on the link count.
+func enrolledObjects(pair [2]string) []string {
+	names := []string{"send_gate", "reply_gate", "release_gate", "wire_first"}
+	if pair[1] != "" {
+		names = append(names, "wire_second")
+	}
+	return append(names, "arrivals", "recipients", "serial", "ordinary", "wires", "active", "pending", "bindings", "returns", "liveness", "denied", "audit")
+}
+
+func validInventory(pair [2]string, ids map[string]int) bool {
+	expected := 0
+	for _, name := range enrolledObjects(pair) {
+		if ids[name] <= 0 {
+			return false
+		}
+		expected++
+		if _, link := linkKinds[name]; link {
+			if ids[name+"_program"] <= 0 {
+				return false
+			}
+			expected++
+		}
+	}
+	return len(ids) == expected
+}
 
 func objectHash() (string, error) {
 	var size C.size_t
@@ -265,9 +297,15 @@ func stagePins(pair [2]string, save func(map[string]int) error) error {
 	if err != nil {
 		return err
 	}
-	second, err := targetID("wire_second", 0, pair)
-	if err != nil {
-		return err
+	var second uint64
+	if pair[1] != "" {
+		second, err = targetID("wire_second", 0, pair)
+		if err != nil {
+			return err
+		}
+		if second == first {
+			return errors.New("duplicate ingress target")
+		}
 	}
 	s, err := C.stage_gate(C.int(first), C.int(second))
 	if s == nil {
@@ -295,7 +333,7 @@ func stagePins(pair [2]string, save func(map[string]int) error) error {
 	if err = os.Mkdir(pins, 0700); err != nil {
 		return err
 	}
-	for _, name := range objects {
+	for _, name := range enrolledObjects(pair) {
 		fd, err := get(name)
 		if err != nil {
 			return err
@@ -366,7 +404,7 @@ func unpin(ids map[string]int, pair [2]string) error {
 			return fmt.Errorf("unexpected symlink %s", e.Name())
 		}
 		known := false
-		for _, name := range objects {
+		for _, name := range enrolledObjects(pair) {
 			if name == e.Name() {
 				known = true
 			}
@@ -379,7 +417,7 @@ func unpin(ids map[string]int, pair [2]string) error {
 		}
 		found[e.Name()] = true
 	}
-	for _, name := range objects {
+	for _, name := range enrolledObjects(pair) {
 		if found[name] {
 			if err = checkPin(name, ids, pair); err != nil {
 				return err

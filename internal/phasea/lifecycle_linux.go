@@ -75,7 +75,7 @@ func (g *gate) recover() error {
 	if err != nil {
 		return err
 	}
-	if json.Unmarshal(data, &g.record) != nil || len(g.record.IDs) != len(objects)+len(linkKinds) {
+	if json.Unmarshal(data, &g.record) != nil || !validInventory(g.pair, g.record.IDs) {
 		return errors.New("phase-a pin identity changed")
 	}
 	if g.record.Pair != g.pair || g.record.Object != obj || len(g.record.Generation) != 16 {

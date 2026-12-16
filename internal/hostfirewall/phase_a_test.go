@@ -95,3 +95,35 @@ func TestPhaseACurrentSendAfterReceive(t *testing.T) {
 		}
 	}
 }
+
+type oneInterfaceFixture struct{ phasea.Controller }
+
+func (oneInterfaceFixture) Interfaces() [2]string { return [2]string{"enp4s0"} }
+
+func TestSingleInterfaceUDPScopes(t *testing.T) {
+	old := phasea.Live
+	defer func() { phasea.Live = old }()
+	phasea.Live = oneInterfaceFixture{}
+	names, rx, tx := udpScopes()
+	if names != " \"enp4s0\" " || !strings.HasPrefix(rx, "iifname"+names) || !strings.HasPrefix(tx, "oifname"+names) {
+		t.Fatal(names, rx, tx)
+	}
+	barrier := boundaryRules()
+	for _, direction := range []string{"iifname", "oifname"} {
+		if !strings.Contains(barrier, direction+" !="+names+"counter drop") {
+			t.Fatal("missing boundary", direction)
+		}
+	}
+	for _, accel := range []bool{false, true} {
+		rules := profileRulesWithSocketGate("fixture", "both", accel)
+		if !strings.Contains(rules, "input "+rx+"queue num 101\n") || !strings.Contains(rules, "output "+tx+"ct direction original") || strings.Contains(barrier+rules, "\"\"") {
+			t.Fatal("invalid one-interface scope", accel)
+		}
+		phasea.Live = activeFixture{}
+		pair := strings.NewReplacer("{ \"ens18\", \"ens19\" }", "\"enp4s0\"").Replace(profileRulesWithSocketGate("fixture", "both", accel) + boundaryRules())
+		phasea.Live = oneInterfaceFixture{}
+		if pair != rules+barrier {
+			t.Fatal("only the list of interfaces should change", accel)
+		}
+	}
+}

@@ -86,8 +86,8 @@ func tuple(f identity.Flow) flow {
 const Supported = true
 
 // The selection comes from privileged daemon startup, never a desktop request.
-// A pair is required because the two independent TCX hooks are pinned and
-// validated together. Only named wired interfaces are eligible.
+// The second slot is optional. Keep the two-slot journal representation so
+// a daemon can still recognize an existing two-link enrollment exactly.
 var wiredName = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$")
 
 func (g *gate) Interfaces() [2]string { return g.pair }
@@ -116,19 +116,38 @@ func ethernet(name string) (uint32, error) {
 	return uint32(i.Index), nil
 }
 
-func Configure(ctx context.Context, barrier Boundary, selection string, temporary bool) error {
+func enrollment(selection string, resolve func(string) (uint32, error)) ([2]string, map[string]uint32, error) {
+	var pair [2]string
 	names := strings.Split(selection, ",")
-	if len(names) != 2 || names[0] == names[1] || Live != nil || os.Geteuid() != 0 {
-		return errors.New("UDP verification requires a privileged daemon and two distinct Ethernet interfaces")
+	if len(names) > len(pair) {
+		return pair, nil, errors.New("UDP verification supports one or two Ethernet interfaces")
 	}
-	g := &gate{pair: [2]string{names[0], names[1]}, temporary: temporary, links: map[string]uint32{}, removed: map[string]int{}}
-	for _, name := range names {
-		ix, err := ethernet(name)
-		if err != nil {
-			return err
+	links := make(map[string]uint32, len(names))
+	for i, name := range names {
+		if !wiredName.MatchString(name) || links[name] != 0 {
+			return pair, nil, errors.New("expected distinct Ethernet interface names")
 		}
-		g.links[name] = ix
+		ix, err := resolve(name)
+		if err != nil {
+			return pair, nil, err
+		}
+		if ix == 0 || (i > 0 && ix == links[pair[0]]) {
+			return pair, nil, errors.New("expected distinct Ethernet devices")
+		}
+		pair[i], links[name] = name, ix
 	}
+	return pair, links, nil
+}
+
+func Configure(ctx context.Context, barrier Boundary, selection string, temporary bool) error {
+	if Live != nil || os.Geteuid() != 0 {
+		return errors.New("UDP verification requires one privileged daemon")
+	}
+	pair, links, err := enrollment(selection, ethernet)
+	if err != nil {
+		return err
+	}
+	g := &gate{pair: pair, temporary: temporary, links: links, removed: map[string]int{}}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}

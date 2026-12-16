@@ -35,11 +35,17 @@ def wait(path, generation, state):
 
 
 def run():
-    if os.geteuid() != 1000 or os.getenv("FLOWGATE_UDP_GUEST") != "isolated-pair":
+    layout = os.getenv("FLOWGATE_UDP_GUEST")
+    if os.geteuid() != 1000 or layout not in ("isolated-pair", "isolated-single"):
         raise SystemExit("Run as UID 1000 inside the disposable daemon guest")
     if len(sys.argv) != 4 or sys.argv[3] not in CASES:
         raise SystemExit("client.py <api.test> <private daemon socket> <case>")
-    for n, device in enumerate(("ens18", "ens19"), start=2):
+    devices = ("ens18", "ens19")
+    if layout == "isolated-single":
+        if {device for _, device in socket.if_nameindex()} != {"lo", "ens18"}:
+            raise SystemExit("Expected only one private Ethernet device")
+        devices = ("ens18",)
+    for n, device in enumerate(devices, start=2):
         actual = pathlib.Path("/sys/class/net", device, "address").read_text().strip()
         if actual != f"52:54:00:f6:0{n}:01":
             raise SystemExit("Wrong test network")
@@ -56,7 +62,7 @@ def run():
         call(path, "protection-start", generation=generation, request_id=secrets.token_hex(16),
              profile="both")
         protection_id = wait(path, generation, "active")
-        env = dict(FLOWGATE_UDP_GUEST="isolated-pair", FLOWGATE_UDP_LONG_WATCH="1",
+        env = dict(FLOWGATE_UDP_GUEST=layout, FLOWGATE_UDP_LONG_WATCH="1",
                    FLOWGATE_UDP_PEER_FD=str(conn.fileno()), FLOWGATE_UDP_SOCKET=str(path))
         args = [sys.argv[1], "-test.run=^TestTemporaryUDP" + sys.argv[3] + "$",
                 "-test.v", "-test.timeout=180s"]

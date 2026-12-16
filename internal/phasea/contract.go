@@ -161,6 +161,7 @@ func (p *Item) InZone(s identity.NetworkScope) bool {
 type Boundary func(action, generation string) error
 
 type Controller interface {
+	// Interfaces returns one or two enrolled devices, with an empty second slot for one.
 	Interfaces() [2]string
 	Interactive
 	Install() error

@@ -47,12 +47,22 @@ func expect(t *testing.T, ok bool, a ...any) {
 
 func setup(t *testing.T) *guest {
 	t.Helper()
-	if os.Getenv("FLOWGATE_UDP_GUEST") != "isolated-pair" {
+	layout := os.Getenv("FLOWGATE_UDP_GUEST")
+	if layout != "isolated-pair" && layout != "isolated-single" {
 		t.Skip("requires disposable guest pair")
 	}
 	path := os.Getenv("FLOWGATE_UDP_SOCKET")
 	expect(t, os.Geteuid() != 0 && filepath.Clean(path) == path && strings.HasPrefix(path, "/run/phase-") && filepath.Base(path) == "main.sock", "private unprivileged guest required")
-	for i, name := range []string{"ens18", "ens19"} {
+	devices := []string{"ens18", "ens19"}
+	if layout == "isolated-single" {
+		devices = devices[:1]
+		ifaces, err := net.Interfaces()
+		expect(t, err == nil, "network inventory unavailable")
+		for _, i := range ifaces {
+			expect(t, i.Flags&net.FlagLoopback != 0 || i.Name == "ens18", "single-adapter fixture has another interface", i.Name)
+		}
+	}
+	for i, name := range devices {
 		nic, err := net.InterfaceByName(name)
 		expect(t, err == nil && nic.HardwareAddr.String() == fmt.Sprintf("52:54:00:f6:0%d:01", i+2), "unexpected guest network")
 	}
@@ -74,7 +84,7 @@ func setup(t *testing.T) *guest {
 	}
 	g := &guest{t, path, list.Generation, rand.Text()[:10], client, json.NewEncoder(peer), json.NewDecoder(peer), peer}
 	status := g.must(client.Status())
-	expect(t, status.Available && status.Authorized && len(status.Attachments) == 2 && len(status.Permissions) == 0 && status.Review == nil, "fresh state", status)
+	expect(t, status.Available && status.Authorized && len(status.Attachments) == len(devices) && len(status.Permissions) == 0 && status.Review == nil, "fresh state", status)
 	t.Logf("generation=%s run=%s capabilities=%d build=%+v", g.generation, g.prefix, len(list.Capabilities), list.Build)
 	return g
 }
