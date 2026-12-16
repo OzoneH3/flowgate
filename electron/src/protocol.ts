@@ -496,6 +496,8 @@ export interface Decision {
   duration_seconds?: number;
 }
 export interface Bridge {
+  temporaryUDP(intent: import('./udp-desk').UDPIntent): Promise<import('./udp-desk').UDPResult>;
+  onTemporaryUDP(update: (frame: import('./udp-desk').UDPFrame) => void): void;
   analyzeConnections(mode: import('./connection-analysis').ConnectionAnalysisMode): Promise<import('./connection-analysis').ConnectionAnalysis>;
   accountName(uid: number): Promise<string | null>;
   uploadStatus(): Promise<import("./upload-shaping").UploadView>;

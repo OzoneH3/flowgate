@@ -21,6 +21,36 @@ Use **Settings** for units, Activity display source, popup scale and tray
 behavior. The popup offers 75%, 85%, 100%, 115% and 125% scale. Administrators can
 set **Decision timeout (seconds)** from 2 to 60 for new requests.
 **Help → Icons and symbols** explains the indicators.
+
+### Temporary outgoing UDP
+
+Open **Temporary UDP** on the toolbar or **Pending requests → Manage**.
+**Active** is available even with no requests. The separate UDP monitor
+shows measurement availability. Temporary permissions require a supported
+network and the writable machine administrator connection.
+
+* **Watch for traffic** asks about the first eligible service. Leave the port
+  blank for first observed, or enter a service port. **Automatic reviews**,
+  when supported, keeps asking on the chosen attachment until stopped,
+  protection restarts or the network changes. Neither option grants access.
+* Select **Unidentified** in Pending to review a question. The default is
+  **Block**. A retained first packet has its own cutoff. Retry-only traffic
+  requires another send. **Authorize in advance** covers future sends only.
+* Choose a zone, an exact IPv4 address or explicitly **Changing addresses**
+  on one port, and a duration. The permission covers **all accounts** on
+  this machine. Positive clearance refuses possible restrictions. Accepting
+  hidden risk requires acknowledging a possible hidden application Block or
+  Ask. Known restrictions still apply. Replies require the same socket.
+* Read the preview and check the required acknowledgements before confirming.
+  Refreshing an expired preview preserves unchanged choices and requires
+  separate confirmation. A changed scope requires a fresh review.
+* **End now** stops new authorizations for that permission. Released packets
+  may still arrive. **History** distinguishes packet outcomes and refusals.
+  A receipt records the decision. Only **Active** shows current authority.
+
+Temporary UDP creates no application rule. Application prompts, Remember and
+the permission popup keep their usual behavior. See the
+[temporary UDP contract](../docs/TEMPORARY-UDP.md).
 **Help → About FlowGate** shows build information.
 
 ## Control connections

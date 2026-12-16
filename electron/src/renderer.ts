@@ -1,5 +1,7 @@
 import { connectionAnalysisPanel, setupConnectionAnalysis } from './connection-analysis-view';
 import { setupInspectorTabs } from './inspector-tabs';
+import { setupUDP } from './udp-view';
+let udpPanel: ReturnType<typeof setupUDP> | undefined;
 import { setupTooltips } from './tooltip';
 import { updateConnectionStatus } from './status-slot';
 import { fastPathIndicator, appFastPathDetails } from './fast-path';
@@ -1030,6 +1032,7 @@ if (promptID) {
     $('activityTab').setAttribute('aria-selected', String(next === 'activity'));
     $('requestsTab').setAttribute('aria-selected', String(next === 'requests'));
   };
+  udpPanel = setupUDP(chooseTab, () => state ? requestGroups(state.control.events).length : 0);
   setupWorkflows(chooseTab);
   $('infoOpenRules').onclick = () => chooseTab('rules');
   $('infoOpenLog').onclick = () => chooseTab('log');
@@ -1058,6 +1061,7 @@ if (promptID) {
     void openRule({ observed: source }, { activity: true, applicationScope: true, protocol: '*', action: 'allow', futureOnly: true });
   });
   window.flowgate.onNavigate((v) => {
+    udpPanel?.ordinary();
     chooseTab('requests');
     message(v.message);
   });
@@ -1072,7 +1076,7 @@ if (promptID) {
     }
   });
   $('activityTab').onclick = () => chooseTab('activity');
-  $('requestsTab').onclick = () => chooseTab('requests');
+  $('requestsTab').onclick = () => {chooseTab('requests');udpPanel?.openQuestion()};
   $('search').oninput = () => buildTree();
   $('activitySource').onchange = () => {
     measurementSource = ($('activitySource') as HTMLSelectElement).value as 'tcp' | 'udp';
@@ -2084,7 +2088,7 @@ function renderInfo() {
     field(info, 'Request history', 'Request evidence retained by the daemon; absence of a current socket does not establish that the process exited.');
     if (awaiting(e) || requestRuleAvailable(e, state.control.capabilities)) {
       const review=element('button', awaiting(e) ? 'Review pending request' : 'Create rule for future connections');
-      review.onclick=()=>{selectRequest(e.id); $('requestsTab').click(); renderRequests();};
+      review.onclick=()=>{selectRequest(e.id); $('requestsTab').click(); udpPanel?.ordinary(); renderRequests();};
       info.append(review);
     }
   }
@@ -2366,6 +2370,7 @@ function renderRequests() {
           : '';
       const select = () => {
         // Always the group's current representative; a decision never fans out.
+        udpPanel?.ordinary();
         const current = requestGroups(state.control.events).find((x) => x.key === g.key);
         selectRequest(current?.representative.id ?? e.id);
         renderRequests();
@@ -3370,7 +3375,8 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
       th.title = state.control.capabilities?.includes(POLICY_CAPABILITY)
         ? STATUS_SLOTS.map((slot) => slot.label).join(' · ') + '. Shaping and firewall rules are separate.'
         : 'Compatibility inventory (listed rules; no backend summary).';
-    $('pendingCount').textContent = String(requestGroups(state.control.events).length);
+    if(udpPanel)udpPanel.count();
+    else $('pendingCount').textContent = String(requestGroups(state.control.events).length);
     const stamp =
       state.observation.generation + ':' + (state.observation.activity?.sequence ?? 'offline');
     if (stamp !== sequence) {

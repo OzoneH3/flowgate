@@ -57,6 +57,7 @@ import { ObservedUsageClient } from './observed-usage-client';
 import { Evaluation } from './evaluation';
 import type { Preferences } from './protocol';
 import { Backend, call } from './backend';
+import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
 import { validateRequestRule } from './request-rule';
 import { endedLeaseResult, validateEndedLease } from './prompt-decision';
@@ -449,6 +450,7 @@ function senderState(sender: Electron.WebContents, state: ClientState) {
   return ref ? promptState(state, ref) : state;
 }
 let backend: Backend;
+let temporaryUDP: UDPDesk | undefined;
 let evaluation: Evaluation;
 let background: Background;
 let quitting = false;
@@ -838,6 +840,14 @@ app.whenReady().then(async () => {
         w.webContents.send('state', senderState(w.webContents, state));
     automaticDecision();
     background?.update(state);
+  });
+  temporaryUDP = new UDPDesk(backend, (frame) => {
+    if (!quitting && main && !main.isDestroyed()) main.webContents.send('udp:frame', frame);
+  });
+  ipcMain.handle('udp:action', (e, action) => {
+    trusted(e);
+    if (e.sender !== main.webContents) throw Error('Temporary UDP requires the main window');
+    return temporaryUDP!.run(action);
   });
   ipcMain.handle('application:metadata', (e, value) => {
     trusted(e, 'both');
@@ -1504,6 +1514,9 @@ app.whenReady().then(async () => {
     }
   });
   main = windowFor();
+  main.webContents.on('did-start-loading', () => temporaryUDP?.reset());
+  powerMonitor.on('suspend', () => temporaryUDP?.reset());
+  powerMonitor.on('resume', () => temporaryUDP?.sync());
   // A hidden Wayland window may not produce the first paint needed for ready-to-show.
   main.webContents.once('did-finish-load', () => { if (launchRequested) showMain(); });
   // Warm the native shell during application startup; subsequent automatic
@@ -1576,11 +1589,13 @@ app.whenReady().then(async () => {
   });
   main.on('closed', () => app.quit());
   backend.start();
+  temporaryUDP.start();
   // Never inhibit shutdown or route it through tray/interactive Quit handling.
   powerMonitor.on('shutdown', () => sessionExit.shutdown());
 });
 app.on('before-quit', () => {
   quitting = true;
+  temporaryUDP?.stop();
   background?.close();
   backend?.stop();
   evaluation?.close();

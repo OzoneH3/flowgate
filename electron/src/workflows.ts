@@ -562,7 +562,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   endpointUI = setupEndpointPermissions();
   for (const [id, label] of [
     ['settingsMenu', 'Settings'],
-    ['monitoringMenu', 'UDP: …'],
+    ['monitoringMenu', 'UDP monitor: …'],
     ['controlMenu', 'Firewall'],
   ]) {
     const menu = node('details', '');
@@ -734,7 +734,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
       const short = label === 'active' || label === 'partial' ? 'On' : label === 'disabled' ? 'Off'
         : label === 'unknown' ? 'Offline' : label === 'unsupported' ? 'Unavailable'
         : label.charAt(0).toUpperCase() + label.slice(1);
-      badge.textContent = `UDP: ${short}${partial ? ' (partial)' : ''}`;
+      badge.textContent = `UDP monitor: ${short}${partial ? ' (partial)' : ''}`;
       badge.title = `UDP monitoring: ${short}${partial ? ' · partial coverage' : ''}`;
       badge.setAttribute('aria-label', `UDP monitoring: ${short}${partial ? ', partial coverage' : ''}`);
       $('extendedStatus').textContent =
@@ -744,7 +744,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
       $<HTMLButtonElement>('extendedEnable').disabled = !e.canEnable;
       $<HTMLButtonElement>('extendedStop').disabled = !e.canStop;
     } catch (e) {
-      badge.textContent = 'UDP: Unavailable';
+      badge.textContent = 'UDP monitor: Unavailable';
       badge.title = 'UDP monitoring status unavailable';
       badge.setAttribute('aria-label', 'UDP monitoring: unavailable');
       $('extendedStatus').textContent = String(e);
