@@ -49,7 +49,7 @@ func TestDecodeRequiresCompleteOrderedBoundedStream(t *testing.T) {
 		{"nonsockets-count", good, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows, err := decode(shortReader{bytes.NewReader(tc.b)}, tc.limit, time.Now().Add(time.Second), time.Now, false, nil)
+			rows, err := new(readBuffer).decode(shortReader{bytes.NewReader(tc.b)}, tc.limit, time.Now().Add(time.Second), time.Now, false, nil)
 			if (err == nil) != tc.ok {
 				t.Fatalf("rows=%v err=%v", rows, err)
 			}
@@ -62,7 +62,7 @@ func TestDecodeRequiresCompleteOrderedBoundedStream(t *testing.T) {
 
 func TestDecodeDeadlineAndLargeSequence(t *testing.T) {
 	deadline := time.Now()
-	if _, err := decode(bytes.NewReader(nil), 1, deadline, time.Now, false, nil); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if _, err := new(readBuffer).decode(bytes.NewReader(nil), 1, deadline, time.Now, false, nil); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal(err)
 	}
 	var rows [][3]uint64
@@ -70,11 +70,11 @@ func TestDecodeDeadlineAndLargeSequence(t *testing.T) {
 		rows = append(rows, [3]uint64{uint64(i + 1), uint64(i), 0})
 	}
 	rows = append(rows, [3]uint64{0, 0, 1})
-	out, err := decode(bytes.NewReader(records(rows...)), 10000, time.Now().Add(time.Second), time.Now, false, nil)
+	out, err := new(readBuffer).decode(bytes.NewReader(records(rows...)), 10000, time.Now().Add(time.Second), time.Now, false, nil)
 	if err != nil || len(out) != 10000 {
 		t.Fatalf("count=%d err=%v", len(out), err)
 	}
-	if out, err = decode(bytes.NewReader(records(rows...)), 9999, time.Now().Add(time.Second), time.Now, false, nil); !errors.Is(err, ErrBudget) || out != nil {
+	if out, err = new(readBuffer).decode(bytes.NewReader(records(rows...)), 9999, time.Now().Add(time.Second), time.Now, false, nil); !errors.Is(err, ErrBudget) || out != nil {
 		t.Fatal(out, err)
 	}
 }
@@ -92,7 +92,7 @@ func TestGroupDecodeKeepsDistinctTables(t *testing.T) {
 			rows = append(rows, [3]uint64{uint64(i + 1), 3, tag})
 		}
 		rows = append(rows, [3]uint64{0, 0, 1})
-		got, e := decode(bytes.NewReader(records(rows...)), 8, time.Now().Add(time.Second), time.Now, true, nil)
+		got, e := new(readBuffer).decode(bytes.NewReader(records(rows...)), 8, time.Now().Add(time.Second), time.Now, true, nil)
 		if (e == nil) != tc.ok || (e != nil && got != nil) {
 			t.Fatalf("%s: %v %v", tc.name, got, e)
 		}
@@ -120,7 +120,7 @@ func TestStreamLargeGroup(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			seen, sockets := 0, 0
-			rows, err := decode(bytes.NewReader(tc.stream), tc.limit, time.Now().Add(time.Second), time.Now, true, func(r Row) {
+			rows, err := new(readBuffer).decode(bytes.NewReader(tc.stream), tc.limit, time.Now().Add(time.Second), time.Now, true, func(r Row) {
 				seen++
 				if r.Inode == 42 {
 					sockets++
@@ -159,5 +159,99 @@ func TestSharingRequiresExactlyOneComparisonAndTrailer(t *testing.T) {
 	}
 	if same, err := New(nil).SharesLeader(1, time.Now().Add(time.Second)); same || !errors.Is(err, os.ErrClosed) {
 		t.Fatalf("closed reader: shared %t, err %v", same, err)
+	}
+}
+
+func TestDecodeBufferReuseKeepsOnlyFreshEvidence(t *testing.T) {
+	var buf readBuffer
+	deadline := time.Now().Add(time.Second)
+	good := records([3]uint64{41, 3, 0}, [3]uint64{0, 0, 1})
+	read := func(b []byte, limit int) ([]Row, error) {
+		t.Helper()
+		rows, err := buf.decode(bytes.NewReader(b), limit, deadline, time.Now, false, nil)
+		if buf != (readBuffer{}) {
+			t.Fatal("descriptor data retained after read")
+		}
+		return rows, err
+	}
+	first, err := read(good, MaxFDs)
+	if err != nil || len(first) != 1 || cap(first) > 2 {
+		t.Fatalf("first read %v cap %d err %v", first, cap(first), err)
+	}
+	for _, bad := range [][]byte{good[:16], good[:17], nil, append(good, 1)} {
+		if rows, err := read(bad, MaxFDs); err == nil || rows != nil {
+			t.Fatalf("partial stream yielded rows %v, %v", rows, err)
+		}
+	}
+	if rows, err := read(good, 0); !errors.Is(err, ErrBudget) || rows != nil {
+		t.Fatal(rows, err)
+	}
+	second, err := read(records([3]uint64{72, 3, 0}, [3]uint64{0, 0, 1}), MaxFDs)
+	if err != nil || len(second) != 1 || second[0].Inode != 72 || first[0].Inode != 41 {
+		t.Fatal(first, second, err)
+	}
+}
+
+func TestIteratorReaderLimitsConcurrentScratchBuffers(t *testing.T) {
+	r := New(nil)
+	if cap(r.slots) != 4 {
+		t.Fatal("reader concurrency changed", cap(r.slots))
+	}
+	seen := map[*readBuffer]bool{}
+	for range cap(r.slots) {
+		buf := r.acquire(time.Now().Add(time.Second))
+		if buf == nil || seen[buf] {
+			t.Fatal("concurrent use of one buffer")
+		}
+		seen[buf] = true
+	}
+	if r.acquire(time.Now()) != nil {
+		t.Fatal("fifth simultaneous read acquired a slot")
+	}
+	for buf := range seen {
+		r.slots <- buf
+	}
+	done := make(chan bool, 12)
+	for i := 1; i <= cap(done); i++ {
+		go func() {
+			body := records([3]uint64{uint64(i), 8, 0}, [3]uint64{0, 0, 1})
+			deadline := time.Now().Add(2 * time.Second)
+			for range 50 {
+				buf := r.acquire(deadline)
+				if buf == nil {
+					done <- false
+					return
+				}
+				rows, err := buf.decode(shortReader{bytes.NewReader(body)}, MaxFDs, deadline, time.Now, false, nil)
+				r.slots <- buf
+				if err != nil || len(rows) != 1 || rows[0].Inode != uint64(i) {
+					done <- false
+					return
+				}
+			}
+			done <- true
+		}()
+	}
+	for range cap(done) {
+		if !<-done {
+			t.Error("short reads raced or exceeded the deadline")
+		}
+	}
+	if len(r.slots) != 4 {
+		t.Fatal("lost reader slots")
+	}
+}
+
+func BenchmarkDecodeSmallTable(b *testing.B) {
+	body := records([3]uint64{0, 0, 0}, [3]uint64{0, 1, 0}, [3]uint64{0, 2, 0}, [3]uint64{57, 3, 0}, [3]uint64{0, 0, 1})
+	deadline := time.Now().Add(time.Minute)
+	var buf readBuffer
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		rows, err := buf.decode(bytes.NewReader(body), MaxFDs, deadline, time.Now, false, nil)
+		if err != nil || len(rows) != 4 || rows[3].Inode != 57 {
+			b.Fatal(rows, err)
+		}
 	}
 }

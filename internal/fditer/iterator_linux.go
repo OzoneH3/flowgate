@@ -32,14 +32,25 @@ type Reader struct {
 	mu      sync.RWMutex
 	program *os.File
 	sharing *os.File
-	slots   chan struct{}
+	slots   chan *readBuffer
 	success atomic.Uint64
 	failure atomic.Uint64
 }
 
 func (r *Reader) Stats() (success, failure uint64) { return r.success.Load(), r.failure.Load() }
 
-func New(program *os.File) *Reader { return &Reader{program: program, slots: make(chan struct{}, 4)} }
+// Each of the four existing reader slots owns a separate scratch buffer.
+// Only bytes from the current kernel stream may be decoded. Returned rows
+// always belong to the caller.
+type readBuffer [4096 * rowSize]byte
+
+func New(program *os.File) *Reader {
+	r := &Reader{program: program, slots: make(chan *readBuffer, 4)}
+	for range cap(r.slots) {
+		r.slots <- new(readBuffer)
+	}
+	return r
+}
 func (r *Reader) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -96,9 +107,9 @@ func (r *Reader) read(id int, group bool, limit int, deadline time.Time, visit f
 	if id <= 0 || limit < 0 || limit > maxRows || deadline.IsZero() {
 		return nil, fmt.Errorf("invalid iterator bounds")
 	}
-	err = r.iterate(id, group, false, deadline, func(f io.Reader) error {
+	err = r.iterate(id, group, false, deadline, func(f io.Reader, buf *readBuffer) error {
 		var e error
-		rows, e = decode(f, limit, deadline, time.Now, group, visit)
+		rows, e = buf.decode(f, limit, deadline, time.Now, group, visit)
 		return e
 	})
 	return rows, err
@@ -112,7 +123,7 @@ func (r *Reader) SharesLeader(tid int, deadline time.Time) (bool, error) {
 		return false, fmt.Errorf("invalid task iterator bounds")
 	}
 	var same bool
-	err := r.iterate(tid, false, true, deadline, func(f io.Reader) error {
+	err := r.iterate(tid, false, true, deadline, func(f io.Reader, _ *readBuffer) error {
 		var e error
 		same, e = decodeSharing(f)
 		return e
@@ -139,7 +150,23 @@ func decodeSharing(f io.Reader) (bool, error) {
 	return b[0] == 1, nil
 }
 
-func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consume func(io.Reader) error) error {
+func (r *Reader) acquire(deadline time.Time) *readBuffer {
+	select {
+	case buf := <-r.slots:
+		return buf
+	default:
+	}
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case buf := <-r.slots:
+		return buf
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consume func(io.Reader, *readBuffer) error) error {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	if r.program == nil {
@@ -152,15 +179,12 @@ func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consum
 			return errors.ErrUnsupported
 		}
 	}
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-	select {
-	case r.slots <- struct{}{}:
-		defer func() { <-r.slots }()
-		if !time.Now().Before(deadline) {
-			return os.ErrDeadlineExceeded
-		}
-	case <-timer.C:
+	buf := r.acquire(deadline)
+	if buf == nil {
+		return os.ErrDeadlineExceeded
+	}
+	defer func() { r.slots <- buf }()
+	if !time.Now().Before(deadline) {
 		return os.ErrDeadlineExceeded
 	}
 	info := &[3]uint32{uint32(id), 0, 0}
@@ -193,19 +217,17 @@ func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consum
 	}
 	f := os.NewFile(uintptr(fd), "task-file-iterator")
 	defer f.Close()
-	return consume(f)
+	return consume(f, buf)
 }
 
 var ErrBudget = errors.New("descriptor iterator budget exceeded")
 
-func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool, visit func(Row)) ([]Row, error) {
+func (buf *readBuffer) decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool, visit func(Row)) ([]Row, error) {
 	// One read is at most 4096 records; memory and residence never grow with a
 	// hostile task beyond the existing descriptor/deadline budget.
-	buf := make([]byte, 4096*rowSize)
+	used := 0
+	defer func() { clear(buf[:used]) }()
 	var rows []Row
-	if visit == nil {
-		rows = make([]Row, 0, min(limit, 1024))
-	}
 	count := 0
 	var lastFD uint32
 	ended := false
@@ -222,6 +244,7 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, 
 		}
 		n, err := src.Read(buf[pending:])
 		n += pending
+		used = max(used, n)
 		if n == pending && err == nil {
 			empty++
 			if empty >= 100 {
@@ -231,6 +254,11 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, 
 			empty = 0
 		}
 		full := n / rowSize * rowSize
+		// Size the initial allocation by complete records actually read.
+		// A tiny descriptor table need not pay for 1024 possible descriptors.
+		if visit == nil && rows == nil && full > 0 {
+			rows = make([]Row, 0, min(limit, full/rowSize))
+		}
 		for p := 0; p < full; p += rowSize {
 			inode := binary.NativeEndian.Uint64(buf[p:])
 			fd := binary.NativeEndian.Uint32(buf[p+8:])
@@ -271,7 +299,7 @@ func decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, 
 			}
 		}
 		pending = n - full
-		copy(buf, buf[full:n])
+		copy(buf[:], buf[full:n])
 		if err != nil {
 			if err == io.EOF && ended && pending == 0 {
 				return rows, nil
