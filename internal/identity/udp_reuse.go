@@ -136,13 +136,7 @@ func (r *UDPAttributionReuse) resolveWith(f Flow, resolve func(Flow) (Attributio
 func (r *UDPAttributionReuse) reuse(f Flow, key string) (Attribution, bool) {
 	r.mu.Lock()
 	entry := r.entries[key]
-	if entry == nil {
-		r.mu.Unlock()
-		return Attribution{}, false
-	}
-	age := r.Now().Sub(entry.verified)
-	if age < 0 || age >= r.Window {
-		delete(r.entries, key)
+	if entry == nil || !r.currentLocked(key, entry, r.Now()) {
 		r.mu.Unlock()
 		return Attribution{}, false
 	}
@@ -163,19 +157,18 @@ func (r *UDPAttributionReuse) reuse(f Flow, key string) (Attribution, bool) {
 		return Attribution{}, false
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.entries[key] != entry {
+	// Verification took time. Check both the entry and its age again.
+	now := r.Now()
+	if !r.currentLocked(key, entry, now) {
+		r.mu.Unlock()
 		return Attribution{}, false
 	}
-	// Verification took time: the window is judged again now, not when the
-	// entry was first looked up.
-	age = r.Now().Sub(entry.verified)
-	if age < 0 || age >= r.Window {
-		delete(r.entries, key)
-		return Attribution{}, false
-	}
-	if age >= r.Refresh && !entry.refreshing {
+	refresh := now.Sub(entry.verified) >= r.Refresh && !entry.refreshing
+	if refresh {
 		entry.refreshing = true
+	}
+	r.mu.Unlock()
+	if refresh {
 		r.Async(func() { r.refresh(f, key, entry) })
 	}
 	return a, true
@@ -196,16 +189,53 @@ func (r *UDPAttributionReuse) verifyOwner(p Process, stored holderTaskFacts) boo
 	return err == nil && second == first
 }
 
-// A refresh replaces evidence only with a new complete attribution; any other
-// outcome withdraws reuse so the next datagram takes the full path.
+// A refresh belongs only to the exact entry that scheduled it. Check before
+// doing an expensive census and again at publication. Eviction, replacement
+// or hard expiry while a scan was running must win over the late result.
 func (r *UDPAttributionReuse) refresh(f Flow, key string, old *reusedAttribution) {
-	a := r.resolve(f)
 	r.mu.Lock()
-	if r.entries[key] == old {
-		delete(r.entries, key)
-	}
+	current := r.currentLocked(key, old, r.Now())
 	r.mu.Unlock()
-	r.store(f, a)
+	if !current {
+		return
+	}
+
+	a := r.resolve(f)
+	// Keep the verified entry in place during the final fact read only
+	// when the census still describes the same socket, application and
+	// process. Concurrent hits still require their own socket and owner
+	// checks. Any contradiction sends subsequent traffic to full resolution.
+	same := reusable(a) && reuseKey(f, a.Sockets[0]) == key &&
+		a.Application.Key == old.attribution.Application.Key && factsMatchProcess(old.facts, a.Owners[0])
+	var facts holderTaskFacts
+	if same {
+		var err error
+		facts, err = r.Facts(a.Owners[0].PID, a.Owners[0].Start)
+		same = err == nil && facts == old.facts
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.Now()
+	if !r.currentLocked(key, old, now) {
+		return
+	}
+	if !same {
+		delete(r.entries, key)
+		return
+	}
+	r.entries[key] = &reusedAttribution{attribution: a, facts: facts, verified: now}
+}
+
+func (r *UDPAttributionReuse) currentLocked(key string, entry *reusedAttribution, now time.Time) bool {
+	if r.entries[key] != entry {
+		return false
+	}
+	if age := now.Sub(entry.verified); age < 0 || age >= r.Window {
+		delete(r.entries, key)
+		return false
+	}
+	return true
 }
 
 func (r *UDPAttributionReuse) store(f Flow, a Attribution) {
