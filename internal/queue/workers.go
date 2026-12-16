@@ -42,8 +42,8 @@ const endpointStallBudget = 10 * time.Millisecond
 const recentCompletionWindow = time.Second
 const MaxRecentPreferredTurns = 2
 
-// Collect a small burst before obtaining fresh evidence. No packet arriving
-// after the batch is frozen may use that observation. Bounds/deadlines stay fixed.
+// Cold endpoints and queued trains can collect briefly before observation.
+// A closed prefix wakes its worker early. No wait extends a packet deadline.
 const udpCoalesceWindow = 250 * time.Microsecond
 
 type packetJob struct {
@@ -80,15 +80,16 @@ type packetWorkers struct {
 	nextFirstPrune                      time.Time
 	firstPreferredTurns                 int
 	diagnosticActive                    map[string]time.Time
-	coalesceWindow                      time.Duration // constructor default; zero disables in benchmarks/tests
+	collecting                          map[string]chan struct{} // inbound unicast collectors, at most one per general worker
+	coalesceWindow                      time.Duration            // constructor default; zero disables in benchmarks/tests
 	mu                                  sync.Mutex
 	wake                                [2]*sync.Cond
 	jobs                                map[string][]packetJob // includes active jobs, even across lane transfer
-	activeBatch                         map[string]int
-	active                              map[string]bool      // heads currently owned by workers cannot be displaced
-	recent                              map[string]time.Time // bounded scheduling hints, never ownership/policy evidence
-	recentPreferredTurns                int                  // bounded overtaking of the oldest general endpoint
-	census                              map[string]bool      // ordering only; never permission authority
+	activeBatch                         map[string]int         // unprocessed prefix of each frozen dispatch
+	active                              map[string]bool        // protected during collection, service and between dispatch turns
+	recent                              map[string]time.Time   // bounded scheduling hints, never ownership/policy evidence
+	recentPreferredTurns                int                    // bounded overtaking of the oldest general endpoint
+	census                              map[string]bool        // ordering only; never permission authority
 	ready                               [2][]string
 	count, bytes                        int
 	censusCount, censusBytes            int
@@ -149,8 +150,12 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 	if p.size < 0 || p.size > MaxAttributionBytes {
 		return false
 	}
-	timer := time.NewTimer(time.Until(until))
-	defer timer.Stop()
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		if ctx.Err() != nil || !time.Now().Before(until) {
 			return false
@@ -230,11 +235,17 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 			}
 			if limit.Before(until) {
 				until = limit
-				timer.Reset(time.Until(until))
 			}
 		}
 		if !full {
 			continue // capacity opened between submit and this inspection
+		}
+		// Most callbacks submit immediately. Only create a timer when admission
+		// actually blocks, still measured from the original absolute cutoff.
+		if timer == nil {
+			timer = time.NewTimer(time.Until(until))
+		} else {
+			timer.Reset(time.Until(until))
 		}
 		waitStart := time.Now()
 		resume := false
@@ -352,6 +363,12 @@ func (w *packetWorkers) submit(p packetJob) bool {
 		w.firstAdmissions++
 	}
 	w.jobs[key] = append(q, p)
+	// Only the collecting worker can freeze membership. This signal is a
+	// hint because another endpoint may still displace the new tail.
+	if ch := w.collecting[key]; ch != nil && (len(q)+1 >= daemon.MaxUDPObservationBatch || !sameDispatch(q[0], p)) {
+		delete(w.collecting, key)
+		close(ch)
+	}
 	w.count++
 	w.bytes += p.size
 	if len(q) == 0 {
@@ -453,6 +470,68 @@ func (w *packetWorkers) displaceLocked(incoming packetJob, incomingKey string, i
 	return &victim
 }
 
+// udpBatchSize returns one uninterrupted run for a single fresh observation.
+func udpBatchSize(q []packetJob) int {
+	n := 1
+	for n < daemon.MaxUDPObservationBatch && n < len(q) && q[n].flow == q[0].flow && q[n].token == q[0].token {
+		n++
+	}
+	return n
+}
+
+// A dispatch protects an ordered prefix of one endpoint against displacement.
+// Vary only the remote on ordinary inbound unicast. Each identical flow run
+// still has its own scheduler turn, fresh observation and per-packet policy.
+func peerDispatch(p packetJob) bool {
+	f := p.flow
+	return !p.firstProof && p.token == "udp" && f.Protocol == "udp" && f.Direction == "incoming" &&
+		f.Local.Addr().IsGlobalUnicast() && f.Remote.Addr().IsGlobalUnicast() &&
+		f.Local.Addr().BitLen() == f.Remote.Addr().BitLen()
+}
+
+// The caller already checked peerDispatch(head).
+func sameDispatch(head, p packetJob) bool {
+	f := head.flow
+	f.Remote = p.flow.Remote
+	return peerDispatch(p) && f == p.flow && head.token == p.token
+}
+
+func udpDispatch(q []packetJob) (run, frozen int) {
+	run = udpBatchSize(q)
+	frozen = run
+	if frozen < len(q) && peerDispatch(q[0]) {
+		for frozen < daemon.MaxUDPObservationBatch && frozen < len(q) && sameDispatch(q[0], q[frozen]) {
+			frozen++
+		}
+	}
+	return run, frozen
+}
+
+func (w *packetWorkers) nextBatchLocked(key string, lane int) (run, frozen int, collect bool) {
+	q := w.jobs[key]
+	if w.processBatch == nil || q[0].flow.Protocol != "udp" {
+		return 1, 1, false
+	}
+	if prior := w.activeBatch[key]; prior != 0 {
+		// A continuation cannot widen its frozen membership, even when a
+		// later arrival matches the final tuple.
+		return udpBatchSize(q[:prior]), prior, false
+	}
+	if lane != 0 || w.stopped {
+		n := udpBatchSize(q)
+		return n, n, false
+	}
+	run, frozen = udpDispatch(q)
+	// Never sleep behind a closed prefix. An isolated incoming packet on
+	// a recently serviced endpoint skips collection. A train already
+	// forming can still fill the available dispatch slots.
+	collect = w.coalesceWindow > 0 && len(q) < daemon.MaxUDPObservationBatch && frozen == len(q)
+	if collect && len(q) == 1 && q[0].flow.Direction == "incoming" {
+		collect = !w.recentlyCompletedLocked(key, time.Now())
+	}
+	return run, frozen, collect
+}
+
 func (w *packetWorkers) run(lane int) {
 	defer w.wg.Done()
 	for {
@@ -501,10 +580,19 @@ func (w *packetWorkers) run(lane int) {
 		key := w.ready[lane][next]
 		w.ready[lane] = append(w.ready[lane][:next], w.ready[lane][next+1:]...)
 		p := w.jobs[key][0]
-		if lane == 0 && !w.stopped && w.processBatch != nil && p.flow.Protocol == "udp" && len(w.jobs[key]) < daemon.MaxUDPObservationBatch && w.coalesceWindow > 0 {
+		n, frozen, collect := w.nextBatchLocked(key, lane)
+		if collect {
 			// Reserve the endpoint/head while waiting so another worker cannot
 			// overtake it. Tail packets remain bounded and displaceable until frozen.
 			w.active[key], w.activeBatch[key] = true, 1
+			var fullOrClosed chan struct{}
+			if peerDispatch(p) {
+				if w.collecting == nil {
+					w.collecting = make(map[string]chan struct{})
+				}
+				fullOrClosed = make(chan struct{})
+				w.collecting[key] = fullOrClosed
+			}
 			until := time.Now().Add(w.coalesceWindow)
 			if p.deadline.Before(until) {
 				until = p.deadline
@@ -513,24 +601,21 @@ func (w *packetWorkers) run(lane int) {
 			timer := time.NewTimer(time.Until(until))
 			select {
 			case <-timer.C:
+			case <-fullOrClosed:
 			case <-w.stopping:
 			}
 			timer.Stop()
 			w.mu.Lock()
+			delete(w.collecting, key)
+			n, frozen = udpDispatch(w.jobs[key])
 		}
-		n := 1
-		if w.processBatch != nil && p.flow.Protocol == "udp" {
-			for n < daemon.MaxUDPObservationBatch && n < len(w.jobs[key]) && w.jobs[key][n].flow == p.flow && w.jobs[key][n].token == p.token {
-				n++
-			}
-		}
-		// Freeze membership before the fresh check. No later arrival may share
-		// its evidence, and all frozen packet IDs remain charged and protected.
+		// The dispatch may span peers, but only the exact head run reaches
+		// the observer. All frozen packet IDs remain charged and protected.
 		batch := append([]packetJob(nil), w.jobs[key][:n]...)
-		w.activeBatch[key] = n
+		w.activeBatch[key] = frozen
 		w.active[key] = true
 		stop := w.stopped
-		// Moving queued packets into the frozen batch can free waiting slots
+		// Moving queued packets into the dispatch can free waiting slots
 		// before attribution finishes. Global charges and reserves still apply.
 		if w.waitingUDPKey == key && lane == 0 && !stop && !w.endpointFullLocked(key, w.waitingUDPSize) {
 			w.signalCapacity()
@@ -582,7 +667,7 @@ func (w *packetWorkers) run(lane int) {
 			for _, j := range q {
 				size += j.size
 			}
-			for keep > MaxAttributionPerEndpoint && keep > n && !w.queueCensusRoomLocked(q[:keep]) {
+			for keep > MaxAttributionPerEndpoint && keep > frozen && !w.queueCensusRoomLocked(q[:keep]) {
 				keep--
 				size -= q[keep].size
 			}
@@ -629,8 +714,14 @@ func (w *packetWorkers) run(lane int) {
 		if done && lane == 0 && !w.stopped {
 			w.completedLocked(key, time.Now())
 		}
-		delete(w.active, key)
-		delete(w.activeBatch, key)
+		if n < frozen {
+			// Serve the next run via normal scheduler priority. Keep only the
+			// original unprocessed dispatch protected and globally charged.
+			w.activeBatch[key] = frozen - n
+		} else {
+			delete(w.active, key)
+			delete(w.activeBatch, key)
+		}
 		q := w.jobs[key][n:]
 		size := 0
 		for _, item := range batch {
@@ -695,5 +786,13 @@ func (w *packetWorkers) stop() {
 func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return queuehealth.Gauges{FirstProofAdmissions: fmt.Sprint(w.firstAdmissions), FirstProofDisplacements: fmt.Sprint(w.firstDisplacements), FirstProofHistory: len(w.firstSeen), FirstProofHistoryEvictions: fmt.Sprint(w.firstEvictions), FirstProofHistoryFull: fmt.Sprint(w.firstFull), AttributionPackets: w.count, AttributionBytes: w.bytes, CensusPackets: w.censusCount, CensusBytes: w.censusBytes, ActiveWorkers: len(w.activeBatch)}
+	// Remainders waiting for a scheduler turn still hold their original
+	// charges, but do not occupy a worker.
+	workers := len(w.activeBatch)
+	for _, key := range w.ready[0] {
+		if w.active[key] {
+			workers--
+		}
+	}
+	return queuehealth.Gauges{FirstProofAdmissions: fmt.Sprint(w.firstAdmissions), FirstProofDisplacements: fmt.Sprint(w.firstDisplacements), FirstProofHistory: len(w.firstSeen), FirstProofHistoryEvictions: fmt.Sprint(w.firstEvictions), FirstProofHistoryFull: fmt.Sprint(w.firstFull), AttributionPackets: w.count, AttributionBytes: w.bytes, CensusPackets: w.censusCount, CensusBytes: w.censusBytes, ActiveWorkers: workers}
 }
