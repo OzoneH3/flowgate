@@ -209,7 +209,7 @@ live graph and application list, including when Activity was full width.
 previous layout. Small terminals and the **3 Pending** tab use a full-width
 review. Page through long scopes with **PgDn** or the wheel before confirming.
 
-Review starts on **Later**. Enter on Later leaves the request pending until
+Application review starts on **Later**. Enter on Later leaves the request pending until
 its deadline and advances if another request is waiting. The request ID stays
 fixed through queue reordering. A resolved request advances to the next one.
 Switching requests or resizing clears the choice. An empty queue closes review.
@@ -244,13 +244,57 @@ the choice, scope or a relevant queue entry requires a fresh preview.
 A refusal never submits a different scope. Use the desktop for paired
 decisions or wider Wine consent.
 
-Unidentified requests show the available attribution reason. This client
-cannot grant a temporary machine-wide permission. The offline example shows
-the review deadline, first packet window and possible future duration
-separately. Live review uses only information supplied for the request.
-The TUI makes no hostname lookups.
+Unidentified requests show the available attribution reason. An ordinary
+application request cannot be turned into a machine-wide permission. The
+offline example is informational. Live temporary reviews use the separate
+administrator service below. The TUI makes no hostname lookups.
 
 The daemon rechecks the owner, current policy and deadline. A successful
 answer confirms the daemon's decision only. If a Remember reply is lost, the
 terminal can check its receipt once. It never resubmits automatically. If the
 outcome remains unknown, check the Decision Log before acting again.
+
+## Temporary outgoing UDP
+
+Press **Shift+U** or click **U UDP** to manage temporary permissions, even
+when Pending is empty. A live UDP question counts once under **Unidentified**.
+**P** opens the earliest question. **Esc** returns without deciding. A
+supported daemon, active protection in both directions, an enrolled network
+and a writable machine administrator connection are required.
+
+| Key | Action in the temporary inspector |
+| --- | --- |
+| **b** | Manage watches and optional automatic reviews |
+| **w** | Watch one service, using an explicit port or the first observed port |
+| **a** | Preview a permission in advance for future sends |
+| **p** | Inspect the live watch or question |
+| **n** | Check remaining time or select **End** on a specific permission |
+| **t** | Read outcome history and page through older retained records |
+| **↑ ↓** or **Tab** | Move between fields and actions |
+| **← →** or click | Change a selection |
+| **x**, digits, **Backspace** | Clear, type or correct an address, port or duration |
+| **Space**, **Enter** | Check an acknowledgement, or confirm the selected action with Enter |
+
+Every new question starts at **Block**. A watch grants no permission.
+Automatic reviews, if offered, continue asking on one attachment until
+stopped, protection restarts or the attachment changes. **Stop watch** closes
+the current watch. **Stop automatic reviews** stops recurring questions.
+
+Check the interface, zone, restriction check, address, UDP service port and
+duration. **Changing addresses** covers any eligible destination on that
+port within the chosen zone. **Accept hidden risk** requires explicit
+acknowledgement of a possible hidden application Block or Ask. Known
+restrictions still apply. The permission covers **every account**.
+Replies require the same socket after a permitted send.
+
+Read the preview, using **PgDn** if necessary. Check each required item,
+select **Confirm temporary Allow** and press **Enter**. An expired preview
+can be refreshed. Unchanged choices are retained, but confirmation is a
+separate step. A material change requires review again.
+
+The first held packet can expire before the decision deadline. A retry-only
+watch discards the original. The application must send again. No approval
+resends a packet. **End** stops new authorizations and cannot recall packets
+already released. A lost acknowledgement triggers a receipt check only.
+Check **Active** and **History** for current state. Gate outcomes alone do
+not prove receipt. See the [temporary UDP contract](TEMPORARY-UDP.md).

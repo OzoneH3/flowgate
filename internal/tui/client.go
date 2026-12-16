@@ -10,15 +10,17 @@ import (
 )
 
 type result struct {
-	query   daemon.Request
-	reply   daemon.Response
-	err     error
-	started time.Time
-	draft   *submission // local correlation, never sent to the daemon
+	temporary *udpCommand
+	query     daemon.Request
+	reply     daemon.Response
+	err       error
+	started   time.Time
+	draft     *submission // local correlation, never sent to the daemon
 }
 
 // Only the UI loop owns client state. Read calls never block input.
 type client struct {
+	path                                 string
 	call                                 func(daemon.Request) (daemon.Response, error)
 	results                              chan result
 	reading, again, waiting              bool
@@ -28,6 +30,7 @@ type client struct {
 
 func newClient(path string) *client {
 	return &client{
+		path:    path,
 		call:    func(q daemon.Request) (daemon.Response, error) { return daemon.Call(path, q) },
 		results: make(chan result, 6),
 	}
@@ -63,6 +66,14 @@ func (c *client) watch(m *model) {
 }
 
 func (c *client) apply(m *model, v result, now time.Time) {
+	if v.temporary != nil {
+		before := m.temporary.hasQuestion()
+		m.temporary.receive(v, now)
+		if before != m.temporary.hasQuestion() {
+			m.filterApps()
+		}
+		return
+	}
 	r := v.reply
 	switch v.query.Operation {
 	case "decision-preview":
@@ -148,6 +159,7 @@ func (c *client) apply(m *model, v result, now time.Time) {
 			m.disconnect("No current daemon snapshot")
 		default:
 			m.update(r, now)
+			m.temporary.bind(c.path, r, m.readOnly)
 			// A traffic query can be slow or unavailable. Never hold a
 			// time-sensitive permission prompt behind it.
 			if !c.sampling && slices.Contains(r.Capabilities, accounting.Capability) {

@@ -278,6 +278,10 @@ func (m *model) navKey(key string, now time.Time) bool {
 		return true
 	case "o":
 		if m.tab == activityTab && !m.details {
+			if row := m.currentRow(); row != nil && row.kind == unidentifiedGroup && m.temporary.pending(now) {
+				m.openUDP("review")
+				return true
+			}
 			if i := m.pendingFor(m.currentRow()); i >= 0 {
 				m.openCard(i)
 			} else {

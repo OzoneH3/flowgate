@@ -58,6 +58,42 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		}
 		return
 	}
+	if !m.help && parts[0] == "0" && hit.kind == "udp-open" {
+		m.openUDP(hit.id)
+		return
+	}
+	if !m.help && m.temporary.open {
+		u := &m.temporary
+		switch parts[0] {
+		case "64":
+			u.offset = max(0, u.offset-1)
+		case "65":
+			u.offset = min(u.last, u.offset+1)
+		case "0":
+			switch hit.kind {
+			case "udp-field":
+				if slices.Contains(u.fields, hit.id) {
+					u.focus = hit.id
+					u.key("click", now, false)
+				}
+			case "udp-back", "app-details":
+				u.key("esc", now, false)
+			case "udp-tab":
+				u.navigate(hit.id)
+			case "tab":
+				u.key("esc", now, false)
+				if t := tab(hit.value); t != m.tab {
+					m.switchTo(t)
+				}
+			case "review":
+				if i := slices.IndexFunc(m.pending, func(e daemon.Event) bool { return e.ID == hit.id }); i >= 0 {
+					u.key("esc", now, false)
+					m.openCard(i)
+				}
+			}
+		}
+		return
+	}
 	if !m.help && parts[0] == "0" && hit.kind == "review" {
 		if len(m.pending) == 0 {
 			m.note = "No pending requests"

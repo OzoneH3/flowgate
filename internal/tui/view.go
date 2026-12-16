@@ -37,7 +37,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	case !m.live:
 		mode = "DISCONNECTED"
 	}
-	queue := fmt.Sprintf("PENDING %d", len(m.pending))
+	queue := fmt.Sprintf("PENDING %d", m.totalPending(now))
 	queueX := w - width(queue) - 4
 	suffix := ""
 	if m.live && !m.canDecide && !m.canRules && !m.canShape {
@@ -45,11 +45,27 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	}
 	mode = clip(mode, queueX-16-width(suffix)) + suffix
 	s.caption(13, 0, mode, muted, text, false)
-	if x := (w - 10) / 2; x >= 16+width(mode) && x+10 < queueX {
+	right := queueX
+	if m.temporary.link != nil || m.temporary.open {
+		label, ink := "U UDP", cyan
+		if m.temporary.pending(now) {
+			label, ink = "U UDP ?", amber
+		} else if m.temporary.fresh(now) && len(m.temporary.state.Permissions) > 0 {
+			label, ink = fmt.Sprintf("U UDP %d", len(m.temporary.state.Permissions)), lime
+		} else if m.temporary.state != nil && m.temporary.state.Review != nil {
+			label, ink = "U Watch", amber
+		}
+		right = queueX - width(label) - 4
+		if right > 15+width(mode) {
+			s.caption(right, 0, label, muted, ink, false)
+			s.target(right, 0, width(label)+2, 1, "udp-open", 0, "")
+		}
+	}
+	if x := (w - 10) / 2; x >= 16+width(mode) && x+10 < right {
 		s.caption(x, 0, now.Format("15:04:05"), muted, text, false)
 	}
 	ink := muted
-	if len(m.pending) > 0 {
+	if m.totalPending(now) > 0 {
 		ink = amber
 	}
 	s.caption(queueX, 0, queue, muted, ink, false)
@@ -75,10 +91,15 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 		return s, s.editView(m)
 	}
 	chartH := max(4, min(9, h/4))
-	if len(m.pending) != 0 {
+	if m.udpFirst(now) {
+		s.target(queueX, 0, width(queue)+2, 1, "udp-open", 0, "review")
+	} else if len(m.pending) != 0 {
 		s.target(queueX, 0, width(queue)+2, 1, "review", 0, m.pending[0].ID)
 	} else {
 		s.target(queueX, 0, width(queue)+2, 1, "tab", int(pendingTab), "")
+	}
+	if m.temporary.open {
+		return s, s.temporaryDashboard(m, chartH, now)
 	}
 	if m.card != nil {
 		return s, s.reviewDashboard(m, chartH, now)
@@ -207,6 +228,7 @@ func (s *screen) help(m *model) {
 	}
 	lines := []string{
 		"1–6   Activity, Rules, Pending, Log, Statistics, Settings",
+		"U     Temporary UDP · watch, review, active, history",
 		"/     Search the current list · Esc clears the filter",
 		"s S   Sort next / reverse · a toggles active only",
 		"↑ ↓   Select application or scroll through sockets",

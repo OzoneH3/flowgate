@@ -306,7 +306,7 @@ func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 	edge := paneBorder(m.paneFocus)
 	s.frame(x, 1, w, h, "", edge, bg)
 	s.target(x, 1, w, h, "pane", 0, row.id)
-	end := s.inspectorTabs(m, x, 1, w, edge)
+	end := s.inspectorTabs(m, x, 1, w, edge, now)
 	if w < s.w {
 		if s.borderKey(end, x+w-2, 1, "v", "full", edge, false) == x+w-2 {
 			s.caption(x+2, h, "v full", edge, text, true)

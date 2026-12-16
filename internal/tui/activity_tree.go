@@ -215,7 +215,7 @@ func (m *model) buildTree(find string) {
 		first = 1 + len(live)
 	}
 	unresolved := &appRow{id: "group:unknown", name: "Unidentified", kind: unidentifiedGroup, summary: "No single verified application. Open a protocol row to inspect its sockets."}
-	if len(unknown) > 0 || !m.active && matches(find, unresolved.name) && m.pendingFor(unresolved) >= 0 {
+	if len(unknown) > 0 || !m.active && matches(find, unresolved.name) && (m.pendingFor(unresolved) >= 0 || m.temporary.hasQuestion()) {
 		for _, a := range unknown {
 			unresolved.sockets += a.sockets
 			unresolved.rate.down += a.rate.down

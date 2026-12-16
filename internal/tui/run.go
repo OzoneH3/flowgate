@@ -78,6 +78,7 @@ func size() (int, int, error) {
 }
 
 func run(m *model, c *client, colors bool) error {
+	defer m.temporary.stop()
 	w, h, err := size()
 	if err != nil {
 		return err
@@ -141,6 +142,7 @@ func run(m *model, c *client, colors bool) error {
 		}
 		if c != nil {
 			c.syncPage(m, now)
+			m.temporary.sync(c, now)
 			select {
 			case v := <-c.results:
 				c.apply(m, v, now)
@@ -161,7 +163,7 @@ func run(m *model, c *client, colors bool) error {
 			dirty = true
 			m.resetDecision()
 		}
-		if m.card != nil && !now.Before(countdown) {
+		if (m.card != nil || m.temporary.open) && !now.Before(countdown) {
 			dirty = true
 			countdown = now.Add(150 * time.Millisecond)
 		}
@@ -174,7 +176,7 @@ func run(m *model, c *client, colors bool) error {
 				}
 			}
 			previous = s
-			confirm = allowed && (m.choice != 0 || m.editor != nil)
+			confirm = allowed && (m.choice != 0 || m.editor != nil || m.temporary.open)
 			dirty = false
 		}
 		_, err = unix.Poll(fds, 40)

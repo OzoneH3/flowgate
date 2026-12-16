@@ -8,8 +8,8 @@ import (
 
 // Keep the border and the controls on one line even at the 30-column split.
 // Brackets identify the active view independently of terminal color support.
-func (s *screen) inspectorTabs(m *model, x, y, w int, edge color) int {
-	name := fmt.Sprintf("Pending (%d)", len(m.pending))
+func (s *screen) inspectorTabs(m *model, x, y, w int, edge color, now time.Time) int {
+	name := fmt.Sprintf("Pending (%d)", m.totalPending(now))
 	gap := 1
 	if w < 32 {
 		gap = 0
@@ -24,15 +24,19 @@ func (s *screen) inspectorTabs(m *model, x, y, w int, edge color) int {
 		s.target(left, y, width(label)+2, 1, kind, 0, id)
 		left += width(label) + 2 + gap
 	}
-	tab("App details", m.card == nil, text, "app-details", "")
+	tab("App details", m.card == nil && !m.temporary.open, text, "app-details", "")
 	id, ink := "", muted
 	if len(m.pending) > 0 {
 		id, ink = m.pending[0].ID, amber
 	}
 	if left+width(name)+2 >= x+w {
-		name = fmt.Sprintf("Pending %d", len(m.pending))
+		name = fmt.Sprintf("Pending %d", m.totalPending(now))
 	}
-	tab(name, m.card != nil, ink, "review", id)
+	if m.udpFirst(now) {
+		tab(name, m.temporary.open, amber, "udp-open", "review")
+	} else {
+		tab(name, m.card != nil || m.temporary.open, ink, "review", id)
+	}
 	return left
 }
 
@@ -68,7 +72,7 @@ func (s *screen) reviewDashboard(m *model, chartH int, now time.Time) bool {
 	x := s.w - w
 	if inline {
 		s.frame(x, y, w, h, "", cyan, bg)
-		s.inspectorTabs(m, x, y, w, cyan)
+		s.inspectorTabs(m, x, y, w, cyan, now)
 	} else {
 		s.frame(x, y, w, h, "Connection permission", cyan, bg)
 		s.caption(x+w-12, y, "Esc back", cyan, text, false)

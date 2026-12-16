@@ -103,6 +103,10 @@ func (m *model) pageKey(key string, now time.Time) {
 		m.cursor[m.tab] = id
 		switch m.tab {
 		case pendingTab:
+			if m.temporary.pending(now) && id == udpRowID(m.temporary.state.Review.ID) {
+				m.openUDP("review")
+				return
+			}
 			if j := slices.IndexFunc(m.pending, func(e daemon.Event) bool { return e.ID == id }); j >= 0 {
 				m.openCard(j)
 			}
@@ -230,6 +234,14 @@ func (s *screen) page(m *model, now time.Time) {
 func (m *model) pendingPage(now time.Time) page {
 	p := page{title: "Pending", empty: "No pending requests", headings: [3]string{"APPLICATION / REMOTE", "DIRECTION", "REMAINING"},
 		hint: "↑ ↓ select   Enter review   Tab details   / find   Esc back", status: "Enter reviews one request · Remember requires a scope preview"}
+	if m.temporary.pending(now) {
+		r := m.temporary.state.Review
+		p.items = append(p.items, item{udpRowID(r.ID), "Unidentified · temporary UDP", "outgoing", "UDP · " + udpTime(m.temporary.left(r.EndNS, now)), amber,
+			[]string{"Temporary · machine-wide", r.Interface + " · " + r.Zone, fmt.Sprintf("Port %d · %s", r.Port, r.Mode), "No application permission. Block by default."}})
+	}
+	if m.temporary.link != nil {
+		p.status = "U temporary UDP · watch, advance, active permissions and history"
+	}
 	for _, e := range m.pending {
 		app, uid, ok := subject(e)
 		name, who := "Unidentified", "No verified application"

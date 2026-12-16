@@ -19,7 +19,15 @@ func paneBorder(focused bool) color {
 
 func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	w, h := s.w, s.h-3
-	if len(m.pending) > 0 && !(w < splitWidth && m.paneFocus) {
+	if m.udpFirst(now) && !(w < splitWidth && m.paneFocus) {
+		y := s.h - 3
+		r := m.temporary.state.Review
+		s.put(1, y, " p Review ", inset, amber, true)
+		s.put(12, y, clip(fmt.Sprintf("Unidentified · OUT UDP · %s · %d", r.Interface, r.Port), s.w-24), amber, bg, true)
+		s.right(s.w-2, y, udpTime(m.temporary.left(r.EndNS, now)), amber, bg, true)
+		s.target(1, y, s.w-2, 1, "udp-open", 0, "review")
+		h--
+	} else if len(m.pending) > 0 && !(w < splitWidth && m.paneFocus) {
 		s.pendingBanner(m, s.h-3, now)
 		s.target(1, s.h-3, s.w-2, 1, "review", 0, m.pending[0].ID)
 		h--
@@ -114,7 +122,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	if m.card == nil && idx >= 0 && m.tree.rows[idx].appNumber > 0 {
 		title += fmt.Sprintf("  %d/%d", m.tree.rows[idx].appNumber, m.tree.appCount)
 	}
-	edge := paneBorder(!m.paneFocus && m.card == nil)
+	edge := paneBorder(!m.paneFocus && m.card == nil && !m.temporary.open)
 	s.frame(0, y, w, h, title, edge, bg)
 	left := width(title) + 5
 	filter := "All"
@@ -213,11 +221,15 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		yy := y + 2 + j
 		s.target(1, yy, w-2, 1, "app", 0, row.id)
 		back := bg
-		focused := start+j == idx && m.card == nil
+		focused := start+j == idx && m.card == nil && !m.temporary.open
 		pending, count := m.pendingCount(row)
+		temporary := row.kind == unidentifiedGroup && m.temporary.pending(now)
+		if temporary {
+			count++
+		}
 		matchesCard := m.card != nil && pending >= 0 && pendingMatches(row, *m.card)
 		ink := text
-		if matchesCard {
+		if matchesCard || temporary && m.temporary.open && m.temporary.page == "review" {
 			ink, back = amber, panel
 			s.put(1, yy, "›"+strings.Repeat(" ", w-3), amber, back, true)
 		} else if focused {
@@ -242,7 +254,11 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 					badgeX = down - rateW - width(badge) - 1
 				}
 			}
-			s.target(badgeX, yy, width(badge), 1, "review", 0, m.pending[pending].ID)
+			if temporary {
+				s.target(badgeX, yy, width(badge), 1, "udp-open", 0, "review")
+			} else {
+				s.target(badgeX, yy, width(badge), 1, "review", 0, m.pending[pending].ID)
+			}
 			s.put(badgeX, yy, badge, amber, back, true)
 		}
 		s.right(down, yy, row.rateText(row.rate.down, rateW), cyan, back, false)

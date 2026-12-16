@@ -16,6 +16,7 @@ import (
 )
 
 type model struct {
+	temporary temporaryPanel
 	navigation
 	pages
 	access
@@ -75,6 +76,8 @@ func protection(r daemon.Response) string {
 }
 
 func (m *model) disconnect(msg string) {
+	m.temporary.stop()
+	m.temporary = temporaryPanel{}
 	m.resetSession()
 	m.live = false
 	m.offline = msg

@@ -157,6 +157,17 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 	if !m.live || m.sending != nil {
 		return nil
 	}
+	if m.temporary.open {
+		if key == "U" {
+			key = "esc"
+		}
+		m.temporary.key(key, now, canConfirm)
+		return nil
+	}
+	if key == "U" || key == "p" && m.card == nil && m.udpFirst(now) {
+		m.openUDP("")
+		return nil
+	}
 	if m.card != nil {
 		return m.reviewKey(key, now, canConfirm)
 	}
