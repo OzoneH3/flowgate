@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"errors"
 	udp "flowgate/internal/temporaryudp"
 	"slices"
@@ -25,12 +26,15 @@ func NewTemporaryUDPClient(path string, list Response) (TemporaryUDPClient, erro
 }
 
 func (c TemporaryUDPClient) call(op string, q udp.Request, token string) (Response, error) {
+	return c.callContext(context.Background(), op, q, token)
+}
+func (c TemporaryUDPClient) callContext(ctx context.Context, op string, q udp.Request, token string) (Response, error) {
 	if c.generation == "" || (op == "wait" && !c.wake) ||
 		((op == "auto-review" || op == "stop-auto-review") && !c.auto) || (q.Interactive && !c.interactive) {
 		return Response{}, ErrTemporaryUDPUnsupported
 	}
 	q.Version = udp.Version
-	resp, err := Call(c.socket, Request{Operation: udp.Prefix + op, Version: 1, Generation: c.generation, TemporaryUDP: &q, PreviewToken: token})
+	resp, err := callIPC(ctx, c.socket, Request{Operation: udp.Prefix + op, Version: 1, Generation: c.generation, TemporaryUDP: &q, PreviewToken: token})
 	if err != nil {
 		return resp, err
 	}
@@ -42,7 +46,13 @@ func (c TemporaryUDPClient) call(op string, q udp.Request, token string) (Respon
 
 func (c TemporaryUDPClient) Status() (Response, error) { return c.call("status", udp.Request{}, "") }
 func (c TemporaryUDPClient) Wait(sequence string) (Response, error) {
-	return c.call("wait", udp.Request{After: sequence}, "")
+	return c.WaitContext(context.Background(), sequence)
+}
+
+// WaitContext cancels only this notification read. Reconnect with a new
+// client after a daemon generation change. Never retry a decision on wake.
+func (c TemporaryUDPClient) WaitContext(ctx context.Context, sequence string) (Response, error) {
+	return c.callContext(ctx, "wait", udp.Request{After: sequence}, "")
 }
 func (c TemporaryUDPClient) AutoReview(q udp.Request) (Response, error) {
 	return c.call("auto-review", q, "")

@@ -1160,21 +1160,38 @@ func baseName(path string) string {
 	return path
 }
 func Call(path string, q Request) (Response, error) {
-	c, e := net.DialTimeout("unix", path, time.Second)
+	return callIPC(context.Background(), path, q)
+}
+
+// The context limits one client RPC. Interrupting a read does not withdraw
+// a review or a submitted decision on the daemon.
+func callIPC(ctx context.Context, path string, q Request) (Response, error) {
+	d := net.Dialer{Timeout: time.Second}
+	c, e := d.DialContext(ctx, "unix", path)
 	if e != nil {
 		return Response{}, e
 	}
 	defer c.Close()
+	if ctx.Done() != nil {
+		stop := context.AfterFunc(ctx, func() { c.Close() })
+		defer stop()
+	}
 	timeout := 5 * time.Second
 	if q.Operation == "connection-analyze" {
 		timeout = q.ConnectionAnalysis.timeout()
 	}
 	c.SetDeadline(time.Now().Add(timeout))
 	if e = json.NewEncoder(c).Encode(q); e != nil {
+		if ctx.Err() != nil {
+			return Response{}, ctx.Err()
+		}
 		return Response{}, e
 	}
 	var r Response
 	e = json.NewDecoder(c).Decode(&r)
+	if e != nil && ctx.Err() != nil {
+		return Response{}, ctx.Err()
+	}
 	if e == nil && r.Error != "" {
 		e = fmt.Errorf("%s", r.Error)
 	}
