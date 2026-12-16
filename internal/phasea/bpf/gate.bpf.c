@@ -55,14 +55,8 @@ struct event {
     u32 restored, ticket;
     u64 trace;
 };
-struct hdr {
-    __u8 ver, tos;
-    __be16 len, id, frag;
-    __u8 ttl, proto;
-    __be16 sum;
-    __be32 src, dst;
-    __be16 sp, dp, ulen, check;
-};
+#include "udp_header.h"
+
 #define MAP(name, type_, k, v, count)                                                              \
     struct {                                                                                       \
         __uint(type, BPF_MAP_TYPE_##type_);                                                        \

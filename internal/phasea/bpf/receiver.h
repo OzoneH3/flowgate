@@ -76,16 +76,6 @@ int release_gate(struct bpf_sock *sk) {
         v->closed = 1;
     return 1;
 }
-static __always_inline int udp_target(struct hdr *h) {
-    u32 dst = bpf_ntohl(h->dst);
-    if (h->proto != 17 || !dst || dst == 0xffffffff || (dst >> 28) == 14)
-        return 0;
-    return !(h->sp == bpf_htons(67) && h->dp == bpf_htons(68));
-}
-static __always_inline int standard_header(struct hdr *h) {
-    return h->ver == 0x45 && !(h->frag & bpf_htons(0x3fff)) && h->sp && h->dp &&
-           bpf_ntohs(h->ulen) >= 8 && bpf_ntohs(h->ulen) + 20 == bpf_ntohs(h->len);
-}
 static __always_inline void receive_flow(struct flow *f, struct hdr *h, u32 index) {
     f->local = bpf_ntohl(h->dst);
     f->peer = bpf_ntohl(h->src);
@@ -98,7 +88,7 @@ static __always_inline int before_queue(struct __sk_buff *skb) {
     if (skb->protocol != bpf_htons(0x0800) || skb->pkt_type != 0)
         return NEXT;
     struct hdr h = {};
-    if (bpf_skb_load_bytes_relative(skb, 0, &h, sizeof(h), BPF_HDR_START_NET) || !udp_target(&h))
+    if (load_arrival_header(skb, &h) || !udp_target(&h))
         return NEXT;
     struct health *hp = bpf_map_lookup_elem(&liveness, &zero);
     // During startup and shutdown the independent nft boundary owns the gap.
