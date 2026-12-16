@@ -88,3 +88,46 @@ func TestFlowCandidatesCanonicalRemoteReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowCandidatesCopiesOnlyMatchingRulesInOrder(t *testing.T) {
+	f, err := identity.ParseFlow("udp", "incoming", "192.0.2.1:8000", "198.51.100.1:9999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stride := range []int{0, 1, 2, 127, 256} {
+		t.Run(fmt.Sprintf("stride%d", stride), func(t *testing.T) {
+			rules := make([]Rule, 256)
+			want := []Rule{}
+			for i := range rules {
+				r := &rules[i]
+				r.ID = fmt.Sprint(i)
+				r.Filter = Filter{Direction: "incoming", Protocol: "udp", LocalPort: 8000, RemotePort: 9999}
+				if stride == 0 || (len(rules)-1-i)%stride != 0 {
+					r.Filter.RemotePort++
+					continue
+				}
+				// Even a disabled replacement or a separately evaluated endpoint
+				// must survive prefiltering in its original position.
+				r.Disabled = i%2 == 0
+				if i%3 == 0 {
+					r.NetworkEndpoint = true
+					r.Filter.Direction = "outgoing"
+				}
+				want = append(want, *r)
+			}
+			got := FlowCandidates(rules, f)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("got %d candidates, want %d in input order", len(got), len(want))
+			}
+			if cap(got) != len(want) {
+				t.Fatalf("reserved %d slots for %d candidates", cap(got), len(want))
+			}
+			if len(got) > 0 {
+				got[len(got)-1].ID = "changed"
+				if rules[len(rules)-1].ID == "changed" {
+					t.Fatal("candidates alias the stored rules")
+				}
+			}
+		})
+	}
+}
