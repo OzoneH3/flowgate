@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -136,5 +137,21 @@ func BenchmarkHolderStableGroup(b *testing.B) {
 		if _, code := p.scanStableGroup(pid, wanted, defaultHolderLimits, &total, &fds); code != "" {
 			b.Fatal("scan failed", code)
 		}
+	}
+}
+
+func TestHolderGroupsNumericOrderAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"2", "11", "10", "self", "3a", "18446744073709551616"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	groups, err := holderGroups(dir)
+	if err != nil || !slices.Equal(groups, []int{10, 11, 2}) {
+		t.Fatal(groups, err)
+	}
+	if got, err := holderGroups(filepath.Join(dir, "missing")); !errors.Is(err, fs.ErrNotExist) || got != nil {
+		t.Fatalf("unreadable list: %v, %v", got, err)
 	}
 }

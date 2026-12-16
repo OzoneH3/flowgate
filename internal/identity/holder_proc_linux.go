@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"slices"
 	"strconv"
 
 	"golang.org/x/sys/unix"
@@ -141,4 +142,27 @@ func parseHolderStat(b []byte) (string, bool, error) {
 		return "", false, errors.New("invalid task start")
 	}
 	return start, zombie, nil
+}
+
+// Keep the lexicographic scan order of os.ReadDir. A group listing needs
+// only numeric directory names and never consumes metadata for other entries.
+func holderGroups(dir string) ([]int, error) {
+	var names []string
+	err := walkHolderDir(dir, func(_ int, name string) (bool, error) {
+		if len(name) > 0 && name[0] >= '0' && name[0] <= '9' {
+			names = append(names, name)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	out := make([]int, 0, len(names))
+	for _, name := range names {
+		if n, err := strconv.Atoi(name); err == nil {
+			out = append(out, n)
+		}
+	}
+	return out, nil
 }

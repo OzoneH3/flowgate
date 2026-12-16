@@ -745,17 +745,7 @@ func procHolders() holderProc {
 		iterator:     reader,
 		sharesLeader: sharesLeader,
 		groups: func() ([]int, error) {
-			entries, err := os.ReadDir("/proc")
-			if err != nil {
-				return nil, err
-			}
-			var out []int
-			for _, e := range entries {
-				if pid, err := strconv.Atoi(e.Name()); err == nil {
-					out = append(out, pid)
-				}
-			}
-			return out, nil
+			return holderGroups("/proc")
 		},
 		tasks: func(tgid, max int) ([]int, error) {
 			var out []int
