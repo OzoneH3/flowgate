@@ -75,3 +75,60 @@ func TestPhaseALiveRefusal(t *testing.T) {
 		}
 	}
 }
+
+func TestPhaseAVetoOnePacketLink(t *testing.T) {
+	saved := observeLoopbackDevice
+	defer func() { observeLoopbackDevice = saved }()
+	e, _, _, now := fixture()
+	f, _ := identity.ParseFlow("udp", "outgoing", "192.0.2.1:50000", "198.51.100.1:50001")
+	f.Interface = 7
+	first := identity.Process{PID: 7, UID: 1000, Start: "10", NetNS: f.NetNS, Application: identity.Application{Key: "one", Revision: "rev"}}
+	second := first
+	second.PID, second.Application.Key = 8, "two"
+	a := identity.Attribution{Owners: []identity.Process{first, second}}
+	for _, tc := range []struct {
+		name          string
+		device, known bool
+		queries       int
+	}{
+		{"non-loopback", false, true, 1},
+		{"unknown", false, false, 4},
+		{"possible-loopback", true, true, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			observeLoopbackDevice = func(identity.Flow) (bool, bool) { calls++; return tc.device, tc.known }
+			for packet := 1; packet <= 2; packet++ {
+				var external bool
+				for _, direction := range []string{"outgoing", "incoming"} {
+					flow := f
+					flow.Direction = direction
+					if reason := e.phaseVetoForPacketLocked(flow, a, *now, false, &external); reason != "" {
+						t.Fatal(reason)
+					}
+				}
+				if calls != tc.queries*packet {
+					t.Fatalf("packet %d: %d link calls", packet, calls)
+				}
+			}
+		})
+	}
+	// Even when a previous holder supplied a non-loopback result, evaluate
+	// the next principal, the reverse direction and every later observation.
+	observeLoopbackDevice = func(identity.Flow) (bool, bool) { return false, true }
+	for _, action := range []string{"block", "ask"} {
+		rule := policy.Rule{ID: "veto", Schema: 2, Action: action, Filter: policy.Filter{Application: "two", Revision: "rev", UID: 1000, Direction: "incoming", Protocol: "udp", RemoteAddress: "*"}}
+		if err := e.SetRules([]policy.Rule{rule}); err != nil {
+			t.Fatal(err)
+		}
+		var external bool
+		if reason := e.phaseVetoForPacketLocked(f, a, *now, false, &external); reason != "" || !external {
+			t.Fatal(reason, external)
+		}
+		reply := f
+		reply.Direction = "incoming"
+		if reason := e.phaseVetoForPacketLocked(reply, a, *now, false, &external); reason != "restricted holder veto" {
+			t.Fatal(action, reason)
+		}
+	}
+}

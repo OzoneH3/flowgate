@@ -65,6 +65,13 @@ func phaseDestinationPossible(x policy.Filter, f identity.Flow) bool {
 // unrelated program somewhere on the machine is not evidence of ownership.
 // Preserve global explicit restrictions even with no visible socket owner.
 func (e *Engine) phaseVetoLocked(f identity.Flow, a identity.Attribution, now time.Time, strict bool) string {
+	return e.phaseVetoForPacketLocked(f, a, now, strict, nil)
+}
+
+// Only the interface of this one packet can be shared. A non-loopback
+// observation rules out an exemption. Keep the usual live lookups for a
+// possible exemption, and never cache a process, rule or ownership result.
+func (e *Engine) phaseVetoForPacketLocked(f identity.Flow, a identity.Attribution, now time.Time, strict bool, nonLoopback *bool) string {
 	if a.ReportedWine != nil || a.Table != nil || a.Association != nil {
 		return "separate runtime consent"
 	}
@@ -102,7 +109,14 @@ func (e *Engine) phaseVetoLocked(f identity.Flow, a identity.Attribution, now ti
 			return "incomplete application evidence"
 		}
 		candidate := identity.Attribution{Owners: []identity.Process{p}, Application: &p.Application, Sockets: a.Sockets}
-		action, id, _ := e.evaluateLocked(e.rules, f, candidate, now)
+		var link *packetLinkObservation
+		if nonLoopback != nil && *nonLoopback {
+			link = &packetLinkObservation{known: true}
+		}
+		action, id, _, external := e.evaluateClassifiedLinkLocked(e.rules, f, candidate, now, link)
+		if nonLoopback != nil && external {
+			*nonLoopback = true
+		}
 		// A veto must also work with partial visibility. The ordinary
 		// positive lease matcher requires an exclusive principal. Never
 		// invent completeness to use it for an unresolved holder.
@@ -273,8 +287,9 @@ func (e *Engine) PreparePhaseA(p *phasea.Item, v *Event, deadline time.Time) boo
 			gate.Restrict(p, reason)
 		}
 	}
+	var nonLoopback bool
 	for _, a := range observations {
-		if reason := e.phaseVetoLocked(f, a, now, p.PositiveClearance); reason != "" {
+		if reason := e.phaseVetoForPacketLocked(f, a, now, p.PositiveClearance, &nonLoopback); reason != "" {
 			veto(reason, p.Reply)
 			return false
 		}
@@ -283,7 +298,7 @@ func (e *Engine) PreparePhaseA(p *phasea.Item, v *Event, deadline time.Time) boo
 			// inbound Allow. Apply also the visible sender's current restrictions.
 			original := f
 			original.Direction = "outgoing"
-			if reason := e.phaseVetoLocked(original, a, now, p.PositiveClearance); reason != "" {
+			if reason := e.phaseVetoForPacketLocked(original, a, now, p.PositiveClearance, &nonLoopback); reason != "" {
 				veto(reason, false)
 				return false
 			}
