@@ -4,6 +4,15 @@ An expired or closed connection cannot be approved retroactively. Open
 **Pending requests → Results** to see whether a decision or a rule save
 completed. Check the exact request in the [Decision log](../docs/DECISION-LOG.md).
 
+**Request expired** disables every decision, duration and rule control on
+that card. You can still inspect Details, move to another request or close
+the window. For future access, review a fresh request or use the application
+rule editor in Activity. If you already submitted a decision, wait for the
+acknowledgement or use **Check result** when offered.
+
+If the connection ends while the request is still open, check the available
+options before its deadline.
+
 - **Once** requires a live request. An application retry has its own ID.
 - **For a while** can cover future connections from the same verified
   process while it remains alive. The lease ends on exit, expiry or daemon

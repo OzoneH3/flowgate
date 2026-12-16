@@ -121,6 +121,7 @@ if (polish) {
 let timeoutSeconds = 30;
 let timeoutRevision = 1;
 const timeoutEdits = [];
+const cardOperations = [];
 function reply(q) {
   const now = new Date().toISOString();
   const r = { version: 1, generation, server_time: now, mode: 'isolated-lab', read_only: false };
@@ -223,6 +224,7 @@ function reply(q) {
   };
 }
 let finishLastDecision;
+let disconnected = false;
 async function listen(pathname, respond) {
   const server = net.createServer((socket) => {
     let input = '';
@@ -230,6 +232,9 @@ async function listen(pathname, respond) {
       input += chunk;
       if (!input.includes('\n')) return;
       const query = JSON.parse(input);
+      if (disconnected && pathname === endpoint) return socket.destroy();
+      if (['decide', 'decide-pair', 'request-for-a-while', 'request-rule-save', 'request-rule-preview', 'decision-preview'].includes(query.operation))
+        cardOperations.push([query.operation, query.id, query.action]);
       const finish = () => socket.end(JSON.stringify(respond(query)) + '\n');
       if (query.operation === 'decide' && query.id === 'last-client') finishLastDecision = finish;
       else finish();
@@ -821,7 +826,7 @@ try {
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled);
   assert(await prompt.locator('#requestMore #rememberSummary').isHidden());
   assert(await prompt.locator('#requestMore #decisionReconcile').isHidden());
-  assert.match(await prompt.locator('footer #promptCountdown').innerText(), /^Respond in \d+ s$/);
+  assert.match(await prompt.locator('footer #promptCountdown').innerText(), /waiting for acknowledgement/);
   for (let i = 0; i < 40 && !finishLastDecision; i++)
     await new Promise((resolve) => setTimeout(resolve, 50));
   assert(finishLastDecision, 'the popup must submit the last decision');
@@ -1024,6 +1029,18 @@ async function verifyPolish(app, requestWindow) {
     await main.locator('#allow').click({ trial: true });
     assert.equal(decisions.length, 0);
   }
+  // Expire during edits on both surfaces. A running process and a retained
+  // rule offer used to keep all four buttons active on the expired card.
+  await main.locator('#rememberToggle').check();
+  await main.locator('#rememberDuration').selectOption('3600');
+  await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  await main.locator('#rememberDuration').focus();
+  await activate(native);
+  const focused = polish === 'scaled' ? 'allow' : 'block';
+  await prompt.locator('#' + focused).focus();
+  assert.equal(await prompt.evaluate(() => document.activeElement?.id), focused);
+  const activeStyle = await prompt.locator('#allow').evaluate((b) => getComputedStyle(b).backgroundColor);
+  const before = cardOperations.length;
   second.state = 'expired';
   second.deadline = new Date(Date.now() - 1000).toISOString();
   second.request_rule = {
@@ -1031,23 +1048,76 @@ async function verifyPolish(app, requestWindow) {
     process_lease_available: true, pid: 4281,
   };
   second.revalidation = { code: 'connection_ended', reason: 'Original connection ended', checked_at: new Date().toISOString() };
-  const status = prompt.locator('#requestStatusLine');
-  await prompt.waitForFunction(() => document.querySelector('#requestStatusLine')?.textContent.includes('running process'));
-  assert.match(await status.innerText(), /ended.*Allow always.*future connections/);
-  assert.doesNotMatch(await status.innerText(), /Remember/);
-  assert.equal(await prompt.locator('#promptCountdown').innerText(), 'Request expired');
-  assert.match(await prompt.locator('#allow').getAttribute('title'), /This request has ended/);
-  assert.match(await prompt.locator('#block').getAttribute('title'), /can disconnect verified TCP/);
-  assert(await prompt.locator('#allow').isEnabled());
-  assert(await prompt.locator('#block').isEnabled());
+  await prompt.waitForFunction(() => document.getElementById('promptCountdown')?.textContent === 'Request expired');
+  await main.waitForFunction(() => document.getElementById('permissionTarget')?.textContent === 'Request expired');
+  assert.notEqual(await prompt.locator('#allow').evaluate((b) => getComputedStyle(b).backgroundColor), activeStyle);
+  assert.notEqual(await prompt.evaluate(() => document.activeElement?.id), focused);
+  assert.notEqual(await main.evaluate(() => document.activeElement?.id), 'rememberDuration');
   await captureCard('expired-running.png');
+  for (const [page, ids] of [
+    [prompt, ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'forAWhileDuration']],
+    [main, ['allow', 'block', 'rememberToggle', 'forAWhileToggle', 'rememberDuration']],
+  ]) {
+    await activate(page === main ? mainNative : native);
+    await page.keyboard.press('Enter');
+    const inputs = page.locator('#rememberPanel input');
+    assert(await inputs.count() > 0);
+    assert(await inputs.evaluateAll((elements) => elements.every((i) => i.disabled)));
+    for (const id of ids) {
+      const control = page.locator('#' + id);
+      assert(await control.isDisabled(), id + ' is disabled');
+      assert(await control.isVisible(), id + ' is visible');
+      await control.scrollIntoViewIfNeeded();
+      const bounds = await control.boundingBox();
+      assert(bounds?.width && bounds.height, id + ' has visible bounds');
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      assert(await control.evaluate((c, [x, y]) => c.contains(document.elementFromPoint(x, y)), [x, y]), id + ' is exposed');
+      // Bypass Playwright's own disabled-element check to exercise Chromium.
+      await page.mouse.click(x, y);
+      await control.evaluate((el) => { el.focus(); el.click(); });
+      await page.keyboard.press('Space');
+      assert.notEqual(await page.evaluate(() => document.activeElement?.id), id);
+    }
+    await page.locator('#detailsToggle').click();
+    assert(await page.locator('#requestMore').isVisible());
+    await page.locator('#detailsBack').click();
+  }
   second.request_rule.process_state = 'ended';
   second.request_rule.process_lease_available = false;
-  await prompt.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled);
-  assert.match(await status.innerText(), /ended.*Allow always.*future connections/);
-  assert.doesNotMatch(await status.innerText(), /running process|Remember/);
   await captureCard('expired-process-ended.png');
-  assert.match(await main.locator('#decisionNote').innerText(), /Check Remember to save a rule/);
+  await activate(native);
+  assert(await prompt.locator('#closePrompt').isEnabled());
+  assert.equal(await prompt.locator('#dismiss').innerText(), 'Next request (1)');
+  assert.deepEqual(cardOperations.slice(before), [], 'no RPC from stale or expired input');
+  assert.equal(decisions.length, 0);
+  // A new card must not inherit the duration, scope or focus of the old one.
+  await prompt.locator('#dismiss').click();
+  await requestWindow(first.id);
+  await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  assert.equal(await duration.inputValue(), 'once');
+  assert.equal(await prompt.locator('#rememberPanel input[data-field=address]').isChecked(), false);
+  // A control connection loss invalidates the inspector even if its event is
+  // retained. Replacing it must clear the editor and any focused action.
+  await activate(mainNative);
+  await main.locator(`#requestRows tr[data-id="${first.id}"]`).click();
+  await main.locator('#rememberToggle').check();
+  await main.locator('#rememberPanel input[data-field=address]').check();
+  await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  disconnected = true;
+  await main.waitForFunction(() => document.getElementById('permissionTarget')?.textContent.includes('Disconnected'));
+  assert(await main.locator('#rememberToggle').isDisabled());
+  assert(await main.locator('#allow').isDisabled());
+  disconnected = false;
+  await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  await main.locator('#block').focus();
+  first.state = 'allowed';
+  const replacement = request('replacement', 'Different application', 'outgoing');
+  events = [first, replacement];
+  await main.waitForFunction(() => document.getElementById('requestDetails')?.dataset.eventId === 'replacement');
+  assert(!await main.locator('#rememberToggle').isChecked());
+  assert(!await main.locator('#rememberPanel input[data-field=address]').isChecked());
+  await main.keyboard.press('Enter');
+  await main.waitForTimeout(100);
   assert.equal(decisions.length, 0);
   console.log('PASS permission popup polish', polish, JSON.stringify(dims), run);
 }

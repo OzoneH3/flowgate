@@ -121,7 +121,7 @@ test('a retained expired card reports the next live group without changing the p
   });
   vm.runInContext(code, ctx);
   ctx.refresh();
-  assert.equal(dismiss.textContent, 'Decide later');
+  assert.equal(dismiss.textContent, 'Close');
   assert.equal(pending.textContent, 'Pending requests (0)');
   state.prompt = { nextGroups: 2, pendingGroups: 2 };
   ctx.refresh();

@@ -60,7 +60,7 @@ import { Backend, call } from './backend';
 import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
 import { validateRequestRule } from './request-rule';
-import { endedLeaseResult, validateEndedLease } from './prompt-decision';
+import { endedLeaseResult, requestLock, validateEndedLease } from './prompt-decision';
 import { attemptResult, failureResult, pairSubmissionOutcome } from './permission-results';
 import { validatePairChoice } from './local-pair';
 import { validForAWhileSeconds } from './process-lease';
@@ -406,7 +406,7 @@ function automaticDecision() {
     transitionUntil = 0;
     if (promptDismissed && promptAdvanceInPlace) {
       promptAdvanceInPlace = false;
-      const following = automaticPrompts.next(view, false, MIN_PROMPT_TIME_MS);
+      const following = automaticPrompts.next(view, false, MIN_PROMPT_TIME_MS, ref);
       if (following && prompt.isFocused()) {
         // Keep the foreground window mapped for an intentional Next action.
         promptDismissed = false;
@@ -1306,12 +1306,21 @@ app.whenReady().then(async () => {
       throw Error('Receipt belongs to another request');
     return backend.reconcileDecision(value);
   });
+  // Recheck the current publication at the IPC boundary too. A click dispatched
+  // just before expiry can arrive after it. Never gate receipt reconciliation.
+  const requireOpenCard = ({ generation, id }: { generation: string; id: string }) => {
+    const c = backend.view().control;
+    if (!c.connected || c.generation !== generation) throw Error('Request session unavailable');
+    const lock = requestLock(c.events.find((event) => event.id === id), c.serverNow ?? Date.now());
+    if (lock) throw Error(lock);
+  };
   ipcMain.handle('decide', (e, value) => {
     trusted(e, 'prompt');
     const promptRef = promptRefs.get(e.sender.id);
     if (promptRef && promptTransitioning(promptRef))
       throw Error('Permission presentation is transitioning');
     const d = boundDecision(value, promptRef);
+    requireOpenCard(d);
     const carry = promptRef && queuedRemember(backend.view(), d);
     const selection = queuedRememberSelection(d);
     const params = new URL(e.senderFrame!.url).searchParams;
@@ -1344,6 +1353,7 @@ app.whenReady().then(async () => {
       if (ref.generation !== choice.generation || !choice.ids.includes(ref.id))
         throw Error('Pair decision belongs to another permission window');
     }
+    requireOpenCard({ generation: choice.generation, id: ref?.id ?? choice.ids[0] });
     const run = backend.decidePair(choice);
     promptAnswered(e.sender);
     return trackResult(choice.generation, ref?.id ?? choice.ids[0], run, (r) => pairSubmissionOutcome(r, choice.action));
@@ -1355,6 +1365,7 @@ app.whenReady().then(async () => {
     if (e.sender !== main.webContents && !ref) throw Error('Save application rules from a request view');
     if (ref && (ref.generation !== choice.generation || ref.id !== choice.id))
       throw Error('Rule request belongs to another permission window');
+    requireOpenCard(choice);
     return choice;
   };
   ipcMain.handle('request-rule:preview', (e, value) => {
@@ -1389,6 +1400,7 @@ app.whenReady().then(async () => {
       throw Error('Request belongs to another permission window');
     if (ref && promptTransitioning(ref))
       throw Error('Permission presentation is transitioning');
+    requireOpenCard(choice);
     const run = backend.requestForAWhile(choice);
     promptAnswered(e.sender);
     return trackResult(choice.generation, choice.id, run, (r) => ({ severity: 'ok', text: endedLeaseResult(r.lease), detail: r.message }));
@@ -1399,6 +1411,7 @@ app.whenReady().then(async () => {
     if (e.sender !== main.webContents && !ref) throw Error('Open future rules from a request view');
     if (ref && (ref.generation !== value?.generation || ref.id !== value?.id))
       throw Error('Original request differs from this permission window');
+    requireOpenCard(value);
     const source = backend.futureApplicationSource(value);
     // Explicit user navigation, not automatic queue activation or a decision.
     main.webContents.send('request:future-application-open', source);
@@ -1507,7 +1520,7 @@ app.whenReady().then(async () => {
     if (prompt && !prompt.isDestroyed() && prompt.webContents === e.sender) {
       const ref = promptRefs.get(e.sender.id);
       if (ref) automaticPrompts.dismiss(ref);
-      const advance = next === true || (next === 'pointer' && notifyForAutomaticPrompt === true);
+      const advance = next === true || next === 'pointer';
       promptAdvanceInPlace = advance && prompt.isFocused() && !promptIdle && !promptDismissed;
       promptDismissed = true;
       pacePrompt();

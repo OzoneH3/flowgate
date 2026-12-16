@@ -73,6 +73,7 @@ import {
   endedRequest,
   endedSummary,
   promptPlan,
+  requestLock,
   wineRetryOffer,
   shortError,
 } from './prompt-decision';
@@ -268,7 +269,7 @@ function ruleKey(e: ViewEvent | undefined) {
   }
 }
 function endedRuleMode(e: ViewEvent | undefined) {
-  return requestRuleAvailable(e, state.control.capabilities);
+  return !cardLock(e) && requestRuleAvailable(e, state.control.capabilities);
 }
 function scheduleRequestRule(delay = 250) {
   ++ruleSequence;
@@ -290,7 +291,7 @@ async function prepareRequestRule() {
   updateDecisions();
   try {
     for (const action of ['allow', 'block'] as const) {
-      if (seq !== ruleSequence || key !== ruleKey(currentEvent())) break;
+      if (seq !== ruleSequence || key !== ruleKey(currentEvent()) || cardLock(currentEvent())) break;
       await endedFlow.review(ruleChoice(e, action));
     }
     if (seq === ruleSequence) ruleMessage = '';
@@ -380,7 +381,7 @@ function invalidateReview(delay = 250) {
   reviewFor = '';
   reviewMessage = '';
   clearTimeout(reviewTimer);
-  if (requestRuleAvailable(currentEvent(), state.control.capabilities)) scheduleRequestRule(delay);
+  if (endedRuleMode(currentEvent())) scheduleRequestRule(delay);
   updateDecisions();
   reviewTimer = setTimeout(() => void prepareDecisions(), delay);
 }
@@ -426,7 +427,7 @@ async function prepareDecisions() {
           [action, await window.flowgate.decisionPreview(decisionFor(action, e))] as const,
       ),
     );
-    if (seq === reviewSequence && key === reviewKey()) {
+    if (seq === reviewSequence && key === reviewKey() && actionable(currentEvent())) {
       decisionReviews = Object.fromEntries(entries);
       reviewFor = key;
     }
@@ -2286,9 +2287,69 @@ function keepPromptPresentation(e: ViewEvent | undefined) {
   return !!promptID && !!e && (endedRequest(e) || e.state === 'expired' ||
     (e.state === 'awaiting-decision' && e.remainingMs <= 0));
 }
+// Between accepted clock publications the last decision tick can be stale.
+// Wake once at the deadline, and check again synchronously on input.
+let frameAt = 0;
+const decisionNow = () => state.control.serverNow === undefined ? Date.now()
+  : state.control.serverNow + Math.max(0, performance.now() - frameAt);
+let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+function cardLock(e: ViewEvent | undefined) {
+  const c = state.control;
+  const submitted = !!e && localSubmitted.has(c.generation + ':' + e.id);
+  const reason = requestLock(e, decisionNow(), submitted);
+  if (reason) return reason;
+  if (!c.connected || !e || !c.events.includes(e)) return 'Disconnected · decisions unavailable';
+  return c.readOnly ? 'Read-only · decisions unavailable' : '';
+}
+function syncCardLock(e: ViewEvent | undefined) {
+  clearTimeout(deadlineTimer);
+  const lock = cardLock(e);
+  const container = $('requestDetails');
+  container.toggleAttribute('data-inactive', !!lock);
+  const countdown = $('promptCountdown');
+  countdown?.toggleAttribute('data-inactive', !!lock);
+  if (!lock && e) {
+    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil(Date.parse(e.deadline) - decisionNow())));
+    return;
+  }
+  // The popup duration lives outside the dock. Leave navigation, Details,
+  // independently managed leases and Check result outside this lock.
+  for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
+    '#decisionDock :is(button,input,select):not(#decisionReconcile), #forAWhileDuration, #wineAllowScope, #futureApplicationRule, #openSelectedPrompt',
+  )) {
+    control.disabled = true;
+  }
+  if (countdown) {
+    countdown.textContent = lock;
+    countdown.hidden = false;
+  }
+  const target = $('permissionTarget');
+  if (target) {
+    target.hidden = false;
+    target.textContent = lock;
+  }
+  const status = $('requestStatusLine');
+  if (status) {
+    status.textContent = status.title = lock;
+    status.classList.add('ended');
+    delete status.dataset.requestClock;
+  }
+  for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile']) {
+    const button = $(id);
+    if (button) button.title = lock;
+  }
+  if ($('forAWhileExpiry')) $('forAWhileExpiry').textContent = '';
+  if ($('rememberSummary')) $('rememberSummary').textContent = '';
+  if ($('decisionNote')) $('decisionNote').hidden = true;
+  if ($('udpOnceNote')) $('udpOnceNote').hidden = true;
+  if ($('forAWhileNote')) $('forAWhileNote').hidden = true;
+  if (reviewChecking || ruleChecking || (reviewFor && !localSubmitted.has(state.control.generation + ':' + e?.id)))
+    clearCardReviews();
+}
 function actionable(e: ViewEvent | undefined, scope: Scope | 'for-a-while' = chosenScope) {
   return (
     !!e &&
+    !cardLock(e) &&
     state.control.connected &&
     canDecide(state.control) &&
     e.state === 'awaiting-decision' &&
@@ -2300,26 +2361,36 @@ function actionable(e: ViewEvent | undefined, scope: Scope | 'for-a-while' = cho
   );
 }
 function canReviewWineRetries(e: ViewEvent | undefined, scope?: string) {
-  return !!e && state.control.connected && canDecide(state.control) && !e.attempt &&
+  return !!e && !cardLock(e) && state.control.connected && canDecide(state.control) && !e.attempt &&
     !localSubmitted.has(state.control.generation + ':' + e.id) &&
     wineRetryOffer(e, scope, state.control.serverNow || Date.now());
 }
+let selectedInstance = '';
 function selectRequest(id: string) {
   selectedRequest = id;
+  selectedInstance = '';
   chosenScope = 'once';
   decisionZone = 'any';
   resetRemember();
+  popupTemporaryOnce = true;
+  popupRuleEdited = false;
+  detailsOpenFor = '';
+  clearCardReviews();
+  cardNote = undefined;
+  detailSignature = '';
+}
+function clearCardReviews() {
   clearTimeout(reviewTimer);
+  clearTimeout(ruleTimer);
   decisionReviews = {};
+  reviewChecking = false;
   reviewFor = '';
   reviewMessage = '';
   ++reviewSequence;
-  cardNote = undefined;
   ++ruleSequence;
   ruleChecking = false;
   ruleMessage = '';
   endedFlow.clearReviews();
-  detailSignature = '';
 }
 function renderRequests() {
   const events = state.control.events,
@@ -2331,7 +2402,8 @@ function renderRequests() {
     if (
       !selected ||
       !(
-        awaiting(selected) ||
+        awaiting(selected) || selected.state === 'expired' ||
+        (selected.state === 'awaiting-decision' && selected.remainingMs <= 0) ||
         selected.attempt ||
         reviewFailureOf(selected) ||
         requestRuleAvailable(selected, state.control.capabilities) ||
@@ -2339,7 +2411,7 @@ function renderRequests() {
       )
     ) {
       const next = groups[0]?.representative.id ?? '';
-      if (next !== selectedRequest && (next || selected)) selectRequest(next);
+      if (next !== selectedRequest) selectRequest(next);
     }
   }
   const selectedGroup = (() => {
@@ -2396,10 +2468,19 @@ function renderRequests() {
     }
   }
   const e = currentEvent();
+  const instance = e && JSON.stringify([state.control.generation, e.id, e.first_seen,
+    e.flow.direction, e.flow.protocol, e.flow.netns, e.flow.local, e.flow.remote,
+    e.remembered_filter?.uid, e.attribution.application?.key, e.attribution.application?.revision]);
+  const replaced = !!(instance && selectedInstance && instance !== selectedInstance);
+  if (replaced && e) selectRequest(e.id);
+  selectedInstance = instance ?? '';
   // Native dismissal may finish after the backend publishes a settled list.
   // Keep the presented card intact until it is hidden or retargeted.
   if (promptID && $('requestDetails').dataset.eventId === promptID &&
-      (!e || e.state === 'allowed' || e.state === 'blocked')) return;
+      (!e || e.state === 'allowed' || e.state === 'blocked')) {
+    syncCardLock(e);
+    return;
+  }
   if (keepPromptPresentation(e) && $('requestDetails').dataset.eventId === e?.id) {
     updateDecisions();
     return;
@@ -2433,7 +2514,7 @@ function renderRequests() {
       }
     }
     const container = $('requestDetails');
-    const requestChanged = container.dataset.eventId !== (e?.id ?? '') ||
+    const requestChanged = replaced || container.dataset.eventId !== (e?.id ?? '') ||
       container.dataset.generation !== state.control.generation;
     const previousWineScope = requestChanged ? undefined : $<HTMLSelectElement>('wineAllowScope')?.value;
     container.dataset.generation = state.control.generation ?? '';
@@ -2493,6 +2574,19 @@ function renderRequests() {
     }
     const controls = $('decisionControls'),
       dock = $('decisionDock');
+    // An open native select can deliver a final change after its card was
+    // disabled. Also reject input from detached controls after replacement.
+    const card = $('requestCard');
+    const guard = (event: Event) => {
+      const target = event.target as HTMLElement;
+      if (!target.closest('#decisionDock, #forAWhileDuration, #wineAllowScope, #futureApplicationRule') ||
+          target.closest('#decisionReconcile')) return;
+      if (card.isConnected && selectedInstance === instance && !cardLock(currentEvent())) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      updateDecisions();
+    };
+    for (const type of ['change', 'click']) card.addEventListener(type, guard, true);
     for (const action of ['allow', 'block'] as const) {
       $<HTMLButtonElement>(action).onclick = () => {
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
@@ -2522,6 +2616,7 @@ function renderRequests() {
       if (popupDuration) {
         popupDuration.append($('forAWhileDurationWrap'));
         popupDuration.hidden = false;
+        leaseDuration.addEventListener('change', guard, true);
       }
       forAWhileSeconds = defaultForAWhile(savedForAWhile, forAWhileDurations(state.control));
       leaseDuration.value = promptID && popupTemporaryOnce ? 'once' : String(forAWhileSeconds);
@@ -2638,7 +2733,7 @@ function renderRequests() {
     const future = $<HTMLButtonElement>('futureApplicationRule');
     future.onclick = async () => {
       const original = currentEvent();
-      if (!original || !reviewFailureOf(original)) return;
+      if (!original || cardLock(original) || !reviewFailureOf(original)) return;
       future.disabled = true;
       try {
         await window.flowgate.openFutureApplicationRule({ generation: state.control.generation, id: original.id });
@@ -2678,7 +2773,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
 async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: WineAllowScope) {
   syncRememberScope();
   const e = currentEvent();
-  if (!e || e.id !== id || (Boolean(promptID) && !promptLayoutReady))
+  if (!e || e.id !== id || cardLock(e) || (Boolean(promptID) && !promptLayoutReady))
     return;
   if (!e.attribution.reported_wine && promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
   if (e.attribution.reported_wine) {
@@ -2888,14 +2983,11 @@ function updateDecisions() {
     const other = state.prompt?.nextGroups ?? groups.filter(
       (g) => !g.representative.attempt && (!e || g.key !== groupKey(e)),
     ).length;
-    // The expired card can still offer a future rule. Preserve its wording,
-    // but keep navigation in sync when a different live request arrives.
+    // Keep navigation current even when the expired card stays on screen.
     const dismiss = $('dismiss');
-    const hadNext = dismiss.dataset.nextRequest === 'true';
     dismiss.dataset.nextRequest = String(other > 0);
-    if (!keepPresentation || other || hadNext)
-      dismiss.textContent = other ? `Next request (${other})`
-        : e && awaiting(e) ? 'Decide later' : 'Close';
+    dismiss.textContent = other ? `Next request (${other})`
+      : e && awaiting(e) && !cardLock(e) ? 'Decide later' : 'Close';
     dismiss.title =
       'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
   }
@@ -3105,7 +3197,7 @@ function updateDecisions() {
   const panel = $('rememberPanel');
   if (panel) {
     if (!keepPresentation)
-      panel.hidden = (promptID ? runtimeUnverified && !processRemember : !remembering) || (ended && !ruleMode);
+      panel.hidden = (promptID ? runtimeUnverified && !processRemember : !remembering) || (ended && !ruleMode && !cardLock(e));
     if (promptID && !keepPresentation) $('rememberScope').hidden = !remembering;
     for (const input of panel.querySelectorAll<HTMLInputElement>('input[data-field]')) {
       if (promptID && !keepPresentation) input.parentElement!.hidden = !remembering;
@@ -3378,6 +3470,7 @@ function updateDecisions() {
               (limited ? ' · limited attribution' : '')
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
+  syncCardLock(e);
   measurePrompt();
 }
 let guiBuild: GuiBuild | undefined;
@@ -3391,6 +3484,7 @@ function renderAboutBuild() {
 function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   if (!acceptsPublication(state, next)) return;
   state = next;
+  frameAt = performance.now();
   frameTime = { source, observedAtMs: Date.now() };
   updateConnectionAnalysis?.(next.observation);
   if (!promptID) refreshUpload(state);
@@ -3430,8 +3524,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
       buildTree();
     }
     if (lastGeneration && lastGeneration !== state.control.generation) {
-      selectedRequest = '';
-      chosenScope = 'once';
+      selectRequest('');
     }
     lastGeneration = state.control.generation;
     const rulesStamp = JSON.stringify([

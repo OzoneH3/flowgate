@@ -84,6 +84,16 @@ footer {
 #promptEndpoint > span { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: .35em; min-width: 0; max-width: 100%; }
 #promptEndpoint bdi { overflow-wrap: anywhere; font: 600 13px ui-monospace, monospace; color: var(--text); }
 #promptCountdown { color: var(--muted); }
+#promptCountdown[data-inactive] { color: #f4ca85; font-weight: 650; }
+#requestDetails[data-inactive] #decisionActions button:disabled,
+#promptContext:has([data-inactive]) + #promptQueueControls select:disabled {
+  color: var(--muted);
+  border-color: var(--line);
+  background: transparent;
+  opacity: .7;
+  filter: grayscale(1);
+}
+#requestDetails[data-inactive] #rememberPanel { opacity: .65; }
 #dismiss { flex: none; margin-left: auto; font-size: 13px; }
 /* The widest duration option must not stretch the queue track under Allow. */
 #promptQueueControls {

@@ -424,6 +424,8 @@ body.hide-chart #activityView > #trafficGraph {
   background: var(--desktop-control);
 }
 #requestsView .request-panel-scope { margin: 0; color: var(--fg-muted); overflow-wrap: anywhere; }
+#requestsView [data-inactive] #permissionTarget { color: var(--fg-text); font-weight: 600; }
+#requestsView [data-inactive] #decisionActions button:disabled { filter: grayscale(1); }
 #requestsView .remember-panel { margin: 0; min-width: 0; row-gap: 3px; background: var(--fg-content); }
 #requestsView .remember-duration select { max-width: 100%; }
 #requestsView :is(#createRule, .decision-dock > .link-button) { justify-self: start; text-align: start; }

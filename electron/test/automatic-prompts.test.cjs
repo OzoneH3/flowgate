@@ -142,6 +142,11 @@ test('one card per group; dismissal never auto-reopens that group', () => {
   assert.equal(q.next(state(['a', 'b']), false).id, 'b');
   q.dismiss({ generation: 'g', id: 'b', group: 'e:b' });
   assert.equal(q.next(state(['a', 'b']), false), undefined);
+  const old = { generation: 'g', id: 'b', group: 'e:b' };
+  assert.equal(q.next(state(['a', 'b']), false, 0, old).id, 'a', 'explicit Next can revisit a deferred card');
+  assert.equal(q.next(state(['b']), false, 0, old), undefined);
+  assert.equal(q.next(state(['a'], 'new'), false, 0, old), undefined);
+  assert.equal(q.next(state(['a', 'b']), false), undefined, 'automatic dismissal survives navigation');
   assert.equal(q.next(state(['a'], 'new'), false).id, 'a');
 });
 test('51 identical attempts are one prompt with a count; decision targets its representative only', () => {

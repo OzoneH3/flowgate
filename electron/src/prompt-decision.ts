@@ -133,6 +133,20 @@ const leaseSeconds = (c: PromptChoice) =>
 export function endedRequest(e: ViewEvent | undefined) {
   return !!e && !!reviewFailureOf(e);
 }
+// A retained identity or retry offer can outlive the question. Neither extends
+// the lifetime of the controls on that question. Receipts are read separately.
+export function requestLock(e: ViewEvent | undefined, now: number, submitted = false): string {
+  if (e?.attempt?.phase === 'unknown') return 'Result unknown · no retry sent';
+  if (e?.attempt?.phase === 'submitting' || (submitted && !e?.attempt))
+    return 'Submitted · waiting for acknowledgement';
+  if (!e) return 'Request no longer available';
+  if (e.attempt?.phase === 'acknowledged') return 'Decision acknowledged';
+  if (e.state === 'expired' || (e.state === 'awaiting-decision' &&
+      (!(e.remainingMs > 0) || !(Date.parse(e.deadline) > now)))) return 'Request expired';
+  if (e.state !== 'awaiting-decision') return 'Request resolved';
+  if (e.attempt) return 'Decision rejected';
+  return '';
+}
 // Only choose a default from the daemon's offer. Selection itself never
 // submits a decision. A closed connection only supports temporary retries.
 export function wineChoices(e: ViewEvent, canSave: boolean) {

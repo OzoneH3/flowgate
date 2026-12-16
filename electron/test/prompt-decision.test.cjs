@@ -12,6 +12,7 @@ const { validateDecision, parseReply } = require('../dist/test/protocol.cjs');
 const lease = require('../dist/test/process-lease.cjs');
 const {
   promptPlan,
+  requestLock,
   liveLeaseReason,
   EndedRuleFlow,
   ENDED_RULE_RESULT,
@@ -51,6 +52,30 @@ const endedEvent = (over = {}) =>
     request_rule: { available: true, process_state: 'ended', until: new Date(Date.now() + 600000).toISOString() },
     ...over,
   });
+test('a retained offer never extends a card deadline, including between ticks', () => {
+  const live = awaitingEvent({ remainingMs: 200, deadline: new Date(5000).toISOString() });
+  assert.equal(requestLock(live, 4999), '');
+  assert.equal(requestLock(live, 5000), 'Request expired');
+  assert.equal(requestLock({ ...live, deadline: 'bad' }, 4999), 'Request expired');
+  assert.equal(requestLock({ ...live, remainingMs: 0 }, 4999), 'Request expired');
+  const expired = endedEvent({ remainingMs: 200, wine_retry_review_until: new Date(8000).toISOString() });
+  expired.request_rule.process_lease_available = true;
+  assert.equal(requestLock(expired, 4999), 'Request expired');
+  assert.equal(requestLock({ ...live, state: 'blocked' }, 4999), 'Request resolved');
+  assert.equal(requestLock(undefined, 4999), 'Request no longer available');
+});
+
+test('an outstanding submission keeps its own status across request expiry', () => {
+  const expired = endedEvent();
+  assert.match(requestLock(expired, Date.now(), true), /waiting for acknowledgement/);
+  for (const [phase, label] of [['submitting', /waiting for acknowledgement/], ['unknown', /Result unknown/],
+    ['acknowledged', /Decision acknowledged/]]) {
+    const event = { ...expired, attempt: { phase, reconcile: 'same-token', message: '' } };
+    assert.match(requestLock(event, Date.now(), true), label);
+    assert.equal(event.attempt.reconcile, 'same-token');
+  }
+});
+
 const choice = (over = {}) => ({
   generation: 'g',
   zoneRevision: 'zr',

@@ -146,15 +146,19 @@ export class AutomaticPrompts {
     this.dismissed.set(key, true);
     while (this.dismissed.size > 512) this.dismissed.delete(this.dismissed.keys().next().value!);
   }
-  next(state: ClientState, occupied: boolean, minimumRemainingMs = 0): RequestRef | undefined {
+  next(state: ClientState, occupied: boolean, minimumRemainingMs = 0, explicitFrom?: RequestRef): RequestRef | undefined {
     // After an unknown/rejected outcome nothing new is presented until an
     // authoritative list issued after it was read (queue reconciliation).
     if (occupied || !canDecide(state.control) || state.control.reconciling || state.control.events.some(e=>e.attempt?.phase==='submitting')) return;
-    const g = requestGroups(state.control.events).find(
-      (g) =>
-        !g.representative.attempt && g.representative.remainingMs > minimumRemainingMs &&
-        !this.dismissed.has(this.key(state.control.generation, g.key)),
+    if (explicitFrom && explicitFrom.generation !== state.control.generation) return;
+    const groups = requestGroups(state.control.events).filter(
+      (g) => !g.representative.attempt && g.representative.remainingMs > minimumRemainingMs &&
+        g.key !== explicitFrom?.group && g.representative.id !== explicitFrom?.id,
     );
+    // Next is explicit navigation. If only deferred cards remain, allow
+    // revisiting them without undoing their automatic dismissal.
+    const g = groups.find((g) => !this.dismissed.has(this.key(state.control.generation, g.key)))
+      ?? (explicitFrom ? groups[0] : undefined);
     return g && { generation: state.control.generation, id: g.representative.id, group: g.key };
   }
   // While the window is already open, use the next actionable card directly
@@ -163,9 +167,8 @@ export class AutomaticPrompts {
     const c = state.control;
     if (c.generation !== ref.generation) return;
     const current = c.events.find((e) => e.id === ref.id);
-    // The local deadline can precede the terminal list. The daemon may first
-    // advertise a reusable rule target in that list. Keep the current card
-    // mapped across the gap; the clock and the rule preview gate its actions.
+    // The local deadline can precede the terminal list. Preserve the details
+    // and Next navigation through that gap, with the controls locked.
     if (canManageRules(c) && current && c.capabilities?.includes(REQUEST_RULE_CAPABILITY)) {
       if (current.state === 'awaiting-decision' && current.remainingMs <= 0 && !reviewFailureOf(current))
         return ref;
