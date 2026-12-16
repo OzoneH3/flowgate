@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // HolderRecheck scopes stale evidence. Err means the census as a whole cannot
@@ -71,6 +73,16 @@ func reconcilableChurn(old, fresh *holderGroup, tgid int) bool {
 // all task/descriptor budgets. It never splices old and new table observations.
 // Once a wanted descriptor has been observed, any change refuses that attempt.
 func (p holderProc) scanStableGroup(tgid int, wanted map[string]bool, lim holderLimits, total, fdCount *int) (*holderGroup, string) {
+	fd, err := p.bindLeader(tgid)
+	if err != nil {
+		if holderGone(err) {
+			return nil, ""
+		}
+		return nil, "group_unreadable"
+	}
+	if fd >= 0 {
+		defer unix.Close(fd)
+	}
 	start, zombie, err := p.stat(tgid, tgid)
 	if holderGone(err) {
 		return nil, ""

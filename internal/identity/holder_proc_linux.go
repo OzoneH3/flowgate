@@ -89,15 +89,22 @@ func readFDTable(base string, readlink func(int, string) (string, error), visit 
 // size zero. Read directly into a bounded buffer to avoid an extra fstat,
 // per-task file wrapper and full stat field slice for each generation check.
 func readHolderStat(tgid, tid int) (string, bool, error) {
-	path := "/proc/" + strconv.Itoa(tgid) + "/task/" + strconv.Itoa(tid) + "/stat"
-	fd, err := openHolderFile(path, 0)
+	fd, err := openHolderStat(tgid, tid)
 	if err != nil {
 		return "", false, err
 	}
 	defer unix.Close(fd)
+	return sampleHolderStat(fd)
+}
+
+func openHolderStat(tgid, tid int) (int, error) {
+	return openHolderFile("/proc/"+strconv.Itoa(tgid)+"/task/"+strconv.Itoa(tid)+"/stat", 0)
+}
+
+func sampleHolderStat(fd int) (string, bool, error) {
 	var buf [4096]byte
 	for used := 0; used < len(buf); {
-		n, err := unix.Read(fd, buf[used:])
+		n, err := unix.Pread(fd, buf[used:], int64(used))
 		if err == unix.EINTR {
 			continue
 		}
@@ -142,6 +149,40 @@ func parseHolderStat(b []byte) (string, bool, error) {
 		return "", false, errors.New("invalid task start")
 	}
 	return start, zombie, nil
+}
+
+// bindLeader changes only the caller's copy of holderProc, for the duration
+// of one group scan or one topology check. A proc stat file is a seq_file:
+// a read from offset zero regenerates the record, including the live state.
+// Keep all generation checks and task listings. The independent recheck will
+// open the path again. The caller must close the returned FD before returning.
+func (p *holderProc) bindLeader(tgid int) (int, error) {
+	if p.openLeader == nil {
+		return -1, nil
+	}
+	fd, err := p.openLeader(tgid)
+	if err != nil || fd < 0 {
+		return -1, err
+	}
+	read := p.stat
+	p.stat = func(gid, tid int) (string, bool, error) {
+		if gid != tgid || tid != tgid {
+			return read(gid, tid)
+		}
+		start, zombie, err := sampleHolderStat(fd)
+		if !holderGone(err) {
+			return start, zombie, err
+		}
+		// A pinned proc file can disappear while the same numeric PID
+		// already names another process. Only report an exit if the path
+		// is gone too. Never accept a replacement, even in the same tick.
+		_, _, current := read(gid, tid)
+		if current == nil {
+			return "", false, errors.New("group leader replaced")
+		}
+		return "", false, current
+	}
+	return fd, nil
 }
 
 // Keep the lexicographic scan order of os.ReadDir. A group listing needs

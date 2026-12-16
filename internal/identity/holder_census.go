@@ -108,6 +108,7 @@ var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks:
 
 // holderProc is the /proc surface; tests substitute a model of it.
 type holderProc struct {
+	openLeader    func(tgid int) (int, error)
 	parallelTGID  int // only concurrent-safe live readers opt in, for one selected group
 	readFailures  map[string]*DescriptorReadFailure
 	refusedTables map[string]refusedTable
@@ -626,6 +627,16 @@ func checkTaskRanges[T any](tasks []T, read func(int, []T)) {
 }
 
 func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
+	fd, err := p.bindLeader(tgid)
+	if err != nil {
+		if holderGone(err) {
+			return errors.New("group_changed")
+		}
+		return errors.New("group_unreadable")
+	}
+	if fd >= 0 {
+		defer unix.Close(fd)
+	}
 	start, zombie, err := p.stat(tgid, tgid)
 	if err != nil && !holderGone(err) {
 		return errors.New("group_unreadable")
@@ -741,7 +752,15 @@ func procHolders() holderProc {
 	if reader != nil {
 		sharesLeader = reader.SharesLeader
 	}
+	self := os.Getpid()
 	return holderProc{
+		openLeader: func(tgid int) (int, error) {
+			// A new descriptor would itself perturb this table's scan and budget.
+			if tgid == self {
+				return -1, nil
+			}
+			return openHolderStat(tgid, tgid)
+		},
 		iterator:     reader,
 		sharesLeader: sharesLeader,
 		groups: func() ([]int, error) {
