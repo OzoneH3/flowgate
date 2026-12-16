@@ -95,6 +95,8 @@ type packetWorkers struct {
 	burstSpent                          time.Duration
 	stopped                             bool
 	capacity                            chan struct{}
+	waitingUDPKey                       string // single receive callback waiting for an endpoint slot
+	waitingUDPSize                      int
 	stopping                            chan struct{}
 	displacing                          bool // at most one callback-owned displaced packet at a time
 	wg                                  sync.WaitGroup
@@ -190,6 +192,11 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		if w.stopped {
 			mask |= 8
 		}
+		// Register before unlocking so a freeze cannot race the wait. First-proof
+		// limits count active packets too, so freezing cannot relieve them.
+		if eligible && endpointFull && !firstPressure && p.flow.Protocol == "udp" {
+			w.waitingUDPKey, w.waitingUDPSize = key, p.size
+		}
 		var rejection any
 		if mask&4 != 0 && !eligible && !diagnostics.ObservationTime().IsZero() {
 			holders := make([]map[string]any, 0, 2)
@@ -241,12 +248,22 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 			// Only the single receive callback spends this budget. Count actual
 			// blocked time, including scheduler delay, on every exit path.
 			w.mu.Lock()
+			w.waitingUDPKey, w.waitingUDPSize = "", 0
 			w.burstSpent += time.Since(waitStart)
 			w.mu.Unlock()
 		}
 		if !resume {
 			return false
 		}
+	}
+}
+
+// Capacity is a retry hint for the single callback. An earlier pending hint
+// already guarantees a fresh admission check.
+func (w *packetWorkers) signalCapacity() {
+	select {
+	case w.capacity <- struct{}{}:
+	default:
 	}
 }
 
@@ -493,6 +510,11 @@ func (w *packetWorkers) run(lane int) {
 		w.activeBatch[key] = n
 		w.active[key] = true
 		stop := w.stopped
+		// Moving queued packets into the frozen batch can free waiting slots
+		// before attribution finishes. Global charges and reserves still apply.
+		if w.waitingUDPKey == key && lane == 0 && !stop && !w.endpointFullLocked(key, w.waitingUDPSize) {
+			w.signalCapacity()
+		}
 		if at := diagnostics.ObservationTime(); !at.IsZero() {
 			if w.diagnosticActive == nil {
 				w.diagnosticActive = map[string]time.Time{}
@@ -569,10 +591,7 @@ func (w *packetWorkers) run(lane int) {
 					w.count--
 					w.bytes -= item.size
 					w.mu.Unlock()
-					select {
-					case w.capacity <- struct{}{}:
-					default:
-					}
+					w.signalCapacity()
 				}
 				continue
 			}
@@ -599,10 +618,7 @@ func (w *packetWorkers) run(lane int) {
 		}
 		w.count -= n
 		w.bytes -= size
-		select {
-		case w.capacity <- struct{}{}:
-		default:
-		}
+		w.signalCapacity()
 		if lane == 1 {
 			w.censusCount -= n
 			w.censusBytes -= size

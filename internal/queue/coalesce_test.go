@@ -6,6 +6,61 @@ import (
 	"time"
 )
 
+func TestUDPFreezeSignalsOnlyUsableCapacity(t *testing.T) {
+	for _, mode := range []string{"matching", "idle", "other endpoint", "packet limit", "byte reserve"} {
+		t.Run(mode, func(t *testing.T) {
+			// Start with a full, recently active endpoint. Model the single
+			// callback under the scheduler lock, without racing its 2 ms timer.
+			notified := make(chan bool, 1)
+			var w *packetWorkers
+			w = newPacketBatchLanes(0, 0, func(packetJob, bool, bool) bool { return true },
+				func(batch []packetJob, _, _ bool) bool {
+					if batch[0].id == 1 {
+						// No worker has completed a packet yet.
+						notified <- len(w.capacity) != 0
+					}
+					return true
+				}, nil)
+			defer w.stop()
+			p := job(1, 8000)
+			if mode == "byte reserve" {
+				p.size = (MaxAttributionBytes - SharedAttributionByteReserve) / MaxAttributionPerEndpoint
+			}
+			for ; p.id <= MaxAttributionPerEndpoint; p.id++ {
+				if !w.submit(p) {
+					t.Fatal("endpoint fill", p.id)
+				}
+			}
+			if mode == "packet limit" {
+				for i := MaxAttributionPerEndpoint; i < MaxAttributionPackets; i++ {
+					if !w.submit(job(uint32(i+1), 9000+i)) {
+						t.Fatal("global fill", i)
+					}
+				}
+			}
+			w.mu.Lock()
+			w.completedLocked(p.key(), time.Now())
+			if mode != "idle" {
+				w.waitingUDPKey, w.waitingUDPSize = p.key(), p.size
+				if mode == "other endpoint" {
+					w.waitingUDPKey = job(1, 8001).key()
+				}
+			}
+			w.mu.Unlock()
+			w.wg.Add(1)
+			go w.run(0)
+			select {
+			case got := <-notified:
+				if got != (mode == "matching") {
+					t.Fatalf("unexpected capacity notification state %v", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("batch did not freeze")
+			}
+		})
+	}
+}
+
 func TestUDPCoalescingFreezesOnlyBeforeObservation(t *testing.T) {
 	batches := make(chan []uint32, 4)
 	release := make(chan struct{})
