@@ -47,6 +47,7 @@ func (f Flow) Key() string {
 
 type Attribution struct {
 	WineUDPCheck                                                    *WineUDPCheck `json:"wine_udp_check,omitempty"`
+	udpReviewObserved                                               bool
 	singleUnreadableTable                                           bool
 	ReportedWine                                                    *WineConnectionReport  `json:"reported_wine,omitempty"`
 	DescriptorReadFailure                                           *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`
@@ -321,6 +322,7 @@ func Resolve(f Flow) (result Attribution) {
 		wanted[fmt.Sprintf("socket:[%d]", s.Inode)] = true
 	}
 	if len(wanted) == 0 {
+		a.udpReviewObserved = f.Protocol == "udp"
 		diagnosticNoSocket("resolve", f, sockets, begin)
 		return a
 	}
@@ -350,6 +352,7 @@ func Resolve(f Flow) (result Attribution) {
 	if !begin.IsZero() {
 		a.diagnosticRecheck = current
 	}
+	a.udpReviewObserved = f.Protocol == "udp" && reviewObservation(census, resolved, wanted)
 	finalizeAttribution(&a, wanted, covered, !resolved.Complete, current)
 	return a
 }

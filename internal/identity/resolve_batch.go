@@ -77,6 +77,7 @@ func ResolveBatch(flows []Flow) []Attribution {
 			union[k] = true
 		}
 		if len(w) == 0 {
+			out[i].udpReviewObserved = flows[i].Protocol == "udp"
 			diagnosticNoSocket("discovery_batch", flows[i], sockets, begin)
 			continue // no receiver: Resolve returns here without a census
 		}
@@ -98,6 +99,7 @@ func ResolveBatch(flows []Flow) []Attribution {
 			}
 		}
 		out[i].recordDescriptorReadFailure(census)
+		out[i].diagnosticIssues = resolved.Issues
 		covered[i] = collectOwners(&out[i], wanted[i], mine)
 	}
 	again, err := socketDumps.full()
@@ -106,6 +108,7 @@ func ResolveBatch(flows []Flow) []Attribution {
 			out[i].setReason(ReasonSocketCensusUnavailable, "socket recheck unavailable")
 			continue
 		}
+		out[i].udpReviewObserved = flows[i].Protocol == "udp" && reviewObservation(census, resolved, wanted[i])
 		finalizeAttribution(&out[i], wanted[i], covered[i], !resolved.Complete, receivers(again, flows[i]))
 	}
 	return out

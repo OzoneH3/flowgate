@@ -76,6 +76,7 @@ type refusedTable struct {
 }
 
 type HolderCensus struct {
+	inaccessibleByPermission int
 	// Partial observations from a table read failure never enter the holder set.
 	unreadableTGID  int
 	unreadableGroup *holderGroup
@@ -131,6 +132,7 @@ type holderTask struct {
 	rep    int // class representative TID; 0 for zombies
 }
 type holderGroup struct {
+	deniedFDRead        bool
 	excludedByGroupScan bool
 	matchedGroupSocket  bool
 	leaderClass         bool // only the live leader's class has a sharing proof
@@ -221,6 +223,9 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 				c.Inaccessible++
 			}
 			if code == "fd_table_unreadable" && g != nil {
+				if g.deniedFDRead && len(g.paths) == 0 && !g.matchedGroupSocket {
+					c.inaccessibleByPermission++
+				}
 				c.unreadableTGID = tgid
 				c.unreadableGroup = g
 			}
@@ -421,6 +426,7 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 			return g, "membership_changed"
 		}
 		if err != nil {
+			g.deniedFDRead = errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
 			return g, "fd_table_unreadable"
 		}
 	}
