@@ -157,12 +157,12 @@ try {
   assert.equal(await open('settingsMenu'), false);
   await page.locator('#extendedEnable').click();
   await page.locator('#confirmation').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#confirmTitle').textContent(), 'Start UDP monitoring');
+  assert.equal(await page.locator('#confirmTitle').textContent(), 'Start UDP measurement');
   assert.match(await page.locator('#confirmText').textContent(), /keeps running when you close the GUI/);
   assert.deepEqual(operations, []);
   await page.locator('#confirmYes').click();
 
-  const udpBadge = page.locator('#extendedBadge[aria-label="UDP monitoring: On"]');
+  const udpBadge = page.locator('#extendedBadge[aria-label="UDP measurement: On"]');
   await udpBadge.waitFor();
   const background = (button) => button.evaluate((node) => getComputedStyle(node).backgroundColor);
   await firewallBadge.hover();
@@ -171,8 +171,8 @@ try {
   await udpBadge.hover();
   assert.equal(await background(udpBadge), hoverColor);
   partial = true;
-  await page.locator('#extendedBadge[aria-label="UDP monitoring: On, partial coverage"]').waitFor();
-  assert.equal(await udpMenu.textContent(), 'UDP: On (partial)');
+  await page.locator('#extendedBadge[aria-label="UDP measurement: On (partial)"]').waitFor();
+  assert.equal(await udpMenu.textContent(), 'UDP measurement: On (partial)');
   await page.setViewportSize({ width: 800, height: 550 });
   await page.locator('#firewallMenuStatus').click();
   const firewallPanel = await page.locator('#controlMenu > .menu-panel').boundingBox();
@@ -185,14 +185,14 @@ try {
   assert.ok(await udpDetails.evaluate((node) => node.scrollHeight <= node.clientHeight));
   await page.locator('#extendedStop').click();
   await page.locator('#confirmation').waitFor({ state: 'visible' });
-  assert.equal(await page.locator('#confirmTitle').textContent(), 'Stop UDP monitoring');
+  assert.equal(await page.locator('#confirmTitle').textContent(), 'Stop UDP measurement');
   assert.match(await page.locator('#confirmText').textContent(), /live UDP rates will become unavailable/);
   await page.locator('#confirmNo').click();
   assert.deepEqual(operations, ['traffic-start']);
   await page.locator('#extendedBadge').click();
   await page.locator('#extendedStop').click();
   await page.locator('#confirmYes').click();
-  await page.locator('#extendedBadge[aria-label="UDP monitoring: Off"]').waitFor();
+  await page.locator('#extendedBadge[aria-label="UDP measurement: Off"]').waitFor();
   assert.deepEqual(operations, ['traffic-start', 'traffic-stop']);
   assert.equal(await page.locator('#controlMenu > summary').textContent(), 'FW: Both');
   activityAvailable = false;

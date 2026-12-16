@@ -156,8 +156,8 @@ function udpBadge(status) {
   const short = { disabled: 'Off', active: 'On', partial: 'On', unknown: 'Offline',
     unsupported: 'Unavailable' }[label] ?? (label.charAt(0).toUpperCase() + label.slice(1));
   const partial = status.partial || label === 'partial';
-  return { text: 'UDP: ' + short + (partial ? ' (partial)' : ''),
-    accessibleName: 'UDP monitoring: ' + short + (partial ? ', partial coverage' : '') };
+  return { text: 'UDP measurement: ' + short + (partial ? ' (partial)' : ''),
+    accessibleName: 'UDP measurement: ' + short + (partial ? ' (partial)' : '') };
 }
 
 async function waitForUdpBadge(page, calls, originalReady) {

@@ -15,11 +15,11 @@ test('active UDP menu focuses the live badge and captures its keyboard descripti
   assert.equal(state.udpBadgeReady, true);
   assert.equal(state.tooltipAnchor, 'extendedBadge');
   assert.deepEqual(state.steps, [
-    { wait: { selector: '#extendedBadge', text: 'UDP: On' } },
+    { wait: { selector: '#extendedBadge', text: 'UDP measurement: On' } },
     { press: '#monitoringMenu > summary' },
   ]);
   assert.deepEqual(state.ready, { selector: '#extendedStop', enabled: true });
-  assert.ok(state.expect.some((e) => e.selector === '#flowgateTooltip:popover-open' && e.text === 'UDP monitoring: On'));
+  assert.ok(state.expect.some((e) => e.selector === '#flowgateTooltip:popover-open' && e.contains === 'UDP measurement: On Counts bytes per UDP socket'));
 });
 
 test('protocol capture waits for both persistent actions on the selected request', () => {

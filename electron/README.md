@@ -25,9 +25,11 @@ set **Decision timeout (seconds)** from 2 to 60 for new requests.
 ### Temporary outgoing UDP
 
 Open **Temporary UDP** on the toolbar or **Pending requests → Manage**.
-**Active** is available even with no requests. The separate UDP monitor
-shows measurement availability. Temporary permissions require a supported
-network and the writable machine administrator connection.
+**Active** is available even with no requests. The **UDP measurement**
+indicator reports the optional byte collector. Hover or focus either indicator
+to check measurement, protection and permission status independently.
+Temporary permissions require a supported network and a writable machine
+administrator connection.
 
 * **Watch for traffic** asks about the first eligible service. Leave the port
   blank for first observed, or enter a service port. **Automatic reviews**,
@@ -90,7 +92,7 @@ setting leaves TCP admission unchanged.
 
 ## Read the traffic display
 
-The **UDP** menu controls extended monitoring independently of protection.
+The **UDP measurement** menu controls byte collection independently of protection.
 A dash or missing counter can mean unavailable measurements. For limits and
 priority, check the selected network and controller status. Saving settings
 can precede enforcement. See [measurements and shaping](../docs/TRAFFIC.md).

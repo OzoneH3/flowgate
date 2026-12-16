@@ -553,7 +553,12 @@ body.hide-chart #activityView > #trafficGraph {
   --udp-red: color-mix(in srgb, #fb6468 82%, var(--fg-text));
   font-variant-numeric: tabular-nums;
 }
-.udp-entry { flex: none; }
+.udp-entry { flex: none; white-space: nowrap; }
+@media (max-width: 1120px) {
+  #app > .toolbar { gap: 4px; }
+  #app .toolbar #search { min-width: 76px; }
+  #app .toolbar .desktop-menu > summary { padding-inline: 3px; }
+}
 .udp-strip, .udp-split, .udp-clock, .udp-dock, .udp-nav, .udp-inspector > h2 {
   display: flex;
   gap: 6px;

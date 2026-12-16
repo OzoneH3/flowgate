@@ -1,6 +1,7 @@
 import { connectionAnalysisPanel, setupConnectionAnalysis } from './connection-analysis-view';
 import { setupInspectorTabs } from './inspector-tabs';
 import { setupUDP } from './udp-view';
+import { updateUDPIndicators } from './udp-indicators';
 let udpPanel: ReturnType<typeof setupUDP> | undefined;
 import { setupTooltips } from './tooltip';
 import { updateConnectionStatus } from './status-slot';
@@ -1315,6 +1316,11 @@ function updateFirewallStatus() {
   const status = document.getElementById('firewallMenuStatus');
   if (!status) return;
   const firewall = firewallPresentation(state?.control);
+  updateUDPIndicators({ protection: !state?.control.connected
+    ? 'Firewall status unconfirmed. The controller is disconnected.'
+    : firewall.countdown === 'confirming expiry' ? 'Firewall status is being rechecked.'
+    : 'Firewall: ' + (firewall.status === 'Both' ? 'active in both directions' :
+       firewall.status === 'Incoming' ? 'active for incoming traffic' : firewall.status) + '.' });
   status.textContent = 'FW: ' + (firewall.countdown || firewall.status);
   status.title = firewall.detail;
   status.setAttribute('aria-label', 'Firewall: ' + (firewall.countdown || firewall.status));

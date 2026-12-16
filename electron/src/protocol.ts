@@ -332,6 +332,7 @@ export interface TrafficMonitor {
 }
 export interface ExtendedState {
   mode: 'daemon' | 'legacy';
+  collectorReason?: string;
   state: string;
   busy: boolean;
   message: string;

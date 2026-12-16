@@ -1,4 +1,5 @@
 import { accountLabel } from './accounts';
+import { measurementIndicator, updateUDPIndicators } from './udp-indicators';
 import { DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_SCALES } from './automatic-prompts';
 import { setupConnectionChecks } from './connection-checks-view';
 import { setupDecisionTimeout } from './decision-timeout-view';
@@ -562,7 +563,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   endpointUI = setupEndpointPermissions();
   for (const [id, label] of [
     ['settingsMenu', 'Settings'],
-    ['monitoringMenu', 'UDP monitor: …'],
+    ['monitoringMenu', 'UDP measurement: …'],
     ['controlMenu', 'Firewall'],
   ]) {
     const menu = node('details', '');
@@ -683,7 +684,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   }, 500);
   const tools = node('div', '');
   tools.className = 'extendedbar';
-  tools.innerHTML = `<button id="extendedEnable">Start UDP monitoring…</button><button id="extendedStop">Stop UDP monitoring…</button><span id="extendedStatus" role="status"></span>`;
+  tools.innerHTML = `<button id="extendedEnable">Start UDP measurement…</button><button id="extendedStop">Stop UDP measurement…</button><span id="extendedStatus" role="status"></span>`;
   document.querySelector('#monitoringMenu .menu-panel')!.append(tools);
   const perform = async (a: 'enable' | 'stop') => {
     try {
@@ -701,15 +702,15 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   badge.id = 'extendedBadge';
   // Focus can arrive before the first status poll. Give the tooltip a title
   // to watch so it updates in place when the status becomes available.
-  badge.title = 'UDP monitoring';
+  badge.title = 'UDP measurement · waiting for collector status';
   badge.setAttribute('aria-label', badge.title);
   const review = async (action: 'enable' | 'stop') => {
     try {
       const e = await window.flowgate.extendedState();
       const starting = action === 'enable';
       if (!(starting ? e.canEnable : e.canStop))
-        throw Error('UDP monitoring status changed. Review the current state in the UDP menu.');
-      const label = starting ? 'Start UDP monitoring' : 'Stop UDP monitoring';
+        throw Error('UDP measurement status changed. Review the current state in the measurement menu.');
+      const label = starting ? 'Start UDP measurement' : 'Stop UDP measurement';
       const text = starting
         ? 'FlowGate will measure UDP socket bytes across all peers. UDP measurements are separate from TCP measurements. Collection keeps running when you close the GUI. ' +
           (e.mode === 'daemon' ? 'The daemon handles the request without a sudo prompt.' : 'The legacy collector requires authentication in a separate terminal.')
@@ -728,15 +729,9 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
     extendedBusy = true;
     try {
       const e = await window.flowgate.extendedState(),
-        u = state?.observation.activity?.udp;
-      const label = e.mode === 'daemon' ? e.state : u?.state || 'disabled';
-      const partial = label === 'partial' || e.partial;
-      const short = label === 'active' || label === 'partial' ? 'On' : label === 'disabled' ? 'Off'
-        : label === 'unknown' ? 'Offline' : label === 'unsupported' ? 'Unavailable'
-        : label.charAt(0).toUpperCase() + label.slice(1);
-      badge.textContent = `UDP monitor: ${short}${partial ? ' (partial)' : ''}`;
-      badge.title = `UDP monitoring: ${short}${partial ? ' · partial coverage' : ''}`;
-      badge.setAttribute('aria-label', `UDP monitoring: ${short}${partial ? ', partial coverage' : ''}`);
+        u = state?.observation.connected ? state.observation.activity?.udp : undefined;
+      const label = e.mode === 'daemon' ? e.state : u?.state || 'unavailable';
+      updateUDPIndicators({measurement: measurementIndicator(e, u)});
       $('extendedStatus').textContent =
         e.mode === 'daemon'
           ? `${e.state}${e.partial ? ' · partial coverage' : ''} · Measurements: ${e.canView ? 'permitted' : 'not authorized'} · Collector control: ${e.canControl ? 'permitted' : 'read-only'}. ${e.message} ${extendedError}`
@@ -744,9 +739,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
       $<HTMLButtonElement>('extendedEnable').disabled = !e.canEnable;
       $<HTMLButtonElement>('extendedStop').disabled = !e.canStop;
     } catch (e) {
-      badge.textContent = 'UDP monitor: Unavailable';
-      badge.title = 'UDP monitoring status unavailable';
-      badge.setAttribute('aria-label', 'UDP monitoring: unavailable');
+      updateUDPIndicators({measurement: measurementIndicator()});
       $('extendedStatus').textContent = String(e);
       $<HTMLButtonElement>('extendedEnable').disabled = true;
       $<HTMLButtonElement>('extendedStop').disabled = true;

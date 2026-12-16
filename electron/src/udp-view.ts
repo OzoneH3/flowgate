@@ -1,4 +1,5 @@
 import type { UDPFrame, UDPIntent, UDPResult } from './udp-desk';
+import { permissionIndicator, updateUDPIndicators } from './udp-indicators';
 import type { Consent, Outcome, Preview, Review, Scope, State } from './temporary-udp';
 
 type Page = 'home' | 'review' | 'watch' | 'auto' | 'advance' | 'active' | 'history';
@@ -307,17 +308,22 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
     const live = watch > 0 && !frame.problem;
     promptCount = live && r?.state === 'pending' ? 1 : 0;
     const n = s?.permissions.length ?? 0;
-    entry.textContent = promptCount
-      ? 'UDP · Review'
-      : n
-        ? `UDP · ${n} active`
-        : r && live
-          ? 'UDP · Watching'
-          : s?.auto_review
-            ? 'UDP · Auto'
-            : 'Temporary UDP';
+    const fresh = timer(3000) > 0 && !frame.problem;
+    const active =
+      c && !c.refresh ? c.permissions.filter((p) => timer(p.remainingMs) > 0).length : 0;
+    updateUDPIndicators({
+      permissions: permissionIndicator(s, {
+        problem: frame.problem ? udpLabel(frame.problem) : undefined,
+        unavailable: s?.reason && udpLabel(s.reason),
+        auto: frame.auto,
+        fresh,
+        pending: !!promptCount,
+        waiting: live && r?.state === 'waiting',
+        active,
+      }),
+    });
     entry.classList.toggle('udp-attention', !!promptCount);
-    entry.classList.toggle('udp-live', n > 0 && !promptCount);
+    entry.classList.toggle('udp-live', active > 0 && !promptCount && fresh);
     reviewBtn.hidden = !r;
     reviewBtn.textContent = r
       ? `${r.state === 'waiting' ? 'Watching' : 'Unidentified'} · ${live ? timeLabel(watch) : 'Refreshing'}`

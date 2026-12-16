@@ -89,6 +89,7 @@ await build({
     'src/decision-log.ts',
     'src/temporary-udp.ts',
     'src/udp-desk.ts',
+    'src/udp-indicators.ts',
     'src/udp-view.ts',
     'src/evaluation-model.ts',
     'src/daemon-evaluation.ts',

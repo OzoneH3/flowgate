@@ -66,6 +66,7 @@ export class DaemonMonitoring {
       busy,
       state,
       partial: monitor?.partial || false,
+      collectorReason: monitor?.reason_code,
       canView: (primary ? c.permissions : o.permissions)?.can_view_measurements === true,
       canControl,
       canEnable:
