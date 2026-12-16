@@ -153,10 +153,12 @@ func (m *Evaluation) start(expected, request, profile string, continuous bool) (
 		m.mu.Unlock()
 		return m.Status(), lifecycleError("unavailable", "Daemon shutting down")
 	}
-	// Do not persist a profile the enrolled receiver cannot enforce.
-	if phasea.Live != nil && (!continuous || profile != "both") {
+	// Check before changing desired mode or allocating a new operation ID.
+	// Refusing a legacy cutover cannot claim a previous stopped session's
+	// cleanup token, even if the retired connection is still present.
+	if err := receiverPreflight(continuous, profile); err != nil {
 		m.mu.Unlock()
-		return m.Status(), lifecycleError("unavailable", receiverProfileReason)
+		return m.Status(), lifecycleError("unavailable", err.Error())
 	}
 	fromMonitoring := continuous && m.desiredMode == "monitoring"
 	if continuous {
@@ -401,11 +403,6 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 			m.finish(err, false)
 			return
 		}
-	} else if err := checkRetiredConnections(); err != nil {
-		// Disabling enrollment must not turn a former exception into a
-		// preserved ordinary connection during cutover.
-		m.finish(err, false)
-		return
 	}
 	if continuous {
 		if err := RecoverContinuous(m.dir); err != nil {

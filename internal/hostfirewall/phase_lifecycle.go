@@ -201,11 +201,25 @@ func finalizeRetirement() error {
 	return nil
 }
 
+func receiverPreflight(continuous bool, profile string) error {
+	if phasea.Live != nil {
+		if !continuous || profile != "both" {
+			return errors.New(receiverProfileReason)
+		}
+		return nil
+	}
+	return checkRetiredConnections()
+}
+
 // An unenrolled Start may proceed after every former exception has aged
 // out. This is observation only. The enrolled gate owns ledger mutation.
 func checkRetiredConnections() error {
+	return checkRetiredLedger(retiredFile, flows)
+}
+
+func checkRetiredLedger(file string, snapshot func() ([]ct.Flow, error)) error {
 	retired := map[string]bool{}
-	if data, err := os.ReadFile(retiredFile); err == nil {
+	if data, err := os.ReadFile(file); err == nil {
 		if err = json.Unmarshal(data, &retired); err != nil {
 			return err
 		}
@@ -218,7 +232,7 @@ func checkRetiredConnections() error {
 	if len(retired) == 0 {
 		return nil
 	}
-	fs, err := flows()
+	fs, err := snapshot()
 	if err != nil {
 		return err
 	}

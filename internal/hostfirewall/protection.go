@@ -104,8 +104,8 @@ func (m *Evaluation) ProtectionReadiness(profile string) (daemon.ProtectionStatu
 	if !validProfile(profile) {
 		return m.ProtectionStatus(), lifecycleError("invalid_request", "profile must be incoming or both")
 	}
-	if phasea.Live != nil && profile != "both" {
-		return m.ProtectionStatus(), lifecycleError("unavailable", receiverProfileReason)
+	if err := receiverPreflight(true, profile); err != nil {
+		return m.ProtectionStatus(), lifecycleError("unavailable", err.Error())
 	}
 	m.mu.Lock()
 	if m.cancel != nil || m.probing {
