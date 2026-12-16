@@ -14,6 +14,7 @@ type result struct {
 	reply   daemon.Response
 	err     error
 	started time.Time
+	draft   *submission // local correlation, never sent to the daemon
 }
 
 // Only the UI loop owns client state. Read calls never block input.
@@ -33,10 +34,14 @@ func newClient(path string) *client {
 }
 
 func (c *client) send(q daemon.Request) {
+	c.dispatch(q, nil)
+}
+
+func (c *client) dispatch(q daemon.Request, draft *submission) {
 	started := time.Now()
 	go func() {
 		r, err := c.call(q)
-		c.results <- result{q, r, err, started}
+		c.results <- result{query: q, reply: r, err: err, started: started, draft: draft}
 	}()
 }
 
@@ -60,6 +65,8 @@ func (c *client) watch(m *model) {
 func (c *client) apply(m *model, v result, now time.Time) {
 	r := v.reply
 	switch v.query.Operation {
+	case "decision-preview":
+		m.acceptDecisionPreview(v, now)
 	case "decision-log", "usage-history":
 		c.readingPage = false
 		m.acceptPage(v)
@@ -70,6 +77,33 @@ func (c *client) apply(m *model, v result, now time.Time) {
 		}
 		c.refresh()
 	case "decide":
+		tx := m.sending
+		if tx == nil || tx.request.Generation != v.query.Generation || tx.request.ID != v.query.ID ||
+			tx.request.PreviewToken != v.query.PreviewToken {
+			return
+		}
+		// A lost acknowledgement can follow a committed Remember. Only
+		// query the existing receipt. Neither path retries the decision.
+		if tx.rule != nil && m.live && m.generation == v.query.Generation &&
+			(v.err != nil && r.Version == 0 || r.ErrorCode == "snapshot_unavailable" || r.ErrorCode == "receipt_pending") {
+			m.note = "Checking decision receipt…"
+			c.send(daemon.Request{Version: 1, Operation: "decision-status", Generation: m.generation, PreviewToken: tx.request.PreviewToken})
+			return
+		}
+		m.finish(r, v.err)
+		c.refresh()
+	case "decision-status":
+		tx, receipt := m.sending, r.DecisionReceipt
+		if tx == nil || tx.rule == nil || tx.request.Generation != v.query.Generation || tx.request.PreviewToken != v.query.PreviewToken {
+			return
+		}
+		if v.err != nil || r.Error != "" || r.ErrorCode != "" || receipt == nil || receipt.State != "committed" ||
+			receipt.Preview.Token != tx.request.PreviewToken || receipt.Preview.EventID != tx.request.ID ||
+			receipt.Preview.Generation != tx.request.Generation || !sameRule(receipt.Preview.Rule, *tx.rule) {
+			r = daemon.Response{}
+		} else {
+			r.Decision, r.SavedRule = receipt.Decision, receipt.SavedRule
+		}
 		m.finish(r, v.err)
 		c.refresh()
 	case "upload-status":

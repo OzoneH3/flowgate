@@ -12,6 +12,10 @@ use `flowgate-tui --demo`. From a checkout, use `make tui` or
 `make tui TUI_FLAGS=--demo`. The installed client works without a desktop session.
 
 - `--demo` runs an offline simulation in memory. It never opens a daemon socket.
+  Try **P** for outgoing Wine UDP, **Tab** for incoming TCP or **Shift+Tab**
+  from the first request for unidentified traffic. A second request for the
+  same Wine application is answered externally after 45 seconds. Other
+  requests count down to expiry. **Esc**, then **r**, resets the demo.
 - `--read-only` displays live information and disables all submissions.
 - `--theme signal`, `--theme ocean`, `--theme ember` and `--theme light` select
   the initial palette. Signal is the default.
@@ -31,7 +35,7 @@ alone. Press **Enter** to save an edit or submit a selected decision.
 |---|---|---|
 | 1 | Activity | Inspect sockets, app identity, live rates and settings. Select a column to edit. |
 | 2 | Rules | Search the saved inventory. Inspect a rule with Tab or edit its action with Enter. |
-| 3 | Pending | Select a request, check both endpoints and press Enter to open one-time review. |
+| 3 | Pending | Browse the whole queue, select a request and press Enter for a full-width review. |
 | 4 | Decision Log | Use → for older records and ← to return. Search applies to the current page. Tab shows the request, rule, decision and submitted verdict when recorded. |
 | 5 | Statistics | Inspect live totals. Use ← → to switch between Live, 1h, 24h, 7d and 30d. Press **u** to switch between TCP and UDP history. |
 | 6 | Settings | Change the terminal theme, active filter, sort or details panel. Inspect daemon and controller status. |
@@ -46,21 +50,25 @@ Log does not observe delivery to the remote application.
 | Key | Dashboard | Permission review |
 |---|---|---|
 | ↑ ↓ or k j | Select an application or scroll the focused view | Choose an action |
-| Enter | Expand an app, open protocol sockets, or edit the selected column | Confirm the highlighted choice |
-| P | Open the earliest expiring request | Return to the dashboard |
+| Enter | Expand an app, open protocol sockets, or edit the selected column | Confirm the selection. Remember requires a preview first. |
+| P | Review the earliest expiring request | Return to the earliest request |
+| o | Review the selected app's earliest request | Toggle the service port when editing Remember |
 | Tab | Focus app details. Press again to return to the same row and column. | Next request |
 | Shift+Tab | Same as Tab on Activity | Previous request |
-| I | Same as Tab on the dashboard | |
-| ← → or h l | Move between the app name, P, UL, DL, IR and OR. Arrows stop at either end of the row. | Choose Later, Allow once or Deny once |
+| I | Same as Tab on the dashboard | Select a process when offered |
+| ← → or h l | Move between the app name, P, UL, DL, IR and OR. Arrows stop at either end of the row. | Choose Allow, Block or Later |
+| m | | Toggle Remember |
+| d | | Cycle through available rule durations |
+| z | | Select this zone or all networks when offered |
 | v | Toggle full-width Activity and split view. Tab opens details even when hidden. | |
 | g | Switch the graph scale between Auto and Sync. | |
 | `[` / `]` | Cycle through available interfaces for the graph. | |
 | Space | Expand or collapse a group or app. Enter on the name or a click on its [+] or [-] marker also works. | |
 | / | Filter the current list as you type. Enter keeps the filter, Ctrl+U clears the text and Esc cancels. | |
 | s / S | Cycle sort columns / reverse the order | |
-| a | Toggle active applications only | |
-| t | Cycle themes | |
-| PgUp PgDn | Scroll app details one page | |
+| a | Toggle active applications only | Toggle the remote address when editing Remember |
+| t | Cycle themes | Toggle the protocol when editing Remember |
+| PgUp PgDn | Scroll app details one page | Read long paths, scope text and warnings |
 | Esc | Return to the list, then clear the selection and message | Close without a decision |
 | Home / End | Jump to the first or last row, or scroll focused details to the top or bottom | |
 | R | Refresh, or reset the demo | |
@@ -70,8 +78,9 @@ Log does not observe delivery to the remote application.
 Click a tab or row to select it, click an Activity heading to sort, and
 scroll the wheel over a list or its details. The panel borders show clickable
 shortcuts when space permits. For example, **a All** switches to **a Active**
-and **s** cycles the sort column. Click the pending count to see the queue
-or **p Review** to open the earliest request. Double-click a setting to open
+and **s** cycles the sort column. The **PENDING** count, **Pending** inspector
+tab and **p Review** banner open the earliest request. Click a pending app's
+name to review its first matching request. Double-click a setting to open
 its editor. Click an option to select it. Confirmation stays on the keyboard.
 The terminal discards bracketed paste. **Esc** clears an applied search
 when the list has focus. Press **?** and use the arrows to scroll help.
@@ -186,20 +195,43 @@ and review it again. A lost acknowledgement leaves the result unknown.
 
 ## Reviewing a request
 
-Review starts on **Later**. This leaves the request pending until the normal
-deadline and advances to another request if one is waiting. The selected ID
-stays fixed through queue reordering. Switching cards resets the highlighted
-action. Resizing also resets the choice. If the full request does not fit,
-enlarge the terminal before deciding.
+New requests leave focus where it is. **P** opens the inspector next to the
+live graph and application list, including when Activity was full width.
+**Esc** or **App details** leaves the request pending and restores the
+previous layout. Small terminals and the **3 Pending** tab use a full-width
+review. Page through long scopes with **PgDn** or the wheel before confirming.
 
-The client sends one `decide` for one current request ID, its daemon
-generation and scope `once`. The displayed scope comes from the daemon.
-Read the UDP lease and queued-datagram details before confirming. For a
-local connection, each direction is independent. Use the desktop for a
-paired decision, a process permission, remembering a request, or Wine requests
-requiring wider consent. Missing identity evidence never creates authority.
+Review starts on **Later**. Enter on Later leaves the request pending until
+its deadline and advances if another request is waiting. The request ID stays
+fixed through queue reordering. A resolved request advances to the next one.
+Switching requests or resizing clears the choice. An empty queue closes review.
+
+Click an action or use the arrows to select it. Only **Enter** can submit.
+Without Remember, **Allow** or **Block** uses the daemon's **Once** scope
+for one request ID and generation. Read the displayed UDP lease and queue
+details. Some approvals cover only future sends. A local connection has
+separate decisions for each direction.
+
+**Remember** starts with the exact peer address, service port and protocol.
+The service port is local for incoming traffic and remote for outgoing traffic.
+The current zone and a one-hour duration are selected when available. Change
+only the fields shown as editable. A process rule requires all networks and
+ends when the process exits or the backend restarts. A persistent application
+rule has no time limit. Older previews may have fixed connection fields.
+
+After selecting Allow or Block with Remember, press **Enter** for the daemon
+preview. Check the duration, target, network, any replacement rule and the
+effect on other matching requests. Press **Enter** again to confirm. Changing
+the choice or scope invalidates the preview. A refusal never submits a
+different scope. Use the desktop for paired decisions or wider Wine consent.
+
+Unidentified requests show the available attribution reason. This client
+cannot grant a temporary machine-wide permission. The offline example shows
+the review deadline, first packet window and possible future duration
+separately. Live review uses only information supplied for the request.
+The TUI makes no hostname lookups.
 
 The daemon rechecks the owner, current policy and deadline. A successful
-answer confirms the daemon's decision only. A timeout, unverifiable reply
-or failed snapshot publication leaves the outcome unknown. The terminal
-never resubmits automatically. Check the Decision Log before acting again.
+answer confirms the daemon's decision only. If a Remember reply is lost, the
+terminal can check its receipt once. It never resubmits automatically. If the
+outcome remains unknown, check the Decision Log before acting again.

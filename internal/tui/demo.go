@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"net/netip"
+	"slices"
+	"strings"
 	"time"
 
 	"flowgate/internal/accounting"
@@ -22,25 +24,44 @@ func (m *model) resetDemo(now time.Time) {
 	m.theme, m.noMouse, m.noColor, m.syncScale = theme, mouse, plain, syncScale
 	m.canRules, m.canShape, m.role = !m.readOnly, !m.readOnly, "demo"
 	m.mode = "Simulated"
+	m.caps = []string{daemon.DecisionZoneCapability, daemon.DecisionRememberFieldsCapability}
+	m.zoneRevision = "demo-zones"
+	m.demoResolveAt = now.Add(45 * time.Second)
 	m.log = &decisionlog.Page{Scope: "Simulated", Health: decisionlog.Health{State: "offline"}}
-	add := func(name, kind, direction, proto, local, remote string) {
+	add := func(name, kind, direction, proto, local, remote string, pid int) {
 		f, _ := identity.ParseFlow(proto, direction, local, remote)
+		f.NetworkScope = identity.NetworkScope{State: "known", Zone: "internet", Revision: m.zoneRevision}
+		f.Interface = 1
 		app := identity.Application{Name: name, Kind: kind, Key: "demo-" + name, Executable: "/opt/demo/" + name, Revision: "demo"}
-		scope := "Once · this TCP connection only. No saved rule."
+		scope := "One TCP connection only. No saved rule."
 		if kind == "wine" {
 			app.Prefix = "/demo/prefix-A"
 			app.Executable += "/client.exe"
+			app.Runtime = "Wine / Proton"
 		}
 		if proto == "udp" {
-			scope = "Once · this UDP tuple for 30 seconds. No saved rule."
+			scope = "Allow future sends (30s). Queued packets discarded."
 		}
 		e := daemon.Event{ID: fmt.Sprint(len(m.pending) + 41), State: "awaiting-decision", Flow: f,
-			Attribution:   identity.Attribution{Application: &app, Owners: []identity.Process{{UID: 1000}}, Fingerprint: app.Key},
-			ScopePreviews: map[string]string{"once": scope}, Deadline: now.Add(5 * time.Minute)}
+			FirstSeen: now, Rule: name + "-" + direction,
+			AskRule: &daemon.RuleVersionRef{ID: name + "-" + direction, Version: 1},
+			Attribution: identity.Attribution{Application: &app, Status: "directly-associated", VisibilityComplete: true,
+				Owners: []identity.Process{{UID: 1000, PID: pid, Application: app}}, Fingerprint: app.Key},
+			ScopePreviews: map[string]string{"once": scope, "application": "Timed rule", "persistent": "Until removed"},
+			Deadline:      now.Add(time.Duration(90+30*len(m.pending)) * time.Second)}
+		filt := policy.Remembered(f, e.Attribution)
+		e.RememberedFilter = &filt
 		m.pending = append(m.pending, e)
 	}
-	add("Atlas", "wine", "outgoing", "udp", "192.0.2.10:52318", "203.0.113.7:4040")
-	add("Beacon", "native", "incoming", "tcp", "192.0.2.10:8443", "198.51.100.8:52003")
+	add("Atlas", "wine", "outgoing", "udp", "192.0.2.10:52318", "203.0.113.7:4040", 6729)
+	add("Beacon", "native", "incoming", "tcp", "192.0.2.10:8443", "198.51.100.8:52003", 9421)
+	add("Atlas", "wine", "outgoing", "udp", "192.0.2.10:52321", "203.0.113.7:4041", 6729)
+	flow, _ := identity.ParseFlow("udp", "outgoing", "192.0.2.10:55204", "203.0.113.42:443")
+	flow.NetworkScope = m.pending[0].Flow.NetworkScope
+	flow.Interface = 2
+	m.pending = append(m.pending, daemon.Event{ID: "44", Flow: flow, State: "awaiting-decision", FirstSeen: now,
+		Deadline: now.Add(3 * time.Minute), Reason: "Ownership unavailable",
+		Attribution: identity.Attribution{Status: "unidentified", Reason: "Multiple socket holders. No verified application."}})
 	socket := func(proto, local, remote, zone string) identity.ActivityRow {
 		return identity.ActivityRow{
 			Socket:       identity.Socket{Protocol: proto, Local: netip.MustParseAddrPort(local), Remote: netip.MustParseAddrPort(remote), State: 1},
@@ -61,8 +82,8 @@ func (m *model) resetDemo(now time.Time) {
 			usage:     &accounting.Entry{Downloaded: "13094341", Uploaded: "18444"},
 			endpoints: []string{socketSummary(syncTCP)}},
 		{id: "updater", name: "Updater", proto: "TCP", state: "Blocked"},
-		{id: "41", name: "Atlas", proto: "UDP", state: "Pending"},
-		{id: "42", name: "Beacon", proto: "TCP", state: "Pending"},
+		{id: "41", name: "Atlas", proto: "UDP", state: "Idle"},
+		{id: "42", name: "Beacon", proto: "TCP", state: "Idle"},
 	}
 	var rules []policy.Rule
 	save := func(name, dir, action, proto string, port uint16) {
@@ -161,6 +182,11 @@ func (m *model) demoSample(start, end time.Time) rate {
 func (m *model) tickDemo(t time.Time) {
 	start := m.updated
 	m.updated = t
+	if !m.demoResolveAt.IsZero() && !t.Before(m.demoResolveAt) {
+		m.demoResolveAt = time.Time{}
+		m.pending = slices.DeleteFunc(m.pending, func(e daemon.Event) bool { return e.ID == "43" })
+		m.reconcileReview("Demo · answered in another client")
+	}
 	m.limits.sampled = t
 	v := m.demoSample(start, t)
 	// Vary the two directions separately, keeping both app and socket
@@ -177,6 +203,54 @@ func (m *model) tickDemo(t time.Time) {
 	m.filterApps()
 }
 
+// Exercise the real preview and receipt checks with local, simulated replies.
+func (m *model) demoPreview(tx *submission, now time.Time) {
+	q, e := tx.request, tx.event
+	if q.Remember == nil {
+		q.Remember = &daemon.RememberFields{Address: true, Port: true, Protocol: true}
+		if q.Scope == "application" {
+			q.DurationSeconds = 3600
+		}
+	}
+	f := policy.Remembered(e.Flow, e.Attribution)
+	if !q.Remember.Address {
+		f.RemoteAddress = "*"
+	}
+	if !q.Remember.Port {
+		f.LocalPort, f.RemotePort = 0, 0
+	}
+	if !q.Remember.Protocol {
+		f.Protocol = "*"
+	}
+	if q.NetworkZone != "any" {
+		f.NetworkZone = q.NetworkZone
+	}
+	rule := policy.Rule{ID: "simulated-" + e.ID, Schema: 2, Version: 1, Executable: e.Attribution.Application.KeyPath(),
+		Action: q.Action, Filter: f, Created: now}
+	life := "until disabled or removed"
+	if q.DurationSeconds > 0 {
+		rule.Expires = now.Add(time.Duration(q.DurationSeconds) * time.Second)
+		life = "for " + durationLabel(q.DurationSeconds)
+	}
+	port := "any port"
+	if f.RemotePort != 0 {
+		port = fmt.Sprintf("remote port %d", f.RemotePort)
+	}
+	if f.LocalPort != 0 {
+		port = fmt.Sprintf("local port %d", f.LocalPort)
+	}
+	p := daemon.DecisionPreview{Token: "offline-" + e.ID, Generation: q.Generation, EventID: q.ID, Action: q.Action,
+		Scope: q.Scope, NetworkZone: q.NetworkZone, ZoneRevision: q.ZoneRevision, ConnectionNetwork: e.Flow.NetworkScope,
+		Remember: *q.Remember, DurationSeconds: q.DurationSeconds, Rule: rule, ExpiresAt: now.Add(30 * time.Second),
+		Summary: fmt.Sprintf("%s %s · %s %s · %s · %s · %s network · %s", strings.ToUpper(q.Action), e.Attribution.Application.Name,
+			f.Direction, f.Protocol, f.RemoteAddress, port, q.NetworkZone, life),
+		ScopePreview: "This user and program, including updates. Keeps the existing Ask rule."}
+	if p.ExpiresAt.After(e.Deadline) {
+		p.ExpiresAt = e.Deadline
+	}
+	m.acceptDecisionPreview(result{query: tx.request, draft: tx, reply: daemon.Response{Version: 1, Generation: m.generation, DecisionPreview: &p}}, now)
+}
+
 func (m *model) demoAnswer() {
 	e := m.sending.event
 	e.Rule = "once:" + e.ID
@@ -186,18 +260,39 @@ func (m *model) demoAnswer() {
 		e.State = "allowed"
 		label = "Allowed"
 	}
-	for i := range m.sourceApps {
-		if m.sourceApps[i].id == e.ID {
-			m.sourceApps[i].state = label
+	reply := daemon.Response{Version: 1, Generation: m.generation, Decision: &e, SavedRule: m.sending.rule}
+	if r := reply.SavedRule; r != nil {
+		e.Rule = r.ID
+		m.inventory = append(m.inventory, *r)
+		// In the demo only, let the policy evaluator settle any other
+		// matching requests. Live settlement comes solely from the API.
+		for _, other := range m.pending {
+			if other.ID == e.ID || other.Attribution.Principal() == nil {
+				continue
+			}
+			action, id, _ := policy.Evaluate(m.inventory, other.Flow, other.Attribution, m.updated)
+			if id == r.ID && action == r.Action {
+				reply.Settled = append(reply.Settled, daemon.SettledRequest{ID: other.ID, State: e.State, Rule: id})
+			}
+		}
+		m.rules = savedRules(daemon.Response{Rules: m.inventory, ServerTime: m.updated})
+		for i := range m.sourceApps {
+			m.rules.describe(&m.sourceApps[i])
 		}
 	}
-	m.filterApps()
 	app, _, _ := subject(e)
 	m.log.Records = append([]decisionlog.Record{{ID: "demo-" + e.ID, Sequence: e.ID, Time: m.updated, Kind: "final", RequestID: e.ID,
 		Application: &decisionlog.Application{Name: app.Name},
-		Decision:    &decisionlog.Decision{Action: m.sending.request.Action, Source: "user", Scope: "once"},
+		Decision:    &decisionlog.Decision{Action: m.sending.request.Action, Source: "user", Scope: m.sending.request.Scope},
 		Verdict:     &decisionlog.Verdict{State: "none"}}}, m.log.Records...)
-	m.finish(daemon.Response{Version: 1, Generation: m.generation, Decision: &e}, nil)
+	m.finish(reply, nil)
+	for i := range m.sourceApps {
+		row := &m.sourceApps[i]
+		if sameApplication(row.app, app) && m.pendingFor(row) < 0 {
+			row.state = label
+		}
+	}
+	m.filterApps()
 	m.note = "Demo · " + m.note
 }
 
@@ -253,4 +348,18 @@ func (m *model) demoEditReply(q daemon.Request, now time.Time) daemon.Response {
 			Caps: e.desiredCaps(), UploadBudget: c.UploadBudget, DownloadBudget: c.DownloadBudget}
 	}
 	return r
+}
+
+// Illustrate unavailable production metadata only inside the offline demo.
+func demoFacts(e daemon.Event) requestFacts {
+	switch e.ID {
+	case "41", "43":
+		return requestFacts{hostname: "relay.example"}
+	case "42":
+		return requestFacts{hostname: "peer.example"}
+	case "44":
+		return requestFacts{network: &networkNotice{held: 1, firstEnd: e.FirstSeen.Add(15 * time.Second), futureDuration: "2 min · example",
+			warning: "An unknown app may have a hidden Block or Ask rule. Replies require the same socket."}}
+	}
+	return requestFacts{}
 }

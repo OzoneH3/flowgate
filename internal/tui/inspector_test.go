@@ -229,7 +229,7 @@ func TestInspectorNavigation(t *testing.T) {
 	if v := page(124); !strings.Contains(v, "/opt/demo/Updater") {
 		t.Fatal(v)
 	}
-	if len(m.pending) != 2 || m.sending != nil {
+	if len(m.pending) != 4 || m.sending != nil {
 		t.Fatal("inspection touched pending requests")
 	}
 }

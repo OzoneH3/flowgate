@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"flowgate/internal/daemon"
 )
 
 // Each selected control also has a visible marker in monochrome.
@@ -65,10 +67,12 @@ type cell struct {
 }
 
 type screen struct {
-	w, h  int
-	cells []cell
-	theme int
-	hits  []target
+	w, h       int
+	cells      []cell
+	theme      int
+	hits       []target
+	reviewed   *daemon.Event
+	generation string
 }
 
 const maxWidth = 240
@@ -140,7 +144,7 @@ func (s *screen) shortcuts(hint string) {
 		ink := text
 		switch word {
 		case "←", "→", "↑", "↓", "↑↓", "←→", "Enter", "Space/Enter", "Tab", "Esc", "PgDn", "PgUp/Dn", "Ctrl+U",
-			"?", "/", "a", "p", "q", "r", "s", "u", "v", "2":
+			"?", "/", "a", "p", "q", "r", "s", "u", "v", "2", "m", "o", "d", "Shift+Tab", "PgUp/PgDn":
 			ink = cyan
 		}
 		s.put(x, y, word, ink, inset, ink == cyan)
@@ -155,7 +159,9 @@ func (s *screen) fill(y int, c color) {
 func (s *screen) frame(x, y, w, h int, title string, edge, back color) {
 	bar := strings.Repeat("─", w-2)
 	s.put(x, y, "╭"+bar+"╮", edge, bg, false)
-	s.caption(x+2, y, clip(title, w-6), edge, text, false)
+	if title != "" {
+		s.caption(x+2, y, clip(title, w-6), edge, text, false)
+	}
 	for j := 1; j < h-1; j++ {
 		s.put(x, y+j, "│"+strings.Repeat(" ", w-2)+"│", edge, back, false)
 	}

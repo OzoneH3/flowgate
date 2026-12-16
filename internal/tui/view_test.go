@@ -19,7 +19,14 @@ func TestFullIPv6TupleAndScope(t *testing.T) {
 	m.update(r, now)
 	m.openCard(0)
 	s, ok := m.render(65, 20, now)
-	if !ok || !strings.Contains(plain(s), e.Flow.Remote.String()) || !strings.Contains(plain(s), e.Flow.Local.String()) || !strings.Contains(plain(s), "discarded.") {
+	if !strings.Contains(plain(s), e.Flow.Remote.String()) || !strings.Contains(plain(s), e.Flow.Local.String()) {
+		t.Fatal(plain(s))
+	}
+	if !ok {
+		m.key("pgdn", now, false)
+		s, ok = m.render(65, 20, now)
+	}
+	if !ok || !strings.Contains(plain(s), "discarded.") {
 		t.Fatal(plain(s))
 	}
 }
@@ -51,15 +58,23 @@ func TestReviewLayoutAndSizeGuard(t *testing.T) {
 		s, can = m.render(w, h, now)
 		txt := plain(s)
 		if w < minWidth || h < minHeight {
-			if can || strings.Contains(txt, "[Allow once]") {
+			if can || strings.Contains(txt, "[Allow]") {
 				t.Fatal("unsafe small display")
 			}
 			continue
 		}
-		if !can {
-			t.Fatalf("card should fit %dx%d:\n%s", w, h, txt)
+		for i := 0; !can && i < 4; i++ {
+			if !strings.Contains(plain(s), "PgDn") || m.key("enter", now, can) != nil {
+				t.Fatal("incomplete scope must be paged before submission", plain(s))
+			}
+			m.key("pgdn", now, false)
+			s, can = m.render(w, h, now)
+			txt += plain(s)
 		}
-		for _, key := range []string{"OFFLINE DEMO", "Connection permission", "OUTGOING", "UDP", "Atlas", "/demo/prefix-A", "192.0.2.10:52318", "203.0.113.7:4040", "[Allow once]", "Deny once"} {
+		if !can {
+			t.Fatalf("could not read complete scope at %dx%d:\n%s", w, h, txt)
+		}
+		for _, key := range []string{"OFFLINE DEMO", "OUTGOING", "UDP", "Atlas", "/demo/prefix-A", "192.0.2.10:52318", "203.0.113.7:4040", "[Allow]", "Block", "Once"} {
 			if !strings.Contains(txt, key) {
 				t.Fatalf("missing %q at %dx%d:\n%s", key, w, h, txt)
 			}
@@ -70,7 +85,7 @@ func TestReviewLayoutAndSizeGuard(t *testing.T) {
 	}
 	m.card.Attribution.Application.Prefix = strings.Repeat("x", 1300)
 	s, can := m.render(80, 24, now)
-	if can || !strings.Contains(plain(s), "Enlarge") || m.key("enter", now, can) != nil {
+	if can || !strings.Contains(plain(s), "PgDn") || m.key("enter", now, can) != nil {
 		t.Fatal("allowed a clipped scope")
 	}
 }
@@ -118,7 +133,7 @@ func TestIncomingReviewAndInspect(t *testing.T) {
 	m.key("right", now, false)
 	m.key("tab", now, false)
 	s, can := m.render(80, 24, now)
-	if !can || !strings.Contains(plain(s), "INCOMING  /  TCP") || !strings.Contains(plain(s), "[Later]") {
+	if !can || !strings.Contains(plain(s), "INCOMING TCP") || !strings.Contains(plain(s), "[Later]") {
 		t.Fatal(plain(s))
 	}
 }

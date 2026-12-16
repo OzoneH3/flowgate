@@ -33,7 +33,8 @@ func (s *screen) at(x, y int) target {
 }
 
 func (m *model) mouse(s *screen, seq string, now time.Time) {
-	if s == nil || m.noMouse || m.searching || !m.live || m.sending != nil || m.card != nil {
+	m.expire(now)
+	if s == nil || m.noMouse || m.searching || !m.live || m.sending != nil || s.generation != m.generation || s.reviewed != m.card {
 		return
 	}
 	parts := strings.Split(seq, ";")
@@ -54,6 +55,45 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 			e.offset = max(0, e.offset-1)
 		} else if parts[0] == "65" {
 			e.offset = min(e.last, e.offset+1)
+		}
+		return
+	}
+	if !m.help && parts[0] == "0" && hit.kind == "review" {
+		if len(m.pending) == 0 {
+			m.note = "No pending requests"
+		}
+		if i := slices.IndexFunc(m.pending, func(e daemon.Event) bool { return e.ID == hit.id }); i >= 0 {
+			m.openCard(i)
+		}
+		return
+	}
+	if m.card != nil && !m.help {
+		// Never pass a mouse event through to a rule editor, or commit a
+		// permission here. Enter must follow a freshly drawn selection.
+		switch parts[0] {
+		case "64":
+			m.review.offset = max(0, m.review.offset-1)
+		case "65":
+			m.review.offset = min(m.review.last, m.review.offset+1)
+		case "0":
+			switch hit.kind {
+			case "action":
+				m.selectDecision(hit.value)
+			case "review-key":
+				m.reviewKey(hit.id, now, false)
+			case "key":
+				m.key(hit.id, now, false)
+			case "app-details":
+				m.closeCard()
+			case "tab":
+				if tab(hit.value) == pendingTab {
+					m.cursor[pendingTab] = m.card.ID
+				}
+				m.closeCard()
+				if tab(hit.value) != m.tab {
+					m.switchTo(tab(hit.value))
+				}
+			}
 		}
 		return
 	}
@@ -95,9 +135,9 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		if m.tab == activityTab {
 			m.changeSort(sortKey(hit.value))
 		}
-	case "review":
-		if i := slices.IndexFunc(m.pending, func(e daemon.Event) bool { return e.ID == hit.id }); i >= 0 {
-			m.openCard(i)
+	case "app-details":
+		if m.tab == activityTab {
+			m.paneFocus = true
 		}
 	case "app", "pane", "branch":
 		if m.tab != activityTab || !slices.ContainsFunc(m.tree.rows, func(a *appRow) bool { return a.id == hit.id }) {

@@ -8,6 +8,8 @@ import (
 
 const splitWidth = 80
 
+func inspectorWidth(w int) int { return min(60, max(30, w/3)) }
+
 func paneBorder(focused bool) color {
 	if focused {
 		return cyan
@@ -27,7 +29,7 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	row := m.currentRow()
 	if row != nil && !m.hidePane {
 		if w >= splitWidth {
-			right := min(60, max(30, w/3))
+			right := inspectorWidth(w)
 			s.appInfo(m, row, w-right, right, h, now)
 			w -= right + 1
 		} else if m.paneFocus {
@@ -56,6 +58,9 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		hint = "←→ column  Enter edit " + fieldNames[m.column] + "  Tab details  Esc back"
 	} else if row != nil && len(row.protocols) > 0 {
 		hint = "↑↓ row  Space/Enter TCP + UDP  ←→ column  Tab details"
+	}
+	if m.pendingFor(row) >= 0 {
+		hint = "o review app  Enter sockets  Tab details  p earliest  ? help"
 	}
 	if m.paneFocus {
 		hint = "↑↓ scroll  PgUp/Dn page  Tab list  Esc back  p pending  q"
@@ -106,21 +111,25 @@ func stateInk(state string) color {
 func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	title := "Applications"
 	idx := m.rowIndex()
-	if idx >= 0 && m.tree.rows[idx].appNumber > 0 {
+	if m.card == nil && idx >= 0 && m.tree.rows[idx].appNumber > 0 {
 		title += fmt.Sprintf("  %d/%d", m.tree.rows[idx].appNumber, m.tree.appCount)
 	}
-	edge := paneBorder(!m.paneFocus)
+	edge := paneBorder(!m.paneFocus && m.card == nil)
 	s.frame(0, y, w, h, title, edge, bg)
 	left := width(title) + 5
-	right := s.borderKey(left, w-2, y, "s", m.sortArrow()+" "+sortNames[m.order], edge, false)
 	filter := "All"
 	if m.active {
 		filter = "Active"
 	}
-	right = s.borderKey(left, right, y, "a", filter, edge, m.active)
-	right = s.borderKey(left, right, y, "/", "filter", edge, m.search[activityTab] != "")
-	if m.hidePane && w >= splitWidth {
-		s.borderKey(left, right, y, "v", "split", edge, false)
+	if m.card != nil {
+		s.caption(w-4-width(sortNames[m.order])-2, y, m.sortArrow()+" "+sortNames[m.order], edge, muted, false)
+	} else {
+		right := s.borderKey(left, w-2, y, "s", m.sortArrow()+" "+sortNames[m.order], edge, false)
+		right = s.borderKey(left, right, y, "a", filter, edge, m.active)
+		right = s.borderKey(left, right, y, "/", "filter", edge, m.search[activityTab] != "")
+		if m.hidePane && w >= splitWidth {
+			s.borderKey(left, right, y, "v", "split", edge, false)
+		}
 	}
 	name, up := 3, w-2
 	ruleW, limitW, rateW := 6, 6, 8
@@ -204,10 +213,22 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		yy := y + 2 + j
 		s.target(1, yy, w-2, 1, "app", 0, row.id)
 		back := bg
-		focused := start+j == idx
-		if focused {
+		focused := start+j == idx && m.card == nil
+		pending := m.pendingFor(row)
+		matchesCard := m.card != nil && pending >= 0 && pendingMatches(row, *m.card)
+		ink := text
+		if matchesCard {
+			ink, back = amber, panel
+			s.put(1, yy, "›"+strings.Repeat(" ", w-3), amber, back, true)
+		} else if focused {
 			back = panel
 			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
+		}
+		if pending >= 0 {
+			s.target(1, yy, w-2, 1, "review", 0, m.pending[pending].ID)
+			if !matchesCard && !focused {
+				s.put(1, yy, "!", amber, back, true)
+			}
 		}
 		s.right(down, yy, row.rateText(row.rate.down, rateW), cyan, back, false)
 		s.right(up, yy, row.rateText(row.rate.up, rateW), lime, back, false)
@@ -268,12 +289,16 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 			s.target(indent, yy, len(marker), 1, "branch", 0, row.id)
 			indent += len(marker) + 1
 		}
-		s.put(indent, yy, clip(row.name, flow-indent-1), text, back, focused)
+		s.put(indent, yy, clip(row.name, flow-indent-1), ink, back, focused || matchesCard)
 		if flow != priority {
 			s.put(flow, yy, row.proto, muted, back, false)
 		}
 		if flow+5 < priority {
-			s.put(flow+5, yy, row.state, stateInk(row.state), back, false)
+			state := row.state
+			if pending >= 0 {
+				state = "Pending"
+			}
+			s.put(flow+5, yy, state, stateInk(state), back, false)
 		}
 		l, _ := m.limits.lookup(row, now)
 		p, u, d, ink := l.labels(m.limits.support, limitW)

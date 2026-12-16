@@ -155,8 +155,8 @@ func TestCompactDashboardStatus(t *testing.T) {
 	m.resetDemo(now)
 	s, _ := m.render(minWidth, minHeight, now)
 	lines := strings.Split(plain(s), "\n")
-	if !strings.Contains(lines[0], "OFFLINE DEMO · read-only") || !strings.Contains(lines[0], "PENDING 2") ||
-		!strings.Contains(lines[minHeight-3], m.pending[0].Flow.Remote.String()) || !strings.Contains(lines[minHeight-3], "300s") {
+	if !strings.Contains(lines[0], "OFFLINE DEMO · read-only") || !strings.Contains(lines[0], "PENDING 4") ||
+		!strings.Contains(lines[minHeight-3], m.pending[0].Flow.Remote.String()) || !strings.Contains(lines[minHeight-3], "90s") {
 		t.Fatal(plain(s))
 	}
 	if timeLeft(now, now) != "0s" || timeLeft(now.Add(time.Millisecond), now) != "1s" || timeLeft(now.Add(-time.Millisecond), now) != "0s" {
@@ -172,8 +172,8 @@ func TestCompactDashboardStatus(t *testing.T) {
 	}
 	x := width(strings.SplitN(header, "PENDING", 2)[0])
 	m.mouse(s, fmt.Sprintf("0;%d;1", x+1), now)
-	if m.tab != pendingTab || m.sending != nil || m.card != nil {
-		t.Fatal("pending heading did not open the queue")
+	if m.tab != activityTab || m.sending != nil || m.card == nil || m.card.ID != m.pending[0].ID || m.choice != 0 {
+		t.Fatal("pending heading did not open the earliest request")
 	}
 }
 

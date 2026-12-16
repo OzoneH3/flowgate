@@ -249,12 +249,12 @@ func TestColumnEditorsAndScope(t *testing.T) {
 	do("right", "enter", "right", "enter", "right", "enter", "left", "enter")
 	in, _ := m.apps[0].saved.label(true, true)
 	out, _ := m.apps[0].saved.label(false, true)
-	if in != "Allow" || out != "Block" || len(m.pending) != 2 {
+	if in != "Allow" || out != "Block" || len(m.pending) != 4 {
 		t.Fatal(in, out, m.note)
 	}
 	do("down", "enter", "right", "enter")
 	out, _ = m.apps[1].saved.label(false, true)
-	if m.editor != nil || out != "Allow+1" || len(m.inventory) != 8 || len(m.pending) != 2 {
+	if m.editor != nil || out != "Allow+1" || len(m.inventory) != 8 || len(m.pending) != 4 {
 		t.Fatal(out, m.note)
 	}
 }

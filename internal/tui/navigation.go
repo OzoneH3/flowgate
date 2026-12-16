@@ -255,7 +255,7 @@ func (s *screen) tabs(m *model) {
 	right := s.w - 2
 	for _, control := range []struct{ key, name string }{{"?", "help"}, {"t", "theme"}} {
 		label := control.key + " " + control.name
-		if right-width(label) < x || control.key == "t" && m.noColor {
+		if right-width(label) < x || control.key == "t" && (m.noColor || m.review.remember) {
 			continue
 		}
 		right -= width(label)
@@ -275,6 +275,15 @@ func (m *model) navKey(key string, now time.Time) bool {
 	case "p":
 		m.openCard(0)
 		return true
+	case "o":
+		if m.tab == activityTab && !m.details {
+			if i := m.pendingFor(m.currentRow()); i >= 0 {
+				m.openCard(i)
+			} else {
+				m.note = "No matching request for this application"
+			}
+			return true
+		}
 	case "r":
 		if m.demo {
 			m.resetDemo(now)

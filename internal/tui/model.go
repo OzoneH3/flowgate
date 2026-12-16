@@ -3,6 +3,8 @@ package tui
 
 import (
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 	"flowgate/internal/accounting"
 	"flowgate/internal/daemon"
 	"flowgate/internal/identity"
+	"flowgate/internal/policy"
 )
 
 type model struct {
@@ -38,14 +41,19 @@ type model struct {
 	pending                   []daemon.Event
 	card                      *daemon.Event
 	choice                    int
+	review                    requestReview
+	zoneRevision              string
+	demoResolveAt             time.Time
 	sending                   *submission
 	sent                      map[string]bool
+	refused                   map[string]string
 	note                      string
 }
 
 type submission struct {
 	event   daemon.Event
 	request daemon.Request
+	rule    *policy.Rule
 }
 
 func protection(r daemon.Response) string {
@@ -96,35 +104,39 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		m.selected = ""
 		m.paneFocus, m.paneScroll = false, 0
 		m.sent = make(map[string]bool)
+		m.refused = nil
 	}
 	m.generation = r.Generation
 	m.mode = protection(r)
 	m.live = true
 	m.updated = now
-	canDecide := !m.readOnly && !r.ReadOnly && r.Permissions != nil && r.Permissions.CanDecide
-	if canDecide != m.canDecide {
-		m.choice = 0
+	before := m.decisionAccess()
+	m.canDecide = !m.readOnly && !r.ReadOnly && r.Mode != "host-monitor" && r.Permissions != nil && r.Permissions.CanDecide
+	m.readAccess(r, now)
+	m.zoneRevision = ""
+	if r.NetworkZones != nil {
+		m.zoneRevision = r.NetworkZones.Revision
 	}
-	m.canDecide = canDecide
+	if m.card != nil && before != m.decisionAccess() {
+		m.resetDecision()
+		m.note = "Permissions or network changed · review again"
+	}
 	m.pending = nil
 	for _, e := range r.Events {
 		if e.State == "awaiting-decision" && e.ID != "" && now.Before(e.Deadline) {
 			m.pending = append(m.pending, e)
 		}
 	}
-	slices.SortFunc(m.pending, func(a, b daemon.Event) int {
-		if n := a.Deadline.Compare(b.Deadline); n != 0 {
-			return n
-		}
-		return strings.Compare(a.ID, b.ID)
-	})
-	if m.card != nil && !m.stillPending(*m.card) {
-		m.closeCard()
-		m.note = "Request changed or ended · no decision sent"
-	}
+	slices.SortFunc(m.pending, requestOrder)
+	m.reconcileReview("Request changed or ended")
 	for id := range m.sent {
 		if !slices.ContainsFunc(m.pending, func(e daemon.Event) bool { return e.ID == id }) {
 			delete(m.sent, id)
+		}
+	}
+	for id := range m.refused {
+		if !slices.ContainsFunc(m.pending, func(e daemon.Event) bool { return e.ID == id }) {
+			delete(m.refused, id)
 		}
 	}
 	if !slices.Contains(r.Capabilities, accounting.Capability) {
@@ -133,7 +145,6 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		m.meter.label = "Sampling traffic"
 	}
 	m.activity = r.Activity
-	m.readAccess(r, now)
 	m.rules = savedRules(r)
 	m.limits.configure(r, now)
 	m.updateApps()
@@ -174,9 +185,11 @@ func (m *model) expire(now time.Time) {
 		m.disconnect("Daemon is slow to respond · retrying")
 	}
 	m.pending = slices.DeleteFunc(m.pending, func(e daemon.Event) bool { return !now.Before(e.Deadline) })
-	if m.card != nil && !now.Before(m.card.Deadline) {
-		m.closeCard()
-		m.note = "Request expired · no decision sent"
+	m.reconcileReview("Request expired")
+	if p := m.review.preview; p != nil && !now.Before(p.ExpiresAt) {
+		m.review.invalidate()
+		m.choice = 0
+		m.note = "Preview expired · select an action and preview again"
 	}
 	m.validateEdit(now)
 }
@@ -184,6 +197,9 @@ func (m *model) expire(now time.Time) {
 func subject(e daemon.Event) (identity.Application, uint32, bool) {
 	if w := e.Attribution.ReportedWine; w != nil {
 		return w.Application, w.UID, true
+	}
+	if e.Attribution.Status == "unidentified" || e.Attribution.Status == "multiple-candidates" {
+		return identity.Application{}, 0, false
 	}
 	if p := e.Attribution.Principal(); p != nil {
 		return *e.Attribution.Application, p.UID, true
@@ -194,8 +210,7 @@ func subject(e daemon.Event) (identity.Application, uint32, bool) {
 func sameSubject(a, b daemon.Event) bool {
 	x, u, ok := subject(a)
 	y, v, known := subject(b)
-	return ok == known && u == v && x.Key == y.Key && x.Revision == y.Revision && x.Kind == y.Kind &&
-		x.Prefix == y.Prefix && x.Executable == y.Executable && x.Name == y.Name &&
+	return ok == known && u == v && sameApplication(x, y) && x.Name == y.Name && x.Runtime == y.Runtime &&
 		a.Attribution.Fingerprint == b.Attribution.Fingerprint &&
 		(a.Attribution.ReportedWine == nil) == (b.Attribution.ReportedWine == nil)
 }
@@ -208,9 +223,14 @@ func (m *model) stillPending(card daemon.Event) bool {
 		if e.ID != card.ID {
 			continue
 		}
-		if found || card.Flow != e.Flow || !card.Deadline.Equal(e.Deadline) || !sameSubject(card, e) ||
+		if found || card.Flow != e.Flow || !card.Deadline.Equal(e.Deadline) || !card.FirstSeen.Equal(e.FirstSeen) || !sameSubject(card, e) ||
+			card.Reason != e.Reason || card.Rule != e.Rule || !reflect.DeepEqual(card.AskRule, e.AskRule) ||
+			!slices.Equal(card.Conflicts, e.Conflicts) || !reflect.DeepEqual(card.RememberedFilter, e.RememberedFilter) ||
+			!reflect.DeepEqual(card.Revalidation, e.Revalidation) ||
+			card.Attribution.Status != e.Attribution.Status || card.Attribution.Reason != e.Attribution.Reason ||
+			card.Attribution.ReasonCode != e.Attribution.ReasonCode || !sameOwners(card, e) ||
 			card.Permission != e.Permission || (card.LocalPeer == nil) != (e.LocalPeer == nil) ||
-			card.ScopePreviews["once"] != e.ScopePreviews["once"] || allowOnce(card) != allowOnce(e) {
+			!maps.Equal(card.ScopePreviews, e.ScopePreviews) || !reflect.DeepEqual(card.Attribution.ReportedWine, e.Attribution.ReportedWine) {
 			return false
 		}
 		found = true
@@ -222,7 +242,48 @@ func allowOnce(e daemon.Event) bool {
 	return e.Attribution.ReportedWine == nil || !e.Attribution.ReportedWine.ExistingConsentOnly
 }
 
-func (m *model) closeCard() { m.card = nil; m.choice = 0 }
+func sameOwners(a, b daemon.Event) bool {
+	return a.Attribution.VisibilityComplete == b.Attribution.VisibilityComplete &&
+		slices.EqualFunc(a.Attribution.Owners, b.Attribution.Owners, func(x, y identity.Process) bool {
+			return x.PID == y.PID && x.Start == y.Start && x.UID == y.UID && x.BootID == y.BootID &&
+				x.NetNS == y.NetNS && x.PIDNS == y.PIDNS && x.MountNS == y.MountNS && x.ExecutableRevision == y.ExecutableRevision
+		})
+}
+
+func (m *model) closeCard() {
+	m.card = nil
+	m.resetDecision()
+}
+
+func requestOrder(a, b daemon.Event) int {
+	if n := a.Deadline.Compare(b.Deadline); n != 0 {
+		return n
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
+// Several earlier items may have expired or settled in the same snapshot.
+func (m *model) openSuccessor(after daemon.Event) {
+	i := slices.IndexFunc(m.pending, func(e daemon.Event) bool { return requestOrder(e, after) > 0 })
+	m.openCard(max(0, i))
+}
+
+// Keep a live request pinned by identity, not by its queue position. Never
+// carry a choice, a scroll acknowledgement or a preview token to a successor.
+func (m *model) reconcileReview(reason string) {
+	if m.card == nil || m.stillPending(*m.card) {
+		return
+	}
+	replaced := m.cardIndex() >= 0
+	previous := *m.card
+	m.closeCard()
+	if !replaced && len(m.pending) != 0 {
+		m.openSuccessor(previous)
+	}
+	if m.sending == nil {
+		m.note = reason + " · no decision sent"
+	}
+}
 
 func (m *model) openCard(i int) {
 	if len(m.pending) == 0 {
@@ -230,50 +291,107 @@ func (m *model) openCard(i int) {
 		return
 	}
 	v := m.pending[(i+len(m.pending))%len(m.pending)]
+	v.ScopePreviews = maps.Clone(v.ScopePreviews)
+	v.Conflicts = slices.Clone(v.Conflicts)
+	if v.RememberedFilter != nil {
+		f := *v.RememberedFilter
+		v.RememberedFilter = &f
+	}
+	v.Attribution.Owners = slices.Clone(v.Attribution.Owners)
+	if a := v.Attribution.Application; a != nil {
+		app := *a
+		v.Attribution.Application = &app
+	}
+	if r := v.Attribution.ReportedWine; r != nil {
+		report := *r
+		v.Attribution.ReportedWine = &report
+	}
+	if r := v.AskRule; r != nil {
+		ref := *r
+		v.AskRule = &ref
+	}
+	if m.card == nil && m.tab == activityTab && m.selected == "" {
+		if row := m.currentRow(); row != nil {
+			m.selected = row.id
+		}
+	}
 	m.card = &v
-	m.choice = 0
+	m.resetDecision()
 	m.details = false
+	m.note = ""
 }
 
 func (m *model) cardIndex() int {
+	if m.card == nil {
+		return -1
+	}
 	return slices.IndexFunc(m.pending, func(e daemon.Event) bool { return e.ID == m.card.ID })
 }
 
 func (m *model) restriction() string {
-	if !m.canDecide {
+	return m.restrictionFor(m.choice)
+}
+
+func (m *model) restrictionFor(choice int) string {
+	if m.readOnly || !m.canDecide {
 		return "Read-only · decisions unavailable"
 	}
 	e := *m.card
 	if m.sent[e.ID] {
 		return "Already submitted · no retry sent"
 	}
+	if failure := m.reviewFailure(e); failure != "" {
+		return failure
+	}
 	app, _, ok := subject(e)
-	if !ok || app.Key == "" || app.Executable == "" || (app.Kind == "wine" && app.Prefix == "") ||
+	if !ok || app.Key == "" {
+		return "Unidentified · no application decision available"
+	}
+	if app.Executable == "" || (app.Kind == "wine" && app.Prefix == "") ||
 		(e.Attribution.ReportedWine != nil && e.Permission == "") ||
 		e.ScopePreviews["once"] == "" || !e.Flow.Local.IsValid() || !e.Flow.Remote.IsValid() ||
 		(e.Flow.Direction != "incoming" && e.Flow.Direction != "outgoing") ||
 		(e.Flow.Protocol != "tcp" && e.Flow.Protocol != "udp") || !m.stillPending(e) {
 		return "Incomplete request · review in the desktop"
 	}
-	if !allowOnce(e) && m.choice == 1 {
+	if !allowOnce(e) && choice == 1 {
 		return "Wine needs a wider permission · use the desktop"
+	}
+	if m.review.remember && !m.rememberAvailable() {
+		return "Remember unavailable · no decision sent"
 	}
 	return ""
 }
 
 func (m *model) submit(now time.Time) *submission {
+	card := m.card
 	m.expire(now)
-	if m.card == nil || m.choice == 0 || m.sending != nil || !m.live || m.generation == "" || m.restriction() != "" {
+	if m.card == nil || m.card != card || m.choice == 0 || m.sending != nil || !m.live || m.generation == "" || m.restriction() != "" {
 		return nil
 	}
-	action := "block"
-	if m.choice == 1 {
-		action = "allow"
+	q := m.decisionRequest()
+	tx := &submission{event: *m.card, request: q}
+	if m.review.remember {
+		if m.review.waiting != nil {
+			return nil
+		}
+		if m.review.preview == nil {
+			tx.request.Operation = "decision-preview"
+			m.review.waiting = tx
+			m.note = "Requesting scope preview…"
+			return tx
+		}
+		if !m.validPreview(q, m.review.preview, now) {
+			m.review.invalidate()
+			m.note = "Scope changed · preview again"
+			return nil
+		}
+		tx.request.PreviewToken = m.review.preview.Token
+		tx.rule = &m.review.preview.Rule
 	}
-	q := daemon.Request{Version: 1, Operation: "decide", ID: m.card.ID, Generation: m.generation, Scope: "once", Action: action}
-	m.sending = &submission{event: *m.card, request: q}
+	m.sending = tx
 	m.sent[q.ID] = true
-	m.closeCard()
+	m.resetDecision()
 	m.note = "Sending decision…"
 	return m.sending
 }
@@ -287,10 +405,14 @@ func (m *model) finish(r daemon.Response, err error) {
 	}
 	m.sending = nil
 	m.note = "Result unknown · no retry sent"
+	follow := m.card != nil && m.card.ID == s.request.ID && m.generation == s.request.Generation
+	if follow {
+		m.closeCard()
+	}
 	// A snapshot publication error can follow a committed decision. It does
 	// not prove refusal, even if the request has disappeared from the list.
-	if r.Version != 1 || r.Generation != s.request.Generation || m.generation != s.request.Generation ||
-		r.ErrorCode == "snapshot_unavailable" {
+	if r.Version != 1 || r.Generation != s.request.Generation || m.generation != s.request.Generation || r.Stopping ||
+		r.ErrorCode == "snapshot_unavailable" || r.ErrorCode == "receipt_pending" {
 		return
 	}
 	if r.Error != "" {
@@ -303,16 +425,38 @@ func (m *model) finish(r daemon.Response, err error) {
 		return
 	}
 	e := r.Decision
-	want, label := "blocked", "Denied once"
+	want, label := "blocked", "Blocked once"
 	if s.request.Action == "allow" {
 		want, label = "allowed", "Allowed once"
 	}
-	if e.ID != s.request.ID || e.State != want || e.Rule != "once:"+s.request.ID || e.Flow != s.event.Flow || !sameSubject(*e, s.event) {
+	ruleID := "once:" + s.request.ID
+	if s.rule != nil {
+		if r.SavedRule == nil || !sameRule(*s.rule, *r.SavedRule) {
+			return
+		}
+		ruleID = s.rule.ID
+		label = strings.TrimSuffix(label, " once") + " · remembered"
+	}
+	if e.ID != s.request.ID || e.State != want || e.Rule != ruleID || e.Flow != s.event.Flow || !sameSubject(*e, s.event) {
 		return
 	}
 	app, _, _ := subject(s.event)
+	settled := map[string]bool{s.request.ID: true}
+	for _, v := range r.Settled {
+		if v.State == "allowed" || v.State == "blocked" || v.State == "expired" {
+			settled[v.ID] = true
+		}
+	}
+	m.pending = slices.DeleteFunc(m.pending, func(v daemon.Event) bool { return settled[v.ID] })
+	if m.card != nil && settled[m.card.ID] {
+		follow = true
+		m.closeCard()
+	}
+	if follow && len(m.pending) > 0 && m.live {
+		m.openSuccessor(s.event)
+	}
 	m.note = fmt.Sprintf("Last #%s · %s · %s · %s", clip(e.ID, 9), label, app.Name, s.event.Flow.Remote)
-	if m.generation == s.request.Generation {
-		m.pending = slices.DeleteFunc(m.pending, func(v daemon.Event) bool { return v.ID == s.request.ID })
+	if len(settled) > 1 {
+		m.note += fmt.Sprintf(" · %d other requests settled", len(settled)-1)
 	}
 }

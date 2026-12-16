@@ -229,7 +229,7 @@ func (s *screen) page(m *model, now time.Time) {
 
 func (m *model) pendingPage(now time.Time) page {
 	p := page{title: "Pending", empty: "No pending requests", headings: [3]string{"APPLICATION / REMOTE", "DIRECTION", "REMAINING"},
-		hint: "↑ ↓ select   Enter review   Tab details   / find   Esc back", status: "Only one-time decisions here · full options in the desktop"}
+		hint: "↑ ↓ select   Enter review   Tab details   / find   Esc back", status: "Enter reviews one request · Remember requires a scope preview"}
 	for _, e := range m.pending {
 		app, uid, ok := subject(e)
 		name, who := "Unidentified", "No verified application"

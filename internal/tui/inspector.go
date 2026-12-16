@@ -12,6 +12,7 @@ import (
 
 type infoLine struct {
 	left, right string
+	key         string
 	ink         color
 	heading     bool
 	share       *float64
@@ -296,10 +297,15 @@ func (m *model) toggleInfo(row *appRow) {
 
 func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 	edge := paneBorder(m.paneFocus)
-	s.frame(x, 1, w, h, "App details", edge, bg)
+	s.frame(x, 1, w, h, "", edge, bg)
 	s.target(x, 1, w, h, "pane", 0, row.id)
+	end := s.inspectorTabs(m, x, 1, w, edge)
 	if w < s.w {
-		s.borderKey(x+16, x+w-2, 1, "v", "full", edge, false)
+		if s.borderKey(end, x+w-2, 1, "v", "full", edge, false) == x+w-2 {
+			s.caption(x+2, h, "v full", edge, text, true)
+			s.put(x+3, h, "v", cyan, bg, true)
+			s.target(x+2, h, 8, 1, "key", 0, "v")
+		}
 	}
 	p := infoPanel{w: w - 4, total: m.meter.current()}
 	p.properties(row, &m.limits, now)
@@ -308,8 +314,20 @@ func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 	m.paneScroll = min(m.paneScroll, m.paneLast)
 	heading := clip(row.name, p.w)
 	s.put(x+2, 2, heading, lime, bg, true)
-	for j, l := range p.lines[m.paneScroll:min(len(p.lines), m.paneScroll+available)] {
-		yy := j + 3
+	s.infoLines(x, 3, p, m.paneScroll, available)
+	if len(p.lines) > available {
+		hint := "Tab to scroll"
+		if m.paneFocus {
+			hint = fmt.Sprintf("%d–%d / %d", m.paneScroll+1, m.paneScroll+available, len(p.lines))
+		}
+		s.footer(x+w-2, h, hint, edge)
+	}
+}
+
+func (s *screen) infoLines(x, y int, p infoPanel, offset, available int) {
+	w := p.w + 4
+	for j, l := range p.lines[offset:min(len(p.lines), offset+available)] {
+		yy := j + y
 		ink := l.ink
 		if l.right != "" {
 			ink = muted
@@ -328,12 +346,9 @@ func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 		if l.right != "" {
 			s.right(x+w-2, yy, l.right, l.ink, bg, true)
 		}
-	}
-	if len(p.lines) > available {
-		hint := "Tab to scroll"
-		if m.paneFocus {
-			hint = fmt.Sprintf("%d–%d / %d", m.paneScroll+1, m.paneScroll+available, len(p.lines))
+		if l.key != "" {
+			s.put(x+2, yy, l.key, cyan, bg, true)
+			s.target(x+1, yy, w-2, 1, "review-key", 0, l.key)
 		}
-		s.footer(x+w-2, h, hint, edge)
 	}
 }

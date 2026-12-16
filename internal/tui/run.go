@@ -159,7 +159,7 @@ func run(m *model, c *client, colors bool) error {
 			w, h = nw, nh
 			previous = nil
 			dirty = true
-			m.choice = 0
+			m.resetDecision()
 		}
 		if m.card != nil && !now.Before(countdown) {
 			dirty = true
@@ -217,13 +217,16 @@ func run(m *model, c *client, colors bool) error {
 			}
 			if q := m.key(key, now, confirm); q != nil {
 				if c == nil {
-					if q.request.Operation == "decide" {
+					switch q.request.Operation {
+					case "decision-preview":
+						m.demoPreview(q, now)
+					case "decide":
 						m.demoAnswer()
-					} else {
+					default:
 						m.demoEdit(q.request, now)
 					}
 				} else {
-					c.send(q.request)
+					c.dispatch(q.request, q)
 				}
 			}
 			// A choice must have been drawn before Enter can act on it.

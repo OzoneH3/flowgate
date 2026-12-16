@@ -112,10 +112,10 @@ func (k *keyboard) feed(data []byte, now time.Time) []string {
 
 func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 	m.lastClick = target{}
-	editing := m.editor != nil
+	editing, card := m.editor != nil, m.card
 	m.expire(now)
-	if editing && m.editor == nil {
-		// The key was meant for an editor that just lost its target.
+	if editing && m.editor == nil || card != m.card {
+		// The key was meant for a review or editor that just lost its target.
 		return nil
 	}
 	if m.searching {
@@ -151,36 +151,14 @@ func (m *model) key(key string, now time.Time, canConfirm bool) *submission {
 	if key == "?" {
 		m.help = true
 		m.helpOffset = 0
-		m.choice = 0
+		m.resetDecision()
 		return nil
 	}
 	if !m.live || m.sending != nil {
 		return nil
 	}
 	if m.card != nil {
-		switch key {
-		case "esc", "p":
-			m.closeCard()
-		case "tab":
-			m.openCard(m.cardIndex() + 1)
-		case "backtab":
-			m.openCard(m.cardIndex() - 1)
-		case "left", "up":
-			m.choice = (m.choice + 2) % 3
-		case "right", "down":
-			m.choice = (m.choice + 1) % 3
-		case "enter":
-			if m.choice == 0 {
-				if i := m.cardIndex(); i >= 0 && len(m.pending) > 1 {
-					m.openCard(i + 1)
-				} else {
-					m.closeCard()
-				}
-			} else if canConfirm {
-				return m.submit(now)
-			}
-		}
-		return nil
+		return m.reviewKey(key, now, canConfirm)
 	}
 	if m.navKey(key, now) {
 		return nil

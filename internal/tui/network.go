@@ -116,7 +116,7 @@ func (m *model) scaleLabel() string {
 
 func (s *screen) graphControls(divider, y int, m *model, source string) {
 	scale := m.scaleLabel()
-	if m.card != nil || m.details {
+	if m.details {
 		s.caption(2, y, scale, network, text, true)
 		s.caption(10, y, source, network, muted, true)
 		return

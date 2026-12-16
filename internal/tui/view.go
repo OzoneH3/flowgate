@@ -21,6 +21,7 @@ func timeLeft(deadline, now time.Time) string {
 func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	s := newScreen(w, h)
 	s.theme = m.theme
+	s.reviewed, s.generation = m.card, m.generation
 	w, h = s.w, s.h
 	if w < minWidth || h < minHeight {
 		s.center(max(h/2-1, 0), "FLOWGATE", lime)
@@ -74,28 +75,21 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 		return s, s.editView(m)
 	}
 	chartH := max(4, min(9, h/4))
-	var lines []string
-	if m.card != nil {
-		lines = m.reviewLines(w - 4)
-		chartH = min(chartH, h-len(lines)-8)
-		if chartH < 4 {
-			chartH = 0
-		}
+	if len(m.pending) != 0 {
+		s.target(queueX, 0, width(queue)+2, 1, "review", 0, m.pending[0].ID)
+	} else {
+		s.target(queueX, 0, width(queue)+2, 1, "tab", int(pendingTab), "")
 	}
-	if m.card != nil || m.details && m.currentRow() != nil {
-		y := 1
-		if chartH > 0 {
-			s.graphs(w, chartH, m)
-			y += chartH
-		}
-		if m.card != nil {
-			return s, s.card(m, y, h-y-2, lines, now)
-		}
+	if m.card != nil {
+		return s, s.reviewDashboard(m, chartH, now)
+	}
+	if m.details && m.currentRow() != nil {
+		s.graphs(w, chartH, m)
+		y := 1 + chartH
 		s.socketList(m, y, h-y-2)
 		s.shortcuts("↑ ↓ scroll    p pending    Esc back    q quit")
 	} else {
 		s.tabs(m)
-		s.target(queueX, 0, width(queue)+2, 1, "tab", int(pendingTab), "")
 		if m.tab == activityTab {
 			// Give the plots, table and inspector the same origin as before
 			// while reserving one terminal line for the navigation bar.
@@ -228,9 +222,12 @@ func (s *screen) help(m *model) {
 		"Click a row or border shortcut · double-click opens",
 		"Click a column to sort · wheel scrolls",
 		"t     Cycle color theme for this session",
-		"p     Review pending requests · Tab switches request",
-		"← →   Choose Later, Allow once or Deny once",
-		"Enter Confirm the highlighted choice",
+		"p     Earliest request · o selected app · 3 full queue",
+		"Tab   Next request · Shift+Tab previous · PgUp/Dn read",
+		"← →   Choose Allow, Block or Later · Enter confirms",
+		"m     Remember · d duration · z network · i process",
+		"a o t Address, service port and protocol scope",
+		"Enter Preview Remember, then Enter to confirm scope",
 		"Esc   Go back without a decision",
 		"r     Refresh live data or reset the offline demo",
 		"q     Quit · the desktop remains available",
@@ -255,90 +252,4 @@ func (s *screen) help(m *model) {
 		s.put(2, 3+j, clip(v, s.w-4), text, bg, false)
 	}
 	s.shortcuts("↑ ↓ scroll    ? or Esc back    q quit")
-}
-
-func (m *model) reviewLines(w int) []string {
-	e := *m.card
-	a, uid, ok := subject(e)
-	lines := []string{}
-	add := func(v string) { lines = append(lines, wrap(v, w)...) }
-	if ok {
-		add(fmt.Sprintf("%s  /  %s  /  user %d", a.Name, a.Kind, uid))
-		add("Program   " + strconv.QuoteToASCII(a.Executable))
-		if a.Prefix != "" {
-			add("Prefix    " + strconv.QuoteToASCII(a.Prefix))
-		}
-	} else {
-		add("Unidentified application")
-	}
-	add("Local     " + e.Flow.Local.String())
-	add("Remote    " + e.Flow.Remote.String())
-	if e.LocalPeer != nil {
-		add("Local connection · decide this direction only.")
-	}
-	if e.Attribution.ReportedWine != nil {
-		add("Wine report · " + e.Permission)
-	} else {
-		add(e.ScopePreviews["once"])
-	}
-	return lines
-}
-
-func (s *screen) card(m *model, y, h int, lines []string, now time.Time) bool {
-	e := m.card
-	w := s.w
-	title := fmt.Sprintf("Connection permission  %d/%d", m.cardIndex()+1, len(m.pending))
-	s.frame(0, y, w, h, title, cyan, panel)
-	timer := timeLeft(e.Deadline, now)
-	s.caption(w-width(timer)-4, y, timer, cyan, amber, false)
-	s.put(2, y+1, clip("#"+e.ID, min(25, w-25)), muted, panel, false)
-	s.right(w-2, y+1, strings.ToUpper(e.Flow.Direction)+"  /  "+strings.ToUpper(e.Flow.Protocol), cyan, panel, true)
-	fits := len(lines) <= h-5
-	for i, line := range lines {
-		if i >= h-5 {
-			break
-		}
-		c := text
-		if i > 0 {
-			c = muted
-		}
-		s.put(2, y+2+i, line, c, panel, i == 0)
-	}
-	why := m.restriction()
-	if !fits {
-		why = "Enlarge the terminal to see the full request"
-	}
-	items := []string{" Later ", " Allow once ", " Deny once "}
-	x := (w - 39) / 2
-	for i, label := range items {
-		c, b := text, inset
-		if i != 0 && (!fits || !m.canDecide || m.sent[e.ID] || i == 1 && !allowOnce(*e)) {
-			c = muted
-		}
-		if i == m.choice {
-			if i == 0 {
-				b = cyan
-			} else if why != "" {
-				b = muted
-			} else if i == 1 {
-				b = lime
-			} else {
-				b = red
-			}
-			c = inset
-			label = "[" + label[1:len(label)-1] + "]"
-		}
-		s.put(x, y+h-2, label, c, b, i == m.choice)
-		x += len(label) + 4
-	}
-	note, ink := "Only this request · no saved rule", muted
-	if m.demo {
-		note = "Simulation only · no firewall changes"
-	}
-	if why != "" {
-		note, ink = why, amber
-	}
-	s.center(s.h-2, note, ink)
-	s.shortcuts("← → choose   Enter confirm   Tab next   Esc back   q quit")
-	return fits
 }

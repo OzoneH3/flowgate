@@ -54,6 +54,10 @@ type pages struct {
 var ranges = [...]string{"Live", "1h", "24h", "7d", "30d"}
 
 func (m *model) resetSession() {
+	if m.sending != nil {
+		m.note = "Result unknown · no retry sent"
+		m.sending = nil
+	}
 	m.pages = pages{}
 	m.links = linkView{}
 	m.access = access{}

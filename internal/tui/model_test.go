@@ -13,7 +13,7 @@ import (
 func requests(now time.Time) daemon.Response {
 	var d model
 	d.resetDemo(now)
-	return daemon.Response{Version: 1, Generation: "one", ServerTime: now, Events: d.pending,
+	return daemon.Response{Version: 1, Generation: "one", ServerTime: now, Events: d.pending[:2:2],
 		Permissions: &daemon.Permissions{CanDecide: true}}
 }
 
