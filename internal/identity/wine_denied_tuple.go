@@ -221,39 +221,50 @@ func (w *WineTable) reportTCPRow(f Flow, s Socket, broker *Process, row WindowsO
 // Resolve a DOS image inside both filesystem views. A path or file stamp
 // alone is not evidence that the program holds a socket or is running.
 func (w *WineTable) runtimeImageFile(broker *Process, row WindowsOwner) *Application {
+	app, _ := w.checkRuntimeImage(broker, row)
+	return app
+}
+
+func (w *WineTable) checkRuntimeImage(broker *Process, row WindowsOwner) (*Application, udpCheckCode) {
 	win := strings.ReplaceAll(row.Image, "\\", "/")
 	if len(win) < 4 || win[1:3] != ":/" || !((win[0] >= 'A' && win[0] <= 'Z') || (win[0] >= 'a' && win[0] <= 'z')) || strings.Contains("/"+win[3:]+"/", "/../") {
-		return nil
+		return nil, udpImageMismatch
 	}
 	drivePath := filepath.Join(w.prefix, "dosdevices", strings.ToLower(win[:1])+":", win[3:])
 	path, err := filepath.EvalSymlinks(drivePath)
 	if err != nil {
-		return nil
+		return nil, udpIOFailure(err)
 	}
 	// The DOS drive mapping must resolve to the same file in the broker's
 	// filesystem view, including absolute drive links inside that root.
 	root, err := os.Open(fmt.Sprintf("/proc/%d/root", broker.PID))
 	if err != nil {
-		return nil
+		return nil, udpIOFailure(err)
 	}
 	defer root.Close()
 	fd, err := unix.Openat2(int(root.Fd()), drivePath, &unix.OpenHow{Flags: unix.O_PATH | unix.O_CLOEXEC, Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS})
 	if err != nil {
-		return nil
+		return nil, udpIOFailure(err)
 	}
 	target := os.NewFile(uintptr(fd), drivePath)
 	defer target.Close()
 	inside, err := target.Stat()
 	host, err2 := os.Stat(path)
-	if err != nil || err2 != nil || !host.Mode().IsRegular() || !os.SameFile(inside, host) {
-		return nil
+	if err != nil {
+		return nil, udpIOFailure(err)
+	}
+	if err2 != nil {
+		return nil, udpIOFailure(err2)
+	}
+	if !host.Mode().IsRegular() || !os.SameFile(inside, host) {
+		return nil, udpImageMismatch
 	}
 	app := Application{Kind: "wine", Executable: path, Name: filepath.Base(path), Revision: statStamp(host), Prefix: w.prefix, Runtime: w.broker}
 	if app.Revision == "" {
-		return nil
+		return nil, udpRevisionMismatch
 	}
 	app.Key = ApplicationKey(broker.UID, app)
-	return &app
+	return &app, udpOK
 }
 
 // Permit only the two specific incomplete-census outcomes for which the

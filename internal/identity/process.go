@@ -63,13 +63,16 @@ type Process struct {
 }
 
 func readBound(path string, n int64) []byte {
+	b, _ := readBoundWithError(path, n)
+	return b
+}
+func readBoundWithError(path string, n int64) ([]byte, error) {
 	f, e := os.Open(path)
 	if e != nil {
-		return nil
+		return nil, e
 	}
 	defer f.Close()
-	b, _ := io.ReadAll(io.LimitReader(f, n))
-	return b
+	return io.ReadAll(io.LimitReader(f, n))
 }
 func link(path string) string { s, _ := os.Readlink(path); return s }
 func digest(s string) string  { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -81,7 +84,9 @@ func stamp(path string) string {
 	return statStamp(st)
 }
 func processStat(base string) (string, int, error) {
-	s := string(readBound(base+"/stat", 8192))
+	return parseProcessStat(string(readBound(base+"/stat", 8192)))
+}
+func parseProcessStat(s string) (string, int, error) {
 	i := strings.LastIndex(s, ") ")
 	if i < 0 {
 		return "", 0, fmt.Errorf("process stat unavailable")

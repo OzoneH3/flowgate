@@ -34,20 +34,26 @@ func udpProcessBuild(version, server string) string {
 // public process list and limited-query image/name/creation APIs must agree
 // on the selected pair. A vanished process is a failed observation, not a
 // protocol fault that should also retire unrelated TCP observation.
-func (w *WineTable) udpProcess(pid uint32, client int) (tableSnapshot, []uint64, bool) {
-	if w.dead || w.lost.Load() || w.session == nil || w.requiredSchema != 3 || pid == 0 || client <= 0 || client > 1<<31-1 {
-		return tableSnapshot{}, nil, false
+func (w *WineTable) udpProcess(pid uint32, client int) (tableSnapshot, []uint64, udpCheckCode) {
+	if w.dead || w.lost.Load() || w.session == nil {
+		return tableSnapshot{}, nil, udpObserverLost
+	}
+	if w.requiredSchema != 3 {
+		return tableSnapshot{}, nil, udpUnsupportedSchema
+	}
+	if pid == 0 || client <= 0 || client > 1<<31-1 {
+		return tableSnapshot{}, nil, udpProcessChanged
 	}
 	build := udpProcessBuild(w.version, w.session.Build)
 	if build == "" {
-		return tableSnapshot{}, nil, false
+		return tableSnapshot{}, nil, udpUnsupportedBuild
 	}
 	req := binary.LittleEndian.AppendUint32([]byte{'j'}, pid)
 	req = binary.LittleEndian.AppendUint32(req, uint32(client))
 	req = append(req, '\n')
 	if n, err := w.input.Write(req); err != nil || n != len(req) {
 		w.stop()
-		return tableSnapshot{}, nil, false
+		return tableSnapshot{}, nil, udpObserverLost
 	}
 	var result struct {
 		tableSnapshot
@@ -56,16 +62,29 @@ func (w *WineTable) udpProcess(pid uint32, client int) (tableSnapshot, []uint64,
 	}
 	select {
 	case raw, ok := <-w.output:
-		if !ok || w.lost.Load() || json.Unmarshal(raw, &result) != nil || result.Kind != "process-images" || result.Schema != 3 ||
+		if !ok || w.lost.Load() {
+			w.stop()
+			return tableSnapshot{}, nil, udpObserverLost
+		}
+		if json.Unmarshal(raw, &result) != nil || result.Kind != "process-images" || result.Schema != 3 ||
 			result.Family != 4 || result.Version != w.version || result.Build != build || len(result.Section) != 8 || len(result.Rows) > 1 {
 			w.stop()
-			return tableSnapshot{}, nil, false
+			return tableSnapshot{}, nil, udpContractMismatch
 		}
 	case <-time.After(2 * time.Second):
+		// Replies have no request ID. Once a response is overdue the
+		// stream cannot serve a later request safely. This is a running
+		// observer failure, never an initial census timeout.
 		w.stop()
-		return tableSnapshot{}, nil, false
+		return tableSnapshot{}, nil, udpTimeLimit
 	}
-	return result.tableSnapshot, result.Section, result.Complete && result.Error == 0 && len(result.Rows) == 1
+	if !result.Complete || result.Error != 0 {
+		return tableSnapshot{}, nil, udpUnavailable
+	}
+	if len(result.Rows) == 0 {
+		return tableSnapshot{}, nil, udpMissing
+	}
+	return result.tableSnapshot, result.Section, udpOK
 }
 
 // ProcessImageInformation fields in wire order. Neither a matching filename
@@ -91,60 +110,109 @@ func sectionMatches(headers []byte, size int64, section []uint64) bool {
 // PE file as independent corroboration. Bind it to the process image section
 // and reject a replaced, deleted, mutable-since-launch or redirected file.
 // This never reads application memory or opens a client descriptor.
-func brokerImageFD(b *Process, app *Application, start string, section []uint64) string {
+func brokerImageFD(b *Process, app *Application, start string, section []uint64) (string, udpCheckCode) {
 	cutoff := processStartUnix(start)
 	st, err := os.Stat(app.Executable)
-	if err != nil || !st.Mode().IsRegular() || statStamp(st) != app.Revision || cutoff <= 0 ||
-		st.Sys().(*syscall.Stat_t).Ctim.Nano() >= cutoff || st.ModTime().UnixNano() >= cutoff {
-		return ""
+	if err != nil {
+		return "", udpIOFailure(err)
+	}
+	if !st.Mode().IsRegular() {
+		return "", udpImageMismatch
+	}
+	if statStamp(st) != app.Revision {
+		return "", udpRevisionMismatch
+	}
+	if cutoff <= 0 {
+		return "", udpProcessChanged
+	}
+	// The conservative start cutoff has whole-second precision. A file
+	// installed just before launch can fail this test without having changed
+	// during execution. Neither case proves the original file was loaded.
+	if st.Sys().(*syscall.Stat_t).Ctim.Nano() >= cutoff || st.ModTime().UnixNano() >= cutoff {
+		return "", udpFileTimeCutoff
 	}
 	base := fmt.Sprintf("/proc/%d/fd/", b.PID)
 	dir, err := os.Open(base)
 	if err != nil {
-		return ""
+		return "", udpIOFailure(err)
 	}
 	defer dir.Close()
 	names, err := dir.Readdirnames(fditer.MaxFDs + 1)
-	if err != nil || len(names) > fditer.MaxFDs {
-		return ""
+	if err != nil {
+		return "", udpIOFailure(err)
+	}
+	if len(names) > fditer.MaxFDs {
+		return "", udpScanLimit
 	}
 	deadline := time.Now().Add(200 * time.Millisecond)
+	missing := udpBrokerFileMissing
 	for _, n := range names {
 		if time.Now().After(deadline) {
-			return ""
+			return "", udpTimeLimit
 		}
 		path := base + n
-		if link(path) != app.Executable {
+		target, err := os.Readlink(path)
+		if err != nil {
+			// A disappearing unrelated descriptor is common. Do not claim
+			// a complete negative lookup if any link was inaccessible.
+			if !errors.Is(err, os.ErrNotExist) {
+				missing = udpIOFailure(err)
+			}
+			continue
+		}
+		if target != app.Executable {
 			continue
 		}
 		// Pin without opening a device if the server recycles its FD.
 		ref, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
 		if err != nil {
-			return ""
+			return "", udpIOFailure(err)
 		}
 		pin := os.NewFile(uintptr(ref), path)
 		defer pin.Close()
 		pinned, err := pin.Stat()
-		if err != nil || !pinned.Mode().IsRegular() || !os.SameFile(pinned, st) || statStamp(pinned) != app.Revision {
-			return ""
+		if err != nil {
+			return "", udpIOFailure(err)
+		}
+		if !pinned.Mode().IsRegular() || !os.SameFile(pinned, st) {
+			return "", udpImageMismatch
+		}
+		if statStamp(pinned) != app.Revision {
+			return "", udpRevisionMismatch
 		}
 		fd, err := unix.Open(fmt.Sprintf("/proc/self/fd/%d", pin.Fd()), unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 		if err != nil {
-			return ""
+			return "", udpIOFailure(err)
 		}
 		file := os.NewFile(uintptr(fd), path)
 		defer file.Close()
 		now, err := file.Stat()
-		if err != nil || !os.SameFile(now, st) || !now.Mode().IsRegular() {
-			return ""
+		if err != nil {
+			return "", udpIOFailure(err)
 		}
-		h, _ := peHeaders(file)
-		if !sectionMatches(h, st.Size(), section) || stamp(path) != app.Revision {
-			return ""
+		if !os.SameFile(now, st) || !now.Mode().IsRegular() {
+			return "", udpImageMismatch
 		}
-		return path
+		h, _, err := readPEHeaders(file)
+		if err != nil {
+			return "", udpIOFailure(err)
+		}
+		if h == nil {
+			return "", udpImageMismatch
+		}
+		if !sectionMatches(h, st.Size(), section) {
+			return "", udpSectionMismatch
+		}
+		final, err := os.Stat(path)
+		if err != nil {
+			return "", udpIOFailure(err)
+		}
+		if statStamp(final) != app.Revision {
+			return "", udpRevisionMismatch
+		}
+		return path, udpOK
 	}
-	return ""
+	return "", missing
 }
 
 var errUDPTaskIdentity = errors.New("unverified client task")

@@ -52,32 +52,45 @@ func processStartUnix(start string) int64 {
 }
 
 func peHeaders(f *os.File) ([]byte, int64) {
+	b, size, _ := readPEHeaders(f)
+	return b, size
+}
+
+// A malformed or truncated header and an inaccessible file are different
+// outcomes for diagnostics. Neither can establish an image revision.
+func readPEHeaders(f *os.File) ([]byte, int64, error) {
 	b := make([]byte, 4096)
-	n, _ := f.ReadAt(b, 0)
+	n, err := f.ReadAt(b, 0)
+	if err != nil && err != io.EOF {
+		return nil, 0, err
+	}
 	b = b[:n]
 	if len(b) < 64 || string(b[:2]) != "MZ" {
-		return nil, 0
+		return nil, 0, nil
 	}
 	pe := int(binary.LittleEndian.Uint32(b[60:]))
 	if pe < 64 || pe+88 > len(b) || string(b[pe:pe+4]) != "PE\x00\x00" {
-		return nil, 0
+		return nil, 0, nil
 	}
 	sections := int(binary.LittleEndian.Uint16(b[pe+6:]))
 	size := int(binary.LittleEndian.Uint16(b[pe+20:]))
 	magic := binary.LittleEndian.Uint16(b[pe+24:])
 	if sections < 1 || sections > 96 || size < 64 || (magic != 0x10b && magic != 0x20b) {
-		return nil, 0
+		return nil, 0, nil
 	}
 	headers := int(binary.LittleEndian.Uint32(b[pe+24+60:]))
 	image := int64(binary.LittleEndian.Uint32(b[pe+24+56:]))
 	if headers < pe+24+size+40*sections || headers > 65536 || image < int64(headers) || image > 1<<31 {
-		return nil, 0
+		return nil, 0, nil
 	}
 	out := make([]byte, headers)
 	if _, err := f.ReadAt(out, 0); err != nil {
-		return nil, 0
+		if err == io.EOF {
+			return nil, 0, nil
+		}
+		return nil, 0, err
 	}
-	return out, image
+	return out, image, nil
 }
 
 // IsPEExecutable is a configuration hint for a saved rule. It conveys no

@@ -186,12 +186,15 @@ func TestUDPImageSectionBindsExactFile(t *testing.T) {
 	defer file.Close()
 	p := &Process{PID: os.Getpid()}
 	app := &Application{Executable: path, Revision: stamp(path)}
-	if brokerImageFD(p, app, "0", info) != "" {
-		t.Fatal("accepted image written after start")
+	if path, code := brokerImageFD(p, app, "0", info); path != "" || code != udpFileTimeCutoff {
+		t.Fatal("missing conservative file time rejection")
 	}
 	const futureTicks = "10000000000"
-	if brokerImageFD(p, app, futureTicks, info) == "" {
+	if path, code := brokerImageFD(p, app, futureTicks, info); path == "" || code != udpOK {
 		t.Fatal("matching open PE rejected")
+	}
+	if fd, code := brokerImageFD(p, app, futureTicks, info[:7]); fd != "" || code != udpSectionMismatch {
+		t.Fatalf("section mismatch: %q, %q", fd, code)
 	}
 	if err = os.Rename(path, path+".old"); err != nil {
 		t.Fatal(err)
@@ -200,7 +203,7 @@ func TestUDPImageSectionBindsExactFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	app.Revision = stamp(path)
-	if brokerImageFD(p, app, futureTicks, info) != "" {
+	if path, code := brokerImageFD(p, app, futureTicks, info); path != "" || code != udpBrokerFileMissing {
 		t.Fatal("accepted replacement with identical headers")
 	}
 }

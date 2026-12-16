@@ -80,11 +80,14 @@ func stableUDPHandles(first, second tableSnapshot, row WindowsOwner) bool {
 // fresh TID-scoped task_file reads in place of its link. A second table,
 // changed descriptor, other inaccessible task, or incomplete scan fails.
 // Normal member, credential, executable and topology checks still run.
-func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attribution, string) {
+func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attribution, udpCheckCode) {
 	p := procHolders()
-	if p.iterator == nil || d.table.group <= 0 || d.table.group != d.table.rep || d.table.start == "" || d.table.repStart != d.table.start ||
+	if p.iterator == nil {
+		return Attribution{}, udpNoIterator
+	}
+	if d.table.group <= 0 || d.table.group != d.table.rep || d.table.start == "" || d.table.repStart != d.table.start ||
 		d.table.group == broker.PID || socket.UID != broker.UID || broker.PIDNS != link("/proc/self/ns/pid") {
-		return Attribution{}, "client generation"
+		return Attribution{}, udpProcessChanged
 	}
 	pid := d.table.group
 	p.parallelTGID = pid
@@ -92,6 +95,7 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 	socketName := fmt.Sprintf("socket:[%d]", socket.Inode)
 	var clientSockets map[uint32]bool
 	original := p.readlink
+	var iteratorFailure udpCheckCode
 	p.readlink = func(path string) (string, error) {
 		text, err := original(path)
 		if path != d.path || !errors.Is(err, unix.EACCES) {
@@ -99,10 +103,15 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		}
 		limit := min(fditer.MaxFDs, defaultHolderLimits.FDs-budget.fds)
 		if limit <= 0 {
+			iteratorFailure = udpScanLimit
 			return "", err
 		}
 		rows, e := p.iterator.Read(pid, limit, budget.deadline)
 		if e != nil {
+			iteratorFailure = udpIOFailure(e)
+			if errors.Is(e, fditer.ErrBudget) {
+				iteratorFailure = udpScanLimit
+			}
 			return "", err
 		}
 		budget.fds += len(rows)
@@ -121,6 +130,7 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 			}
 		}
 		if !exact {
+			iteratorFailure = udpSocketChanged
 			return "", err
 		}
 		clientSockets = fds
@@ -144,10 +154,20 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 	c := p.censusBudgetFor(wanted, defaultHolderLimits, budget, pid, unchanged)
 	if !c.Complete && slices.Equal(c.Issues, []string{"membership_changed"}) && !p.now().After(budget.deadline) {
 		clientSockets = nil
+		iteratorFailure = udpOK
 		c = p.censusBudget(wanted, defaultHolderLimits, budget)
 	}
-	if !c.Complete || len(c.Holders) != 2 {
-		return Attribution{}, "holder census (" + strings.Join(c.Issues, ", ") + ")"
+	if !c.Complete {
+		if p.now().After(budget.deadline) {
+			return Attribution{}, udpTimeLimit
+		}
+		if iteratorFailure != udpOK {
+			return Attribution{}, iteratorFailure
+		}
+		return Attribution{}, udpHolderIssue(c.Issues...)
+	}
+	if len(c.Holders) != 2 {
+		return Attribution{}, udpHolderChanged
 	}
 	// The broker is inspected normally. The second (and only other)
 	// table must belong to the independently identified Wine client.
@@ -157,7 +177,7 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 	}
 	if server.TGID != broker.PID || server.GroupStart != broker.Start || client.TGID != pid ||
 		client.LeaderExited || !client.Proven || client.GroupStart != d.table.start || client.FDPath != d.path {
-		return Attribution{}, "holder set"
+		return Attribution{}, udpHolderChanged
 	}
 	// Only the server uses ordinary process inspection. Check the client
 	// immediately around its own descriptor read, rather than holding an
@@ -182,19 +202,22 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		return err == nil && actual == target
 	}, recheck)
 	if clientStage != "" {
-		return Attribution{}, clientStage
+		if p.now().After(budget.deadline) {
+			return Attribution{}, udpTimeLimit
+		}
+		return Attribution{}, udpHolderIssue(clientStage)
 	}
 	owners := ids.Owners[socketName]
 	if !ids.Complete || len(owners) != 1 || !sameBrokerGeneration(*broker, owners) || clientSockets == nil {
-		return Attribution{}, "holder recheck"
+		return Attribution{}, udpHolderChanged
 	}
 	bf, err := socketFDs(broker.PID)
 	if err != nil {
-		return Attribution{}, "broker sockets"
+		return Attribution{}, udpIOFailure(err)
 	}
 	peers, err := unixPeers()
 	if err != nil {
-		return Attribution{}, "peer census"
+		return Attribution{}, udpIOFailure(err)
 	}
 	peer := false
 	for fd := range clientSockets {
@@ -204,17 +227,20 @@ func (d udpDescriptor) verify(f Flow, socket Socket, broker *Process) (Attributi
 		}
 	}
 	if !peer {
-		return Attribution{}, "client peer"
+		return Attribution{}, udpHolderChanged
 	}
 	all, err := UDPPortSockets(f.Local.Port())
-	if err != nil || time.Now().After(budget.deadline) {
-		return Attribution{}, "socket census"
+	if err != nil {
+		return Attribution{}, udpIOFailure(err)
+	}
+	if time.Now().After(budget.deadline) {
+		return Attribution{}, udpTimeLimit
 	}
 	current := receivers(all, f)
 	if len(current) != 1 || current[0] != socket {
-		return Attribution{}, "socket changed"
+		return Attribution{}, udpSocketChanged
 	}
-	return Attribution{Owners: owners, Sockets: current, VisibilityComplete: true}, ""
+	return Attribution{Owners: owners, Sockets: current, VisibilityComplete: true}, udpOK
 }
 
 // A membership change is only a reason to run an independent, complete
@@ -233,68 +259,99 @@ func (a Attribution) canRecheckUDP() bool {
 }
 
 func (w *WineTable) resolveDeniedUDP(f Flow, a Attribution, b *Process, serverValid func(*Process) bool) Attribution {
-	// Only fixed stage labels are published. Retain the native refusal and
-	// never include a descriptor, path, process or raw observer error.
-	reject := func(stage string) Attribution {
-		a.Reason += "; UDP verification failed at " + stage
+	start := time.Now()
+	reject := func(stage string, code udpCheckCode) Attribution {
+		a.WineUDPCheck = w.udpCheck(stage, code, start)
+		a.Reason += "; UDP verification failed at " + strings.ReplaceAll(stage, "_", " ") + " (" + string(code) + ")"
 		return a
 	}
 	if !a.canRecheckUDP() {
-		return reject("native census (" + strings.Join(a.diagnosticIssues, ", ") + ")")
+		return reject("native_census", udpHolderIssue(a.diagnosticIssues...))
 	}
-	if len(a.Sockets) != 1 || len(a.Owners) != 1 || b.PID != a.Owners[0].PID || w.session == nil ||
-		w.prefix == "" || b.Application.Prefix != w.prefix || w.generation == "" || !serverValid(b) {
-		return reject("initial holder or session")
+	if len(a.Sockets) != 1 || len(a.Owners) != 1 || b.PID != a.Owners[0].PID {
+		return reject("initial_holder", udpHolderChanged)
+	}
+	if w.session == nil || w.prefix == "" || b.Application.Prefix != w.prefix || w.generation == "" || !serverValid(b) {
+		return reject("initial_session", udpIdentityChanged)
 	}
 	d := *a.DescriptorReadFailure.candidate
 	s := a.Sockets[0]
 	first, rows, err := w.snapshotRows(f, 4)
-	if err != nil || len(rows) != 1 {
-		return reject("initial owner table")
+	if err != nil {
+		return reject("initial_owner_table", udpIOFailure(err))
 	}
-	before, info, ok := w.udpProcess(rows[0].PID, d.table.group)
-	if !ok {
-		return reject("initial process")
+	if len(rows) == 0 {
+		return reject("initial_owner_table", udpMissing)
+	}
+	if len(rows) != 1 {
+		return reject("initial_owner_table", udpAmbiguous)
+	}
+	before, info, code := w.udpProcess(rows[0].PID, d.table.group)
+	if code != udpOK {
+		return reject("initial_process", code)
 	}
 	row, ok := udpRuntimeOwner(f, s, first, before, d.table.group)
 	if !ok {
-		return reject("initial socket owner")
+		return reject("initial_socket_owner", udpIdentityChanged)
 	}
-	app := w.runtimeImageFile(b, row)
-	if app == nil {
-		return reject("runtime image")
+	app, code := w.checkRuntimeImage(b, row)
+	if code != udpOK {
+		return reject("runtime_image", code)
 	}
-	image, ok := d.imageProof(b, app, info)
-	if !ok {
-		return reject("initial image proof")
+	image, code := d.imageProof(b, app, info)
+	if code != udpOK {
+		return reject("initial_image_proof", code)
 	}
-	again, stage := d.verify(f, s, b)
-	if stage != "" {
-		return reject(stage)
+	again, code := d.verify(f, s, b)
+	if code != udpOK {
+		return reject("holder_recheck", code)
 	}
-	after, endInfo, ok := w.udpProcess(row.PID, d.table.group)
-	if !ok || !slices.Equal(info, endInfo) {
-		return reject("final process")
+	after, endInfo, code := w.udpProcess(row.PID, d.table.group)
+	if code != udpOK {
+		return reject("final_process", code)
+	}
+	if !slices.Equal(info, endInfo) {
+		return reject("final_process", udpSectionMismatch)
 	}
 	second, err := w.snapshotFamily("udp", 4)
 	if err != nil {
-		return reject("final owner table")
+		return reject("final_owner_table", udpIOFailure(err))
 	}
 	final, ok := udpRuntimeOwner(f, s, second, after, d.table.group)
-	if !ok || row != final || !stableUDPHandles(first, second, row) || !w.session.current() || !w.sameServer(b) {
-		return reject("owner or session changed")
+	if !ok || row != final || !stableUDPHandles(first, second, row) {
+		return reject("final_socket_owner", udpHolderChanged)
 	}
-	last := w.runtimeImageFile(b, final)
-	if last == nil || app.Key != last.Key || app.Revision != last.Revision {
-		return reject("image changed")
+	if !w.session.current() || !w.sameServer(b) {
+		return reject("final_session", udpIdentityChanged)
+	}
+	last, code := w.checkRuntimeImage(b, final)
+	if code != udpOK {
+		return reject("final_image", code)
+	}
+	if app.Key != last.Key || app.Revision != last.Revision {
+		return reject("final_image", udpRevisionMismatch)
 	}
 	res := w.finishCensus(f, a, again, b, first, second, []WindowsOwner{row}, func(_ *Process, path, revision string) bool {
-		end, ok := d.imageProof(b, app, info)
-		return ok && end == image && path == app.Executable && revision == app.Revision
+		var end udpImageProof
+		end, code = d.imageProof(b, app, info)
+		if code == udpOK && (path != app.Executable || revision != app.Revision) {
+			code = udpRevisionMismatch
+		}
+		if code == udpOK && end != image {
+			code = udpImageMismatch
+		}
+		return code == udpOK
 	})
-	if res.Application == nil || w.lost.Load() || !w.session.current() {
-		return reject("final validation")
+	if code != udpOK {
+		return reject("final_image_proof", code)
 	}
+	if w.lost.Load() || !w.session.current() {
+		return reject("final_session", udpObserverLost)
+	}
+	if res.Application == nil {
+		return reject("final_validation", udpIdentityChanged)
+	}
+	res.WineUDPCheck = w.udpCheck("complete", udpVerified, start)
 	res.VisibilityComplete = true
 	res.DescriptorReadFailure = nil
 	res.Table.Method = "Two matching UDP and process censuses, kernel socket cookie, fresh task-file checks, client/broker peer and " + image.method
@@ -307,45 +364,72 @@ type udpImageProof struct {
 	method, file string
 }
 
-func (d udpDescriptor) imageProof(b *Process, app *Application, section []uint64) (udpImageProof, bool) {
+func (d udpDescriptor) imageProof(b *Process, app *Application, section []uint64) (udpImageProof, udpCheckCode) {
 	pid := d.table.group
 	base := fmt.Sprintf("/proc/%d", pid)
-	start, _, err := processStat(base)
-	if err != nil || start != d.table.start {
-		return udpImageProof{}, false
+	start := d.table.start
+	checkStart := func() udpCheckCode {
+		stat, err := readBoundWithError(base+"/stat", 8192)
+		if err != nil {
+			return udpIOFailure(err)
+		}
+		current, _, err := parseProcessStat(string(stat))
+		if err != nil {
+			return udpUnavailable
+		}
+		if current != start {
+			return udpProcessChanged
+		}
+		return udpOK
 	}
-	stillCurrent := func() bool {
-		end, _, err := processStat(base)
-		return err == nil && end == start
+	if code := checkStart(); code != udpOK {
+		return udpImageProof{}, code
+	}
+	checked := func(proof udpImageProof) (udpImageProof, udpCheckCode) {
+		if code := checkStart(); code != udpOK {
+			return udpImageProof{}, code
+		}
+		return proof, udpOK
 	}
 	maps := readWineImageMaps(pid, false)
-	if len(maps) >= 2<<20 || strings.Contains(maps, app.Executable+" (deleted)") {
-		return udpImageProof{}, false
+	if len(maps) >= 2<<20 {
+		return udpImageProof{}, udpScanLimit
+	}
+	if strings.Contains(maps, app.Executable+" (deleted)") {
+		return udpImageProof{}, udpImageMismatch
 	}
 	if env := readBound(base+"/environ", 1<<20); len(env) > 0 {
 		prefix, _ := wineEnvironmentIdentity(string(env))
 		if prefix != "" && prefix != b.Application.Prefix {
-			return udpImageProof{}, false
+			return udpImageProof{}, udpIdentityChanged
 		}
 	}
 	client, err := Inspect(pid)
 	if err == nil {
-		if client.Start != start || client.UID != b.UID || client.PIDNS != b.PIDNS || client.NetNS != b.NetNS || client.MountNS != b.MountNS ||
+		if client.Start != start {
+			return udpImageProof{}, udpProcessChanged
+		}
+		if client.UID != b.UID || client.PIDNS != b.PIDNS || client.NetNS != b.NetNS || client.MountNS != b.MountNS ||
 			client.Application.Kind != "wine" && client.Application.Kind != "wine-unresolved" ||
-			client.Application.Prefix != "" && client.Application.Prefix != b.Application.Prefix ||
-			client.Application.Kind == "wine" && client.Application.Key != app.Key || conflictingWineImage(client, app.Executable, app.Revision, maps) {
-			return udpImageProof{}, false
+			client.Application.Prefix != "" && client.Application.Prefix != b.Application.Prefix {
+			return udpImageProof{}, udpIdentityChanged
+		}
+		if client.Application.Kind == "wine" && client.Application.Key != app.Key {
+			return udpImageProof{}, udpImageMismatch
+		}
+		if conflictingWineImage(client, app.Executable, app.Revision, maps) {
+			return udpImageProof{}, udpRevisionMismatch
 		}
 		if maps != "" && wineTableImageVisible(client, app.Executable, app.Revision, maps) {
-			return udpImageProof{"mapped PE revision", client.ExecutableRevision}, stillCurrent()
+			return checked(udpImageProof{"mapped PE revision", client.ExecutableRevision})
 		}
 	}
-	if maps != "" && conflictingWineImage(Process{}, app.Executable, app.Revision, maps) {
-		return udpImageProof{}, false
+	if err != nil && maps != "" && conflictingWineImage(Process{}, app.Executable, app.Revision, maps) {
+		return udpImageProof{}, udpRevisionMismatch
 	}
-	fd := brokerImageFD(b, app, start, section)
-	if fd == "" || !stillCurrent() {
-		return udpImageProof{}, false
+	fd, code := brokerImageFD(b, app, start, section)
+	if code != udpOK {
+		return udpImageProof{}, code
 	}
-	return udpImageProof{"process image section and broker-held PE file (client mapping unconfirmed)", fd}, true
+	return checked(udpImageProof{"process image section and broker-held PE file (client mapping unconfirmed)", fd})
 }

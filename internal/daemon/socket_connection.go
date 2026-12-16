@@ -243,6 +243,10 @@ func snapshotConnectionPolicy(a identity.Attribution) *identity.Attribution {
 		return app
 	}
 	out := identity.Attribution{VisibilityComplete: a.VisibilityComplete, Status: a.Status, Reason: a.Reason, ReasonCode: a.ReasonCode, Fingerprint: a.Fingerprint, Sockets: append([]identity.Socket(nil), a.Sockets...), Owners: append([]identity.Process(nil), a.Owners...)}
+	if a.WineUDPCheck != nil {
+		check := *a.WineUDPCheck
+		out.WineUDPCheck = &check
+	}
 	if a.Application != nil {
 		app := cloneApp(*a.Application)
 		out.Application = &app

@@ -28,6 +28,25 @@ Even a submitted accept leaves remote delivery unknown. Verify the receiver
 when delivery matters. A **gap** indicates missing history. Aggregated
 capacity observations can include repeats of the same flow.
 
+## Wine UDP checks
+
+For a restricted-descriptor UDP check, the local API can include
+`attribution.wine_udp_check`. Read `stage` and `code` together. For example,
+`file_time_at_or_after_cutoff` at `initial_image_proof` means the file’s
+modification or metadata change time fell at or after the conservative
+process-start cutoff. Both an installation just before launch and a change
+during execution can produce this result. The executable needs fresh
+verification. After an update finishes, relaunching the program provides
+another opportunity to verify it. Missing evidence, an inaccessible file,
+a scan limit and an unsupported broker build are separate outcomes.
+
+`elapsed_ms` is the upper edge of a time bucket for this check, capped at
+60,000 ms. When available, `broker_sha256` identifies the observed runtime
+build. The diagnostic omits filenames and descriptor numbers. Other fields
+of the record can still identify the application and endpoints. Even a
+`verified` check leaves the final decision and delivery to be checked
+separately.
+
 ## Storage and access
 
 The installed daemon uses `decisions.db` alongside the rule database.

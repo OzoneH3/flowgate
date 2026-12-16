@@ -46,6 +46,7 @@ func (f Flow) Key() string {
 }
 
 type Attribution struct {
+	WineUDPCheck                                                    *WineUDPCheck `json:"wine_udp_check,omitempty"`
 	singleUnreadableTable                                           bool
 	ReportedWine                                                    *WineConnectionReport  `json:"reported_wine,omitempty"`
 	DescriptorReadFailure                                           *DescriptorReadFailure `json:"descriptor_read_failure,omitempty"`

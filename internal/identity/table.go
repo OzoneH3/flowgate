@@ -5,6 +5,7 @@ package identity
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
 	"io"
@@ -191,7 +192,7 @@ func (w *WineTable) stop() {
 func (w *WineTable) censusFailure(err error) error {
 	w.stop()
 	if w.exitCode.Load() == 4 {
-		return fmt.Errorf("runtime lacks a validated observer-lifetime contract")
+		return errWineLifetime
 	}
 	return err
 }
@@ -204,6 +205,15 @@ func (w *WineTable) lifecycleExited() bool {
 		return false
 	}
 }
+
+// Only an actual timer expiry on the initial query can reopen startup.
+// Errors from helpers, protocol validation and later queries are independent.
+var (
+	errWineCensusDeadline = errors.New("runtime census deadline")
+	errWineLifetime       = errors.New("runtime lacks a validated observer-lifetime contract")
+	errWineCensusContract = errors.New("incomplete or unsupported runtime census")
+	errWineCapability     = errors.New("unexpected runtime census capability")
+)
 
 func (w *WineTable) snapshot(proto string) (tableSnapshot, error) {
 	return w.snapshotFamily(proto, 4)
@@ -224,23 +234,25 @@ func (w *WineTable) snapshotFamily(proto string, family int) (s tableSnapshot, r
 	select {
 	case b, ok := <-w.output:
 		if w.lost.Load() || !ok || json.Unmarshal(b, &s) != nil || !s.Complete || s.Family != family || (s.Schema != 1 && s.Schema != 2 && s.Schema != 3) || (w.requiredSchema != 0 && s.Schema != w.requiredSchema) || s.Error != 0 || (w.version != "" && s.Version != w.version) || len(s.Rows) > 4096 {
-			return s, w.censusFailure(fmt.Errorf("incomplete or unsupported runtime census"))
+			return s, w.censusFailure(errWineCensusContract)
 		}
 		if w.version == "" {
 			if (s.Schema != 2 && s.Schema != 3) || !supportedCensusVersion(s.Version) {
 				w.stop()
-				return s, fmt.Errorf("runtime owner census %q schema %d is not validated; no application identity inferred", s.Version, s.Schema)
+				return s, fmt.Errorf("%w: runtime owner census %q schema %d is not validated; no application identity inferred", errWineCensusContract, s.Version, s.Schema)
 			}
 			w.requiredSchema = s.Schema
 			w.version = s.Version // Pin the negotiated contract for this generation.
 		}
 	case <-time.After(2 * time.Second):
-		w.stop()
-		return s, fmt.Errorf("runtime census deadline")
+		if w.lost.Load() || w.stopping.Load() {
+			return s, w.censusFailure(errors.New("observer stopped during census"))
+		}
+		return s, w.censusFailure(errWineCensusDeadline)
 	}
 	if (proto == "process" && (s.Schema != 3 || s.Kind != "process-images")) || (proto != "process" && s.Kind != "") {
 		w.stop()
-		return s, fmt.Errorf("unexpected runtime census capability")
+		return s, errWineCapability
 	}
 	return s, nil
 }

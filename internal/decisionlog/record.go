@@ -43,6 +43,7 @@ type Application struct {
 	Revision   string `json:"revision"`
 }
 type Attribution struct {
+	WineUDPCheck *identity.WineUDPCheck         `json:"wine_udp_check,omitempty"`
 	ReportedWine *identity.WineConnectionReport `json:"reported_wine,omitempty"`
 	RuntimeTable *identity.TableEvidence        `json:"runtime_table,omitempty"`
 	Status       string                         `json:"status"`
