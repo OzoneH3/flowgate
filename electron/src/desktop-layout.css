@@ -755,3 +755,71 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
   .udp-proposal .udp-facts { gap: 5px; }
   .udp-proposal .udp-section { margin-bottom: 6px; }
 }
+
+/* Keep the tabs above both panes on small outputs, including display zoom.
+   The toolbar can now take a second line without covering navigation. */
+@media (max-width: 950px) {
+  #app #activityView .filterbar { flex: none; height: auto; flex-wrap: wrap; }
+  #app > .tabs {
+    position: relative;
+    top: auto;
+    flex: none;
+    width: calc(100% - 8px);
+    padding-right: 32px;
+    flex-wrap: wrap;
+    min-height: var(--desktop-tabs-height);
+    height: auto;
+  }
+  #app > .tabs > button { white-space: nowrap; }
+  #app > main { --desktop-tabs-height: 0px; }
+  #app #observedUsageView .usage-main { padding-top: 0; }
+}
+@media (max-width: 760px) {
+  #app > .toolbar { flex: none; height: auto; flex-wrap: wrap; }
+  #app > .toolbar :is(#controlMenu, #monitoringMenu, #runtimeHealth, #queueHealth, #udpEntry) { order: 10; }
+  #app > .toolbar #search { flex-grow: 1; }
+  #app > .tabs > button { padding-inline: 5px; }
+}
+
+/* Size to the queue pane, which can also be narrowed by the sidebar grip.
+   Preserve both the live UDP row and ordinary request groups. */
+#requestsView .request-list { container: pending / inline-size; }
+@container pending (max-width: 490px) {
+  #requests { display: block; min-width: 0; }
+  #requests thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  #requests tbody:not([hidden]) { display: block; }
+  #requests tbody tr {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 1px 5px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--fg-border);
+  }
+  #requests td {
+    min-width: 0;
+    height: auto;
+    padding: 0;
+    line-height: 16px;
+    border: 0;
+    text-overflow: ellipsis;
+  }
+  #requests td:first-child { grid-column: 1 / 4; font-weight: 600; }
+  #requests td:nth-child(4) { grid-row: 3; grid-column: 1 / -1; color: var(--fg-muted); }
+  #requests td:nth-child(5) { grid-row: 1; grid-column: 4; font-weight: 600; }
+  #requests td:nth-child(5)::before { content: '×'; }
+  #requests td:nth-child(6) { grid-column: 3 / -1; text-align: right; }
+}
+@media (max-height: 600px), (max-width: 760px) {
+  #requestsView .request-list {
+    overflow-y: auto;
+    margin-top: var(--desktop-tabs-height);
+    padding-top: 0;
+  }
+  #requestsView .request-list > * { flex-shrink: 0; }
+  #requestsView .request-list > .hint { order: 1; }
+  #requestsView .request-list > .table-scroll { flex-basis: auto; }
+  #requestsView #requestDetails { padding: 5px; }
+}
+@media (max-height: 500px) {
+  #app #activityView > #trafficGraph { height: min(24vh, var(--desktop-traffic-chart-height)); }
+}

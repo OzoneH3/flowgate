@@ -997,10 +997,33 @@ async function verifyPolish(app, requestWindow) {
   }
 
   await main.locator('#requestsTab').click();
+  if (polish === 'scaled') {
+    // Both windows share zoom. A wide, scrolled table can otherwise put the
+    // centre of a pending row underneath the adjacent permission inspector.
+    const clipped = await main.evaluate(() => {
+      const pane = document.querySelector('.request-list .table-scroll').getBoundingClientRect();
+      const problems = [];
+      for (const el of document.querySelectorAll('.tabs > button:not([hidden]), #search, #udpEntry, #requestRows tr')) {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || r.right > innerWidth || r.bottom > innerHeight ||
+            !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) ||
+            (el.matches('tr') && (r.left < pane.left || r.right > pane.right)))
+          problems.push(el.id || el.dataset.id);
+      }
+      return problems;
+    });
+    assert.deepEqual(clipped, []);
+  }
   await main.locator(`#requestRows tr[data-id="${second.id}"]`).click();
   assert(await main.getByRole('checkbox', { name: 'Remember', exact: true }).isVisible());
   assert.equal(await main.locator('#block').innerText(), 'Block');
   assert.doesNotMatch(await main.locator('#decisionDock').innerText(), /\bDeny\b/);
+  if (polish === 'scaled') {
+    await main.locator('#block').scrollIntoViewIfNeeded();
+    await main.locator('#block').click({ trial: true });
+    await main.locator('#allow').click({ trial: true });
+    assert.equal(decisions.length, 0);
+  }
   second.state = 'expired';
   second.deadline = new Date(Date.now() - 1000).toISOString();
   second.request_rule = {
