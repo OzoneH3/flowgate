@@ -26,7 +26,7 @@ func (e *Engine) refreshZonesLocked() {
 	// ownership, so it runs as its own operation instead of resolving inside
 	// whichever caller (packet, snapshot, API) noticed the revision change.
 	// Requests simply keep waiting meanwhile; nothing is admitted by deferral.
-	e.resetCachedLocked("network classification revision changed")
+	e.resetDecisionsLocked("network classification revision changed", true)
 	if e.prefetched == nil && !e.settling {
 		e.settleLaterLocked() // noticed outside an interaction operation
 	}
@@ -78,7 +78,7 @@ func (e *Engine) PublishNetworkZones(next identity.NetworkZones, commit func()) 
 	for _, v := range e.events {
 		v.Flow.NetworkScope = next.ClassifyFlow(v.Flow)
 	}
-	e.resetCachedLocked("network classification revision changed")
+	e.resetDecisionsLocked("network classification revision changed", true)
 	if e.prefetched == nil && !e.settling {
 		e.settleLaterLocked()
 	}

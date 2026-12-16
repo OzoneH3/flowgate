@@ -226,17 +226,49 @@ func (e *Engine) settleCurrentPolicyLocked(v *Event, a identity.Attribution, now
 // Settling awaiting requests is requested here and runs after e.mu is released
 // (see requestSettleLocked); they keep waiting meanwhile and nothing is admitted.
 func (e *Engine) resetCachedLocked(reason string) {
+	e.resetDecisionsLocked(reason, false)
+}
+func (e *Engine) resetDecisionsLocked(reason string, zoneRefresh bool) {
 	e.queuePolicyEpoch.Add(1)
 	e.settlePendingLocked(reason)
-	e.dropCachedLocked()
+	e.dropCachedLocked(zoneRefresh)
 }
 
-// dropCachedLocked discards cached rule verdicts; awaiting requests and explicit
-// Once / For-a-while flow admissions are kept.
-func (e *Engine) dropCachedLocked() {
+// An answered prompt can still have packets in the kernel. Preserve the
+// request ID across an unrelated classification refresh only. This is not
+// a verdict: RetainedState still resolves ownership and checks the winning
+// rule. Observe checks fresh policy before reusing any event.
+type rememberedUDPHold struct {
+	until time.Time
+	scope identity.NetworkScope
+}
+
+func (e *Engine) keepRememberedHoldLocked(v *Event) bool {
+	h := v.rememberedHold
+	if h == nil || v.State != "allowed" || v.discardHeldDatagrams || v.decided == nil {
+		return false
+	}
+	now := e.Now()
+	if !now.Before(h.until) || !now.Before(v.Deadline) {
+		return false
+	}
+	// A snapshot revision covers the entire network. Its revision may
+	// change on another link while the effective peer scope stays identical.
+	prior, current := h.scope, v.Flow.NetworkScope
+	prior.Revision, prior.LegacyRevision = current.Revision, current.LegacyRevision
+	if prior.State != "known" || prior != current {
+		return false
+	}
+	r := e.ruleLocked(v.Rule)
+	return r != nil && *r == *v.decided && r.Action == "allow" && !r.Disabled &&
+		(r.Expires.IsZero() || now.Before(r.Expires))
+}
+
+func (e *Engine) dropCachedLocked(zoneRefresh bool) {
 	settled := map[string]*Event{}
 	for key, v := range e.events {
-		if v.State == "awaiting-decision" || strings.HasPrefix(v.Reason, "re-evaluated after policy change") ||
+		if (zoneRefresh && e.keepRememberedHoldLocked(v)) ||
+			v.State == "awaiting-decision" || strings.HasPrefix(v.Reason, "re-evaluated after policy change") ||
 			((v.State == "allowed" || v.State == "blocked") && (strings.HasPrefix(v.Rule, "once:") || strings.HasPrefix(v.Rule, leaseRulePrefix))) {
 			settled[key] = v
 		}

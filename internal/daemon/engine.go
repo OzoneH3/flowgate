@@ -77,6 +77,7 @@ type Event struct {
 	logAttemptID         string
 	logDeadline          time.Time
 	leaseID              string
+	rememberedHold       *rememberedUDPHold
 	discardHeldDatagrams bool
 	repromptAfterOnce    bool
 }
@@ -864,6 +865,11 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 		v.State = map[string]string{"allow": "allowed", "block": "blocked"}[action]
 		v.Reason = "explicit client decision; FlowGate permission is not proof of network delivery"
 		v.Rule = "once:" + v.ID
+		// The new flow lease is separate from the original packet deadline.
+		// Set this only after a successful ordinary Remember commit.
+		if remember && action == "allow" && v.Flow.Protocol == "udp" && a.Application != nil && a.ReportedWine == nil {
+			v.rememberedHold = &rememberedUDPHold{until: v.Deadline, scope: v.Flow.NetworkScope}
+		}
 		v.Deadline = now.Add(OnceWindow)
 		reason := "explicit user decision"
 		if savedWineScope(scope) {
@@ -1061,7 +1067,7 @@ func (e *Engine) RetainedState(id, fingerprint string) string {
 			return "drop"
 		}
 		if flow.Protocol == "udp" && flow.Direction == "outgoing" {
-			e.trackConfiguredSocketLocked(flow, a, e.ruleLocked(rule))
+			e.trackConfiguredSocketLocked(v.Flow, a, e.ruleLocked(rule))
 		}
 	}
 	return "allow"
@@ -1077,7 +1083,7 @@ func (e *Engine) retainedEventLocked(id, fingerprint string) (*Event, string) {
 		if v.ID != id {
 			continue
 		}
-		if !now.Before(v.Deadline) || v.Attribution.Fingerprint != fingerprint {
+		if !now.Before(v.Deadline) || v.Attribution.Fingerprint != fingerprint || (v.rememberedHold != nil && !now.Before(v.rememberedHold.until)) {
 			return v, "drop"
 		}
 		if v.State == "awaiting-decision" {
