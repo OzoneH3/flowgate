@@ -265,6 +265,14 @@ func TestHotEndpointCannotTakeColdByteReserve(t *testing.T) {
 }
 
 func TestCensusTransferOfDoubleBufferedEndpointKeepsBatchAndOrder(t *testing.T) {
+	// Force a partial transfer by bytes even when all 32 jobs fit the packet cap.
+	const retained = 24
+	const busySize = MaxCensusBytes / retained
+	busyJob := func(id uint32) packetJob {
+		p := job(id, 8000)
+		p.size = busySize
+		return p
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	release := make(chan struct{})
 	gate := make(chan struct{})
@@ -299,17 +307,22 @@ func TestCensusTransferOfDoubleBufferedEndpointKeepsBatchAndOrder(t *testing.T) 
 	})
 	defer func() { cancel(); w.stop() }()
 	for i := uint32(0); i < 16; i++ {
-		w.submit(job(i, 8000))
+		if !w.submit(busyJob(i)) {
+			t.Fatal("first batch refused", i)
+		}
 	}
 	w.wg.Add(1)
 	go w.run(0)
 	select {
-	case <-started:
+	case n := <-started:
+		if n != 16 {
+			t.Fatal("first batch size", n)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no batch")
 	}
 	for i := uint32(16); i < 32; i++ {
-		if !w.submit(job(i, 8000)) {
+		if !w.submit(busyJob(i)) {
 			t.Fatal("second batch refused", i)
 		}
 	}
@@ -322,10 +335,11 @@ func TestCensusTransferOfDoubleBufferedEndpointKeepsBatchAndOrder(t *testing.T) 
 		ids = append(ids, j.id)
 	}
 	// 24 retained in census + 8 detached tail packets still charged.
-	charged := w.count == 32 && w.bytes == 3200 && w.censusCount == MaxCensusPackets && w.censusBytes == MaxCensusPackets*100
+	charged := w.count == 32 && w.bytes == 32*busySize &&
+		w.censusCount == retained && w.censusBytes == retained*busySize
 	w.mu.Unlock()
 	want := []uint32{}
-	for i := uint32(0); i < MaxCensusPackets; i++ {
+	for i := uint32(0); i < retained; i++ {
 		want = append(want, i)
 	}
 	if !reflect.DeepEqual(ids, want) || !charged {
@@ -356,25 +370,17 @@ func TestCensusTransferOfDoubleBufferedEndpointKeepsBatchAndOrder(t *testing.T) 
 		t.Fatal("blocked tail budget reused", admitted, displaced)
 	}
 	close(gate)
-	got := map[uint32]int{}
-	for i := 0; i < 32-MaxCensusPackets; i++ {
-		select {
-		case id := <-rejectedCh:
-			got[id]++
-		case <-time.After(2 * time.Second):
-			t.Fatal("tail rejection did not complete", got)
-		}
-	}
-	for id := uint32(MaxCensusPackets); id < 32; id++ {
-		if got[id] != 1 {
-			t.Fatal("tail packet rejected", got[id], "times:", id)
+	for id := uint32(retained); id < 32; id++ {
+		if got := receiveID(t, rejectedCh); got != id {
+			t.Fatalf("rejected tail ID %d, want %d", got, id)
 		}
 	}
 	// After the tail verdicts and the admitted cold packets drain, only the
 	// census prefix (minus displaced members) remains charged: no budget leak.
-	remaining := MaxCensusPackets - displaced
+	remaining := retained - displaced
 	waitWorkerState(t, w, func() bool {
-		return w.count == remaining && w.bytes == remaining*100 && w.censusCount == remaining
+		return w.count == remaining && w.bytes == remaining*busySize &&
+			w.censusCount == remaining && w.censusBytes == remaining*busySize
 	})
 	select {
 	case id := <-rejectedCh:
