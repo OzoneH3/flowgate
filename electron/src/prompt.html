@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>FlowGate</title>
     <link rel="stylesheet" href="permission-popup.css" />
+    <link rel="stylesheet" href="remember-preview.css" />
     <link rel="stylesheet" href="tooltip.css" />
     <link rel="stylesheet" href="popup-theme.css" />
     <link rel="stylesheet" href="user-permission-popup.css" />
@@ -26,6 +27,7 @@
               <span>Remote <bdi id="promptPeerAddress"></bdi></span>
             </div>
             <span id="promptCountdown" hidden></span>
+            <button type="button" class="link-button" id="promptReviewJump" aria-controls="rememberPreview" hidden></button>
           </div>
           <div id="promptQueueControls"><button id="dismiss">Decide later</button><div id="promptLeaseDuration" hidden></div></div>
         </footer>

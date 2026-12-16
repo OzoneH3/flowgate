@@ -4,6 +4,7 @@ import {
   REMEMBER_ZONE_CAPABILITY,
   REMEMBER_FIELDS_CAPABILITY,
   REMEMBER_REVIEW_CHANGED,
+  DECISION_IMPACT_CAPABILITY,
   parseDecisionPreview,
   agreesWithDecision,
   sameRememberedRule,
@@ -272,6 +273,7 @@ export class Backend {
         permissionResults: [...this.results],
         events: events.map((e) => ({
           ...e,
+          reviewRevision: this.reviewRevisions.get(e.id),
           remainingMs: Math.max(0, Date.parse(e.deadline) - serverNow),
           attempt: this.attempts.get(e.id),
           reviewFailure: this.reviewFailures.get(e.id)?.failure,
@@ -281,6 +283,10 @@ export class Backend {
   }
   private emit(clockOnly = false) {
     if (!this.stopped) {
+      if (this.reply && this.now() >= this.nextReviewDeadline) {
+        this.updateReviewRevisions(this.reply);
+        clockOnly = false;
+      }
       this.publication++;
       this.changed(this.view(), clockOnly);
     }
@@ -523,6 +529,7 @@ export class Backend {
       const retainedPolicy = sameGeneration && !authorityChanged ? previousPolicy : undefined;
       this.reply = r;
       this.received = performance.now();
+      this.updateReviewRevisions(r);
       for (const event of r.events) {
         // A timed-out request with a retained verified identity stays visible
         // (non-actionable) so a future application rule can still be saved.
@@ -593,6 +600,7 @@ export class Backend {
         trafficMonitor: undefined,
         evaluation: undefined,
       };
+      this.updateReviewRevisions();
     } finally {
       this.busy.control = false;
       if (readEpoch !== this.mutationEpoch || this.controller !== endpoint || this.stopped) return;
@@ -693,10 +701,56 @@ export class Backend {
       this.emit();
     }
   }
+  private reviewNumber = 0;
+  private reviewAuthority = '';
+  private reviewGroups = new Map<string, { key: string; revision: number }>();
+  private reviewRevisions = new Map<string, number>();
+  private nextReviewDeadline = Infinity;
+  // Invalidate on a changed set, including same-count replacements, without
+  // re-reviewing on each list publication, unrelated application or clock tick.
+  // This is a conservative dependency set. Only the daemon counts matches.
+  private updateReviewRevisions(r?: Reply) {
+    const now = this.now();
+    const impact = r?.capabilities.includes(DECISION_IMPACT_CAPABILITY);
+    const groups = new Map<string, { ids: string[]; inputs: string[] }>();
+    this.nextReviewDeadline = Infinity;
+    for (const e of r?.events ?? []) {
+      const deadline = Date.parse(e.deadline);
+      if (e.state !== 'awaiting-decision' || !(deadline > now)) continue;
+      const app = e.attribution.application;
+      const key = impact && app?.key ? JSON.stringify([app.key, e.flow.direction]) : e.id;
+      const group = groups.get(key) ?? { ids: [], inputs: [] };
+      group.ids.push(e.id);
+      group.inputs.push(JSON.stringify([e.id, e.first_seen, e.deadline, e.flow, e.remembered_filter,
+        e.ask_rule, app?.revision, e.attribution.owners.map(o => [o.uid, o.pid, o.start_ticks])]));
+      groups.set(key, group);
+      this.nextReviewDeadline = Math.min(this.nextReviewDeadline, deadline);
+    }
+    const next = new Map<string, { key: string; revision: number }>();
+    this.reviewRevisions.clear();
+    if (r && groups.size) {
+      const authority = JSON.stringify([r.generation, r.read_only, r.permissions, r.network_zones?.revision,
+        impact, r.capabilities.includes(REMEMBER_FIELDS_CAPABILITY), r.capabilities.includes(REMEMBER_ZONE_CAPABILITY),
+        r.rules?.map(rule => [rule.id, rule.version, rule.disabled]).sort()]);
+      if (authority !== this.reviewAuthority) this.reviewGroups.clear();
+      this.reviewAuthority = authority;
+      for (const [id, group] of groups) {
+        const key = JSON.stringify(group.inputs.sort());
+        const previous = this.reviewGroups.get(id);
+        const revision = previous?.key === key ? previous.revision : ++this.reviewNumber;
+        next.set(id, { key, revision });
+        for (const request of group.ids) this.reviewRevisions.set(request, revision);
+      }
+    }
+    this.reviewGroups = next;
+    for (const [token, held] of this.decisionPreviews)
+      if (!held.sent && held.revision !== this.reviewRevisions.get(held.choice.id)) this.decisionPreviews.delete(token);
+  }
   private decisionPreviews = new Map<
     string,
-    { choice: Decision; preview: DecisionPreview; sent: boolean }
+    { choice: Decision; preview: DecisionPreview; revision: number; sent: boolean }
   >();
+  private reviewing = new Map<string, Promise<DecisionPreview>>();
   private decisionEvent(d: Decision) {
     const c = this.state.control,
       e = this.reply?.events.find((e) => e.id === d.id);
@@ -713,7 +767,7 @@ export class Backend {
       throw Error('Request is no longer actionable');
     return e;
   }
-  async previewDecision(raw: Decision, renew = false): Promise<DecisionPreview> {
+  async previewDecision(raw: Decision): Promise<DecisionPreview> {
     const d = validateDecision(raw),
       c = this.state.control,
       e = this.decisionEvent(d);
@@ -734,13 +788,25 @@ export class Backend {
         e.flow.network_scope.revision !== d.zone_revision)
     )
       throw Error('Network zone does not match this connection');
+    const revision = this.reviewRevisions.get(d.id);
+    if (!revision || !c.connected) throw Error('Request is no longer available for review');
     const key = JSON.stringify(d);
     for (const [token, v] of this.decisionPreviews) {
       if (Date.parse(v.preview.expires_at) <= this.now() && !v.sent)
         this.decisionPreviews.delete(token);
-      else if (!renew && !v.sent && JSON.stringify(v.choice) === key) return v.preview;
+      else if (!v.sent && v.revision === revision && JSON.stringify(v.choice) === key) return v.preview;
     }
-    const r = await call(this.controller!, { operation: 'decision-preview', ...d });
+    const flight = revision + ':' + key;
+    const pending = this.reviewing.get(flight);
+    if (pending) return pending;
+    const work = this.fetchDecisionPreview(d, e, revision, !!c.capabilities?.includes(DECISION_IMPACT_CAPABILITY));
+    this.reviewing.set(flight, work);
+    try { return await work; } finally { this.reviewing.delete(flight); }
+  }
+  private async fetchDecisionPreview(d: Decision, e: RequestEvent, revision: number, impact: boolean) {
+    const r = await call(this.controller!, { operation: 'decision-preview', ...d, ...(impact && { review_impact: true }) });
+    if (this.reviewRevisions.get(d.id) !== revision || this.stopped)
+      throw Error(REMEMBER_REVIEW_CHANGED + 'The request list changed. Review again.');
     if (r.error) {
       const reported = r.events.find(event => event.id === d.id);
       const failure = reviewFailureOf(reported) ?? terminalReviewFailure(r.error_code, r.error);
@@ -769,7 +835,9 @@ export class Backend {
       this.now(),
     );
     if (this.decisionPreviews.size >= 64) throw Error('Too many retained decision reviews');
-    this.decisionPreviews.set(p.token, { choice: d, preview: p, sent: false });
+    if (impact && p.matching_pending === undefined)
+      throw Error('The daemon did not confirm the matching request count. Refresh the review.');
+    this.decisionPreviews.set(p.token, { choice: d, preview: p, revision, sent: false });
     return p;
   }
   private requestRules = new Map<string, {
@@ -962,36 +1030,12 @@ export class Backend {
     }
     return result;
   }
-  // Renew the inherited timed review at the click while keeping the reviewed
-  // scope and any replacement version. The daemon still mints the expiry.
-  private async renewTimedReview(d: Decision): Promise<Decision> {
-    const current = d.preview_token && this.decisionPreviews.get(d.preview_token);
-    if (!current || current.sent) throw Error('Fresh decision preview required');
-    const old = agreesWithDecision(current.preview, d, this.decisionEvent(d), this.now());
-    const fresh = await this.previewDecision({ ...d, preview_token: undefined }, true);
-    const { id, created, expires } = old.rule;
-    this.decisionPreviews.delete(old.token);
-    if (JSON.stringify(fresh.replaces) !== JSON.stringify(old.replaces) ||
-        !sameRememberedRule({
-          ...fresh.rule, id: fresh.replaces ? fresh.rule.id : id,
-          created: fresh.replaces ? fresh.rule.created : created, expires,
-        }, old.rule)) {
-      for (const [token, entry] of this.decisionPreviews)
-        if (!entry.sent && entry.choice.id === d.id && entry.choice.generation === d.generation)
-          this.decisionPreviews.delete(token);
-      throw Error(REMEMBER_REVIEW_CHANGED + 'The reviewed rule changed. Refresh the review before saving.');
-    }
-    return { ...d, preview_token: fresh.token };
-  }
-  async decide(raw: Decision, onRuleAcknowledged?: () => void, renewTimedReview = false): Promise<Attempt> {
+  async decide(raw: Decision, onRuleAcknowledged?: () => void): Promise<Attempt> {
     const d = validateDecision(raw);
-    // For a while creates an in-memory lease, not a rule: no rule mutation lock.
+    // Only the token explicitly reviewed by the operator can be submitted.
     return d.scope === 'once' || d.scope === 'wine-retries' || d.scope === 'wine-process' || d.scope === 'for-a-while'
       ? this.decideInner(d)
-      : this.ruleMutation(async () => this.decideInner(
-          renewTimedReview ? await this.renewTimedReview(d) : d,
-          onRuleAcknowledged,
-        ));
+      : this.ruleMutation(() => this.decideInner(d, onRuleAcknowledged));
   }
   private async decideInner(raw: Decision, onRuleAcknowledged?: () => void): Promise<Attempt> {
     const d = validateDecision(raw);
@@ -1028,7 +1072,8 @@ export class Backend {
       throw Error('Remember fields unsupported by this backend');
     const held = d.preview_token ? this.decisionPreviews.get(d.preview_token) : undefined;
     if (zoned) {
-      if (!held || held.sent || !d.preview_token) throw Error('Fresh decision preview required');
+      if (!held || held.sent || !d.preview_token || held.revision !== this.reviewRevisions.get(d.id))
+        throw Error(REMEMBER_REVIEW_CHANGED + 'Fresh decision preview required');
       agreesWithDecision(held.preview, d, e, this.now());
       held.sent = true;
     } else if (d.network_zone || d.zone_revision || d.preview_token)
@@ -1062,6 +1107,18 @@ export class Backend {
         scope: d.scope,
       });
       if (r.generation !== d.generation) throw Error('Backend generation changed');
+      // These explicit refusals precede a write. Invalidate both action
+      // previews and return to review. A lost acknowledgement still goes
+      // through decision-status below and never enters this branch.
+      if (r.error && zoned && ['impact_changed', 'preview_expired', 'preview_mismatch'].includes(r.error_code)) {
+        this.attempts.delete(d.id);
+        for (const [token, item] of this.decisionPreviews)
+          if (item.choice.id === d.id && (!item.sent || token === d.preview_token)) this.decisionPreviews.delete(token);
+        this.emit();
+        throw new DecisionRefused(REMEMBER_REVIEW_CHANGED + (r.error_code === 'impact_changed'
+          ? 'Matching requests changed. Refresh and confirm again.'
+          : 'Preview changed or expired. Refresh and confirm again.'));
+      }
       if ((onceMutation || isSavedWineScope(d.scope)) && r.error_code === 'snapshot_unavailable') throw Error(r.error);
       if (r.error && temporary && r.error_code === 'process_scope_unavailable') {
         // Nothing was decided: the request stays answerable (Once/Remember).
@@ -1269,6 +1326,7 @@ export class Backend {
       });
     }
     this.reply.events = reconcileListed(this.reply.events, generation, -1, 0, this.settlements);
+    this.updateReviewRevisions(this.reply);
   }
   // Reads an authoritative list issued after now (joins nothing stale).
   private reconcileSoon() {

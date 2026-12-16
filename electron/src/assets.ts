@@ -8,6 +8,7 @@ const assets: Record<string, string> = {
   'quit.css': 'text/css',
   'prompt.html': 'text/html',
   'permission-popup.css': 'text/css',
+  'remember-preview.css': 'text/css',
   'theme.css': 'text/css',
   'popup-theme.css': 'text/css',
   'style.css': 'text/css',

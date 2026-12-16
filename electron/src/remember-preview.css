@@ -1,0 +1,86 @@
+/* One scope for the two reviewed actions. Use the width of the actual
+   inspector, even when it occupies a small part of a wide window. */
+#rememberPreview {
+  --review-line: var(--line, var(--fg-border));
+  --review-muted: var(--muted, var(--fg-muted));
+  --review-accent: var(--cyan, var(--accent, var(--desktop-accent)));
+  container-type: inline-size;
+  min-width: 0;
+  padding: 8px 0;
+  border-block: 1px solid var(--review-line);
+  line-height: 1.36;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+#rememberPreview .review-title {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 1px 10px;
+  color: var(--review-accent);
+  margin-bottom: 5px;
+}
+#rememberPreview .review-title span { font-weight: 600; }
+#rememberPreview .review-renewal { display: none; }
+#rememberPreview[data-renewing] { position: relative; }
+#rememberPreview[data-renewing] > :not(.review-renewal),
+#promptReviewJump[data-renewing] { visibility: hidden; }
+#rememberPreview[data-renewing] .review-renewal {
+  display: block;
+  position: absolute;
+  inset: 8px 0 auto;
+  color: var(--review-muted);
+}
+#rememberPreview:not(:has(.review-title)) { color: color-mix(in srgb, #ffc56c 80%, currentColor); }
+#rememberPreview :is(p, dl, dt, dd) { margin: 0; padding: 0; }
+#rememberPreview dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px 20px; }
+#rememberPreview dl > div {
+  display: grid;
+  grid-template-columns: min(41%, 8.5em) minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: baseline;
+}
+#rememberPreview dt, #rememberPreview p { color: var(--review-muted); }
+#rememberPreview dd { text-align: end; unicode-bidi: isolate; font-weight: 600; }
+#rememberPreview .unrestricted { color: var(--review-accent); }
+#rememberPreview :is(.review-effects, p) { margin-top: 5px; }
+#rememberPreview .review-effects { border-top: 1px solid var(--review-line); padding-top: 5px; }
+#rememberPreview .review-effects > div { grid-template-columns: min(26%, 4em) minmax(0, 1fr); }
+#rememberPreview .review-effects dt { font-weight: 700; }
+#rememberPreview .review-effects dd { text-align: start; font-weight: normal; }
+#rememberPreview .allow-effect { color: color-mix(in srgb, #48bd83 78%, currentColor); }
+#rememberPreview .block-effect { color: color-mix(in srgb, #fb6468 80%, currentColor); }
+#rememberPreview .review-impact { font-weight: 600; }
+#rememberPreview .multiple { color: color-mix(in srgb, #ffc56c 80%, currentColor); }
+#rememberPreview .review-impact span { display: block; font-weight: normal; color: var(--review-muted); }
+@container (min-width: 500px) {
+  #rememberPreview .review-scope { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #rememberPreview .review-impact span { display: inline; margin-inline-start: .65em; }
+}
+@container (max-width: 180px) {
+  #rememberPreview dl > div { display: block; }
+  #rememberPreview dd { text-align: start; }
+}
+#requestCard #rememberPanel .decision-network {
+  grid-area: auto;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+#requestCard #rememberPanel select { max-width: 100%; margin-inline: 0; }
+#requestCard #rememberPanel :is(.remember-duration, .decision-network label) {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 3px 8px;
+}
+#requestCard #rememberPanel .decision-network { margin: 4px 0 0; padding: 0; }
+.prompt-shell #rememberPreview { grid-area: rulePreview; font-size: 13px; margin-block: 6px; }
+#promptContext #promptReviewJump {
+  min-width: 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+  font-size: inherit;
+  color: var(--cyan, var(--accent));
+}

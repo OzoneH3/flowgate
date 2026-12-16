@@ -26,6 +26,7 @@ export function promptQueue(state: ClientState, ref: RequestRef) {
   const ownGroup = own ? groupKey(own) : ref.group;
   const groups = bound && c.connected ? requestGroups(c.events) : [];
   return {
+    pendingRequests: groups.reduce((count, group) => count + group.count, 0),
     pendingGroups: groups.length,
     nextGroups: groups.filter((g) => g.key !== ownGroup && !g.representative.attempt).length,
     similar: groups.find((g) => g.key === ownGroup)?.count ?? 0,

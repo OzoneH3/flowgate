@@ -15,7 +15,7 @@ import { Essential } from './essential';
 import { Protection } from './protection';
 import { placeKDEPrompt, resizeKDEPrompt, PROMPT_TITLE, promptTitle } from './prompt-placement';
 import { activateKDEMain } from './kwin';
-import { AutomaticPrompts, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, edgePosition, boundDecision, groupOf, inputSettled, queuedRemember, queuedRememberSelection, type QueuedRememberSelection } from './automatic-prompts';
+import { AutomaticPrompts, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, edgePosition, boundDecision, groupOf, inputSettled, queuedRemember, type QueuedRememberSelection } from './automatic-prompts';
 import {
   app,
   BrowserWindow,
@@ -1322,17 +1322,12 @@ app.whenReady().then(async () => {
     const d = boundDecision(value, promptRef);
     requireOpenCard(d);
     const carry = promptRef && queuedRemember(backend.view(), d);
-    const selection = queuedRememberSelection(d);
-    const params = new URL(e.senderFrame!.url).searchParams;
-    const renewTimedReview = !!promptRef && !!selection?.duration &&
-      params.get('rememberField') === selection.field &&
-      params.get('rememberDuration') === String(selection.duration);
     const run = backend.decide(d, carry && (() => {
       const ref = promptRefs.get(e.sender.id);
       if (ref?.id !== d.id || ref.generation !== d.generation || promptIdle || promptDismissed) return;
       nextRemember = carry;
       promptAnswered(e.sender);
-    }), renewTimedReview);
+    }));
     if (d.scope === 'once' || d.scope === 'for-a-while') promptAnswered(e.sender);
     else void run.then(a => {
       const ref=promptRefs.get(e.sender.id);

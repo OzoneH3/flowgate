@@ -126,6 +126,7 @@ footer {
     'remember    remember'
     'onceNote    onceNote'
     'leaseNote   leaseNote'
+    'rulePreview rulePreview'
     'reconcile   future'
     'decisions   options';
   overflow-wrap: anywhere;
@@ -312,7 +313,7 @@ footer {
   #requestCard {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: 'identity' 'destination' 'direction' 'connection' 'status'
-      'details' 'options' 'network' 'onceNote' 'leaseNote' 'remember' 'reconcile' 'future' 'decisions';
+      'details' 'options' 'network' 'onceNote' 'leaseNote' 'remember' 'rulePreview' 'reconcile' 'future' 'decisions';
   }
   #requestPeer { border-radius: 8px 8px 0 0; }
   #connectionHeader { justify-content: flex-start; border-radius: 0 0 8px 8px; padding-top: 0; }
@@ -386,7 +387,7 @@ footer {
   #app #requestCard {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: 'identity' 'pid' 'direction' 'destination' 'status' 'connection'
-      'more' 'details' 'options' 'network' 'onceNote' 'leaseNote' 'remember' 'reconcile' 'future' 'decisions';
+      'more' 'details' 'options' 'network' 'onceNote' 'leaseNote' 'remember' 'rulePreview' 'reconcile' 'future' 'decisions';
   }
   #app #requestCard::before, #app #connectionFields::before, #app #connectionFields::after { display: none; }
   #app #connectionFields:not([hidden]) { display: block; padding: 0; margin: 0; }

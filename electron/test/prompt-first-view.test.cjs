@@ -226,7 +226,8 @@ test('Remember never leaves Allow/Block disabled without a reason; stale reviews
   for (const reason of ['Disconnected', 'read-only', 'This request has ended.', 'Already submitted.', 'choose an expiry duration', 'Rule not available: ', 'Checking rule…', 'Rule review expired'])
     assert.ok(fn.includes(reason), reason);
   // Shown in the Remember panel and on the disabled buttons.
-  assert.match(src, /rememberBlockReason\(e, now\) \|\|\n\s*\(reviewFor === reviewKey\(\)/);
+  assert.match(src, /\$\('rememberSummary'\).textContent = ruleMode[\s\S]*?: rememberBlockReason\(e, now\);/);
+  assert.match(src, /actionable\(e\) && validReviews\(now\)\) \{\s*summary = describeRemember/);
   assert.match(src, /\? rememberBlockReason\(e, now\) \|\| splitPreview\(review\?\.scope_preview \|\| ''\)\.preview/);
   // A stale or expired review is renewed automatically (throttled), not left disabled.
   assert.match(src, /if \(!fresh && performance\.now\(\) - autoReviewAt > 2000\)/);

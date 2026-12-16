@@ -15,10 +15,10 @@ const {
   rememberDecision,
   rememberKey,
   rememberOptions,
-  rememberReviewText,
   rememberFieldsSupported,
   sameRememberedRule,
 } = require('../dist/test/decision-remember.cjs');
+const { describeRemember } = require('../dist/test/remember-preview.cjs');
 async function setup(
   t,
   {
@@ -38,6 +38,8 @@ async function setup(
     receiptChecks = [],
     onceStatus,
     gate,
+    impact,
+    pauseReview,
   } = {},
 ) {
   const dir = socketDirectory(),
@@ -84,7 +86,7 @@ async function setup(
     },
   };
   // Mutable daemon state for in-flight changes (generation, listed requests).
-  const fx = { generation: 'g', events: null };
+  const fx = { generation: 'g', events: null, impact };
   const base = () => ({
     version: 1,
     generation: fx.generation,
@@ -96,6 +98,7 @@ async function setup(
       ...(onceStatus ? ['once-mutation-receipts-v1'] : []),
       ...(cap ? [REMEMBER_ZONE_CAPABILITY] : []),
       ...(fields ? [REMEMBER_FIELDS_CAPABILITY] : []),
+      ...(impact !== undefined ? ['decision-impact-v1'] : []),
     ],
     permissions: {
       role: 'administrator',
@@ -175,6 +178,7 @@ async function setup(
           generation: 'g',
           scope_preview: 'Exact backend review',
           connection_network: e.flow.network_scope,
+          ...(q.review_impact && fx.impact !== null ? { matching_pending: fx.impact } : {}),
           rule,
           ...(q.remember
             ? {
@@ -187,8 +191,16 @@ async function setup(
         };
         issued.set(p.token, p);
         r.decision_preview = p;
+        if (pauseReview) {
+          pauseReview(previews).then(() => s.end(JSON.stringify(r) + '\n'));
+          return;
+        }
       } else if (q.operation === 'decide') {
         commits++;
+        if (fx.reject) {
+          s.end(JSON.stringify({ ...r, error_code: fx.reject, error: 'Review again' }) + '\n');
+          return;
+        }
         const p = issued.get(q.preview_token);
         r.decision = { ...e, state: q.action === 'allow' ? 'allowed' : 'blocked' };
         r.saved_rule = projected ? { ...p?.rule, follows_updates: true, native_shaping_identity: true } : p?.rule;
@@ -278,21 +290,21 @@ test('validated save reaches the queued handoff before publication and a slow ru
     await decision;
   }
 });
-test('inherited timed Remember commits a renewed preview for the same request and filter', async (t) => {
+test('a timed Remember commits only the explicit reviewed token, including on a queued card', async (t) => {
   const { b, d, counts, sent } = await setup(t, { fields: true });
   const choice = {
     ...d, scope: 'application', network_zone: 'any', duration_seconds: 60,
     remember: { address: true, process: false, port: false, protocol: false },
   };
   const original = await b.previewDecision(choice);
-  const result = await b.decide({ ...choice, preview_token: original.token }, undefined, true);
+  const result = await b.decide({ ...choice, preview_token: original.token });
   assert.equal(result.phase, 'acknowledged');
   assert.deepEqual(result.rule.filter, original.rule.filter);
-  assert.notEqual(result.rule.id, original.rule.id);
+  assert.equal(result.rule.id, original.rule.id);
   const commit = sent.find((q) => q.operation === 'decide');
   assert.equal(commit.id, choice.id);
-  assert.notEqual(commit.preview_token, original.token);
-  assert.deepEqual(counts(), { commits: 1, previews: 2, queries: 0 });
+  assert.equal(commit.preview_token, original.token);
+  assert.deepEqual(counts(), { commits: 1, previews: 1, queries: 0 });
 });
 test('wrong preview zone and unknown connection cannot create named permission', async (t) => {
   const a = await setup(t, { mismatch: true });
@@ -590,8 +602,9 @@ test('fields capability: application-only Remember previews, shows summary and c
   const block = await b.previewDecision(
     fieldsDecision({ fields: DEFAULT_REMEMBER, duration: 0 }, 'block'),
   );
-  assert.match(rememberReviewText(p, block), /^Rule: app · In · any address/);
-  assert.match(rememberReviewText(p, block), /Block can disconnect verified TCP/);
+  const preview = describeRemember(b.view().control.events[0], p, block);
+  assert.equal(preview.fields.find(([label]) => label === 'Remote address')[1], 'Any');
+  assert.match(preview.effects.find(([label]) => label === 'Block')[1], /disconnect verified TCP/);
   const result = await b.decide({ ...d, preview_token: p.token });
   assert.equal(result.phase, 'acknowledged');
   const decide = sent.find((q) => q.operation === 'decide');
@@ -627,12 +640,10 @@ test('preview replacing a rule is shown as update; the event Ask rule as Ask rep
     fieldsDecision({ fields: DEFAULT_REMEMBER, duration: 0 }, 'block'),
   );
   assert.equal(allow.rule.version, 3);
-  assert.match(
-    rememberReviewText(allow, block, { id: 'user:ask', version: 2 }),
-    /replaces Ask rule user:ask \(Ask → Allow\/Block\)$/,
-  );
-  assert.match(rememberReviewText(allow, block), /updates existing rule user:ask$/);
-  assert.equal(rememberReviewText(allow, undefined), '');
+  const e = b.view().control.events[0];
+  const ask = { ...e, ask_rule: { id: 'user:ask', version: 2 } };
+  assert.deepEqual(describeRemember(ask, allow, block).changes, ['Replaces the Ask rule']);
+  assert.deepEqual(describeRemember(e, allow, block).changes, ['Updates an existing rule']);
 });
 test('without decision-remember-fields-v1 Remember fields are refused (legacy path kept)', async (t) => {
   const { b, d, counts } = await setup(t);
@@ -856,3 +867,85 @@ test('verified UDP request uses the Windows PID and never offers the broker as a
   assert.equal(connectionFields(e).process,'Process 42');
   assert.equal(entry().value,'42');
 });
+
+test('impact follows related membership, not polling, row order or unrelated requests', async t => {
+  const { b, d, fx, e, sent, counts } = await setup(t, { impact: 1 });
+  const [one, concurrent] = await Promise.all([b.previewDecision(d), b.previewDecision(d)]);
+  assert.equal(one.token, concurrent.token);
+  assert.equal(one.matching_pending, 1);
+  assert.equal(sent.find(q => q.operation === 'decision-preview').review_impact, true);
+  const unrelated = structuredClone(e);
+  unrelated.id = 'other';
+  unrelated.attribution.application.key = unrelated.remembered_filter.application = 'other';
+  fx.events = [unrelated, e];
+  await b.pollControl();
+  assert.equal((await b.previewDecision(d)).token, one.token);
+  fx.events.push({ ...e, id: 'peer' });
+  fx.impact = 2;
+  await b.pollControl();
+  await assert.rejects(b.decide({ ...d, preview_token: one.token }), /[Ff]resh|review/);
+  const two = await b.previewDecision(d);
+  assert.equal(two.matching_pending, 2);
+  assert.notEqual(two.token, one.token);
+  fx.events.reverse();
+  await b.pollControl();
+  assert.equal((await b.previewDecision(d)).token, two.token);
+  fx.events[0] = { ...e, id: 'replacement' };
+  await b.pollControl();
+  await assert.rejects(b.decide({ ...d, preview_token: two.token }), /[Ff]resh|review/);
+  assert.notEqual((await b.previewDecision(d)).token, two.token);
+  fx.events[0].state = 'blocked';
+  fx.impact = 1;
+  await b.pollControl();
+  assert.equal((await b.previewDecision(d)).matching_pending, 1);
+  assert.deepEqual(counts(), { previews: 4, commits: 0, queries: 0 });
+});
+
+test('out-of-order response cannot restore an older queue snapshot', async t => {
+  const arrived = Promise.withResolvers(), delayed = Promise.withResolvers();
+  const { b, d, e, fx, counts } = await setup(t, { impact: 1, pauseReview: async n => {
+    if (n === 1) { arrived.resolve(); await delayed.promise; }
+  } });
+  const old = b.previewDecision(d);
+  await arrived.promise;
+  fx.events = [e, { ...e, id: 'another' }];
+  fx.impact = 2;
+  await b.pollControl();
+  const latest = await b.previewDecision(d);
+  delayed.resolve();
+  await assert.rejects(old, /request list changed/);
+  assert.equal(latest.matching_pending, 2);
+  assert.equal((await b.previewDecision(d)).token, latest.token);
+  assert.equal(counts().commits, 0);
+});
+
+for (const code of ['impact_changed', 'preview_mismatch', 'preview_expired']) {
+  test(code + ' discards both action reviews and needs a new explicit confirmation', async t => {
+    const { b, d, counts, fx } = await setup(t, { impact: 1 });
+    const deny = { ...d, action: 'block' };
+    const a = await b.previewDecision(d), block = await b.previewDecision(deny);
+    fx.reject = code;
+    await assert.rejects(b.decide({ ...deny, preview_token: block.token }), /confirm again/);
+    delete fx.reject;
+    await assert.rejects(b.decide({ ...d, preview_token: a.token }), /[Ff]resh|review/);
+    const fresh = await b.previewDecision(deny);
+    assert.notEqual(fresh.token, block.token);
+    assert.deepEqual(counts(), { commits: 1, previews: 3, queries: 0 });
+    assert.equal((await b.decide({ ...deny, preview_token: fresh.token })).phase, 'acknowledged');
+    assert.equal(counts().commits, 2);
+  });
+}
+
+test('older daemon receives no impact field and no local estimate is substituted', async t => {
+  const { b, d, sent } = await setup(t);
+  const p = await b.previewDecision(d);
+  assert.equal(p.matching_pending, undefined);
+  assert.ok(!('review_impact' in sent.find(q => q.operation === 'decision-preview')));
+});
+for (const impact of [null, 0, -1, 1.1, '1']) {
+  test('advertised impact must include reviewed request. Reject ' + JSON.stringify(impact), async t => {
+    const { b, d, counts } = await setup(t, { impact });
+    await assert.rejects(b.previewDecision(d), /matching request count|Invalid decision preview/);
+    assert.equal(counts().commits, 0);
+  });
+}

@@ -26,12 +26,12 @@ import {
   reviewFailureOf,
   rememberKey,
   rememberOptions,
-  rememberReviewText,
   rememberScope,
   type DecisionPreview,
   type RememberFields,
 } from './decision-remember';
 import { tcpBlockWarning } from './editor-presentation';
+import { checkReviewPair, describeRemember, paintRemember } from './remember-preview';
 import { askSource, awaiting, DEFAULT_PROMPT_SCALE, groupKey, isPromptScale, requestGroups } from './automatic-prompts';
 import { udpOnce, udpRemember, permissionTarget, scopeZoneText, type UDPDecisionInfo } from './connection-presentation';
 import {
@@ -191,7 +191,7 @@ const queuedPort = queuedDuration !== undefined && (queuedField === 'port' || qu
 let popupRuleEdited = queuedAddress || queuedPort;
 let rememberOn = Boolean(promptID),
   rememberFields: RememberFields = { ...DEFAULT_REMEMBER, address: queuedAddress, port: queuedPort },
-  rememberDuration = 0,
+  rememberDuration = queuedDuration ?? 0,
   reviewTimer: ReturnType<typeof setTimeout> | undefined;
 // The Pending requests sidebar still uses mutually exclusive checkboxes.
 let forAWhileOn = false;
@@ -269,7 +269,7 @@ function ruleKey(e: ViewEvent | undefined) {
   }
 }
 function endedRuleMode(e: ViewEvent | undefined) {
-  return !cardLock(e) && requestRuleAvailable(e, state.control.capabilities);
+  return decisionZone === 'any' && !cardLock(e) && requestRuleAvailable(e, state.control.capabilities);
 }
 function scheduleRequestRule(delay = 250) {
   ++ruleSequence;
@@ -294,6 +294,8 @@ async function prepareRequestRule() {
       if (seq !== ruleSequence || key !== ruleKey(currentEvent()) || cardLock(currentEvent())) break;
       await endedFlow.review(ruleChoice(e, action));
     }
+    if (seq === ruleSequence && endedFlow.reviews.allow && endedFlow.reviews.block)
+      checkReviewPair(endedFlow.reviews.allow, endedFlow.reviews.block);
     if (seq === ruleSequence) ruleMessage = '';
   } catch (error) {
     // Exact backend reason in Details; the selections (draft) stay unchanged.
@@ -326,6 +328,7 @@ function reviewKey() {
   return JSON.stringify([
     state.control.generation,
     selectedRequest,
+    currentEvent()?.reviewRevision,
     chosenScope,
     decisionZone,
     requestZoneRevision(),
@@ -349,6 +352,7 @@ function decisionFor(action: 'allow' | 'block', e: ViewEvent, preview?: Decision
         base,
         { fields: rememberFields, duration: rememberDuration },
         zoneRevision,
+        decisionZone,
       ),
       ...(preview ? { preview_token: preview.token } : {}),
     };
@@ -377,11 +381,13 @@ function decisionFor(action: 'allow' | 'block', e: ViewEvent, preview?: Decision
 // shortly so rapid checkbox changes do not exhaust the backend's preview capacity.
 function invalidateReview(delay = 250) {
   ++reviewSequence;
+  reviewChecking = false;
   decisionReviews = {};
   reviewFor = '';
   reviewMessage = '';
   clearTimeout(reviewTimer);
   if (endedRuleMode(currentEvent())) scheduleRequestRule(delay);
+  autoReviewAt = performance.now();
   updateDecisions();
   reviewTimer = setTimeout(() => void prepareDecisions(), delay);
 }
@@ -402,8 +408,14 @@ function rememberBlockReason(e: ViewEvent | undefined, now: number): string {
       : 'This expiry duration is not offered for this request.';
   if (reviewMessage) return 'Rule not available: ' + shortError(reviewMessage);
   if (reviewChecking || reviewFor !== reviewKey() || !decisionReviews.allow) return 'Checking rule…';
-  if (Date.parse(decisionReviews.allow.expires_at) <= now) return 'Rule review expired · checking again…';
+  if (!validReviews(now)) return 'Rule review expired · checking again…';
   return '';
+}
+function validReviews(now: number) {
+  return reviewFor === reviewKey() && (['allow', 'block'] as const).every(action => {
+    const preview = decisionReviews[action];
+    return preview && Date.parse(preview.expires_at) > now;
+  });
 }
 async function prepareDecisions() {
   clearTimeout(reviewTimer);
@@ -411,10 +423,11 @@ async function prepareDecisions() {
   const e = currentEvent();
   const seq = ++reviewSequence,
     key = reviewKey();
+  reviewFor = key;
   decisionReviews = {};
   reviewMessage = '';
   reviewChecking = false;
-  if (!e || !needsDecisionReview() || !actionable(e)) {
+  if (!e || !needsDecisionReview() || !actionable(e) || e.attribution.reported_wine) {
     updateDecisions();
     return;
   }
@@ -428,11 +441,15 @@ async function prepareDecisions() {
       ),
     );
     if (seq === reviewSequence && key === reviewKey() && actionable(currentEvent())) {
+      checkReviewPair(entries[0][1], entries[1][1]);
       decisionReviews = Object.fromEntries(entries);
       reviewFor = key;
     }
   } catch (error) {
-    if (seq === reviewSequence && key === reviewKey()) reviewMessage = errorText(error);
+    if (seq === reviewSequence && key === reviewKey()) {
+      reviewMessage = errorText(error).replace(REMEMBER_REVIEW_CHANGED, '');
+      reviewFor = key;
+    }
   } finally {
     if (seq === reviewSequence) {
       reviewChecking = false;
@@ -947,6 +964,12 @@ if (promptID) {
     void window.flowgate.dismissPrompt(next && (event.detail === 0 ? true : 'pointer'));
   };
   $('closePrompt').onclick = () => void window.flowgate.dismissPrompt();
+  $('promptReviewJump').onclick = () => {
+    const panel = $('rememberPreview');
+    if (!panel || panel.hidden) return;
+    panel.focus();
+    panel.scrollIntoView({ block: 'center' });
+  };
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -954,7 +977,7 @@ if (promptID) {
     }
   });
 } else {
-  root.innerHTML = `<header class="toolbar"><strong class="brand">FLOWGATE</strong><span id="controlStatus" class="toolbar-status"></span><input id="search" type="search" aria-label="Search Activity" placeholder="Search"></header><nav class="tabs" aria-label="Views"><button id="activityTab" aria-selected="true">Activity</button><button id="requestsTab" aria-selected="false">Pending requests <span id="pendingCount">0</span></button><span id="tabsPaneControls" class="pane-controls"></span></nav><main id="activityView"><section id="trafficGraph"></section><section class="activity-main"><div class="filterbar"><select id="activitySource" aria-label="Activity measurement source"><option value="tcp">TCP</option><option value="udp">UDP</option></select><button id="openConnectionAnalysis" type="button" aria-expanded="false" aria-controls="connectionAnalysis">Analyze connections</button><button id="uploadLimits">Upload limits</button><button id="rateMode" aria-pressed="false" title="Switch between rate and total traffic">Rate</button><select id="columnPreset" aria-label="Column preset"><option value="status">Status</option><option value="details">Details</option></select><select id="filter" aria-label="Socket filter"><option value="all">All sockets</option><option value="active">Active TCP / connected UDP</option><option value="listening">Listening TCP / bound UDP</option></select><span class="filterbar-icons"><button id="expand" class="icon-button" title="Expand all" aria-label="Expand all">⊞</button><button id="collapse" class="icon-button" title="Collapse all" aria-label="Collapse all">⊟</button><button id="refreshNow" class="icon-button" title="Refresh now" aria-label="Refresh now">↻</button></span></div>${connectionAnalysisPanel}<div class="table-scroll"><table id="tree" role="treegrid" tabindex="0" aria-label="Application process socket activity"><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table></div><div id="activitySummary" class="summary"></div></section><aside id="activityDetails" hidden><h2>App details<span id="infoPaneControls" class="pane-controls"></span></h2><h3 id="selectedName">FlowGate Activity</h3><div id="selectedExecutable"></div><div class="info-scroll"><h3 id="infoProperties" class="info-section-title">Overview</h3><dl id="info"></dl><section id="infoRules"></section><section class="info-tools"><h3 class="info-section-title">Tools</h3><button id="infoOpenRules">Rule list</button><button id="infoOpenLog">Decision log</button><button id="infoOpenPending">Pending requests</button></section></div></aside></main><main id="requestsView" hidden><section class="request-list"><h2>Pending requests</h2><div id="pendingRequestActions" class="filterbar"></div><p class="hint">One row per group of identical requests; a decision answers its oldest request. Dismissal grants nothing. Closing FlowGate leaves an independent controller running.</p><div class="table-scroll"><table id="requests"><thead><tr><th>Application</th><th>Direction</th><th>Protocol</th><th>Remote endpoint</th><th>Requests</th><th>State</th></tr></thead><tbody id="requestRows"></tbody></table></div><section id="temporaryDecisions" class="temporary-decisions" hidden><h3 title="Temporary decisions are kept in memory">Temporary decisions</h3><div id="leaseRows"></div></section><section id="permissionResultsView" class="permission-results" hidden><h3 title="Outcomes of submitted decisions">Results</h3><ol id="permissionResultRows"></ol></section></section><aside class="request-sidebar"><h2>Connection permission</h2><div id="requestDetails"></div></aside></main><footer><span id="footerSummary"></span><button id="resultsAttention" class="link-button results-attention" hidden></button><span id="feedback" role="status" aria-live="polite"></span></footer>`;
+  root.innerHTML = `<header class="toolbar"><strong class="brand">FLOWGATE</strong><span id="controlStatus" class="toolbar-status"></span><input id="search" type="search" aria-label="Search Activity" placeholder="Search"></header><nav class="tabs" aria-label="Views"><button id="activityTab" aria-selected="true">Activity</button><button id="requestsTab" aria-selected="false">Pending requests <span id="pendingCount">0</span></button><span id="tabsPaneControls" class="pane-controls"></span></nav><main id="activityView"><section id="trafficGraph"></section><section class="activity-main"><div class="filterbar"><select id="activitySource" aria-label="Activity measurement source"><option value="tcp">TCP</option><option value="udp">UDP</option></select><button id="openConnectionAnalysis" type="button" aria-expanded="false" aria-controls="connectionAnalysis">Analyze connections</button><button id="uploadLimits">Upload limits</button><button id="rateMode" aria-pressed="false" title="Switch between rate and total traffic">Rate</button><select id="columnPreset" aria-label="Column preset"><option value="status">Status</option><option value="details">Details</option></select><select id="filter" aria-label="Socket filter"><option value="all">All sockets</option><option value="active">Active TCP / connected UDP</option><option value="listening">Listening TCP / bound UDP</option></select><span class="filterbar-icons"><button id="expand" class="icon-button" title="Expand all" aria-label="Expand all">⊞</button><button id="collapse" class="icon-button" title="Collapse all" aria-label="Collapse all">⊟</button><button id="refreshNow" class="icon-button" title="Refresh now" aria-label="Refresh now">↻</button></span></div>${connectionAnalysisPanel}<div class="table-scroll"><table id="tree" role="treegrid" tabindex="0" aria-label="Application process socket activity"><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table></div><div id="activitySummary" class="summary"></div></section><aside id="activityDetails" hidden><h2>App details<span id="infoPaneControls" class="pane-controls"></span></h2><h3 id="selectedName">FlowGate Activity</h3><div id="selectedExecutable"></div><div class="info-scroll"><h3 id="infoProperties" class="info-section-title">Overview</h3><dl id="info"></dl><section id="infoRules"></section><section class="info-tools"><h3 class="info-section-title">Tools</h3><button id="infoOpenRules">Rule list</button><button id="infoOpenLog">Decision log</button><button id="infoOpenPending">Pending requests</button></section></div></aside></main><main id="requestsView" hidden><section class="request-list"><h2>Pending requests</h2><div id="pendingRequestActions" class="filterbar"></div><p class="hint">Each row groups similar requests. Review the oldest first. A rule can cover more requests. Dismissal grants nothing. Closing FlowGate leaves an independent controller running.</p><div class="table-scroll"><table id="requests"><thead><tr><th>Application</th><th>Direction</th><th>Protocol</th><th>Remote endpoint</th><th>Requests</th><th>State</th></tr></thead><tbody id="requestRows"></tbody></table></div><section id="temporaryDecisions" class="temporary-decisions" hidden><h3 title="Temporary decisions are kept in memory">Temporary decisions</h3><div id="leaseRows"></div></section><section id="permissionResultsView" class="permission-results" hidden><h3 title="Outcomes of submitted decisions">Results</h3><ol id="permissionResultRows"></ol></section></section><aside class="request-sidebar"><h2>Connection permission</h2><div id="requestDetails"></div></aside></main><footer><span id="footerSummary"></span><button id="resultsAttention" class="link-button results-attention" hidden></button><span id="feedback" role="status" aria-live="polite"></span></footer>`;
   // The GUI's own release identity (verified against its bundle manifest).
   void window.flowgate
     .guiBuild()
@@ -1038,7 +1061,7 @@ if (promptID) {
     $('activityTab').setAttribute('aria-selected', String(next === 'activity'));
     $('requestsTab').setAttribute('aria-selected', String(next === 'requests'));
   };
-  udpPanel = setupUDP(chooseTab, () => state ? requestGroups(state.control.events).length : 0);
+  udpPanel = setupUDP(chooseTab, () => state ? state.control.events.filter(awaiting).length : 0);
   setupWorkflows(chooseTab);
   $('infoOpenRules').onclick = () => chooseTab('rules');
   $('infoOpenLog').onclick = () => chooseTab('log');
@@ -2313,7 +2336,11 @@ function syncCardLock(e: ViewEvent | undefined) {
   const countdown = $('promptCountdown');
   countdown?.toggleAttribute('data-inactive', !!lock);
   if (!lock && e) {
-    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil(Date.parse(e.deadline) - decisionNow())));
+    const now = decisionNow();
+    const end = validReviews(now)
+      ? Math.min(...Object.values(decisionReviews).map(p => Date.parse(p.expires_at)), Date.parse(e.deadline))
+      : Date.parse(e.deadline);
+    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil(end - now)));
     return;
   }
   // The popup duration lives outside the dock. Leave navigation, Details,
@@ -2347,6 +2374,8 @@ function syncCardLock(e: ViewEvent | undefined) {
   if ($('decisionNote')) $('decisionNote').hidden = true;
   if ($('udpOnceNote')) $('udpOnceNote').hidden = true;
   if ($('forAWhileNote')) $('forAWhileNote').hidden = true;
+  if ($('rememberPreview')) paintRemember($('rememberPreview'));
+  if ($('promptReviewJump')) $('promptReviewJump').hidden = true;
   if (reviewChecking || ruleChecking || (reviewFor && !localSubmitted.has(state.control.generation + ':' + e?.id)))
     clearCardReviews();
 }
@@ -2380,6 +2409,7 @@ function selectRequest(id: string) {
   popupTemporaryOnce = true;
   popupRuleEdited = false;
   detailsOpenFor = '';
+  autoReviewAt = -Infinity;
   clearCardReviews();
   cardNote = undefined;
   detailSignature = '';
@@ -2453,7 +2483,7 @@ function renderRequests() {
         tr.append(element('td', v));
       tr.title =
         g.count > 1
-          ? `Once answers the oldest request. Remember also settles requests it covers.`
+          ? 'Once answers the oldest request. Other matches are checked again.'
           : '';
       const select = () => {
         // Always the group's current representative; a decision never fans out.
@@ -2497,6 +2527,8 @@ function renderRequests() {
     rememberMode(),
     forAWhileMode(),
     forAWhileDurations(state.control),
+    requestZoneRevision(),
+    state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY),
     state.control.permissions?.can_manage_rules,
     e?.previous_revision_rules,
     e ? pairSignature(e, state.control.events) : null,
@@ -2596,7 +2628,17 @@ function renderRequests() {
     };
     for (const type of ['change', 'click']) card.addEventListener(type, guard, true);
     for (const action of ['allow', 'block'] as const) {
-      $<HTMLButtonElement>(action).onclick = () => {
+      const button = $<HTMLButtonElement>(action);
+      let pressedToken: string | undefined;
+      const arm = () => { pressedToken = decisionReviews[action]?.token; };
+      button.onpointerdown = arm;
+      button.onkeydown = event => {
+        if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) arm();
+      };
+      button.onclick = () => {
+        const pressed = pressedToken;
+        pressedToken = undefined;
+        if (pressed && pressed !== decisionReviews[action]?.token) return;
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
         void decideFromCard(e.id, action, false, action === 'allow' && isWineAllowScope(scope) ? scope : undefined);
       };
@@ -2663,6 +2705,7 @@ function renderRequests() {
         duration.value = String(rememberDuration);
         duration.onchange = () => {
           rememberDuration = Number(duration.value);
+          if (promptID) popupRuleEdited = true;
           syncRememberScope();
           invalidateReview(0);
         };
@@ -2688,35 +2731,39 @@ function renderRequests() {
         void prepareDecisions();
       };
       ($('decisionOptions') || controls).append(scopes);
+    }
+    const knownZone = state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) &&
+      e.flow.network_scope?.state === 'known' && e.flow.network_scope.revision === requestZoneRevision()
+      ? e.flow.network_scope.zone : undefined;
+    if ((panel && (knownZone || decisionZone !== 'any')) || (!rememberMode() && !promptID)) {
       const networks = element('div', '', 'decision-network');
-      const networkLabel = element('label', 'Remember on ');
+      const networkLabel = element('label', 'Network ');
       const zone = element('select');
       zone.id = 'decisionZone';
       zone.setAttribute('aria-label', 'Remember network scope');
       zone.append(new Option('Any network', 'any'));
-      if (
-        state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) &&
-        e.flow.network_scope?.state === 'known' &&
-        e.flow.network_scope.revision === requestZoneRevision()
-      )
-        zone.append(new Option(zoneLabel(e.flow.network_scope.zone), e.flow.network_scope.zone));
-      zone.value = decisionZone;
-      if (!zone.value) {
-        decisionZone = 'any';
-        zone.value = 'any';
-        decisionReviews = {};
+      if (knownZone) zone.append(new Option(zoneLabel(knownZone), knownZone));
+      if (decisionZone !== 'any' && decisionZone !== knownZone) {
+        const unavailable = new Option(zoneLabel(decisionZone) + ' (unavailable)', decisionZone);
+        unavailable.disabled = true;
+        zone.append(unavailable);
       }
+      zone.value = decisionZone;
       zone.onchange = () => {
         decisionZone = zone.value as typeof decisionZone;
-        void prepareDecisions();
+        if (promptID) popupRuleEdited = true;
+        invalidateReview(0);
       };
       networkLabel.append(zone);
       networks.append(networkLabel);
-      const refresh = element('button', 'Refresh review', 'link-button');
-      refresh.id = 'refreshDecision';
-      refresh.onclick = () => void prepareDecisions();
-      networks.append(refresh);
-      controls.after(networks);
+      if (panel) panel.insertBefore(networks, $('refreshDecision'));
+      else {
+        const refresh = element('button', 'Refresh review', 'link-button');
+        refresh.id = 'refreshDecision';
+        refresh.onclick = () => void prepareDecisions();
+        networks.append(refresh);
+        controls.after(networks);
+      }
     }
     const reconcile = $<HTMLButtonElement>('decisionReconcile');
     reconcile.onclick = async () => {
@@ -2873,9 +2920,7 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
   const preview = decisionReviews[action];
   if (
     reviewRequired &&
-    (reviewFor !== reviewKey() ||
-      !preview ||
-      Date.parse(preview.expires_at) <= (state.control.serverNow || Date.now()))
+    (!preview || !validReviews(decisionNow()))
   )
     return;
   const decision = (wineScope || e.attribution.reported_wine || temporaryAction) ? plan.decision : decisionFor(action, e, reviewRequired ? preview : undefined),
@@ -2895,12 +2940,12 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
       message.startsWith(REMEMBER_REVIEW_CHANGED) &&
       state.control.generation === decision.generation &&
       currentEvent()?.id === e.id &&
-      preview && decisionReviews[action]?.token === preview.token
+      preview && (!decisionReviews[action] || decisionReviews[action]?.token === preview.token)
     ) {
       ++reviewSequence;
       clearTimeout(reviewTimer);
       decisionReviews = {};
-      reviewFor = '';
+      reviewFor = reviewKey();
       reviewChecking = false;
       reviewMessage = message.slice(REMEMBER_REVIEW_CHANGED.length);
     } else {
@@ -2951,6 +2996,43 @@ function renderLeases(container: HTMLElement | null, leases: ProcessLease[], own
 }
 // The popup can offer both Once and Always at once. The integrated inspector
 // shows the currently selected mode. This is presentation only.
+function renderRuleSummary(e: ViewEvent | undefined, now: number, ruleMode: boolean) {
+  const panel = $('rememberPreview');
+  if (!panel) return;
+  const jump = $('promptReviewJump');
+  let summary;
+  if (e && needsDecisionReview() && !cardLock(e) && !e.attribution.reported_wine) {
+    if (ruleMode) {
+      const { allow, block } = endedFlow.reviews;
+      if (allow && block && !ruleChecking && !ruleMessage && !endedFlow.saved.has(e.id) &&
+          !endedFlow.pinned.has(e.id) && endedFlow.fresh(ruleChoice(e, 'allow'), now) &&
+          endedFlow.fresh(ruleChoice(e, 'block'), now)) {
+        summary = describeRemember(e, allow, block);
+      }
+    } else if (actionable(e) && validReviews(now)) {
+      summary = describeRemember(e, decisionReviews.allow!, decisionReviews.block!);
+    }
+  }
+  const message = !summary && e && !cardLock(e) && !e.attribution.reported_wine && needsDecisionReview()
+    ? ruleMode ? ruleMessage : rememberBlockReason(e, now)
+    : '';
+  // A routine token renewal must not collapse the panel and ask the window
+  // manager to resize twice. Keep its footprint only for an unchanged draft.
+  const renewing = !!message && !ruleMode && !reviewMessage && !!reviewFor &&
+    panel.dataset.reviewed === reviewFor && actionable(e);
+  panel.toggleAttribute('data-renewing', renewing);
+  if (jump) jump.toggleAttribute('data-renewing', renewing);
+  if (renewing) return;
+  panel.dataset.reviewed = summary && !ruleMode ? reviewFor : '';
+  paintRemember(panel, summary, message);
+  if (jump) {
+    jump.hidden = !summary;
+    if (summary) {
+      const label = ['Review ' + summary.title.toLowerCase(), summary.broad ? summary.impact : ''].filter(Boolean).join(' · ');
+      if (jump.textContent !== label) jump.textContent = label;
+    }
+  }
+}
 function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | undefined)[]) {
   const effects = options.filter((o): o is UDPDecisionInfo => !!o);
   const key = JSON.stringify(effects);
@@ -2979,7 +3061,7 @@ function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | u
 function updateDecisions() {
   const e = currentEvent(),
     keepPresentation = keepPromptPresentation(e),
-    now = state.control.serverNow || Date.now(),
+    now = decisionNow(),
     groups = state.control.connected ? requestGroups(state.control.events) : [],
     similar = state.prompt?.similar ?? (e ? groups.find((g) => g.key === groupKey(e))?.count ?? 0 : 0);
   // Remember needs a verified application, or an explicitly offered process scope.
@@ -2999,7 +3081,7 @@ function updateDecisions() {
     dismiss.title =
       'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
   }
-  if ($('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingGroups ?? groups.length})`;
+  if ($('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingRequests ?? state.prompt?.pendingGroups ?? groups.length})`;
   if (!promptID) {
     const leases = activeLeases(state.control.processLeases, now);
     renderLeases($('leaseRows'), leases);
@@ -3010,7 +3092,7 @@ function updateDecisions() {
     $('similarRequests').textContent =
       similar > 1 ? `+${similar - 1} similar requests` : 'None';
   if ($('similarRequests'))
-    $('similarRequests').title = similar > 1 ? 'Remember also settles requests the rule covers.' : '';
+    $('similarRequests').title = similar > 1 ? 'Grouped requests may have different rule matches.' : '';
   if ($('askSource') && e) $('askSource').textContent = askSource(e, state.control.rules);
   const ended = endedRequest(e),
     ruleMode = endedRuleMode(e),
@@ -3029,18 +3111,25 @@ function updateDecisions() {
     ? IDENTITY_UNVERIFIABLE_TEXT.replace('Choose Remember', 'Use Allow always or Block always')
     : IDENTITY_UNVERIFIABLE_TEXT;
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
+  if (reviewFor && reviewFor !== reviewKey()) {
+    clearCardReviews();
+    // Coalesce a burst of queue changes before asking for both actions.
+    if (!ended && needsDecisionReview() && actionable(e)) {
+      autoReviewAt = performance.now();
+      reviewTimer = setTimeout(() => void prepareDecisions(), 200);
+    }
+  }
   const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;
   const onceCopy = liveUDP && (promptID ? popupTemporaryOnce : !temporary && chosenScope === 'once')
     ? udpOnce(e) : undefined;
-  const ruleCopy = liveUDP && needsDecisionReview() && reviewFor === reviewKey()
+  const ruleCopy = liveUDP && needsDecisionReview() && validReviews(now)
     ? udpRemember(e, decisionReviews, now) : undefined;
   const onceNote = $('udpOnceNote');
-  if (onceNote && !keepPresentation) showUDPEffects(onceNote, onceCopy, ruleCopy);
+  if (onceNote && !keepPresentation) showUDPEffects(onceNote, onceCopy);
   // Live Remember: a review that no longer matches (zones, fields, expiry duration
   // changed) or that expired is renewed automatically, at most every 2 s.
-  if (!ended && remembering && actionable(e) && !reviewChecking && !reviewMessage) {
-    const fresh =
-      reviewFor === reviewKey() && !!decisionReviews.allow && Date.parse(decisionReviews.allow.expires_at) > now + 1000;
+  if (!ended && !e?.attribution.reported_wine && needsDecisionReview() && actionable(e) && !reviewChecking && !reviewMessage) {
+    const fresh = validReviews(now);
     if (!fresh && performance.now() - autoReviewAt > 2000) {
       autoReviewAt = performance.now();
       clearTimeout(reviewTimer);
@@ -3070,6 +3159,16 @@ function updateDecisions() {
       continue;
     }
     const review = decisionReviews[id];
+    if (promptID && remembering && !e?.attribution.reported_wine) {
+      const verb = id === 'allow' ? 'Allow' : 'Block';
+      b.textContent = rememberDuration ? verb + ' rule · ' + durationLabel(rememberDuration)
+        : rememberFields.process ? verb + ' until exit' : verb + ' always';
+    } else if (!promptID && !e?.attribution.reported_wine) {
+      const verb = id === 'allow' ? 'Allow' : 'Block';
+      b.textContent = !remembering ? verb
+        : rememberDuration ? verb + ' · ' + durationLabel(rememberDuration)
+        : rememberFields.process ? verb + ' until exit' : verb + ' always';
+    }
     if (ended && temporary) {
       // For a while on an ended request: creates the process lease only.
       b.disabled =
@@ -3084,7 +3183,7 @@ function updateDecisions() {
       b.disabled =
         pacing ||
         !ruleMode ||
-        !remembering ||
+        !remembering || !!ruleMessage ||
         ruleDone ||
         ruleBusy.has(e!.id) ||
         endedLeaseBusy.has(e!.id) ||
@@ -3104,10 +3203,7 @@ function updateDecisions() {
       pacing ||
       !actionable(e) ||
       (temporary && !!liveLeaseUnavailable) ||
-      (needsDecisionReview() &&
-        (reviewFor !== reviewKey() ||
-          !review ||
-          Date.parse(review.expires_at) <= now));
+      (needsDecisionReview() && !validReviews(now));
     const effects = ruleCopy || (!promptID && onceCopy);
     b.title = effects ? [effects.title, effects.scope, effects[id]].join(' · ')
       : promptID ? [ruleHint, tcpBlockWarning(review?.rule)].filter(Boolean).join(' ') : needsDecisionReview()
@@ -3133,7 +3229,6 @@ function updateDecisions() {
   const toggle = $<HTMLInputElement>('rememberToggle');
   if (processRemember) {
     rememberFields = { ...rememberFields, process: true };
-    decisionZone = 'any';
     const processBox = document.querySelector<HTMLInputElement>('#rememberPanel input[data-field=process]');
     if (processBox) processBox.checked = true;
   }
@@ -3211,7 +3306,8 @@ function updateDecisions() {
       if (promptID && !keepPresentation) input.parentElement!.hidden = !remembering;
       if (input.dataset.field === 'application') continue;
       if (!ruleMode) {
-        input.disabled = !remembering || locked || input.dataset.available !== 'true' || (processRemember && input.dataset.field === 'process');
+        input.disabled = !remembering || locked || input.dataset.available !== 'true' ||
+          ((processRemember || decisionZone !== 'any') && input.dataset.field === 'process');
         continue;
       }
       const endedProcess = input.dataset.field === 'process' && instanceEnded;
@@ -3242,19 +3338,14 @@ function updateDecisions() {
               : ruleMessage
                 ? ''
                 : 'Rule review required.'
-      : // Live request: one short reason whenever Allow/Block are not available.
-        rememberBlockReason(e, now) ||
-          (reviewFor === reviewKey()
-            ? rememberReviewText(decisionReviews.allow, decisionReviews.block, e?.ask_rule).replace(/^Rule: .*? · /, '').replace(/^Rule: .*$/, '')
-            : '');
+      : rememberBlockReason(e, now);
   }
   if ($('refreshDecision')) {
     const refresh = $<HTMLButtonElement>('refreshDecision');
     const failed = ruleMode ? !!ruleMessage : !!reviewMessage;
-    const expired = !ruleMode && reviewFor === reviewKey() && Date.parse(decisionReviews.allow?.expires_at || '') <= now;
     // Legacy scope list keeps its explicit review button; Remember shows it only to recover.
     if (!keepPresentation) refresh.hidden = rememberMode()
-      ? (ended && !ruleMode) || !(failed || expired) || ruleDone || !!unverifiable
+      ? (ended && !ruleMode) || !failed || ruleDone || !!unverifiable
       : !needsDecisionReview() || ended;
     refresh.disabled = ruleMode ? ruleChecking || rulePinned : reviewChecking || !actionable(e);
   }
@@ -3271,7 +3362,7 @@ function updateDecisions() {
   }
   const zone = $<HTMLSelectElement>('decisionZone');
   if (zone) {
-    zone.disabled = !!scope?.disabled || !needsDecisionReview() || processRemember;
+    zone.disabled = locked || !!scope?.disabled || !needsDecisionReview() || processRemember || (remembering && rememberFields.process);
     zone.title = needsDecisionReview()
       ? 'Scope of the remembered rule'
       : 'Update the daemon to save network scopes.';
@@ -3321,7 +3412,7 @@ function updateDecisions() {
     const endedChoices = promptID && ruleMode && e && remembering && !ruleChecking &&
       endedFlow.fresh(ruleChoice(e, 'allow'), now) && endedFlow.fresh(ruleChoice(e, 'block'), now)
       ? [
-          'This request has ended. Allow always saves a rule for future connections.',
+          'This request has ended. A saved rule only affects future connections.',
           tcpBlockWarning(endedFlow.reviews.block?.rule),
           leaseMode ? 'A temporary decision can still cover the running process.' : '',
         ].filter(Boolean).join(' ')
@@ -3370,7 +3461,7 @@ function updateDecisions() {
   }
   const targetLine = $('permissionTarget');
   if (targetLine) {
-    targetLine.hidden = !promptID && !failure && !!(onceCopy || ruleCopy);
+    targetLine.hidden = !promptID && !failure && (!!onceCopy || needsDecisionReview());
     targetLine.textContent = ended && temporary && leaseMode
       ? `Ended request: For a while covers new ${e!.flow.direction} connections of process ${e!.request_rule?.pid ?? ''} only; this request is not delivered.`
       : ruleMode
@@ -3381,13 +3472,13 @@ function updateDecisions() {
           ? liveLeaseUnavailable || (ordinaryUDP ? 'For a while · process permission' : `For a while: this connection and new connections. ${forAWhileNote(forAWhileSeconds)}`)
           : rememberMode()
             ? remembering
-              ? promptID ? 'Always: save a rule for the checked properties with no expiry'
-                : 'Remember: create a rule for the checked properties'
+              ? validReviews(now) ? decisionReviews.allow!.scope_preview : 'Review required'
               : ordinaryUDP ? 'Once · no saved rule' : 'Once: this connection attempt only · no rule'
             : needsDecisionReview() && reviewFor === reviewKey() && decisionReviews.allow
               ? `Application + peer/service · ${decisionZone === 'any' ? 'Any network' : zoneLabel(decisionZone)} · ${decisionReviews.allow.rule.expires.startsWith('0001-') ? 'persistent' : 'until ' + new Date(decisionReviews.allow.rule.expires).toLocaleTimeString()}`
               : permissionTarget(chosenScope, e?.flow.protocol || '', needsDecisionReview() ? decisionZone : 'any');
   }
+  renderRuleSummary(e, now, ruleMode);
   const countdown = $('promptCountdown');
   if (countdown) {
     let text = '';
@@ -3524,7 +3615,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
         ? STATUS_SLOTS.map((slot) => slot.label).join(' · ') + '. Shaping and firewall rules are separate.'
         : 'Compatibility inventory (listed rules; no backend summary).';
     if(udpPanel)udpPanel.count();
-    else $('pendingCount').textContent = String(requestGroups(state.control.events).length);
+    else $('pendingCount').textContent = String(state.control.events.filter(awaiting).length);
     const stamp =
       state.observation.generation + ':' + (state.observation.activity?.sequence ?? 'offline');
     if (stamp !== sequence) {

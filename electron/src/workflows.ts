@@ -963,7 +963,7 @@ export function updateWorkflows(next: ClientState) {
     b.type = 'button';
     b.onclick = () => {
       const event = detail.dataset.eventId;
-      if (event) void openRule({ event });
+      if (event && !detail.hasAttribute('data-inactive')) void openRule({ event });
     };
     decisionDock.append(b);
   }
@@ -971,6 +971,7 @@ export function updateWorkflows(next: ClientState) {
   if (b) {
     const id = detail.dataset.eventId;
     b.disabled =
+      detail.hasAttribute('data-inactive') ||
       !writable() ||
       !state.control.events.some(
         (e) =>

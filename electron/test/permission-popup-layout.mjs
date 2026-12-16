@@ -51,6 +51,10 @@ const once = 'Only this held connection.';
 const decisions = [];
 const deletions = [];
 const reviewedRules = new Map();
+let nextReview = 0;
+const delayedPreviews = [];
+let reviewLifetime = 30000;
+let delayRenewal = false;
 let savedRules = [];
 function request(id, name, direction, seconds = 180) {
   const application = {
@@ -100,7 +104,7 @@ function request(id, name, direction, seconds = 180) {
       uid: 1000,
       protocol: 'tcp',
       remote_address: '2001:db8::2',
-      remote_port: 443,
+      ...(direction === 'incoming' ? { local_port: 50123 } : { remote_port: 443 }),
     },
     scope_previews: {
       once,
@@ -114,9 +118,9 @@ const first = request('atlas-sync', 'Atlas Sync', 'outgoing');
 const second = request('long-client', 'Archive' + 'Synchronization'.repeat(10), 'incoming');
 let events = polish ? [] : [first, second];
 if (polish) {
+  second.request_group = 'client-repeats';
   second.flow.remote = '[2001:db8:31ab:42cd:53ef:6400:7511:8622]:65432';
   second.remembered_filter.remote_address = '2001:db8:31ab:42cd:53ef:6400:7511:8622';
-  second.remembered_filter.remote_port = 65432;
 }
 let timeoutSeconds = 30;
 let timeoutRevision = 1;
@@ -160,14 +164,16 @@ function reply(q) {
       decision_preview: {
         ...q,
         event_id: e.id,
-        token: 'review-' + q.id + '-' + q.action,
-        expires_at: new Date(Date.now() + 30000).toISOString(),
+        token: 'review-' + q.id + '-' + q.action + '-' + (++nextReview),
+        expires_at: new Date(Date.now() + reviewLifetime).toISOString(),
         connection_network: zone,
         scope_preview: e.scope_previews[q.scope],
         summary: q.action + ' this application.',
         rule: {
           id: 'review',
           version: 1,
+          schema: q.network_zone && q.network_zone !== 'any' ? 4 : 2,
+          executable: e.attribution.application.executable,
           action: q.action,
           created: now,
           expires: q.duration_seconds
@@ -175,6 +181,7 @@ function reply(q) {
             : '0001-01-01T00:00:00Z',
           filter: {
             ...e.remembered_filter,
+            ...(q.network_zone && q.network_zone !== 'any' ? { network_zone: q.network_zone } : {}),
             protocol: q.remember?.protocol ? e.flow.protocol : '*',
             remote_address: q.remember?.address ? e.remembered_filter.remote_address : '*',
             remote_port: q.remember?.port && e.flow.direction === 'outgoing' ? e.remembered_filter.remote_port : 0,
@@ -187,6 +194,17 @@ function reply(q) {
       assert.equal(e.state, 'expired');
       return { ...r, request_rule_preview: { ...result.decision_preview, replaces: null } };
     }
+    if (q.review_impact) {
+      const f = result.decision_preview.rule.filter;
+      result.decision_preview.matching_pending = events.filter(other =>
+        other.state === 'awaiting-decision' && Date.parse(other.deadline) > Date.now() &&
+        other.attribution.application.key === f.application && other.flow.direction === f.direction &&
+        (f.protocol === '*' || other.flow.protocol === f.protocol) &&
+        (f.remote_address === '*' || other.remembered_filter.remote_address === f.remote_address) &&
+        (!f.remote_port || f.remote_port === other.remembered_filter.remote_port) &&
+        (!f.local_port || f.local_port === other.remembered_filter.local_port) &&
+        (!f.network_zone || other.flow.network_scope.zone === f.network_zone)).length;
+    }
     reviewedRules.set(result.decision_preview.token, result.decision_preview.rule);
     return result;
   }
@@ -194,6 +212,7 @@ function reply(q) {
     ...r,
     capabilities: [
       'decision-remember-fields-v1',
+      ...(polish ? ['decision-impact-v1', 'decision-zone-remember-v1'] : []),
       'decision-for-a-while-v1',
       'decision-for-a-while-durations-v1',
       'request-application-rule-v1',
@@ -236,7 +255,10 @@ async function listen(pathname, respond) {
       if (['decide', 'decide-pair', 'request-for-a-while', 'request-rule-save', 'request-rule-preview', 'decision-preview'].includes(query.operation))
         cardOperations.push([query.operation, query.id, query.action]);
       const finish = () => socket.end(JSON.stringify(respond(query)) + '\n');
-      if (query.operation === 'decide' && query.id === 'last-client') finishLastDecision = finish;
+      if (polish && query.operation === 'decision-preview' &&
+          (query.duration_seconds === 600 || (delayRenewal && query.duration_seconds === 300)))
+        delayedPreviews.push(finish);
+      else if (query.operation === 'decide' && query.id === 'last-client') finishLastDecision = finish;
       else finish();
     });
   });
@@ -307,9 +329,9 @@ try {
   const main = app.windows().find((p) => p.url().endsWith('/index.html'));
   main.setDefaultTimeout(12000);
   assert.deepEqual(await sheets(main), [
-    '/style.css', '/tooltip.css', '/desktop-layout.css', '/theme.css', '/user-style.css', '/user-desktop-layout.css',
+    '/style.css', '/tooltip.css', '/desktop-layout.css', '/remember-preview.css', '/theme.css', '/user-style.css', '/user-desktop-layout.css',
   ]);
-  assert.deepEqual(await sheets(prompt), ['/permission-popup.css', '/tooltip.css', '/popup-theme.css', '/user-permission-popup.css']);
+  assert.deepEqual(await sheets(prompt), ['/permission-popup.css', '/remember-preview.css', '/tooltip.css', '/popup-theme.css', '/user-permission-popup.css']);
   const appliedStyle = (page) => page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--fixture-user-style').trim());
   assert.equal(await appliedStyle(main), 'main');
@@ -584,6 +606,13 @@ try {
     level: 1,
   });
   assert(await heading.isVisible());
+  // The rule additions and deletions above invalidate both previews. The
+  // last list publication can arrive just as focus returns to this window.
+  await prompt.waitForFunction(() => {
+    const preview = document.querySelector('#rememberPreview');
+    return preview?.innerText.includes('Match count unavailable') &&
+      !document.querySelector('#allow')?.disabled && !document.querySelector('#block')?.disabled;
+  });
   assert(await allow.isEnabled());
   assert(await prompt.getByRole('button', { name: /Block always/ }).isEnabled());
   assert.match(await prompt.locator('#block').getAttribute('title'), /can disconnect verified TCP connections/);
@@ -1078,7 +1107,78 @@ async function verifyPolish(app, requestWindow) {
   await main.locator('#rememberToggle').check();
   await main.locator('#rememberDuration').selectOption('3600');
   await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  const waitSummary = (page, text) => page.waitForFunction(expected =>
+    document.getElementById('rememberPreview')?.innerText.includes(expected) &&
+    !document.getElementById('allow')?.disabled, text);
+  await waitSummary(main, 'Temporary rule');
+  await waitSummary(prompt, 'Permanent rule');
+  await waitSummary(prompt, '1 pending request matches');
+  // Both windows review the same event, but maintain independent drafts.
+  await main.locator('#decisionZone').selectOption('internet');
+  await waitSummary(main, 'Internet');
+  await main.locator('#rememberPanel input[data-field=port]').check();
+  await waitSummary(main, '50123');
+  assert.match(await main.locator('.review-scope').innerText(), /Local port/);
+  assert.doesNotMatch(await main.locator('.review-scope').innerText(), /Remote port/);
+  assert.equal(await prompt.locator('#decisionZone').inputValue(), 'any');
+  await activate(native);
+  await prompt.locator('#promptReviewJump').press('Enter');
+  assert.equal(await prompt.evaluate(() => document.activeElement?.id), 'rememberPreview');
+  const duplicate = structuredClone(second);
+  duplicate.id = 'same-app';
+  duplicate.first_seen = new Date(Date.now() + 1).toISOString();
+  duplicate.remembered_filter.local_port = 50124;
+  duplicate.flow.local = '[2001:db8::1]:50124';
+  const allow = prompt.locator('#allow');
+  await allow.hover();
+  await prompt.mouse.down();
+  events.push(duplicate);
+  await waitSummary(prompt, '2 pending requests match');
+  assert.equal(await main.locator('#pendingCount').textContent(), '3');
+  assert.equal(await prompt.locator('#promptPending').textContent(), 'Pending requests (3)');
+  await prompt.mouse.up();
+  await waitSummary(main, '1 pending request matches');
+  assert.match(await prompt.locator('.review-impact').innerText(), /Includes this request/);
+  assert.equal(decisions.length, 0, 'old press must not confirm a renewed preview');
+  events = events.filter(e => e.id !== duplicate.id);
+  await waitSummary(prompt, '1 pending request matches');
+  // Return both ten-minute reviews after a newer five-minute choice.
+  await prompt.locator('#rememberDuration').selectOption('600');
+  for (let n = 0; delayedPreviews.length < 2 && n < 60; n++) await prompt.waitForTimeout(20);
+  assert.equal(delayedPreviews.length, 2);
+  assert(await allow.isDisabled());
+  reviewLifetime = 1650;
+  await prompt.locator('#rememberDuration').selectOption('300');
+  await waitSummary(prompt, '5 min');
+  reviewLifetime = 30000;
+  for (const finish of delayedPreviews.splice(0)) finish();
+  await prompt.waitForTimeout(100);
+  assert.match(await allow.innerText(), /5 min/);
+  // Let that preview expire with Space held on the confirmation button.
+  const panel = prompt.locator('#rememberPreview');
+  const height = (await panel.boundingBox()).height;
+  delayRenewal = true;
+  await allow.focus();
+  await prompt.keyboard.down('Space');
+  for (let n = 0; delayedPreviews.length < 2 && n < 120; n++) await prompt.waitForTimeout(40);
+  assert.equal(delayedPreviews.length, 2, 'both expired actions need a fresh preview');
+  assert(await allow.isDisabled());
+  assert(await prompt.locator('#block').isDisabled());
+  assert(await panel.locator('.review-renewal').isVisible());
+  assert(!await panel.locator('.review-impact').isVisible());
+  assert.equal((await panel.boundingBox()).height, height);
+  delayRenewal = false;
+  for (const finish of delayedPreviews.splice(0)) finish();
+  await waitSummary(prompt, '5 min');
+  await prompt.keyboard.up('Space');
+  assert.equal(await prompt.locator('#rememberDuration').inputValue(), '300');
+  assert.equal(decisions.length, 0);
+  await activate(mainNative);
   await main.locator('#rememberDuration').focus();
+  // Wait for the newly focused Wayland surface to commit before switching
+  // windows again. A DOM focus request can complete before KWin has painted it.
+  await main.waitForFunction(() => document.hasFocus() && document.activeElement?.id === 'rememberDuration');
+  await main.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await activate(native);
   const focused = polish === 'scaled' ? 'allow' : 'block';
   await prompt.locator('#' + focused).focus();
@@ -1099,10 +1199,11 @@ async function verifyPolish(app, requestWindow) {
   assert.notEqual(await main.evaluate(() => document.activeElement?.id), 'rememberDuration');
   await captureCard('expired-running.png');
   for (const [page, ids] of [
-    [prompt, ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'forAWhileDuration']],
-    [main, ['allow', 'block', 'rememberToggle', 'forAWhileToggle', 'rememberDuration']],
+    [prompt, ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'forAWhileDuration', 'decisionZone', 'rememberDuration']],
+    [main, ['allow', 'block', 'rememberToggle', 'forAWhileToggle', 'rememberDuration', 'decisionZone']],
   ]) {
     await activate(page === main ? mainNative : native);
+    assert(!await page.locator('#rememberPreview').isVisible());
     await page.keyboard.press('Enter');
     const inputs = page.locator('#rememberPanel input');
     assert(await inputs.count() > 0);
@@ -1163,5 +1264,26 @@ async function verifyPolish(app, requestWindow) {
   await main.keyboard.press('Enter');
   await main.waitForTimeout(100);
   assert.equal(decisions.length, 0);
+  if (polish === 'scaled') {
+    await mainNative.evaluate(w => w.webContents.setZoomFactor(2));
+    await main.waitForFunction(() => devicePixelRatio === 2 && innerWidth <= 520);
+    await main.locator('#rememberToggle').check();
+    await waitSummary(main, 'Permanent rule');
+    for (const selector of ['.request-list', '#rememberPreview', '#decisionActions']) {
+      const bounds = await main.locator(selector).evaluate(node => {
+        const r = node.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && node.scrollWidth <= node.clientWidth + 1;
+      });
+      assert(bounds, 'stacked review fits ' + selector);
+    }
+    await main.locator('#requestRows tr').first().click({ trial: true });
+    for (const id of ['allow', 'block']) {
+      const action = main.locator('#' + id);
+      assert.match(await action.innerText(), /always/);
+      await action.focus();
+      await action.click({ trial: true });
+    }
+    assert.equal(decisions.length, 0);
+  }
   console.log('PASS permission popup polish', polish, JSON.stringify(dims), run);
 }

@@ -74,6 +74,7 @@ test('queued address Remember stays on already waiting peers of the same Ask and
     assert.deepEqual(queuedRemember(s, { ...timed, duration_seconds: seconds })('g', b), { field: 'address', duration: seconds });
   assert.equal(queuedRemember(s, timed)('g', { ...b, scope_previews: { persistent: 'available' } }), undefined);
   assert.equal(queuedRemember(s, { ...timed, duration_seconds: 120 }), undefined);
+  assert.equal(queuedRemember(s, { ...timed, network_zone: 'internet' }), undefined);
   assert.equal(queuedRemember(s, { ...choice, remember: { ...choice.remember, port: true } }), undefined);
 
   const portChoice = { ...choice, remember: { ...choice.remember, address: false, port: true } };

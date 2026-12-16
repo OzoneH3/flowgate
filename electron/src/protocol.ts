@@ -436,12 +436,15 @@ export interface Attempt {
   leaseUntil?: string;
 }
 export interface ViewEvent extends RequestEvent {
+  // Local invalidation marker only. A popup never needs the other requests.
+  reviewRevision?: number;
   reviewFailure?: import('./decision-remember').DecisionReviewFailure;
   remainingMs: number;
   attempt?: Attempt;
 }
 export interface ClientState {
   prompt?: {
+    pendingRequests: number;
     pendingGroups: number;
     nextGroups: number;
     similar: number;

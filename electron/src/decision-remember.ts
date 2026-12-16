@@ -1,10 +1,10 @@
-import { tcpBlockWarning } from './editor-presentation';
 import { runtimeProcessLabel } from './prompt-summary';
 import { parseConnectionZone } from './connection-presentation';
 import { canManageRules, parseRule, type ClientState, type Decision, type ObservedSource, type RequestEvent, type Rule } from './protocol';
 import { authoritativePolicy } from './policy';
 import type { Row } from './model';
 export const REMEMBER_ZONE_CAPABILITY = 'decision-zone-remember-v1';
+export const DECISION_IMPACT_CAPABILITY = 'decision-impact-v1';
 // Remember: application always; protocol, process, remote address and remote
 // (incoming: local) port optional; optional expiry duration.
 export const REMEMBER_FIELDS_CAPABILITY = 'decision-remember-fields-v1';
@@ -35,11 +35,12 @@ export const rememberFieldsSupported = (capabilities?: string[]) =>
   !!capabilities?.includes(REMEMBER_FIELDS_CAPABILITY);
 export const rememberScope = (duration: number): 'application' | 'persistent' =>
   duration ? 'application' : 'persistent';
-// Reviewed Remember request. No zone choice (NetLimiter has none): network_zone any.
+// The initial selection is Any network. A named zone must be selected explicitly.
 export function rememberDecision(
   base: { generation: string; id: string; action: 'allow' | 'block' },
   choice: RememberChoice,
   zoneRevision: string,
+  zone: 'any' | 'local' | 'internet' = 'any',
 ): Decision {
   if (!REMEMBER_DURATIONS.some((d) => d.seconds === choice.duration))
     throw Error('Unsupported rule expiry duration');
@@ -49,7 +50,7 @@ export function rememberDecision(
     id: base.id,
     action: base.action,
     scope,
-    network_zone: 'any',
+    network_zone: zone,
     zone_revision: zoneRevision,
     remember: {
       address: choice.fields.address === true,
@@ -176,6 +177,7 @@ export interface DecisionPreview {
   connection_network: NonNullable<RequestEvent['flow']['network_scope']>;
   remember?: RememberFields;
   duration_seconds?: number;
+  matching_pending?: number;
   summary?: string;
   replaces?: { id: string; version: number };
 }
@@ -206,6 +208,8 @@ export function parseDecisionPreview(raw: unknown): DecisionPreview {
       ['address', 'port', 'protocol', 'process'].some((k) => typeof remember[k] !== 'boolean')) ||
     (p.duration_seconds !== undefined &&
       (!Number.isSafeInteger(p.duration_seconds) || Number(p.duration_seconds) < 0)) ||
+    (p.matching_pending !== undefined &&
+      (!Number.isSafeInteger(p.matching_pending) || Number(p.matching_pending) < 1)) ||
     (p.summary !== undefined && (typeof p.summary !== 'string' || p.summary.length > 1024)) ||
     (replaces &&
       (typeof replaces.id !== 'string' ||
@@ -215,6 +219,16 @@ export function parseDecisionPreview(raw: unknown): DecisionPreview {
         Number(replaces.version) < 1))
   )
     throw Error('Invalid decision preview');
+  // The generic rule parser tolerates legacy display records. A malformed
+  // port, account or network in a review must not turn into "Any" or UID 0.
+  const rawRule = obj(p.rule), filter = obj(rawRule.filter);
+  if (!Number.isSafeInteger(filter.uid) || Number(filter.uid) < 0 ||
+      [filter.local_port, filter.remote_port].some(port => port !== undefined &&
+        (!Number.isSafeInteger(port) || Number(port) < 0 || Number(port) > 65535)) ||
+      (filter.network_zone !== undefined && !['', 'any', 'local', 'internet'].includes(String(filter.network_zone))))
+    throw Error('Invalid decision preview scope');
+  const rule = parseRule(rawRule);
+  if (rawRule.follows_updates === false) rule.follows_updates = false;
   return {
     token: String(p.token),
     expires_at: String(p.expires_at),
@@ -225,7 +239,7 @@ export function parseDecisionPreview(raw: unknown): DecisionPreview {
     zone_revision: String(p.zone_revision),
     generation: String(p.generation),
     scope_preview: String(p.scope_preview),
-    rule: parseRule(p.rule),
+    rule,
     connection_network: connection,
     remember: remember
       ? {
@@ -236,6 +250,7 @@ export function parseDecisionPreview(raw: unknown): DecisionPreview {
         }
       : undefined,
     duration_seconds: p.duration_seconds === undefined ? undefined : Number(p.duration_seconds),
+    matching_pending: p.matching_pending === undefined ? undefined : Number(p.matching_pending),
     summary: typeof p.summary === 'string' ? p.summary : undefined,
     replaces: replaces ? { id: String(replaces.id), version: Number(replaces.version) } : undefined,
   };
@@ -298,33 +313,17 @@ export function agreesWithDecision(p: DecisionPreview, d: Decision, e: RequestEv
     !p.rule.id ||
     (e.attribution.owners.length > 0 &&
       e.attribution.owners.some((owner) => owner.uid !== f.uid)) ||
-    (keep.process ? !f.process || !owner || f.process.pid !== owner.pid : !!f.process) ||
+    (keep.process ? !f.process || !owner || f.process.pid !== owner.pid ||
+      f.process.uid !== owner.uid || f.process.start_ticks !== String(owner.start_ticks) ||
+      f.process.session !== d.generation : !!f.process) ||
     f.all_programs ||
     f.all_uids ||
+    p.rule.share_with_root ||
     (f.network_zone || 'any') !== d.network_zone ||
     (d.preview_token && p.token !== d.preview_token)
   )
     throw Error('Preview does not match the displayed decision scope');
   return p;
-}
-// Text shown before a Remember is submitted: the backend's compact summary
-// (without the action word: Allow and Block share the scope) and, when the
-// preview updates a rule in place, which one (Ask rule -> Allow/Block).
-export function rememberReviewText(
-  allow?: DecisionPreview,
-  block?: DecisionPreview,
-  askRule?: { id: string; version: number },
-) {
-  if (!allow || !block) return '';
-  const scope = (allow.summary || allow.scope_preview).replace(/^Allow /, ''),
-    r = allow.replaces;
-  const note = !r
-    ? ''
-    : askRule && askRule.id === r.id
-      ? ` · replaces Ask rule ${r.id} (Ask → Allow/Block)`
-      : ` · updates existing rule ${r.id}`;
-  const effect = tcpBlockWarning(block.rule);
-  return `Rule: ${scope}${effect ? ' · ' + effect : ''}${note}`;
 }
 // Response.MarshalJSON adds these three read-only labels to top-level
 // saved_rule. Nested previews and receipts carry the stored rule alone.

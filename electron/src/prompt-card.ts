@@ -344,6 +344,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   row(app, reported ? 'Reported name' : 'Name', identity?.name || 'Unavailable', 'requestFullName');
   row(app, 'Displayed as', summary.title, 'requestDisplayedName');
   row(app, reported ? 'Executable reported by Wine' : 'Executable', identity?.executable || 'Unavailable', 'requestExecutable');
+  if (identity?.revision) row(app, 'Revision', identity.revision);
   if (identity?.prefix) row(app, 'Wine prefix', identity.prefix);
   const prefix = e.attribution.permission_target?.prefix;
   if (prefix && prefix !== identity?.prefix) row(app, 'Prefix', prefix);
@@ -435,7 +436,6 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const controls = el('div', '', 'decision-controls', 'decisionControls');
   const actions = el('div', '', '', 'decisionActions');
   const options = el('div', '', '', 'decisionOptions');
-  if (o.popup) controls.append(actions);
   controls.append(options);
   for (const [id, label] of [
     ['allow', 'Allow'],
@@ -508,8 +508,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       } else label.append(input, ' ' + option.label);
       panel.append(label);
     }
-    if (!o.popup) {
-      const label = el('label', 'Rule expires after: ', 'remember-duration'),
+    if (!o.popup || e.scope_previews.application) {
+      const label = el('label', 'Rule expires after ', 'remember-duration'),
         duration = el('select', '', '', 'rememberDuration');
       for (const d of REMEMBER_DURATIONS) duration.append(new Option(d.label, String(d.seconds)));
       duration.title = 'The saved rule stops matching at expiry.';
@@ -536,8 +536,13 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   reconcile.type = future.type = 'button';
   reconcile.hidden = future.hidden = true;
   statusSection.box.append(note, review, result);
-  if (!o.popup)
-    dock.append(el('p', '', 'request-panel-scope', 'permissionTarget'), actions);
+  if (!o.popup) dock.append(el('p', '', 'request-panel-scope', 'permissionTarget'));
+  const preview = el('section', '', 'remember-preview', 'rememberPreview');
+  preview.setAttribute('aria-label', 'Resulting rule');
+  preview.setAttribute('aria-live', 'polite');
+  preview.tabIndex = -1;
+  preview.hidden = true;
+  dock.append(preview, actions);
   (o.popup ? statusSection.box : dock).append(reconcile, future);
   card.append(dock);
   if (!o.popup) card.append(details);

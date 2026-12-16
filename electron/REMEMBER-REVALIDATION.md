@@ -1,4 +1,17 @@
-# When a request ends during review
+# Reviewing a permission
+
+The **Remember** summary above Allow and Block shows the proposed rule.
+**Any** leaves that field unrestricted within the other limits shown. For
+incoming traffic, check the local service port. For outgoing traffic,
+check the remote port. The rule expiry is separate from the decision
+deadline. A process rule also ends on process exit or daemon restart.
+
+The matching request count includes this request. FlowGate checks the
+others again when saving, so the final number can differ. Older daemons
+may omit the count. If the review changes, check the updated scope and
+confirm again. Refreshing alone never submits a decision.
+
+## When a request ends during review
 
 An expired or closed connection cannot be approved retroactively. Open
 **Pending requests → Results** to see whether a decision or a rule save

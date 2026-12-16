@@ -84,6 +84,9 @@ export interface QueuedRememberSelection {
   duration: number;
 }
 export function queuedRememberSelection(choice: Decision): QueuedRememberSelection | undefined {
+  // The queued editor only carries an endpoint and a duration. Never turn
+  // a network-specific selection into an unrestricted one on the next card.
+  if (choice.network_zone && choice.network_zone !== 'any') return;
   const fields = choice.remember;
   if (!fields || fields.process || fields.protocol || (!fields.address && !fields.port)) return;
   const field = fields.address && fields.port ? 'endpoint' : fields.address ? 'address' : 'port';

@@ -49,7 +49,7 @@ export interface UDPDecisionInfo {
   block: string;
   legacy?: string;
 }
-function packets(effect?: PacketEffect) {
+export function packetEffect(effect?: PacketEffect) {
   switch (effect) {
     case 'recheck':
       return 'Queued packets may proceed after checks. Delivery unconfirmed.';
@@ -65,7 +65,7 @@ function packets(effect?: PacketEffect) {
 }
 function actionLine(duration: string, effect?: PacketEffect) {
   return (
-    (effect === 'discard_may_reprompt' ? 'Held packets only' : duration) + ' · ' + packets(effect)
+    (effect === 'discard_may_reprompt' ? 'Held packets only' : duration) + ' · ' + packetEffect(effect)
   );
 }
 

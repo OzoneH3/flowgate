@@ -841,3 +841,19 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
 @media (max-height: 500px) {
   #app #activityView > #trafficGraph { height: min(24vh, var(--desktop-traffic-chart-height)); }
 }
+/* At the minimum width with high zoom the two panes no longer fit side
+   by side. Keep the queue and review in one keyboard-scrollable column. */
+@media (max-width: 520px) {
+  #app:has(> #requestsView:not([hidden])) { overflow: auto; }
+  #app #requestsView:not([hidden]) { display: block; flex: none; }
+  #requestsView > .sidebar-grip { display: none; }
+  #requestsView .request-list { max-height: max(175px, 45vh); }
+  #app #requestsView .request-sidebar {
+    margin-top: 6px;
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+    height: auto;
+  }
+  #requestsView #requestDetails { flex: auto; overflow: visible; }
+}

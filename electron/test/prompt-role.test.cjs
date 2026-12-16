@@ -187,6 +187,7 @@ test('permission frames retain only the selected request, its paired peer and no
     ['A', 'B'],
   );
   assert.deepEqual(selected.prompt, {
+    pendingRequests: 4,
     pendingGroups: 3,
     nextGroups: 2,
     similar: 2,

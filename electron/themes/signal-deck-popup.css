@@ -45,6 +45,7 @@
     'onceNote onceNote onceNote onceNote'
     'leaseNote leaseNote leaseNote leaseNote'
     'remember remember remember remember'
+    'rulePreview rulePreview rulePreview rulePreview'
     'reconcile reconcile future future'
     'decisions decisions decisions decisions';
 }
@@ -210,6 +211,7 @@ input[type=checkbox] { accent-color: var(--cyan); }
       'onceNote onceNote onceNote'
       'leaseNote leaseNote leaseNote'
       'remember remember remember'
+      'rulePreview rulePreview rulePreview'
       'reconcile reconcile reconcile'
       'future future future'
       'decisions decisions decisions';

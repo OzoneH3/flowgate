@@ -5,7 +5,7 @@ export interface StateClock {
   serverNow: number;
   clockAnchor?: ClientState['control']['clockAnchor'];
   publication?: number;
-  queue?: Pick<NonNullable<ClientState['prompt']>, 'pendingGroups' | 'nextGroups' | 'similar'>;
+  queue?: Pick<NonNullable<ClientState['prompt']>, 'pendingRequests' | 'pendingGroups' | 'nextGroups' | 'similar'>;
 }
 export function advanceClock(
   state: ClientState | undefined,
