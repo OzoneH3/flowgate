@@ -12,6 +12,7 @@ import (
 	"flowgate/internal/policy"
 	"flowgate/internal/queue"
 	"flowgate/internal/readiness"
+	"flowgate/internal/socketgrant"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"log"
@@ -532,6 +533,12 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	activated := false
 	runctx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
+	m.mu.Lock()
+	socketEnabled := continuous && profile == "both" && m.socketFactory != nil
+	m.mu.Unlock()
+	if socketEnabled {
+		runctx = socketgrant.WithQueueOrder(runctx)
+	}
 	auditError := make(chan error, 1)
 	var auditDone chan struct{}
 	err = m.runner(runctx, func() error {
@@ -539,9 +546,6 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 			if er := ctx.Err(); er != nil {
 				return er
 			}
-			m.mu.Lock()
-			socketEnabled := continuous && profile == "both" && m.socketFactory != nil
-			m.mu.Unlock()
 			if er := activateProfileWithSocketGate(ctx, id, profile, func() error { r.MarksOwned = true; return save(m.dir, r) }, socketEnabled, bootstrap...); er != nil {
 				return er
 			}

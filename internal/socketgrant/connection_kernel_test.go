@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"flowgate/internal/identity"
 	"fmt"
 	"golang.org/x/sys/unix"
 	"net"
@@ -43,6 +44,11 @@ func TestConnectionKernelReceiver(t *testing.T) {
 	ns, err := os.Readlink("/proc/self/ns/net")
 	if err != nil || ns == os.Getenv("FLOWGATE_PARENT_NETNS") {
 		t.Fatal("not isolated")
+	}
+	// Match the production capability check on a clean boot. Installing
+	// the INET rule alone cannot autoload the ipt_bpf module alias.
+	if err := EnsureBPFMatch(); err != nil {
+		t.Fatal(err)
 	}
 	nft := func(script string) {
 		cmd := exec.Command("nft", "-f", "-")
@@ -117,9 +123,39 @@ func TestConnectionKernelReceiver(t *testing.T) {
 		}
 	}
 	send(false, "unverified")
+	// A miss here lands in the fixture's explicit Drop, standing in for
+	// ordinary NFQUEUE. Inject one more real sender datagram between
+	// sampling the slow counter and committing the first drain.
+	f := identity.WithQueueOutputInterface(identity.Flow{
+		Direction: "outgoing", Protocol: "udp",
+		Local:  sender.LocalAddr().(*net.UDPAddr).AddrPort(),
+		Remote: receiver.LocalAddr().(*net.UDPAddr).AddrPort(),
+	}, uint32(lo.Index))
+	order := OrderFrom(WithQueueOrder(context.Background()))
+	defer order.Close()
+	kernel.OrderedBy(order)
+	race := true
+	order.Bind(func(uint32) bool {
+		if race {
+			race = false
+			send(false, "concurrent-with-drain")
+		}
+		return true
+	})
+	order.Enqueue(1, f)
+	order.Enqueue(2, f)
 	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
 		t.Fatal(err)
 	}
+	order.Verdict(1, true)
+	send(false, "second-outstanding")
+	order.Verdict(2, true)
+	if race {
+		t.Fatal("watermark was not sampled")
+	}
+	send(false, "raced-drain")
+	order.Enqueue(3, f)
+	order.Verdict(3, true)
 	send(true, "initial")
 	secondPacket, err := lc.ListenPacket(context.Background(), "udp4", sender.LocalAddr().String())
 	if err != nil {
@@ -153,6 +189,18 @@ func TestConnectionKernelReceiver(t *testing.T) {
 		t.Fatal(err)
 	}
 	send(false, "policy-revoked")
+	// Epoch revocation keeps old map slots. The previous handoff must
+	// not open a new generation early, even with the very same cookie.
+	order.Enqueue(4, f)
+	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
+		t.Fatal(err)
+	}
+	send(false, "republished-before-verdict")
+	if err = store.Forget(key); err != nil {
+		t.Fatal(err)
+	}
+	order.Verdict(4, true)
+	send(false, "late-verdict-after-forget")
 	horizon := BootNow() + uint64(150*time.Millisecond)
 	if ok, err := store.Publish(store.Begin(), key, horizon); err != nil || !ok {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"flowgate/internal/phasea"
 	"flowgate/internal/queuehealth"
 	diagnostics "flowgate/internal/serveprofile"
+	"flowgate/internal/socketgrant"
 	"fmt"
 	nfqueue "github.com/florianl/go-nfqueue/v2"
 	"github.com/mdlayher/netlink"
@@ -96,6 +97,14 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		return err
 	}
 	defer nf.Close()
+	order := socketgrant.OrderFrom(ctx)
+	if order != nil {
+		port := nf.Con.PID()
+		order.Bind(func(head uint32) bool {
+			return ctx.Err() == nil && checkQueueBinding(number, port, &head)
+		})
+		defer order.Close()
+	}
 	health := e.QueueHealth.Start(number, direction)
 	defer health.End()
 	retained := &Retainer{diagnostic: health.Add}
@@ -194,6 +203,13 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			diagnostics.Count(diagnostics.VerdictAllow, 1)
 		} else {
 			diagnostics.Count(diagnostics.VerdictDrop, 1)
+		}
+		if order != nil {
+			if err != nil {
+				order.Close()
+			} else {
+				order.Verdict(id, allow)
+			}
 		}
 		return allow, err
 	}
@@ -362,6 +378,9 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 				}
 				if packetDirection == "outgoing" && a.OutDev != nil {
 					f = identity.WithQueueOutputInterface(f, *a.OutDev)
+				}
+				if order != nil {
+					order.Enqueue(*a.PacketID, f)
 				}
 				if processor.preparePhase != nil && a.SkbPrio != nil {
 					if item := phasea.Live.Capture(*a.PacketID, *a.SkbPrio, f, a.Timestamp); item != nil {

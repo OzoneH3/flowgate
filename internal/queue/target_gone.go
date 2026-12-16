@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -27,13 +28,31 @@ func verdictTargetGone(err error) bool {
 // port still owns this queue in this namespace; unknown/foreign/missing is fatal.
 // This is only on the exceptional error path, never established-packet work.
 func queueStillOwned(number uint16, port uint32) bool {
+	return checkQueueBinding(number, port, nil)
+}
+
+// The last enqueued kernel ID includes packets buffered in netlink before
+// the receive callback. Sample only at a possible switch to acceleration.
+// Equality works across u32 wrap. Unsupported observations stay queued.
+func checkQueueBinding(number uint16, port uint32, head *uint32) bool {
 	if port == 0 {
 		return false
 	}
-	b, err := os.ReadFile("/proc/net/netfilter/nfnetlink_queue")
-	return err == nil && len(b) <= 1<<20 && queueBindingMatches(string(b), number, port)
+	f, err := os.Open("/proc/net/netfilter/nfnetlink_queue")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	const limit = 1 << 20
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return err == nil && len(b) <= limit && queueBindingAt(string(b), number, port, head)
 }
+
 func queueBindingMatches(text string, number uint16, port uint32) bool {
+	return queueBindingAt(text, number, port, nil)
+}
+
+func queueBindingAt(text string, number uint16, port uint32, head *uint32) bool {
 	if port == 0 {
 		return false
 	}
@@ -64,6 +83,12 @@ func queueBindingMatches(text string, number uint16, port uint32) bool {
 		}
 		if found || uint32(owner) != port {
 			return false
+		}
+		if head != nil {
+			last, err := strconv.ParseUint(f[7], 10, 32)
+			if err != nil || uint32(last) != *head {
+				return false
+			}
 		}
 		found = true
 	}

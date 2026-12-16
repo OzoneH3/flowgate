@@ -11,7 +11,9 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"log"
 	"sync"
+	"syscall"
 	"unsafe"
 )
 
@@ -19,8 +21,10 @@ import (
 // not establish chain ownership, install a hook, or track link generations. The
 // protection-session coordinator must supply those before enabling this backend.
 type RoutedKernel struct {
-	mu sync.Mutex
-	p  *C.struct_fg_route_gate
+	mu         sync.Mutex
+	p          *C.struct_fg_route_gate
+	order      *QueueOrder
+	orderError sync.Once
 }
 
 func OpenRoutedKernel(table, chain string) (*RoutedKernel, error) {
@@ -50,19 +54,77 @@ func (k *RoutedKernel) AddInterface(ifindex uint32) error {
 	}
 	return code(C.fg_route_add(k.p, C.uint32_t(ifindex)))
 }
+
+// OrderedBy connects this session's queue before any grants are published.
+func (k *RoutedKernel) OrderedBy(order *QueueOrder) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.order = order
+}
+
 func (k *RoutedKernel) Put(key Key, v Value) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.p == nil {
 		return errors.New("route gate closed")
 	}
-	return code(C.fg_route_put(k.p, unsafe.Pointer(&key), unsafe.Pointer(&v)))
+	var ordered C.int
+	if k.order != nil {
+		ordered = 1
+	}
+	if err := code(C.fg_route_put_ordered(k.p, unsafe.Pointer(&key), unsafe.Pointer(&v), ordered)); err != nil {
+		return err
+	}
+	if k.order != nil {
+		k.order.watch(key, k.drain)
+		k.drainLocked(key)
+	}
+	return nil
 }
+
+// A late completion can only lift a scheduling barrier on the current
+// kernel grant. It cannot issue, renew or recreate a permission.
+func (k *RoutedKernel) drain(key Key) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.p != nil {
+		k.drainLocked(key)
+	}
+}
+
+func (k *RoutedKernel) drainLocked(key Key) {
+	// Read the kernel's slow counter BEFORE proving drain. Another packet
+	// choosing the queue in between keeps the counters unequal in BPF.
+	var slow C.uint64_t
+	if err := code(C.fg_route_slow(k.p, unsafe.Pointer(&key), &slow)); err != nil {
+		// A completion can race deletion. Absence is an ordinary outcome.
+		if !errors.Is(err, syscall.ENOENT) {
+			k.reportOrderError(err)
+		}
+		return
+	}
+	if !k.order.drained(key) {
+		return
+	}
+	if err := code(C.fg_route_drained(k.p, unsafe.Pointer(&key), slow)); err != nil {
+		k.reportOrderError(err)
+	}
+}
+
+func (k *RoutedKernel) reportOrderError(err error) {
+	k.orderError.Do(func() {
+		log.Printf("UDP acceleration handoff failed, retaining ordinary inspection on the affected route: %v", err)
+	})
+}
+
 func (k *RoutedKernel) Delete(key Key) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.p == nil {
 		return errors.New("route gate closed")
+	}
+	if k.order != nil {
+		k.order.forget(key)
 	}
 	return code(C.fg_route_delete(k.p, unsafe.Pointer(&key)))
 }

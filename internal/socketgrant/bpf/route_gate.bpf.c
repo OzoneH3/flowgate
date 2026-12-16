@@ -12,7 +12,7 @@ struct {
   __uint(type, BPF_MAP_TYPE_HASH);
   __uint(max_entries, 64);
   __type(key, struct gate_key);
-  __type(value, struct gate_value);
+  __type(value, struct route_value);
 } grants SEC(".maps");
 struct {
   __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -24,7 +24,7 @@ struct {
   __uint(type, BPF_MAP_TYPE_HASH);
   __uint(max_entries, 64);
   __type(key, struct gate_key);
-  __type(value, struct gate_stats);
+  __type(value, struct route_stats);
 } hit_stats SEC(".maps");
 struct {
   __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -54,19 +54,24 @@ int socket_gate(struct __sk_buff *skb) {
   key.destination = ip.daddr;
   key.source_port = udp.source;
   key.destination_port = udp.dest;
-  struct gate_value *v = bpf_map_lookup_elem(&grants, &key);
+  struct route_value *v = bpf_map_lookup_elem(&grants, &key);
   __u64 *generation = bpf_map_lookup_elem(&epoch, &zero);
-  if (!v || !generation || !*generation || v->generation != *generation) return 0;
+  if (!v || !generation || !*generation || v->grant.generation != *generation) return 0;
   // BOOTTIME includes suspend: resume cannot extend an old authorization.
   __u64 now = bpf_ktime_get_boot_ns();
-  if (v->deadline_ns && now >= v->deadline_ns) return 0;
-  struct gate_stats *s = bpf_map_lookup_elem(&hit_stats, &key);
-  if (s) {
-    __sync_fetch_and_add(&s->packets, 1);
-    __sync_fetch_and_add(&s->bytes, skb->len);
-    s->last_seen_ns = now; // activity only, never evidence or expiry renewal
+  if (v->grant.deadline_ns && now >= v->grant.deadline_ns) return 0;
+  struct route_stats *state = bpf_map_lookup_elem(&hit_stats, &key);
+  if (!state) return 0;
+  // A slow packet racing the handoff invalidates the sampled barrier.
+  // It and subsequent packets still require ordinary queue decisions.
+  if (state->slow != v->drained) {
+    __sync_fetch_and_add(&state->slow, 1);
+    return 0;
   }
-  s = bpf_map_lookup_elem(&totals, &zero);
+  __sync_fetch_and_add(&state->hits.packets, 1);
+  __sync_fetch_and_add(&state->hits.bytes, skb->len);
+  state->hits.last_seen_ns = now; // activity only
+  struct gate_stats *s = bpf_map_lookup_elem(&totals, &zero);
   if (s) {
     __sync_fetch_and_add(&s->packets, 1);
     __sync_fetch_and_add(&s->bytes, skb->len);

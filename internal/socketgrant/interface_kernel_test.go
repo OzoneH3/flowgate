@@ -21,9 +21,14 @@ func TestInterfaceRetirementKernelReceiver(t *testing.T) {
 	if os.Geteuid() != 0 || os.Getenv("FLOWGATE_PARENT_NETNS") == "" {
 		t.Skip("private root fixture required")
 	}
-	ns, _ := os.Readlink("/proc/self/ns/net")
-	if ns == os.Getenv("FLOWGATE_PARENT_NETNS") {
+	ns, err := os.Readlink("/proc/self/ns/net")
+	if err != nil || ns == os.Getenv("FLOWGATE_PARENT_NETNS") {
 		t.Fatal("not isolated")
+	}
+	// Match the production capability check on a clean boot. Installing
+	// the INET rule alone cannot autoload the ipt_bpf module alias.
+	if err := EnsureBPFMatch(); err != nil {
+		t.Fatal(err)
 	}
 	run := func(name string, args ...string) {
 		t.Helper()

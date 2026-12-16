@@ -17,6 +17,10 @@ import (
 // its private chain, before recording the final table digest.
 func RoutedSocketSessionFactory(e *daemon.Engine, resolvers daemon.SocketSessionResolvers) SocketSessionFactory {
 	return func(ctx context.Context, table, chain string) (SocketSessionResources, error) {
+		order := socketgrant.OrderFrom(ctx)
+		if order == nil {
+			return nil, errors.New("routed acceleration requires queue ordering")
+		}
 		if err := socketgrant.EnsureBPFMatch(); err != nil {
 			return nil, err
 		}
@@ -29,6 +33,7 @@ func RoutedSocketSessionFactory(e *daemon.Engine, resolvers daemon.SocketSession
 			guard.Close()
 			return nil, err
 		}
+		kernel.OrderedBy(order)
 		owner := &routedSocketSession{engine: e, backend: socketgrant.RetainForSession(kernel), guard: guard}
 		for _, link := range guard.Links() {
 			if err = kernel.AddInterface(link.Index); err != nil {

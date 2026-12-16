@@ -111,20 +111,50 @@ int fg_route_retire(struct fg_route_gate *g,uint32_t ifindex) {
  return -ENODEV;
 }
 int fg_route_put(struct fg_route_gate *g,void *raw,void *value) {
+ return fg_route_put_ordered(g,raw,value,0);
+}
+int fg_route_put_ordered(struct fg_route_gate *g,void *raw,void *value,int ordered) {
  if(g->closing)return -ESHUTDOWN;
  struct gate_key *key=raw;int ready=0;
  for(unsigned i=0;i<g->count;i++)if(g->instances[i].ifindex==key->ifindex && g->instances[i].ready){ready=1;break;}
  if(!ready)return -ENODEV;
- struct gate_stats empty={0};
+ struct route_stats empty={.slow=ordered?1:0};
+ struct route_value v={0};
+ int grants=bpf_map__fd(g->base->maps.grants);
+ // Start closed even if an old key survived an epoch change. Only the
+ // matching queue can complete a handoff for this publication.
  if(bpf_map_update_elem(bpf_map__fd(g->base->maps.hit_stats),key,&empty,BPF_NOEXIST) && errno!=EEXIST)return -errno;
- return bpf_map_update_elem(bpf_map__fd(g->base->maps.grants),key,value,BPF_ANY)?-errno:0;
+ v.grant=*(struct gate_value *)value;
+ return bpf_map_update_elem(grants,key,&v,BPF_ANY)?-errno:0;
+}
+int fg_route_slow(struct fg_route_gate *g,void *key,uint64_t *slow) {
+ struct route_stats state;
+ if(bpf_map_lookup_elem(bpf_map__fd(g->base->maps.hit_stats),key,&state))return -errno;
+ *slow=state.slow;
+ return 0;
+}
+int fg_route_drained(struct fg_route_gate *g,void *key,uint64_t slow) {
+ // Serialized with publication, revocation and teardown by RoutedKernel.mu.
+ // Never create a key, change its deadline or restore an older generation.
+ if(g->closing || !slow)return -EINVAL;
+ int grants=bpf_map__fd(g->base->maps.grants);
+ struct route_value v;
+ if(bpf_map_lookup_elem(grants,key,&v))return -errno;
+ if(v.drained==slow)return 0;
+ v.drained=slow;
+ return bpf_map_update_elem(grants,key,&v,BPF_EXIST)?-errno:0;
 }
 int fg_route_delete(struct fg_route_gate *g,void *key) {
  if(bpf_map_delete_elem(bpf_map__fd(g->base->maps.grants),key) && errno!=ENOENT)return -errno;
  if(bpf_map_delete_elem(bpf_map__fd(g->base->maps.hit_stats),key) && errno!=ENOENT)return -errno;
  return 0;
 }
-int fg_route_stats(struct fg_route_gate *g,void *key,void *out) {return bpf_map_lookup_elem(bpf_map__fd(g->base->maps.hit_stats),key,out)?-errno:0;}
+int fg_route_stats(struct fg_route_gate *g,void *key,void *out) {
+ struct route_stats state;
+ if(bpf_map_lookup_elem(bpf_map__fd(g->base->maps.hit_stats),key,&state))return -errno;
+ *(struct gate_stats *)out=state.hits;
+ return 0;
+}
 int fg_route_totals(struct fg_route_gate *g,void *out) {uint32_t zero=0;return bpf_map_lookup_elem(bpf_map__fd(g->base->maps.totals),&zero,out)?-errno:0;}
 int fg_route_close(struct fg_route_gate *g) {
  if(!g)return 0;
