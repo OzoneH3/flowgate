@@ -23,9 +23,10 @@ func TestPendingRememberControlSocket(t *testing.T) {
 		keys               []string
 	}{
 		{"outgoing", "allow", "application", []string{"right", "m", "d"}},
+		{"outgoing", "block", "application", []string{"left", "m"}},
 		{"incoming", "block", "persistent", []string{"left", "m", "d", "d", "d", "d", "d", "d", "d", "z", "a", "t"}},
 	} {
-		t.Run(tc.scope, func(t *testing.T) {
+		t.Run(tc.scope+"-"+tc.action, func(t *testing.T) {
 			dir, err := os.MkdirTemp("", "tui-")
 			if err != nil {
 				t.Fatal(err)
@@ -68,6 +69,9 @@ func TestPendingRememberControlSocket(t *testing.T) {
 			if m.card == nil || !m.rememberAvailable() {
 				t.Fatal("missing Remember capability", m.decisionAccess())
 			}
+			if d := m.card.DecisionEffects; d == nil || d.AllowOnce != daemon.QueueRecheck || d.BlockOnce != daemon.QueueDiscard {
+				t.Fatal("missing packet effects on list", d)
+			}
 			for _, k := range tc.keys {
 				if m.key(k, now, false) != nil {
 					t.Fatal("sent a request on selection")
@@ -78,7 +82,7 @@ func TestPendingRememberControlSocket(t *testing.T) {
 				t.Fatal("draft not visible")
 			}
 			tx := m.key("enter", now, ok)
-			if tx == nil || tx.request.Operation != "decision-preview" || tx.request.Scope != tc.scope ||
+			if tx == nil || !tx.request.ReviewImpact || tx.request.Operation != "decision-preview" || tx.request.Scope != tc.scope ||
 				tx.request.Action != tc.action || tx.request.PreviewToken != "" || tx.request.Remember == nil || m.sending != nil {
 				t.Fatal("expected explicit preview")
 			}
@@ -89,6 +93,10 @@ func TestPendingRememberControlSocket(t *testing.T) {
 			res, err := c.call(q)
 			if err != nil || res.DecisionPreview == nil {
 				t.Fatal("decision preview", err, res.Error)
+			}
+			want := map[string]int{"outgoing": 2, "incoming": 1}[tc.dir]
+			if res.DecisionPreview.MatchingPending != want {
+				t.Fatalf("scope matched %d, want %d", res.DecisionPreview.MatchingPending, want)
 			}
 			c.apply(&m, result{query: q, reply: res, started: now, draft: tx}, time.Now())
 			if m.review.preview == nil || m.sending != nil || writes.Load() != 0 {
@@ -107,6 +115,42 @@ func TestPendingRememberControlSocket(t *testing.T) {
 			}
 			if m.key("enter", now, true) != nil {
 				t.Fatal("duplicate decision")
+			}
+			if tc.dir == "outgoing" && tc.action == "block" {
+				// The daemon sees a third matching request before the TUI's
+				// next list refresh. The previously reviewed token must fail.
+				f, err := identity.ParseFlow("tcp", tc.dir, "192.0.2.10:55002", "203.0.113.8:443")
+				if err != nil || e.Observe(f, "new").State != "awaiting-decision" {
+					t.Fatal("missing third request", err)
+				}
+				refusal, err := c.call(confirm.request)
+				m.finish(refusal, err)
+				if refusal.ErrorCode != "impact_changed" || writes.Load() != 0 || m.sent[q.ID] ||
+					m.card == nil || m.choice != 0 || !m.review.remember || m.review.preview != nil {
+					t.Fatal("stale confirmation not disarmed", refusal.ErrorCode, err, m.note)
+				}
+				fresh, err := c.call(daemon.Request{Version: 1, Operation: "list"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				m.update(fresh, time.Now())
+				m.key("left", time.Now(), false)
+				_, ready := m.render(180, 52, time.Now())
+				again := m.key("enter", time.Now(), ready)
+				if again == nil || again.request.Operation != "decision-preview" || again.request.PreviewToken != "" {
+					t.Fatal("expected a new preview", m.note)
+				}
+				v, err := c.call(again.request)
+				m.acceptDecisionPreview(result{query: again.request, reply: v, err: err, draft: again}, time.Now())
+				s, ready := m.render(180, 52, time.Now())
+				if !strings.Contains(plain(s), "3 pending requests match") || !ready || writes.Load() != 0 {
+					t.Fatal("new impact not visible before confirmation", err, plain(s))
+				}
+				confirm = m.key("enter", time.Now(), ready)
+				if confirm == nil || confirm.request.Operation != "decide" || confirm.request.PreviewToken == res.DecisionPreview.Token {
+					t.Fatal("did not confirm the revised impact")
+				}
+				want++
 			}
 			reply, err := c.call(confirm.request)
 			if tc.scope == "persistent" {
@@ -130,7 +174,7 @@ func TestPendingRememberControlSocket(t *testing.T) {
 				t.Fatal("bad receipt", err, reply.Error, m.note, writes.Load())
 			}
 			if tc.dir == "outgoing" {
-				if len(reply.Settled) != 1 || m.card != nil || len(m.pending) != 0 {
+				if len(reply.Settled) != want-1 || m.card != nil || len(m.pending) != 0 {
 					t.Fatal("matching sibling not reconciled")
 				}
 			} else if m.card == nil || m.card.ID == q.ID || len(m.pending) != 1 || m.choice != 0 || m.review.remember {
@@ -485,7 +529,7 @@ func TestRememberUsesAdvertisedCapabilities(t *testing.T) {
 				return
 			}
 			s, allowed := m.render(144, 44, now)
-			if !allowed || strings.Contains(plain(s), "a Address") != tc.fields {
+			if !allowed || strings.Contains(plain(s), "a Remote address") != tc.fields {
 				t.Fatal(plain(s))
 			}
 			tx := m.key("enter", now, allowed)
@@ -666,7 +710,7 @@ func TestRememberProcessDoesNotBroadenZoneOrReusePID(t *testing.T) {
 	p := &daemon.DecisionPreview{
 		EventID: m.card.ID, Generation: m.generation, Token: "test", ExpiresAt: now.Add(30 * time.Second),
 		Action: "allow", Scope: "application", ZoneRevision: m.zoneRevision, NetworkZone: "any", ConnectionNetwork: m.card.Flow.NetworkScope,
-		Summary: "Instance", ScopePreview: "This process, until exit or expiry.", Remember: *tx.request.Remember, DurationSeconds: 3600,
+		Summary: "Instance", ScopePreview: "This process, until exit or expiry.", Remember: *tx.request.Remember, DurationSeconds: 3600, MatchingPending: 1,
 		Rule: policy.Rule{ID: "one", Version: 1, Schema: 3, Executable: owner.Executable, Action: "allow", Created: now, Expires: now.Add(time.Hour), Filter: filter},
 	}
 	m.acceptDecisionPreview(result{draft: tx, query: tx.request, reply: daemon.Response{Version: 1, Generation: m.generation, DecisionPreview: p}}, now)

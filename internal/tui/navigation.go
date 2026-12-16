@@ -164,6 +164,7 @@ func (m *model) filterApps() {
 			m.apps = append(m.apps, m.sourceApps[i])
 		}
 	}
+	m.pendingRows(find)
 	if m.order != sortTraffic || m.reverse {
 		slices.SortStableFunc(m.apps, func(a, b appRow) int {
 			n := m.compareApps(a, b)

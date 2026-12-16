@@ -170,6 +170,13 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		}
 		return
 	}
+	if row.kind == pendingRow {
+		p.field("Pending", fmt.Sprintf("UID %d", row.uid), amber)
+		p.line(row.summary, text)
+		p.line("o to review the request", cyan)
+		p.savedRules(row)
+		return
+	}
 	if row.kind == inactiveRow {
 		p.field("Not running", fmt.Sprintf("UID %d", row.uid), text)
 		p.line(row.summary, text)

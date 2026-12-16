@@ -153,9 +153,12 @@ func (p *infoPanel) requestOwner(e daemon.Event, compact bool) {
 	}
 }
 
-func (m *model) reviewInfo(w int, compact bool, now time.Time) infoPanel {
+func (m *model) reviewInfo(w, rows int, now time.Time) infoPanel {
 	e := *m.card
 	p := infoPanel{w: w - 4}
+	// Condense the owner and connection before giving up the labelled
+	// effect rows. Reserve space for the scope editor and reviewed terms.
+	compact := rows < 23 || w < 40 || m.review.remember && rows < 34
 	facts := requestFacts{}
 	if m.demo {
 		facts = demoFacts(e)
@@ -182,11 +185,11 @@ func (m *model) reviewInfo(w int, compact bool, now time.Time) infoPanel {
 	}
 	if a := e.Attribution; len(a.Sockets) == 1 {
 		p.field("Socket", identity.SocketState(a.Sockets[0]), text)
-	} else {
+	} else if !compact {
 		p.field("State", "Awaiting decision", amber)
 	}
 	if !compact {
-		p.section("Decision")
+		p.section("Why FlowGate asks")
 	}
 	if e.AskRule != nil {
 		label := "Ask"
@@ -214,24 +217,44 @@ func (m *model) reviewInfo(w int, compact bool, now time.Time) infoPanel {
 	if facts.network != nil {
 		p.networkNotice(*facts.network, now)
 	}
+	if _, _, known := subject(e); known && e.Attribution.ReportedWine == nil {
+		shortEffects := rows < 18 || w < 40 || m.review.remember && rows < 30
+		if !shortEffects || rows >= 23 && w >= 40 {
+			p.section("Decision effects")
+		}
+		m.decisionEffects(&p, shortEffects, now)
+	}
 	if m.review.remember {
 		m.rememberInfo(&p)
 	} else if e.Attribution.ReportedWine != nil {
 		p.line(e.Permission, amber)
-	} else if v := e.ScopePreviews["once"]; v != "" {
-		p.line(v, text)
+	} else {
+		// The legacy description can discuss both actions and transports.
+		// Prefer the daemon's action-neutral scope alongside complete effects.
+		scope := e.ScopePreviews["once"]
+		if d := e.DecisionEffects; d != nil && d.OnceScope != "" && d.OnceWindowSeconds > 0 {
+			switch m.queueEffect() {
+			case daemon.QueueFutureOnly, daemon.QueueReprompt, daemon.QueueDiscard, daemon.QueueRecheck:
+				scope = d.OnceScope
+			}
+		}
+		if scope != "" {
+			p.line(scope, muted)
+		}
 	}
 	return p
 }
 
 func durationLabel(seconds int64) string {
-	switch seconds {
-	case 0:
+	switch {
+	case seconds == 0:
 		return "Persistent"
-	case 3600:
+	case seconds == 3600:
 		return "1 hour"
-	case 21600, 43200:
+	case seconds%3600 == 0:
 		return fmt.Sprintf("%d hours", seconds/3600)
+	case seconds%60 != 0:
+		return secondsLabel(seconds)
 	}
 	return fmt.Sprintf("%d min", seconds/60)
 }
@@ -250,6 +273,9 @@ func (p *infoPanel) option(key, name, value string) {
 func (m *model) rememberInfo(p *infoPanel) {
 	r := &m.review
 	p.section("Remember scope")
+	if p.w >= 36 {
+		p.field("Application", permissionName(*m.card), text)
+	}
 	key := ""
 	if !r.fields.Process && m.currentZone() != "any" {
 		key = "z"
@@ -282,7 +308,7 @@ func (m *model) rememberInfo(p *infoPanel) {
 		proto = strings.ToUpper(f.Protocol)
 	}
 	if m.has(daemon.DecisionRememberFieldsCapability) {
-		p.option("a", "Address", addr)
+		p.option("a", "Remote address", addr)
 		p.option("o", service, port)
 		p.option("t", "Protocol", proto)
 	} else {
@@ -301,5 +327,16 @@ func (m *model) rememberInfo(p *infoPanel) {
 			p.line(fmt.Sprintf("Replaces %s v%d", v.Replaces.ID, v.Replaces.Version), amber)
 		}
 	}
-	p.line("Matching pending requests may also be decided.", amber)
+	switch {
+	case r.preview == nil:
+		p.line("Preview before saving. Other matching requests may be decided.", amber)
+	case r.preview.MatchingPending > 0:
+		if r.preview.MatchingPending > 1 {
+			p.line("Includes this one. Others may stay pending.", muted)
+		} else {
+			p.line("Includes this request only.", muted)
+		}
+	default:
+		p.line("Match count unavailable. Other matching requests may also be decided.", amber)
+	}
 }

@@ -22,6 +22,7 @@ const (
 	closingRow
 	inactiveRow
 	protocolRow
+	pendingRow // request identity only, never an observed edit target
 )
 
 func (k activityKind) group() bool { return k >= computerGroup && k <= inactiveGroup }
@@ -176,7 +177,7 @@ func (m *model) buildTree(find string) {
 	var rows []*appRow
 	first := -1
 	add := func(header *appRow, children []*appRow) {
-		if len(children) == 0 {
+		if len(children) == 0 && header.kind != unidentifiedGroup {
 			return
 		}
 		rows = append(rows, header)
@@ -213,8 +214,8 @@ func (m *model) buildTree(find string) {
 	if len(running) > 0 && m.expanded(computerGroup) {
 		first = 1 + len(live)
 	}
-	if len(unknown) > 0 {
-		unresolved := &appRow{id: "group:unknown", name: "Unidentified", kind: unidentifiedGroup, summary: "No single verified application. Open a protocol row to inspect its sockets."}
+	unresolved := &appRow{id: "group:unknown", name: "Unidentified", kind: unidentifiedGroup, summary: "No single verified application. Open a protocol row to inspect its sockets."}
+	if len(unknown) > 0 || !m.active && matches(find, unresolved.name) && m.pendingFor(unresolved) >= 0 {
 		for _, a := range unknown {
 			unresolved.sockets += a.sockets
 			unresolved.rate.down += a.rate.down
@@ -231,6 +232,43 @@ func (m *model) buildTree(find string) {
 		add(&appRow{id: "group:inactive", kind: inactiveGroup, name: "Not running", state: countLabel(len(inactive), "app"), summary: "Saved rules with no observed running instance. This list reflects the visible snapshot."}, inactive)
 	}
 	m.tree.rows, m.tree.first = rows, max(first, 0)
+}
+
+// A pending request can precede its first activity sample or outlive the
+// socket. Show the verified subject without manufacturing a socket or giving
+// the presentation row a rule editor target.
+func (m *model) pendingRows(find string) {
+	if m.active || len(m.pending) == 0 {
+		return
+	}
+	seen := make(map[string]bool)
+	for i := range m.sourceApps {
+		a := &m.sourceApps[i]
+		if a.app.Key != "" {
+			seen[pendingRowID(a.uid, a.app)] = true
+		}
+	}
+	for _, e := range m.pending {
+		app, uid, ok := pendingApplication(e)
+		if !ok {
+			continue
+		}
+		id := pendingRowID(uid, app)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		row := appRow{id: id, kind: pendingRow, uid: uid, app: app, name: permissionName(e), state: "Pending",
+			summary: "Pending request. No matching socket in this activity sample."}
+		m.rules.describe(&row)
+		if m.appMatches(&row, find) {
+			m.apps = append(m.apps, row)
+		}
+	}
+}
+
+func pendingRowID(uid uint32, a identity.Application) string {
+	return fmt.Sprintf("pending:%d:%q:%q:%q:%q:%q:%q", uid, a.Key, a.Revision, a.Kind, a.Executable, a.KeyPath(), a.Prefix)
 }
 
 func (m *model) closingRows(find string) []*appRow {

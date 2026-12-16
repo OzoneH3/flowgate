@@ -184,7 +184,11 @@ func (m *model) expire(now time.Time) {
 	if m.live && now.Sub(m.updated) > 4*time.Second {
 		m.disconnect("Daemon is slow to respond · retrying")
 	}
+	n := len(m.pending)
 	m.pending = slices.DeleteFunc(m.pending, func(e daemon.Event) bool { return !now.Before(e.Deadline) })
+	if len(m.pending) != n {
+		m.filterApps()
+	}
 	m.reconcileReview("Request expired")
 	if p := m.review.preview; p != nil && !now.Before(p.ExpiresAt) {
 		m.review.invalidate()
@@ -226,7 +230,7 @@ func (m *model) stillPending(card daemon.Event) bool {
 		if found || card.Flow != e.Flow || !card.Deadline.Equal(e.Deadline) || !card.FirstSeen.Equal(e.FirstSeen) || !sameSubject(card, e) ||
 			card.Reason != e.Reason || card.Rule != e.Rule || !reflect.DeepEqual(card.AskRule, e.AskRule) ||
 			!slices.Equal(card.Conflicts, e.Conflicts) || !reflect.DeepEqual(card.RememberedFilter, e.RememberedFilter) ||
-			!reflect.DeepEqual(card.Revalidation, e.Revalidation) ||
+			!reflect.DeepEqual(card.Revalidation, e.Revalidation) || !reflect.DeepEqual(card.DecisionEffects, e.DecisionEffects) ||
 			card.Attribution.Status != e.Attribution.Status || card.Attribution.Reason != e.Attribution.Reason ||
 			card.Attribution.ReasonCode != e.Attribution.ReasonCode || !sameOwners(card, e) ||
 			card.Permission != e.Permission || (card.LocalPeer == nil) != (e.LocalPeer == nil) ||
@@ -271,7 +275,11 @@ func (m *model) openSuccessor(after daemon.Event) {
 // Keep a live request pinned by identity, not by its queue position. Never
 // carry a choice, a scroll acknowledgement or a preview token to a successor.
 func (m *model) reconcileReview(reason string) {
-	if m.card == nil || m.stillPending(*m.card) {
+	if m.card == nil {
+		return
+	}
+	if m.stillPending(*m.card) {
+		m.checkReviewQueue()
 		return
 	}
 	replaced := m.cardIndex() >= 0
@@ -292,6 +300,10 @@ func (m *model) openCard(i int) {
 	}
 	v := m.pending[(i+len(m.pending))%len(m.pending)]
 	v.ScopePreviews = maps.Clone(v.ScopePreviews)
+	if v.DecisionEffects != nil {
+		effects := *v.DecisionEffects
+		v.DecisionEffects = &effects
+	}
 	v.Conflicts = slices.Clone(v.Conflicts)
 	if v.RememberedFilter != nil {
 		f := *v.RememberedFilter
@@ -377,7 +389,9 @@ func (m *model) submit(now time.Time) *submission {
 		}
 		if m.review.preview == nil {
 			tx.request.Operation = "decision-preview"
+			tx.request.ReviewImpact = m.has(daemon.DecisionImpactCapability)
 			m.review.waiting = tx
+			m.review.related = m.relatedRequests()
 			m.note = "Requesting scope preview…"
 			return tx
 		}
@@ -406,6 +420,23 @@ func (m *model) finish(r daemon.Response, err error) {
 	m.sending = nil
 	m.note = "Result unknown · no retry sent"
 	follow := m.card != nil && m.card.ID == s.request.ID && m.generation == s.request.Generation
+	// This specific refusal happens before any write. Only a fresh preview
+	// and another explicit confirmation can submit the saved scope again.
+	if r.Version == 1 && r.Generation == s.request.Generation && m.generation == r.Generation &&
+		!r.Stopping && !r.ReadOnly && !r.Replayed && r.ErrorCode == "impact_changed" && r.Error != "" &&
+		r.Decision == nil && r.SavedRule == nil && s.rule != nil && m.stillPending(s.event) {
+		delete(m.sent, s.request.ID)
+		if follow {
+			m.resetDecision()
+			if q := s.request; m.rememberAvailable() && q.Remember != nil && q.ZoneRevision == m.zoneRevision &&
+				m.has(daemon.DecisionRememberFieldsCapability) && slices.Contains(m.durations(), q.DurationSeconds) &&
+				(!q.Remember.Process || m.processOption()) {
+				m.review = requestReview{remember: true, fields: *q.Remember, duration: q.DurationSeconds, zone: q.NetworkZone}
+			}
+		}
+		m.note = "Matching requests changed · no rule saved · preview again"
+		return
+	}
 	if follow {
 		m.closeCard()
 	}
@@ -448,6 +479,8 @@ func (m *model) finish(r daemon.Response, err error) {
 		}
 	}
 	m.pending = slices.DeleteFunc(m.pending, func(v daemon.Event) bool { return settled[v.ID] })
+	m.filterApps()
+	m.checkReviewQueue()
 	if m.card != nil && settled[m.card.ID] {
 		follow = true
 		m.closeCard()

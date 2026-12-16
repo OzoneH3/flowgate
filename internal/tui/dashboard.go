@@ -52,7 +52,7 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		hint = "↑↓ row  Space/Enter expand or collapse  Tab details  / find"
 	} else if row != nil && row.kind == inactiveRow {
 		hint = "↑↓ row  Enter saved details  2 Rules  / find  Esc back"
-	} else if row != nil && (row.app.Key == "" || row.kind == protocolRow) {
+	} else if row != nil && (row.app.Key == "" || row.kind == protocolRow || row.kind == pendingRow) {
 		hint = "↑↓ row  Enter sockets  Tab details  / find  Esc back"
 	} else if m.column != 0 {
 		hint = "←→ column  Enter edit " + fieldNames[m.column] + "  Tab details  Esc back"
@@ -135,7 +135,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	ruleW, limitW, rateW := 6, 6, 8
 	switch {
 	case w < 56:
-		name, up, ruleW, rateW = 2, w-1, 3, 6
+		name, up, ruleW, limitW, rateW = 2, w-1, 3, 5, 6
 	case w < 68:
 		rateW = 6
 	case w >= 90:
@@ -153,7 +153,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	if flow-name >= 13 {
 		flow -= 5
 		if flow-name >= 18 {
-			flow -= 10
+			flow -= 12
 			s.put(flow+5, y+1, "STATE", muted, bg, false)
 		}
 		s.put(flow, y+1, "FLOW", muted, bg, false)
@@ -175,7 +175,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		s.target(flow, y+1, 5, 1, "sort", int(sortProto), "")
 	}
 	if flow+5 < priority {
-		s.target(flow+5, y+1, 10, 1, "sort", int(sortState), "")
+		s.target(flow+5, y+1, priority-flow-5, 1, "sort", int(sortState), "")
 	}
 	columns := [...]int{priority, ul - limitW, dl - limitW, in, out, down - rateW, up - rateW, up}
 	for i, x := range columns[:len(columns)-1] {
@@ -214,7 +214,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 		s.target(1, yy, w-2, 1, "app", 0, row.id)
 		back := bg
 		focused := start+j == idx && m.card == nil
-		pending := m.pendingFor(row)
+		pending, count := m.pendingCount(row)
 		matchesCard := m.card != nil && pending >= 0 && pendingMatches(row, *m.card)
 		ink := text
 		if matchesCard {
@@ -224,11 +224,26 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 			back = panel
 			s.put(1, yy, "›"+strings.Repeat(" ", w-3), cyan, back, true)
 		}
-		if pending >= 0 {
-			s.target(1, yy, w-2, 1, "review", 0, m.pending[pending].ID)
-			if !matchesCard && !focused {
-				s.put(1, yy, "!", amber, back, true)
+		badge, badgeX := "", flow+5
+		if count > 0 {
+			badge = fmt.Sprintf("Pending (%d)", count)
+			if badgeX+width(badge) >= priority {
+				badge = fmt.Sprintf("!%d", count)
+				if badgeX >= priority {
+					badgeX = flow - width(badge) - 1
+				}
 			}
+			if !row.kind.group() {
+				s.target(1, yy, w-2, 1, "review", 0, m.pending[pending].ID)
+			}
+			if row.kind.group() || row.kind == protocolRow {
+				// Group rows use otherwise empty limit and rule columns.
+				if badgeX < 20 {
+					badgeX = down - rateW - width(badge) - 1
+				}
+			}
+			s.target(badgeX, yy, width(badge), 1, "review", 0, m.pending[pending].ID)
+			s.put(badgeX, yy, badge, amber, back, true)
 		}
 		s.right(down, yy, row.rateText(row.rate.down, rateW), cyan, back, false)
 		s.right(up, yy, row.rateText(row.rate.up, rateW), lime, back, false)
@@ -238,8 +253,12 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 				branch = "├─ "
 			}
 			s.put(6, yy, branch+row.proto, cyan, back, focused)
-			s.put(13, yy, row.state, stateInk(row.state), back, focused)
-			s.put(23, yy, clip(countLabel(row.sockets, "socket"), down-rateW-24), muted, back, false)
+			if count == 0 {
+				s.put(13, yy, row.state, stateInk(row.state), back, focused)
+				s.put(23, yy, clip(countLabel(row.sockets, "socket"), down-rateW-24), muted, back, false)
+			} else {
+				s.put(13, yy, clip(countLabel(row.sockets, "socket"), badgeX-14), muted, back, false)
+			}
 			continue
 		}
 		if row.kind.group() {
@@ -252,7 +271,13 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 				label = countLabel(row.sockets, "socket")
 			}
 			s.put(2, yy, marker, lime, back, true)
-			s.put(6, yy, clip(row.name+" · "+label, down-rateW-7), cyan, back, true)
+			if count > 0 && badgeX < 6+width(row.name+" · "+label)+1 {
+				s.put(6, yy, clip(row.name, badgeX-7), cyan, back, true)
+				at := badgeX + width(badge) + 2
+				s.put(at, yy, clip(label, down-rateW-1-at), muted, back, false)
+			} else {
+				s.put(6, yy, clip(row.name+" · "+label, down-rateW-7), cyan, back, true)
+			}
 			s.target(2, yy, 3, 1, "branch", 0, row.id)
 			continue
 		}
@@ -272,10 +297,15 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 			s.put(5, yy, clip(fmt.Sprintf("%s · UID %d", row.name, row.uid), in-6), muted, back, focused)
 			continue
 		}
-		for i, x := range columns[:5] {
-			s.target(x, yy, columns[i+1]-x, 1, "app", i+1, row.id)
+		if row.kind == applicationRow {
+			for i, x := range columns[:5] {
+				s.target(x, yy, columns[i+1]-x, 1, "app", i+1, row.id)
+			}
 		}
 		indent := min(5, max(name, flow-9))
+		if count > 0 && badgeX < flow {
+			indent = name
+		}
 		if len(row.protocols) > 0 {
 			marker := "[+]"
 			if m.appExpanded(row) {
@@ -289,16 +319,22 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 			s.target(indent, yy, len(marker), 1, "branch", 0, row.id)
 			indent += len(marker) + 1
 		}
-		s.put(indent, yy, clip(row.name, flow-indent-1), ink, back, focused || matchesCard)
+		endName := flow - 1
+		if count > 0 && badgeX < flow {
+			endName = badgeX
+			if endName-indent > width(row.name) {
+				endName--
+			}
+		}
+		s.put(indent, yy, clip(row.name, endName-indent), ink, back, focused || matchesCard)
 		if flow != priority {
 			s.put(flow, yy, row.proto, muted, back, false)
 		}
-		if flow+5 < priority {
-			state := row.state
-			if pending >= 0 {
-				state = "Pending"
-			}
-			s.put(flow+5, yy, state, stateInk(state), back, false)
+		if flow+5 < priority && count == 0 {
+			s.put(flow+5, yy, row.state, stateInk(row.state), back, false)
+		}
+		if row.kind == pendingRow {
+			continue
 		}
 		l, _ := m.limits.lookup(row, now)
 		p, u, d, ink := l.labels(m.limits.support, limitW)

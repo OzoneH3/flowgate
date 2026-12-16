@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -19,12 +20,13 @@ type requestReview struct {
 	fields                   daemon.RememberFields
 	waiting                  *submission
 	preview                  *daemon.DecisionPreview
+	related                  map[string]reviewMember
 	offset, page, last, seen int
 	width                    int
 }
 
 func (r *requestReview) invalidate() {
-	r.waiting, r.preview = nil, nil
+	r.waiting, r.preview, r.related = nil, nil, nil
 	r.offset, r.seen = 0, 0
 }
 
@@ -34,31 +36,100 @@ func (m *model) resetDecision() {
 }
 
 type decisionAccess struct {
-	role, revision                         string
-	decide, manage, zones, fields, process bool
+	role, revision                                 string
+	decide, manage, zones, fields, process, impact bool
 }
 
 func (m *model) decisionAccess() decisionAccess {
 	return decisionAccess{m.role, m.zoneRevision, m.canDecide, m.canRules,
-		m.has(daemon.DecisionZoneCapability), m.has(daemon.DecisionRememberFieldsCapability), m.has(daemon.ProcessRuleCapability)}
+		m.has(daemon.DecisionZoneCapability), m.has(daemon.DecisionRememberFieldsCapability), m.has(daemon.ProcessRuleCapability), m.has(daemon.DecisionImpactCapability)}
+}
+
+// This is an invalidation guard, never a local estimate of the daemon's
+// matching count. Include new revisions of the same application, as saved
+// rules may follow verified updates. Ordering is immaterial.
+type reviewMember struct {
+	flow                  identity.Flow
+	first, deadline       time.Time
+	fingerprint, revision string
+}
+
+func (m *model) relatedRequests() map[string]reviewMember {
+	current, owner, _ := subject(*m.card)
+	target, keep := m.card.Flow, m.review.fields
+	out := make(map[string]reviewMember)
+	for _, e := range m.pending {
+		a, uid, ok := subject(e)
+		f := e.Flow
+		if !ok || uid != owner || f.Direction != target.Direction {
+			continue
+		}
+		// A process Block can also affect an indeterminate reported owner.
+		if a.Key != current.Key && !(keep.Process && m.choice == 2 && e.Attribution.ReportedWine != nil) {
+			continue
+		}
+		if keep.Protocol && f.Protocol != target.Protocol || keep.Address && f.Remote.Addr() != target.Remote.Addr() {
+			continue
+		}
+		if keep.Port && (f.Direction == "incoming" && f.Local.Port() != target.Local.Port() ||
+			f.Direction == "outgoing" && f.Remote.Port() != target.Remote.Port()) {
+			continue
+		}
+		out[e.ID] = reviewMember{f, e.FirstSeen, e.Deadline, e.Attribution.Fingerprint, a.Revision}
+	}
+	return out
+}
+
+func (m *model) checkReviewQueue() {
+	if m.review.related != nil && !maps.Equal(m.review.related, m.relatedRequests()) {
+		m.selectDecision(0)
+		m.note = "Pending requests changed · choose an action and preview again"
+	}
 }
 
 // Return the earliest matching request for presentation only. In particular
 // never join applications by a display name, parent process or runtime.
 func (m *model) pendingFor(row *appRow) int {
-	if row == nil || row.app.Key == "" || row.app.Revision == "" ||
-		row.kind != applicationRow && row.kind != protocolRow {
-		return -1
+	first, _ := m.pendingCount(row)
+	return first
+}
+
+// The same ordered, live queue supplies the badge, its click target and the
+// global counter. Socket totals and activity samples are independent of it.
+func (m *model) pendingCount(row *appRow) (first, count int) {
+	first = -1
+	if row == nil || row.kind == computerGroup && m.expanded(computerGroup) {
+		return
 	}
-	return slices.IndexFunc(m.pending, func(e daemon.Event) bool {
-		return pendingMatches(row, e)
-	})
+	for i := range m.pending {
+		if pendingMatches(row, m.pending[i]) {
+			if first < 0 {
+				first = i
+			}
+			count++
+		}
+	}
+	return
+}
+
+func pendingApplication(e daemon.Event) (identity.Application, uint32, bool) {
+	app, uid, ok := subject(e)
+	return app, uid, ok && e.Attribution.ReportedWine == nil && app.Key != "" && app.Revision != "" &&
+		app.Executable != "" && (app.Kind != "wine" || app.Prefix != "")
 }
 
 func pendingMatches(row *appRow, e daemon.Event) bool {
-	app, uid, ok := subject(e)
-	return ok && uid == row.uid && sameApplication(row.app, app) &&
-		(row.kind != protocolRow || strings.EqualFold(row.proto, e.Flow.Protocol))
+	app, uid, known := pendingApplication(e)
+	switch row.kind {
+	case unidentifiedGroup:
+		return !known
+	case computerGroup:
+		return known
+	case applicationRow, protocolRow, pendingRow:
+		return known && uid == row.uid && sameApplication(row.app, app) &&
+			(row.kind != protocolRow || strings.EqualFold(row.proto, e.Flow.Protocol))
+	}
+	return false
 }
 
 func (m *model) processOption() bool {
@@ -202,7 +273,8 @@ func (m *model) validPreview(q daemon.Request, p *daemon.DecisionPreview, now ti
 		!now.Before(p.ExpiresAt) || p.ExpiresAt.After(e.Deadline) || p.Generation != m.generation ||
 		p.EventID != e.ID || p.Action != q.Action || p.Scope != q.Scope || p.NetworkZone != q.NetworkZone ||
 		p.ZoneRevision != m.zoneRevision || p.ConnectionNetwork != e.Flow.NetworkScope ||
-		strings.TrimSpace(p.ScopePreview) == "" {
+		strings.TrimSpace(p.ScopePreview) == "" || p.MatchingPending < 0 || p.MatchingPending > len(m.pending) ||
+		m.has(daemon.DecisionImpactCapability) && p.MatchingPending == 0 {
 		return false
 	}
 	// Legacy scoped previews omit the editable options. They must still
@@ -293,6 +365,7 @@ func (m *model) acceptDecisionPreview(v result, now time.Time) {
 	}
 	if v.err == nil && r.ErrorCode == "" && m.validPreview(m.decisionRequest(), r.DecisionPreview, now) {
 		m.review.preview = r.DecisionPreview
+		m.review.related = m.relatedRequests()
 		m.note = ""
 	}
 }

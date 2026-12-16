@@ -42,7 +42,7 @@ func (s *screen) reviewDashboard(m *model, chartH int, now time.Time) bool {
 	var p infoPanel
 	if inline {
 		w, y, h = inspectorWidth(s.w), 2, s.h-4
-		p = m.reviewInfo(w, h < 25, now)
+		p = m.reviewInfo(w, h-7, now)
 		// If key facts cannot fit alongside the minimum graph and table,
 		// use the same wide review as the dedicated Pending queue.
 		if w < 40 && len(p.lines) > h-7 {
@@ -63,7 +63,7 @@ func (s *screen) reviewDashboard(m *model, chartH int, now time.Time) bool {
 		}
 	} else {
 		w, y, h = s.w, 1, s.h-3
-		p = m.reviewInfo(w, h < 25, now)
+		p = m.reviewInfo(w, h-7, now)
 	}
 	x := s.w - w
 	if inline {
@@ -93,14 +93,16 @@ func (s *screen) reviewDashboard(m *model, chartH int, now time.Time) bool {
 }
 
 func (s *screen) reviewHeader(m *model, x, y, w int, now time.Time) {
-	left := max(0, m.card.Deadline.Sub(now))
-	secs := (left + time.Second - 1) / time.Second
-	timer := fmt.Sprintf("%d:%02d", secs/60, secs%60)
+	secs := remainingSeconds(m.card.Deadline, now)
+	timer := fmt.Sprintf("Due %d:%02d", secs/60, secs%60)
 	pos := fmt.Sprintf("%d/%d", m.cardIndex()+1, len(m.pending))
 	prev, next := "‹ Prev", "Next ›"
 	if w >= 40 {
 		pos = "Request " + pos
-		timer += " left"
+		timer = fmt.Sprintf("Decision %d:%02d left", secs/60, secs%60)
+	}
+	if width(prev+pos+next+timer)+3 > w {
+		pos = strings.TrimPrefix(pos, "Request ")
 	}
 	if width(prev+pos+next+timer)+3 > w {
 		prev, next = "‹", "›"
@@ -127,6 +129,22 @@ func (s *screen) reviewHeader(m *model, x, y, w int, now time.Time) {
 func (s *screen) reviewControls(m *model, x, y, w, total int) {
 	r := &m.review
 	s.put(x+2, y, strings.Repeat("─", w-4), grid, bg, false)
+	if v := r.preview; v != nil {
+		impact := "Match count unavailable"
+		if n := v.MatchingPending; n > 0 {
+			impact = fmt.Sprintf("%d pending requests match", n)
+			if n == 1 {
+				impact = "1 pending request matches"
+			}
+			if width(impact) > w-4 {
+				impact = fmt.Sprintf("Matches %d pending", n)
+			}
+		}
+		if width(impact)+2 <= w-4 {
+			impact = " " + impact + " "
+		}
+		s.put(x+(w-width(impact))/2, y, impact, amber, panel, true)
+	}
 	if r.last > 0 {
 		label := fmt.Sprintf(" PgDn %d–%d / %d ", r.offset+1, r.offset+r.page, total)
 		key := "pgdn"
@@ -134,13 +152,20 @@ func (s *screen) reviewControls(m *model, x, y, w, total int) {
 			label = strings.Replace(label, "PgDn", "PgUp", 1)
 			key = "pgup"
 		}
-		s.right(x+w-2, y, label, cyan, bg, true)
-		s.target(x+w-2-width(label), y, width(label), 1, "review-key", 0, key)
+		line := y
+		if r.preview != nil {
+			line += 3 // bottom border leaves the reviewed impact pinned
+		}
+		s.right(x+w-2, line, label, cyan, bg, true)
+		s.target(x+w-2-width(label), line, width(label), 1, "review-key", 0, key)
 	}
 	if m.rememberAvailable() {
 		label, ink := "m [ ] Remember", text
 		if r.remember {
 			label, ink = "m [x] Remember", cyan
+		}
+		if w <= 30 {
+			label = strings.Replace(label, "m ", "m", 1)
 		}
 		s.put(x+2, y+1, label, ink, bg, true)
 		s.put(x+2, y+1, "m", cyan, bg, true)
@@ -153,7 +178,7 @@ func (s *screen) reviewControls(m *model, x, y, w, total int) {
 			}
 			s.right(x+w-2, y+1, label, amber, bg, true)
 		} else {
-			s.right(x+w-2, y+1, "Once", muted, bg, true)
+			s.right(x+w-2, y+1, m.singleScope(), muted, bg, true)
 		}
 	} else {
 		s.put(x+2, y+1, "Remember unavailable", muted, bg, false)
@@ -183,7 +208,7 @@ func (s *screen) reviewControls(m *model, x, y, w, total int) {
 
 func (s *screen) reviewStatus(m *model, seen bool, now time.Time) {
 	action := "confirm"
-	note, ink := "Once · no saved rule · delivery unconfirmed", muted
+	note, ink := "No saved rule · this request only · delivery unconfirmed", muted
 	if m.demo {
 		note = "Simulation only · no firewall changes"
 	}

@@ -74,7 +74,7 @@ func TestReviewLayoutAndSizeGuard(t *testing.T) {
 		if !can {
 			t.Fatalf("could not read complete scope at %dx%d:\n%s", w, h, txt)
 		}
-		for _, key := range []string{"OFFLINE DEMO", "OUTGOING", "UDP", "Atlas", "/demo/prefix-A", "192.0.2.10:52318", "203.0.113.7:4040", "[Allow]", "Block", "Once"} {
+		for _, key := range []string{"OFFLINE DEMO", "OUTGOING", "UDP", "Atlas", "/demo/prefix-A", "192.0.2.10:52318", "203.0.113.7:4040", "[Allow]", "Block", "Future only"} {
 			if !strings.Contains(txt, key) {
 				t.Fatalf("missing %q at %dx%d:\n%s", key, w, h, txt)
 			}

@@ -29,7 +29,7 @@ func TestActivityGroupsAndSelection(t *testing.T) {
 		t.Fatal(v)
 	}
 	last := -1
-	for _, label := range []string{" · 5 apps", "Internet · 3 sockets", "Local Network · 2 sockets", "Browser  ", "[+] Unidentified · 1 socket", "[+] Kernel TCP lifecycle · 1 socket", "[+] Not running · 1 app"} {
+	for _, label := range []string{" · 5 apps", "Internet · 3 sockets", "Local Network · 2 sockets", "Browser  ", "[+] Unidentified", "1 socket", "[+] Kernel TCP lifecycle · 1 socket", "[+] Not running · 1 app"} {
 		// The right pane also carries the selected application's name.
 		next := strings.Index(table, label)
 		if next <= last {

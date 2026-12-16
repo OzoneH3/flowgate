@@ -79,8 +79,9 @@ Click a tab or row to select it, click an Activity heading to sort, and
 scroll the wheel over a list or its details. The panel borders show clickable
 shortcuts when space permits. For example, **a All** switches to **a Active**
 and **s** cycles the sort column. The **PENDING** count, **Pending** inspector
-tab and **p Review** banner open the earliest request. Click a pending app's
-name to review its first matching request. Double-click a setting to open
+tab and **p Review** banner open the earliest request. Click an app's name
+or amber **Pending (2)** badge to review its earliest matching request.
+Narrow columns show **!2**. Double-click a setting to open
 its editor. Click an option to select it. Confirmation stays on the keyboard.
 The terminal discards bracketed paste. **Esc** clears an applied search
 when the list has focus. Press **?** and use the arrows to scroll help.
@@ -195,6 +196,13 @@ and review it again. A lost acknowledgement leaves the result unknown.
 
 ## Reviewing a request
 
+The amber number counts waiting requests. One socket can have several.
+A collapsed application shows its total across protocols. Expand it to
+see each protocol's share. The count follows the verified program, revision,
+user and Wine prefix. Requests without a verified owner stay under
+**Unidentified**. A request can appear before Activity sees its socket.
+The request alone cannot be used to edit the application's settings.
+
 New requests leave focus where it is. **P** opens the inspector next to the
 live graph and application list, including when Activity was full width.
 **Esc** or **App details** leaves the request pending and restores the
@@ -207,10 +215,18 @@ fixed through queue reordering. A resolved request advances to the next one.
 Switching requests or resizing clears the choice. An empty queue closes review.
 
 Click an action or use the arrows to select it. Only **Enter** can submit.
-Without Remember, **Allow** or **Block** uses the daemon's **Once** scope
-for one request ID and generation. Read the displayed UDP lease and queue
-details. Some approvals cover only future sends. A local connection has
-separate decisions for each direction.
+The **decision deadline** is how long you have to answer. **Permission
+duration** is how long the selected permission lasts. With **Later**
+selected, **If allowed** describes what Allow would do. Without Remember,
+the daemon's **Once** scope applies to the reviewed request. For TCP the
+admission window limits how long the application has to connect. It does not time
+out an established connection. A local connection has separate decisions
+for each direction.
+
+Check **Queued packets** before confirming. **Discarded** with **Future
+sends only** means the application must send again. Other held packets
+may proceed after checks. An older daemon may provide only a scope
+description. In that case the missing structured fields show as unavailable.
 
 **Remember** starts with the exact peer address, service port and protocol.
 The service port is local for incoming traffic and remote for outgoing traffic.
@@ -220,10 +236,13 @@ ends when the process exits or the backend restarts. A persistent application
 rule has no time limit. Older previews may have fixed connection fields.
 
 After selecting Allow or Block with Remember, press **Enter** for the daemon
-preview. Check the duration, target, network, any replacement rule and the
-effect on other matching requests. Press **Enter** again to confirm. Changing
-the choice or scope invalidates the preview. A refusal never submits a
-different scope. Use the desktop for paired decisions or wider Wine consent.
+preview. Check the duration, target, network and any replacement rule.
+The amber match count above the buttons includes this request. Other
+requests may still need a separate decision after revalidation. Older
+daemons may omit the count. Press **Enter** again to confirm. Changing
+the choice, scope or a relevant queue entry requires a fresh preview.
+A refusal never submits a different scope. Use the desktop for paired
+decisions or wider Wine consent.
 
 Unidentified requests show the available attribution reason. This client
 cannot grant a temporary machine-wide permission. The offline example shows

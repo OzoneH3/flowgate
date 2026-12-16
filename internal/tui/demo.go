@@ -24,7 +24,7 @@ func (m *model) resetDemo(now time.Time) {
 	m.theme, m.noMouse, m.noColor, m.syncScale = theme, mouse, plain, syncScale
 	m.canRules, m.canShape, m.role = !m.readOnly, !m.readOnly, "demo"
 	m.mode = "Simulated"
-	m.caps = []string{daemon.DecisionZoneCapability, daemon.DecisionRememberFieldsCapability}
+	m.caps = []string{daemon.DecisionZoneCapability, daemon.DecisionRememberFieldsCapability, daemon.DecisionImpactCapability}
 	m.zoneRevision = "demo-zones"
 	m.demoResolveAt = now.Add(45 * time.Second)
 	m.log = &decisionlog.Page{Scope: "Simulated", Health: decisionlog.Health{State: "offline"}}
@@ -33,22 +33,26 @@ func (m *model) resetDemo(now time.Time) {
 		f.NetworkScope = identity.NetworkScope{State: "known", Zone: "internet", Revision: m.zoneRevision}
 		f.Interface = 1
 		app := identity.Application{Name: name, Kind: kind, Key: "demo-" + name, Executable: "/opt/demo/" + name, Revision: "demo"}
-		scope := "One TCP connection only. No saved rule."
+		scope := "This app version and user."
+		effects := &daemon.DecisionEffects{OnceWindowSeconds: int64(daemon.OnceWindow / time.Second),
+			AllowOnce: daemon.QueueRecheck, BlockOnce: daemon.QueueDiscard,
+			AllowRemember: daemon.QueueRecheck, BlockRemember: daemon.QueueDiscard}
 		if kind == "wine" {
 			app.Prefix = "/demo/prefix-A"
 			app.Executable += "/client.exe"
 			app.Runtime = "Wine / Proton"
 		}
-		if proto == "udp" {
-			scope = "Allow future sends (30s). Queued packets discarded."
+		if proto == "udp" && direction == "outgoing" {
+			effects.AllowOnce = daemon.QueueFutureOnly
 		}
 		e := daemon.Event{ID: fmt.Sprint(len(m.pending) + 41), State: "awaiting-decision", Flow: f,
 			FirstSeen: now, Rule: name + "-" + direction,
 			AskRule: &daemon.RuleVersionRef{ID: name + "-" + direction, Version: 1},
 			Attribution: identity.Attribution{Application: &app, Status: "directly-associated", VisibilityComplete: true,
 				Owners: []identity.Process{{UID: 1000, PID: pid, Application: app}}, Fingerprint: app.Key},
-			ScopePreviews: map[string]string{"once": scope, "application": "Timed rule", "persistent": "Until removed"},
-			Deadline:      now.Add(time.Duration(90+30*len(m.pending)) * time.Second)}
+			ScopePreviews:   map[string]string{"once": scope, "application": "Timed rule", "persistent": "Until removed"},
+			DecisionEffects: effects,
+			Deadline:        now.Add(time.Duration(90+30*len(m.pending)) * time.Second)}
 		filt := policy.Remembered(f, e.Attribution)
 		e.RememberedFilter = &filt
 		m.pending = append(m.pending, e)
@@ -242,11 +246,21 @@ func (m *model) demoPreview(tx *submission, now time.Time) {
 	p := daemon.DecisionPreview{Token: "offline-" + e.ID, Generation: q.Generation, EventID: q.ID, Action: q.Action,
 		Scope: q.Scope, NetworkZone: q.NetworkZone, ZoneRevision: q.ZoneRevision, ConnectionNetwork: e.Flow.NetworkScope,
 		Remember: *q.Remember, DurationSeconds: q.DurationSeconds, Rule: rule, ExpiresAt: now.Add(30 * time.Second),
-		Summary: fmt.Sprintf("%s %s · %s %s · %s · %s · %s network · %s", strings.ToUpper(q.Action), e.Attribution.Application.Name,
-			f.Direction, f.Protocol, f.RemoteAddress, port, q.NetworkZone, life),
+		Summary: fmt.Sprintf("%s %s · %s %s · %s · %s · %s · %s", strings.ToUpper(q.Action), e.Attribution.Application.Name,
+			f.Direction, strings.ToUpper(f.Protocol), f.RemoteAddress, port, zoneLabel(q.NetworkZone), life),
 		ScopePreview: "This user and program, including updates. Keeps the existing Ask rule."}
 	if p.ExpiresAt.After(e.Deadline) {
 		p.ExpiresAt = e.Deadline
+	}
+	if tx.request.ReviewImpact {
+		for _, other := range m.pending {
+			if other.State == "awaiting-decision" && now.Before(other.Deadline) {
+				_, id, _ := policy.EvaluateSessionObserved([]policy.Rule{rule}, other.Flow, other.Attribution, now, m.generation, func(identity.Flow) bool { return false })
+				if id == rule.ID {
+					p.MatchingPending++
+				}
+			}
+		}
 	}
 	m.acceptDecisionPreview(result{query: tx.request, draft: tx, reply: daemon.Response{Version: 1, Generation: m.generation, DecisionPreview: &p}}, now)
 }
