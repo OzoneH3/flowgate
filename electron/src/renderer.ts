@@ -32,7 +32,7 @@ import {
 } from './decision-remember';
 import { tcpBlockWarning } from './editor-presentation';
 import { askSource, awaiting, DEFAULT_PROMPT_SCALE, groupKey, isPromptScale, requestGroups } from './automatic-prompts';
-import { compactUDPOnce, permissionTarget, scopeZoneText } from './connection-presentation';
+import { udpOnce, udpRemember, permissionTarget, scopeZoneText, type UDPDecisionInfo } from './connection-presentation';
 import {
   IDENTITY_UNVERIFIABLE_TEXT,
   identityUnverifiable,
@@ -2397,7 +2397,7 @@ function renderRequests() {
   const sig = JSON.stringify([
     selectedRequest,
     state.control.generation,
-    e ? [e.id, e.flow, e.attribution, e.deadline, e.scope_previews] : null,
+    e ? [e.id, e.flow, e.attribution, e.deadline, e.scope_previews, e.decision_effects] : null,
     rememberMode(),
     forAWhileMode(),
     forAWhileDurations(state.control),
@@ -2836,6 +2836,33 @@ function renderLeases(container: HTMLElement | null, leases: ProcessLease[], own
   }
   container.hidden = leases.length === 0;
 }
+// The popup can offer both Once and Always at once. The integrated inspector
+// shows the currently selected mode. This is presentation only.
+function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | undefined)[]) {
+  const effects = options.filter((o): o is UDPDecisionInfo => !!o);
+  const key = JSON.stringify(effects);
+  if (key === container.dataset.content) return;
+  container.dataset.content = key;
+  container.hidden = !effects.length;
+  container.replaceChildren();
+  for (const info of effects) {
+    const group = element('section', '', 'udp-decision');
+    group.append(element('strong', info.title));
+    if (info.scope) group.append(element('span', info.scope, 'udp-decision-scope'));
+    const rows = element('dl');
+    for (const [action, text] of [['Allow', info.allow], ['Block', info.block]]) {
+      rows.append(element('dt', action), element('dd', text));
+    }
+    group.append(rows);
+    if (info.legacy) {
+      const legacy = element('details');
+      legacy.append(element('summary', 'Daemon explanation'), element('p', info.legacy));
+      group.append(legacy);
+    }
+    container.append(group);
+  }
+}
+
 function updateDecisions() {
   const e = currentEvent(),
     keepPresentation = keepPromptPresentation(e),
@@ -2891,13 +2918,14 @@ function updateDecisions() {
   const unverifiableHint = promptID
     ? IDENTITY_UNVERIFIABLE_TEXT.replace('Choose Remember', 'Use Allow always or Deny always')
     : IDENTITY_UNVERIFIABLE_TEXT;
-  const onceCopy = promptID && e?.state === 'awaiting-decision' && !ended &&
-    popupTemporaryOnce ? compactUDPOnce(e) : undefined;
+  const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
+  const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;
+  const onceCopy = liveUDP && (promptID ? popupTemporaryOnce : !temporary && chosenScope === 'once')
+    ? udpOnce(e) : undefined;
+  const ruleCopy = liveUDP && needsDecisionReview() && reviewFor === reviewKey()
+    ? udpRemember(e, decisionReviews, now) : undefined;
   const onceNote = $('udpOnceNote');
-  if (onceNote && !keepPresentation) {
-    onceNote.textContent = onceCopy?.summary ?? '';
-    onceNote.hidden = !onceCopy;
-  }
+  if (onceNote && !keepPresentation) showUDPEffects(onceNote, onceCopy, ruleCopy);
   // Live Remember: a review that no longer matches (zones, fields, expiry duration
   // changed) or that expired is renewed automatically, at most every 2 s.
   if (!ended && remembering && actionable(e) && !reviewChecking && !reviewMessage) {
@@ -2970,12 +2998,14 @@ function updateDecisions() {
         (reviewFor !== reviewKey() ||
           !review ||
           Date.parse(review.expires_at) <= now));
-    b.title = promptID ? [ruleHint, tcpBlockWarning(review?.rule)].filter(Boolean).join(' ') : needsDecisionReview()
+    const effects = ruleCopy || (!promptID && onceCopy);
+    b.title = effects ? [effects.title, effects.scope, effects[id]].join(' · ')
+      : promptID ? [ruleHint, tcpBlockWarning(review?.rule)].filter(Boolean).join(' ') : needsDecisionReview()
       ? rememberBlockReason(e, now) || splitPreview(review?.scope_preview || '').preview || 'Review required'
       : temporary
         ? liveLeaseUnavailable || FOR_A_WHILE_TOOLTIP
         : rememberMode()
-          ? (e?.scope_previews.once || 'Once: this connection attempt only') + ' · creates no rule'
+          ? (e?.scope_previews.once || (ordinaryUDP ? 'UDP scope unavailable' : 'Once: this connection attempt only')) + ' · creates no rule'
           : e?.scope_previews[chosenScope] || '';
   }
   const locked =
@@ -3032,7 +3062,9 @@ function updateDecisions() {
       button.textContent = action + ' once';
       button.disabled = pacing || !actionable(e, 'once');
       if (!keepPresentation)
-        button.title = `${action} this ${onceCopy ? 'flow' : 'connection'} only.`;
+        button.title = onceCopy
+          ? [onceCopy.title, onceCopy.scope, id === 'allowForAWhile' ? onceCopy.allow : onceCopy.block].join(' · ')
+          : ordinaryUDP ? `${action} once · UDP scope unavailable` : `${action} this connection only.`;
       continue;
     }
     button.textContent = action + ' process · ' + durationLabel(forAWhileSeconds);
@@ -3045,7 +3077,8 @@ function updateDecisions() {
   const showLease = (promptID ? !popupTemporaryOnce : temporary) && (!ended || leaseMode) && !leaseDone;
   if (!keepPresentation && $('forAWhileNote')) {
     $('forAWhileNote').hidden = !showLease || Boolean(promptID && leaseReason);
-    $('forAWhileNote').textContent = forAWhileNote(forAWhileSeconds);
+    $('forAWhileNote').textContent = forAWhileNote(forAWhileSeconds) +
+      (liveUDP ? ' Queued packet effect unavailable for this option.' : '');
   }
   if ($('forAWhileDurationWrap')) {
     $('forAWhileDurationWrap').hidden = !promptID && !showLease;
@@ -3225,23 +3258,26 @@ function updateDecisions() {
       : 'Create application rule for future connections…';
     future.title = 'Review a separate app rule for future connections.';
   }
-  if ($('permissionTarget'))
-    $('permissionTarget').textContent = ended && temporary && leaseMode
+  const targetLine = $('permissionTarget');
+  if (targetLine) {
+    targetLine.hidden = !promptID && !failure && !!(onceCopy || ruleCopy);
+    targetLine.textContent = ended && temporary && leaseMode
       ? `Ended request: For a while covers new ${e!.flow.direction} connections of process ${e!.request_rule?.pid ?? ''} only; this request is not delivered.`
       : ruleMode
       ? 'Saving a rule leaves this request closed.'
       : failure
         ? 'No rule saved · the original connection was not allowed.'
         : temporary
-          ? liveLeaseUnavailable || `For a while: this connection and new connections. ${forAWhileNote(forAWhileSeconds)}`
+          ? liveLeaseUnavailable || (ordinaryUDP ? 'For a while · process permission' : `For a while: this connection and new connections. ${forAWhileNote(forAWhileSeconds)}`)
           : rememberMode()
             ? remembering
               ? promptID ? 'Always: save a rule for the checked properties with no expiry'
                 : 'Remember: create a rule for the checked properties'
-              : 'Once: this connection attempt only · no rule'
+              : ordinaryUDP ? 'Once · no saved rule' : 'Once: this connection attempt only · no rule'
             : needsDecisionReview() && reviewFor === reviewKey() && decisionReviews.allow
               ? `Application + peer/service · ${decisionZone === 'any' ? 'Any network' : zoneLabel(decisionZone)} · ${decisionReviews.allow.rule.expires.startsWith('0001-') ? 'persistent' : 'until ' + new Date(decisionReviews.allow.rule.expires).toLocaleTimeString()}`
               : permissionTarget(chosenScope, e?.flow.protocol || '', needsDecisionReview() ? decisionZone : 'any');
+  }
   const countdown = $('promptCountdown');
   if (countdown) {
     let text = '';
@@ -3249,7 +3285,7 @@ function updateDecisions() {
       if (e.state === 'expired' || (e.state === 'awaiting-decision' && e.remainingMs <= 0))
         text = 'Request expired';
       else if (ended || e.state !== 'awaiting-decision') text = 'Request ended';
-      else text = `Respond in ${Math.ceil(e.remainingMs / 1000)} s`;
+      else text = `${ordinaryUDP ? 'Decision deadline ·' : 'Respond in'} ${Math.ceil(e.remainingMs / 1000)} s`;
     }
     countdown.textContent = text;
     countdown.hidden = !text;
@@ -3327,7 +3363,7 @@ function updateDecisions() {
         : promptID
           ? ''
           : counting
-            ? `${Math.ceil(e.remainingMs / 1000)} s left` +
+            ? `${ordinaryUDP ? 'Decision deadline · ' : ''}${Math.ceil(e.remainingMs / 1000)} s left` +
               (similar > 1 ? ` · +${similar - 1} similar` : '') +
               (limited ? ' · limited attribution' : '')
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;

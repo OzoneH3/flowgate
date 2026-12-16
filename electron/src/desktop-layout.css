@@ -401,6 +401,19 @@ body.hide-chart #activityView > #trafficGraph {
 #requestsView .request-meta { margin: 0; align-items: center; }
 #requestsView :is(.decision-dock, .request-details-view) { padding: 9px; }
 #requestsView .decision-dock { display: grid; gap: 7px; }
+#requestsView .udp-decision {
+  border-block: 1px solid var(--fg-border);
+  padding-block: 7px;
+  line-height: 1.38;
+  overflow-wrap: anywhere;
+}
+#requestsView .udp-decision strong { color: var(--desktop-accent); }
+#requestsView .udp-decision-scope { display: block; color: var(--fg-muted); margin-top: 3px; }
+#requestsView .udp-decision dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 6px 0 0; }
+#requestsView .udp-decision dt { margin: 0; font-weight: 600; color: color-mix(in srgb, #48bd83 80%, var(--fg-text)); }
+#requestsView .udp-decision dt:last-of-type { color: color-mix(in srgb, #fb6468 82%, var(--fg-text)); }
+#requestsView .udp-decision dd { margin: 0; }
+#requestsView .udp-decision summary { margin-top: 6px; cursor: pointer; }
 #requestsView #decisionOptions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
 #requestsView #decisionOptions label { gap: 6px; }
 #requestsView #decisionActions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }

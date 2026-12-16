@@ -62,10 +62,17 @@ the permission popup keep their usual behavior. See the
    and select **Check readiness**. Read any refusals before **Start protection**.
    The separate incoming evaluation is time limited.
 3. For each request, read the identity and scope. In the popup, select
-   **This connection only** for a one-time action. **Allow always** and
+   **Once · UDP** for a UDP flow or **This connection only** for TCP.
+   **Allow always** and
    **Deny always** save rules. In **Pending requests**, check **Remember**
    for a saved rule or **For a while** for a temporary process decision.
    Available choices depend on the daemon and identity evidence.
+   On UDP requests the decision deadline tells you how long you have to
+   answer. The Allow and Block rows show what happens to held packets and
+   how long the selected permission lasts. An application-wide Ask can
+   require a new send after Allow Once or ask again after Block Once.
+   Where a daemon omits an effect, open **Daemon explanation** for any
+   available original description. Approval alone cannot confirm delivery.
 4. To change future behavior, review the [saved rule](../docs/RULES.md).
    A newly effective Block can disconnect a matching TCP stream. Use
    **Stop protection** to return to monitoring.

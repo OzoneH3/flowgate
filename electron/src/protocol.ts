@@ -236,7 +236,19 @@ export interface Activity {
   rows: SocketRow[];
   processes: Record<string, Process>;
 }
+// Optional display evidence from the daemon. A missing or unfamiliar field
+// must never select a different action or change whether a decision is offered.
+export type PacketEffect = 'recheck' | 'discard' | 'discard_future_only' | 'discard_may_reprompt';
+export interface DecisionEffects {
+  once_scope?: string;
+  once_window_seconds?: number;
+  allow_once?: PacketEffect;
+  block_once?: PacketEffect;
+  allow_remember?: PacketEffect;
+  block_remember?: PacketEffect;
+}
 export interface RequestEvent {
+  decision_effects?: DecisionEffects;
   wine_retry_review_until?: string;
   rule?: string;
   revalidation?: {
@@ -777,6 +789,20 @@ function pendingRevalidation(raw: unknown): RequestEvent['revalidation'] {
     }),
   };
 }
+function decisionEffects(value: unknown): DecisionEffects | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+  const d = object(value);
+  const scope = string(d.once_scope);
+  const seconds = d.once_window_seconds;
+  return {
+    once_scope: scope.length <= 2048 && scope.trim() ? scope : undefined,
+    once_window_seconds: typeof seconds === 'number' && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined,
+    allow_once: d.allow_once === 'recheck' || d.allow_once === 'discard_future_only' ? d.allow_once : undefined,
+    block_once: d.block_once === 'discard' || d.block_once === 'discard_may_reprompt' ? d.block_once : undefined,
+    allow_remember: d.allow_remember === 'recheck' ? d.allow_remember : undefined,
+    block_remember: d.block_remember === 'discard' ? d.block_remember : undefined,
+  };
+}
 function event(v: unknown): RequestEvent {
   const e = object(v),
     f = object(e.flow),
@@ -823,6 +849,7 @@ function event(v: unknown): RequestEvent {
       sockets: parseOwnSockets(a.sockets),
     },
     scope_previews: previews,
+    decision_effects: decisionEffects(e.decision_effects),
     remembered_filter: e.remembered_filter ? ruleFilter(e.remembered_filter) : undefined,
     request_group:
       string(e.request_group) && string(e.request_group).length <= 256

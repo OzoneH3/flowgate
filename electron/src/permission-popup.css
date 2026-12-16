@@ -119,7 +119,22 @@ footer {
 #decisionOptions { grid-area: options; }
 #rememberPanel { grid-area: remember; }
 .decision-network { grid-area: network; }
-#udpOnceNote { grid-area: onceNote; }
+#udpOnceNote {
+  grid-area: onceNote;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.35;
+  margin: 7px 0;
+}
+.udp-decision { min-width: 0; border-top: 1px solid var(--line); padding: 6px 0 0; }
+.udp-decision strong { color: var(--accent); }
+.udp-decision-scope { display: block; color: var(--muted); margin-top: 2px; }
+.udp-decision dl { display: grid; grid-template-columns: auto 1fr; margin-top: 5px; gap: 4px 8px; }
+.udp-decision dt { color: var(--accent); font-weight: 600; }
+.udp-decision dt:last-of-type { color: #fb9797; }
+.udp-decision summary { margin-top: 4px; }
 #forAWhileNote { grid-area: leaseNote; }
 #decisionReconcile { grid-area: reconcile; }
 #futureApplicationRule { grid-area: future; }

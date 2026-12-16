@@ -399,7 +399,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const wrap = el('span', '', 'for-a-while-duration', 'forAWhileDurationWrap'),
       select = el('select', '', '', 'forAWhileDuration');
     select.setAttribute('aria-label', o.popup ? 'Temporary duration' : 'For a while duration');
-    if (o.popup) select.append(new Option('This connection only', 'once'));
+    if (o.popup) select.append(new Option(e.flow.protocol === 'udp' ? 'Once · UDP' : 'This connection only', 'once'));
     if (o.forAWhile)
       for (const d of o.forAWhileDurations!) select.append(new Option(durationLabel(d), String(d)));
     wrap.append(select, el('span', '', 'for-a-while-expiry', 'forAWhileExpiry'));
@@ -407,7 +407,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     options.append(wrap);
   }
   dock.append(controls);
-  const onceNote = el('p', '', 'decision-note', 'udpOnceNote');
+  const onceNote = el('div', '', 'udp-effects', 'udpOnceNote');
   onceNote.hidden = true;
   dock.append(onceNote);
   if (o.forAWhile) {
