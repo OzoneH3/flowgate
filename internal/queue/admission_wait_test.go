@@ -240,3 +240,65 @@ func TestEndpointStallBudgetWindow(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestColdUDPFullQueueHandoffUsesStallBudget(t *testing.T) {
+	for _, mode := range []string{"cold", "active", "recent", "exhausted", "census", "tcp", "first proof", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			// No worker can actually make progress. Check the scheduling
+			// decision and budget without depending on which goroutine runs.
+			w := newPacketBatchLanes(0, 0, nil, func([]packetJob, bool, bool) bool { return true }, nil)
+			defer w.stop()
+			p := job(0, 8000)
+			p.flow.Direction = "incoming"
+			if mode == "first proof" {
+				w.enableFirstProofHolding(nil)
+				p.flow.Direction = "outgoing"
+				p.firstProof = true
+			}
+			if mode == "tcp" {
+				p.flow.Protocol = "tcp"
+			}
+			key := p.key()
+			for i := 0; i < MaxAttributionPerEndpoint-1; i++ {
+				p.id = uint32(i)
+				if !w.submit(p) {
+					t.Fatal("fill", i)
+				}
+			}
+			if !w.burstWindow.IsZero() {
+				t.Fatal("handoff before the waiting allowance filled")
+			}
+			switch mode {
+			case "active":
+				w.active[key], w.activeBatch[key] = true, 1
+			case "recent":
+				w.recent[key] = time.Now()
+			case "exhausted":
+				w.burstWindow, w.burstSpent = time.Now(), endpointStallBudget
+			case "expired":
+				p.deadline = time.Now().Add(-time.Second)
+			case "census":
+				w.census[key] = true
+			}
+			before := w.burstSpent
+			p.id++
+			if !w.submit(p) || len(w.jobs[key]) != MaxAttributionPerEndpoint || w.jobs[key][p.id] != p {
+				t.Fatal("last slot or packet deadline changed")
+			}
+			if mode != "cold" {
+				if w.burstSpent != before {
+					t.Fatal("unexpected scheduling charge", w.burstSpent)
+				}
+				return
+			}
+			if w.burstWindow.IsZero() || w.burstSpent <= before {
+				t.Fatal("uncharged cold endpoint handoff")
+			}
+			after := w.burstSpent
+			p.id++
+			if w.submitWait(context.Background(), p) || w.burstSpent != after {
+				t.Fatal("handoff alone granted capacity or a burst wait")
+			}
+		})
+	}
+}

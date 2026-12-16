@@ -7,6 +7,7 @@ import (
 	"flowgate/internal/queuehealth"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
+	"runtime"
 	"sync"
 	"time"
 )
@@ -357,7 +358,26 @@ func (w *packetWorkers) submit(p packetJob) bool {
 		w.ready[lane] = append(w.ready[lane], key)
 		w.wake[lane].Signal()
 	}
+	// A cold UDP endpoint can fill its waiting allowance before the worker
+	// signalled above runs. Give it one scheduling opportunity on that
+	// transition, without granting another slot or extending any deadline.
+	var handoff time.Time
+	if len(q)+1 == MaxAttributionPerEndpoint && lane == 0 && displaced == nil &&
+		w.processBatch != nil && p.flow.Protocol == "udp" && !p.firstProof && !w.active[key] {
+		now := time.Now()
+		if now.Before(p.deadline) && !w.recentlyCompletedLocked(key, now) && w.endpointWaitBudgetLocked(now) > 0 {
+			handoff = now
+		}
+	}
 	w.mu.Unlock()
+	if !handoff.IsZero() {
+		runtime.Gosched()
+		// Rescheduling can be slow under load. Charge the full callback pause
+		// to the same stall budget as the existing endpoint admission wait.
+		w.mu.Lock()
+		w.burstSpent += time.Since(handoff)
+		w.mu.Unlock()
+	}
 	if displaced != nil {
 		// Netlink I/O and cancellation callbacks run outside the scheduler lock.
 		w.reject(*displaced, rejectAdmission)
