@@ -13,7 +13,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
   const functions = [
     source.slice(source.indexOf('function preparedPromptRoute('), source.indexOf('const measuredPrompts')),
-    source.slice(source.indexOf('function retarget('), source.indexOf('// Temporary Allow/Deny')),
+    source.slice(source.indexOf('function retarget('), source.indexOf('// Temporary Allow/Block')),
     source.slice(source.indexOf('function windowFor('), source.indexOf('app.whenReady()')),
     source.slice(source.indexOf("ipcMain.handle('prompt:layout'"), source.indexOf("ipcMain.handle('prompt:dismiss'")),
   ].join('\n');
@@ -245,7 +245,7 @@ test('automatic Wayland presentation waits for a verified passive reveal', () =>
 test('KWin confirmation is the only minimize for a reused permission window', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
   const { code } = transformSync(source.slice(
-    source.indexOf('function hidePrompt('), source.indexOf('// Temporary Allow/Deny'),
+    source.indexOf('function hidePrompt('), source.indexOf('// Temporary Allow/Block'),
   ), { loader: 'ts' });
   for (const result of ['confirmed', 'failed', 'error', 'superseded', 'non-kde']) {
     const calls = [];

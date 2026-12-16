@@ -241,7 +241,7 @@ test('ended request whose process runs: For a while creates the lease only, sett
       const l = { id: 'L1', action: q.action, direction: 'outgoing', application: 'k', application_name: 'curl', executable: '/usr/bin/curl', uid: 1000, pid: 4242, start: '9', until: leaseUntil, remaining_ms: 60000, seconds: q.duration_seconds ?? 15, event_id: q.id };
       w.leases = [l];
       w.events = w.events.map((e) => (e.id === 'queued' ? { ...e, state: 'blocked', rule: 'while:L1' } : e));
-      return { process_lease: l, request_ended: true, settled: [{ id: 'queued', state: 'blocked', rule: 'while:L1' }], scope_preview: 'For a while: Deny for process 4242 (1 minute), outgoing connections only. This ended request was not delivered.' };
+      return { process_lease: l, request_ended: true, settled: [{ id: 'queued', state: 'blocked', rule: 'while:L1' }], scope_preview: 'For a while: Block for process 4242 (1 minute), outgoing connections only. This ended request was not delivered.' };
     },
   });
   world.events = [endedLive(), ev('queued', { flow: { ...ev('x').flow, local: '10.1.0.1:40002' } }), ev('sibling', { attribution: { ...ev('x').attribution, owners: [{ pid: 5, start_ticks: '1', uid: 1000 }] }, flow: { ...ev('x').flow, local: '10.1.0.1:40003' } })];
@@ -254,7 +254,7 @@ test('ended request whose process runs: For a while creates the lease only, sett
   assert.deepEqual(plan, { kind: 'ended-lease', choice: { generation: 'g', id: 'ended', action: 'block', duration_seconds: 60 } });
   const r = await b.requestForAWhile(plan.choice);
   assert.equal(r.lease.pid, 4242);
-  assert.equal(pd.endedLeaseResult(r.lease), 'For a while: Deny for process 4242 (1 min). This ended request was not delivered.');
+  assert.equal(pd.endedLeaseResult(r.lease), 'For a while: Block for process 4242 (1 min). This ended request was not delivered.');
   assert.deepEqual(visible(b), ['sibling'], 'queued same-process request removed by the settled id; sibling stays');
   assert.equal(b.view().control.processLeases[0].id, 'L1');
   // No decision or rule operation; a repeated click returns the same result without a second call.
@@ -276,7 +276,7 @@ test('ended request whose process exited: For a while unavailable with one short
   assert.deepEqual(pd.promptPlan(e, 'block', { generation: 'g', zoneRevision: '', capabilities: CAPS, forAWhile: true, remember: false, fields: { ...DEFAULT_REMEMBER }, duration: 0 }), { kind: 'unavailable', note: pd.ENDED_PROCESS_EXITED });
   await assert.rejects(b.requestForAWhile({ generation: 'g', id: 'ended', action: 'block' }), /unavailable/);
   assert.equal(sent.filter((q) => q.operation === 'request-for-a-while').length, 0);
-  // Remember -> Allow/Deny still plans the request-rule save.
+  // Remember -> Allow/Block still plans the request-rule save.
   assert.equal(pd.promptPlan(e, 'allow', { generation: 'g', zoneRevision: '', capabilities: CAPS, forAWhile: false, remember: true, fields: { ...DEFAULT_REMEMBER }, duration: 0 }).kind, 'request-rule');
   // A backend refusal is shown short.
   assert.equal(pd.shortError('process_ended: The process has exited (PID 4242); For a while has nothing to cover'), pd.ENDED_PROCESS_EXITED);
@@ -341,8 +341,8 @@ test('durations: offered set, saved default, expiry preview, validated decisions
   const listed = b.view().control.processLeases[0];
   assert.equal(listed.seconds, 3600);
   const t0 = Date.parse(backendUntil) - 3600000;
-  assert.equal(lease.leaseLine(listed, t0 + 1000), 'For a while: Deny · process 4242 · Out · 60 min left');
-  assert.equal(lease.leaseLine(listed, Date.parse(backendUntil) - 30000), 'For a while: Deny · process 4242 · Out · 30 s left');
+  assert.equal(lease.leaseLine(listed, t0 + 1000), 'For a while: Block · process 4242 · Out · 60 min left');
+  assert.equal(lease.leaseLine(listed, Date.parse(backendUntil) - 30000), 'For a while: Block · process 4242 · Out · 30 s left');
   // A 1-hour lease keeps the popup card only briefly (15 s), not for the hour.
   assert.ok(lease.leaseHolds({ processLeases: [listed], events: [] }, 'a', t0 + 5000));
   assert.ok(!lease.leaseHolds({ processLeases: [listed], events: [] }, 'a', t0 + 20000));

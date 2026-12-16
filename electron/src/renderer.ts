@@ -85,7 +85,7 @@ import { DISPLAY_UNITS, displayAmount, isDisplayUnit, type DisplayUnit } from '.
 import { initiationPresentation } from './initiation';
 import { ActivityPolicy, STATUS_SLOTS, blockerGlyph } from './activity-policy';
 import { createIconGuide } from './icon-guide';
-import { ruleChip, ownRuleChip, type RuleChip } from './rule-chip';
+import { actionWord, ruleChip, ownRuleChip, type RuleChip } from './rule-chip';
 import {
   POLICY_CAPABILITY,
   authoritativePolicy,
@@ -233,7 +233,7 @@ function note(e: ViewEvent, text: string, detail = '') {
   cardNote = { id: e.id, text, detail };
   updateDecisions();
 }
-// request-application-rule-v1: Allow/Deny with Remember on an ended request saves a
+// request-application-rule-v1: Allow/Block with Remember on an ended request saves a
 // rule for future connections (never decides it). Same token on every retry.
 const endedFlow = new EndedRuleFlow({
   requestRulePreview: (c) => window.flowgate.requestRulePreview(c),
@@ -386,7 +386,7 @@ function invalidateReview(delay = 250) {
 }
 let autoReviewAt = -Infinity;
 /**
- * Why Allow/Deny are unavailable with Remember on a live request ('' when the
+ * Why Allow/Block are unavailable with Remember on a live request ('' when the
  * reviewed rule is ready). Never leaves disabled buttons unexplained.
  */
 function rememberBlockReason(e: ViewEvent | undefined, now: number): string {
@@ -2658,7 +2658,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
   if (a.phase === 'unknown')
     return a.reconcile ? 'Result unknown · no retry sent. Use Check result.' : 'Result unknown · no retry sent.';
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
-  const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Denied' : 'Allowed';
+  const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Blocked' : 'Allowed';
   if (a.scope === 'wine-always') return 'Always allow saved for this version and Wine prefix.';
   if (a.scope === 'wine-remember') return 'Allow saved for this Wine executable and prefix.';
   const grant = acknowledgedRetryGrant(a);
@@ -2922,7 +2922,7 @@ function updateDecisions() {
     unverifiable = e ? ruleUnverifiable.get(e.id) : undefined;
   const leaseAvailable = leaseMode && !leaseDone && state.control.connected && canDecide(state.control);
   const unverifiableHint = promptID
-    ? IDENTITY_UNVERIFIABLE_TEXT.replace('Choose Remember', 'Use Allow always or Deny always')
+    ? IDENTITY_UNVERIFIABLE_TEXT.replace('Choose Remember', 'Use Allow always or Block always')
     : IDENTITY_UNVERIFIABLE_TEXT;
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
   const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;
@@ -2959,7 +2959,7 @@ function updateDecisions() {
   for (const id of ['allow', 'block'] as const) {
     const b = $<HTMLButtonElement>(id);
     if (!b) continue;
-    const ruleHint = id === 'allow' ? 'Save an Allow rule for this scope.' : 'Save a Deny rule for this scope.';
+    const ruleHint = id === 'allow' ? 'Save an Allow rule for this scope.' : 'Save a Block rule for this scope.';
     if (promptID && !remembering) {
       b.disabled = true;
       b.title = '';
@@ -2971,7 +2971,7 @@ function updateDecisions() {
       b.disabled =
         pacing || !leaseMode || leaseDone || endedLeaseBusy.has(e!.id) || !state.control.connected || !canDecide(state.control);
       b.title = leaseMode
-        ? `${id === 'allow' ? 'Allow' : 'Deny'} future connections from PID ${e!.request_rule?.pid ?? ''} for a while.`
+        ? `${actionWord(id)} future connections from PID ${e!.request_rule?.pid ?? ''} for a while.`
         : endedLeaseReason(e, state.control.capabilities);
       continue;
     }
@@ -3063,7 +3063,7 @@ function updateDecisions() {
   for (const id of ['allowForAWhile', 'blockForAWhile']) {
     const button = $<HTMLButtonElement>(id);
     if (!button) continue;
-    const action = id === 'allowForAWhile' ? 'Allow' : 'Deny';
+    const action = id === 'allowForAWhile' ? 'Allow' : 'Block';
     if (popupTemporaryOnce) {
       button.textContent = action + ' once';
       button.disabled = pacing || !actionable(e, 'once');
@@ -3138,7 +3138,7 @@ function updateDecisions() {
               : ruleMessage
                 ? ''
                 : 'Rule review required.'
-      : // Live request: one short reason whenever Allow/Deny are not available.
+      : // Live request: one short reason whenever Allow/Block are not available.
         rememberBlockReason(e, now) ||
           (reviewFor === reviewKey()
             ? rememberReviewText(decisionReviews.allow, decisionReviews.block, e?.ask_rule).replace(/^Rule: .*? · /, '').replace(/^Rule: .*$/, '')
@@ -3155,7 +3155,7 @@ function updateDecisions() {
     refresh.disabled = ruleMode ? ruleChecking || rulePinned : reviewChecking || !actionable(e);
   }
   if ($('scopePreview')) {
-    // Include the Deny effect even when the shared scope comes from Allow.
+    // Include the Block effect even when the shared scope comes from Allow.
     const reviews = ruleMode ? endedFlow.reviews : needsDecisionReview() ? decisionReviews : undefined;
     const text = reviews
       ? [reviews.allow?.scope_preview ?? reviews.block?.scope_preview ?? 'Review required',

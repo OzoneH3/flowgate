@@ -348,7 +348,7 @@ func (e *Engine) requestRuleLocked(generation, id, action, scope, zone, revision
 			return nil, retryChangedRequest() // never infer an ended request from missing evidence
 		}
 		if a.Application != nil && a.Principal() != nil && a.Fingerprint == v.Attribution.Fingerprint {
-			return nil, mutationError("request_pending", "This request is still pending; use Allow or Deny with Remember")
+			return nil, mutationError("request_pending", "This request is still pending; use Allow or Block with Remember")
 		}
 		// The binding is gone: end the request first (held packets drop), exactly
 		// as a failed decision review does. Only the future rule continues.

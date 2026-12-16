@@ -25,7 +25,7 @@ application or an eligible process to start from an observed target. The
 [terminal](TUI.md#editing-an-application) can edit supported application
 actions and traffic settings.
 
-- **Allow** permits a match when it wins. **Deny** (Block) refuses it.
+- **Allow** permits a match when it wins. **Block** refuses it.
   **Ask** requests a decision. A blank indicator means there is no setting
   at that displayed scope. Other policy can still match.
 - Keep incoming and outgoing separate. For an incoming service check the
@@ -39,7 +39,7 @@ actions and traffic settings.
   account or Wine prefix can change its identity. Process rules bind a
   specific native process instance. PID reuse does not transfer them.
   If FlowGate loses proof of the instance, Activity marks the target
-  unverified. A conditional **May deny** can still block a matching flow
+  unverified. A conditional **May block** can still block a matching flow
   if FlowGate cannot exclude that instance. A verified sibling keeps its
   own policy. An unverified process Allow cannot grant access. A retired
   instance is inactive.

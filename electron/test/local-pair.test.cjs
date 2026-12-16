@@ -105,9 +105,9 @@ test('outgoing local request before the incoming side exists: Allow both covers 
 test('decide-pair result shows both verdicts, including a rule that denies the other side', () => {
   const out = raw({ id: OUT, direction: 'outgoing', state: 'allowed', owner: rundll, local: '[::1]:44104', remote: '[::1]:631', peer: serverPeer() });
   const r = reply([], { pair: { events: [out], sentence: 'Allowed both', incoming_admission: { action: 'allow', until: '', local: '[::1]:631', remote: '[::1]:44104', outcome: 'rule', configured_action: 'block', configured_rule: 'deny-cupsd', sentence: 'x' } } });
-  assert.equal(pairResultText(r.pair), 'Outgoing: Allowed · Incoming: Denied by rule deny-cupsd (not by this decision)');
+  assert.equal(pairResultText(r.pair), 'Outgoing: Allowed · Incoming: Blocked by rule deny-cupsd (not by this decision)');
   const both = reply([], { pair: { events: [out, raw({ id: IN, direction: 'incoming', state: 'blocked', owner: cupsd, local: '[::1]:631', remote: '[::1]:44104' })], sentence: '' } });
-  assert.equal(pairResultText(both.pair), 'Outgoing: Allowed · Incoming: Denied');
+  assert.equal(pairResultText(both.pair), 'Outgoing: Allowed · Incoming: Blocked');
   assert.throws(() => reply([], { pair: { events: [] } }));
 });
 
@@ -143,7 +143,7 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
   const r = reply([out]);
   const e = r.events[0];
   const pair = localPairView(e, r.events, caps);
-  assert.deepEqual(pair.pairIds, [OUT], 'plain Allow/Deny answers the exact pair (Once)');
+  assert.deepEqual(pair.pairIds, [OUT], 'plain Allow/Block answers the exact pair (Once)');
   const root = new El('div');
   root.append(...buildRequestCard({ ...e, remainingMs: 60000 }, { name: 'rundll32.exe', rememberMode: true, forAWhile: true, rememberOptions: [], pair }));
   const all = [...root.walk()], byId = (id) => all.find((n) => n.id === id);
@@ -162,7 +162,7 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
   assert.deepEqual(byId('decisionActions').children.map(c => c.id), ['allow', 'block']);
   assert.deepEqual(byId('decisionOptions').children.map(c => c.children[0]?.id), ['rememberToggle', 'forAWhileToggle']);
   // Nothing about paired hooks, no raw diagnostics in the first view.
-  for (const gone of ['Allow both', 'Deny both', 'pairAllow', 'pairBlock', 'localPair'])
+  for (const gone of ['Allow both', 'Block both', 'pairAllow', 'pairBlock', 'localPair'])
     assert.ok(!all.some((n) => n.id === gone || n.text === gone), gone);
   for (const hidden of ['PID', 'cookie', 'inode', '/c/rundll32.exe', 'Incoming', 'uid+wine', 'This request', 'prefix ~/pfx (shared'])
     assert.ok(!text.includes(hidden), 'first view hides ' + hidden);

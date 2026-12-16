@@ -2,7 +2,7 @@ import type { ClientState, Rule } from './protocol';
 
 export const ENDPOINT_CAPABILITY = 'network-endpoint-policy-v1';
 export const ENDPOINT_SCOPE = 'All users and programs, including unidentified and kernel traffic. This is not a kernel-only, application, CIFS-service or share permission.';
-export const ENDPOINT_PRECEDENCE = 'Endpoint Deny wins over endpoint Allow. Endpoint rules run before application rules; Endpoint Allow overrides application Deny and Ask.';
+export const ENDPOINT_PRECEDENCE = 'Endpoint Block wins over endpoint Allow. Endpoint rules run before application rules; Endpoint Allow overrides application Block and Ask.';
 export const ENDPOINT_LIFETIME = 'Removal or expiry affects new admissions and reconnects. Already admitted TCP connections may continue. Same-host traffic retains the existing localhost policy.';
 export const ENDPOINT_ZERO_EXPIRY = '0001-01-01T00:00:00Z';
 export interface EndpointDraft {
@@ -63,7 +63,7 @@ export function validateEndpointDraft(raw: unknown, now: number): EndpointDraft 
   if (Object.keys(d).sort().join(',') !== 'action,expires,remote_address,remote_port' ||
     !['allow', 'block'].includes(String(d.action)) || !Number.isSafeInteger(d.remote_port) || Number(d.remote_port) < 1 || Number(d.remote_port) > 65535 ||
     typeof d.expires !== 'string' || (d.expires !== ENDPOINT_ZERO_EXPIRY && (!Number.isFinite(Date.parse(d.expires)) || Date.parse(d.expires) <= now || Date.parse(d.expires) > now + 365 * 86400000)))
-    throw Error('Choose Allow/Deny, one IP and TCP port, and an explicit future expiry within 365 days or No expiry.');
+    throw Error('Choose Allow/Block, one IP and TCP port, and an explicit future expiry within 365 days or No expiry.');
   return { action: d.action as EndpointDraft['action'], remote_address: endpointAddress(d.remote_address), remote_port: Number(d.remote_port), expires: d.expires === ENDPOINT_ZERO_EXPIRY ? ENDPOINT_ZERO_EXPIRY : new Date(d.expires).toISOString() };
 }
 const record = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};

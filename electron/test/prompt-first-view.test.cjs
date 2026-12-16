@@ -52,10 +52,11 @@ test('one preview without its verb; overlaps listed separately', () => {
   const r = ps.splitPreview('Allow curl to any address. Overlap: user:1 (block, priority 3). Overlap: user:2 (allow, priority 3). And 4 more overlapping rules.');
   assert.equal(r.preview, 'curl to any address.');
   assert.deepEqual(r.overlaps, ['user:1 (block, priority 3)', 'user:2 (allow, priority 3)', 'and 4 more']);
-  assert.deepEqual(ps.splitPreview('Deny x').overlaps, []);
+  for (const verb of ['Allow', 'Block', 'Deny'])
+    assert.deepEqual(ps.splitPreview(verb + ' x'), { preview: 'x', overlaps: [] });
 });
 
-test('plain Allow/Deny on a verified pair is one exact Once pair decision; options keep their semantics', () => {
+test('plain Allow/Block on a verified pair is one exact Once pair decision; options keep their semantics', () => {
   const base = { generation: 'g', zoneRevision: 'z', capabilities: ['decision-for-a-while-v1'], forAWhile: false, remember: false, fields: { protocol: false, process: false, address: false, port: false }, duration: 0 };
   const e = { ...ev(), remainingMs: 9000 };
   assert.deepEqual(pd.promptPlan(e, 'allow', { ...base, pairIds: ['a1'] }), { kind: 'pair', choice: { generation: 'g', ids: ['a1'], action: 'allow', scope: 'once' } });
@@ -71,14 +72,14 @@ test('plain Allow/Deny on a verified pair is one exact Once pair decision; optio
 
 test('results: a conflicting rule on the other hook is a warning; lost acks are unknown, never success', () => {
   const pair = { events: [], sentence: 'Allowed both sides', incoming_admission: { action: 'allow', outcome: 'rule', configured_action: 'block', configured_rule: 'user:cupsd-in', until: '', local: '', remote: '', sentence: 'Incoming to cupsd: denied by user:cupsd-in, not by this decision' } };
-  const w = pr.pairOutcome(pair, 'allow', 'Outgoing: Allowed · Incoming: Denied by rule user:cupsd-in (not by this decision)');
+  const w = pr.pairOutcome(pair, 'allow', 'Outgoing: Allowed · Incoming: Blocked by rule user:cupsd-in (not by this decision)');
   assert.equal(w.severity, 'warning');
   assert.match(w.detail, /denied by user:cupsd-in, not by this decision/);
   assert.equal(pr.pairOutcome({ ...pair, incoming_admission: { ...pair.incoming_admission, outcome: 'pair' } }, 'allow', 't').severity, 'ok');
   assert.equal(pr.failureResult(Error('Acknowledgement lost; outcome unknown. No automatic retry.')).severity, 'unknown');
   assert.equal(pr.failureResult(Error('not_a_pair: tuples differ')).severity, 'error');
   assert.equal(pr.attemptResult({ phase: 'unknown', message: 'x' }, 'allow').severity, 'unknown');
-  assert.equal(pr.attemptResult({ phase: 'acknowledged', message: 'x', scope: 'once' }, 'block').text, 'Denied once');
+  assert.equal(pr.attemptResult({ phase: 'acknowledged', message: 'x', scope: 'once' }, 'block').text, 'Blocked once');
   const list = [];
   for (let i = 0; i < 60; i++) pr.pushResult(list, { id: String(i), severity: i % 2 ? 'ok' : 'error' });
   assert.equal(list.length, pr.MAX_RESULTS);
@@ -111,7 +112,7 @@ test('main: temporary submissions hide immediately; remembered saves wait for ac
   assert.ok(main.includes("a.phase === 'acknowledged' && ref?.id === d.id"));
   assert.ok(main.includes("void run.then(() => {"));
   const src = ['renderer.ts', 'prompt-card.ts', 'local-pair.ts'].map((f) => fs.readFileSync(path.join(__dirname, '../src', f), 'utf8')).join('\n');
-  for (const gone of ['Allow both', 'Deny both', 'pairAllow', 'pairBlock', 'buildPairPanel']) assert.ok(!src.includes(gone), gone);
+  for (const gone of ['Allow both', 'Block both', 'pairAllow', 'pairBlock', 'buildPairPanel']) assert.ok(!src.includes(gone), gone);
   const backend = fs.readFileSync(path.join(__dirname, '../src/backend.ts'), 'utf8');
   assert.match(backend, /this\.closedEnded\.add\(settlementKey\(c\.generation, c\.id\)\)/, 'saved ended request leaves the queue');
 });
@@ -219,7 +220,7 @@ test('launched by: a helper started by a verified Electron app names it; display
   assert.equal(parseProvenance({ ...provenance, parent: { pid: 0, name: '' } }).parent, undefined);
 });
 
-test('Remember never leaves Allow/Deny disabled without a reason; stale reviews renew', () => {
+test('Remember never leaves Allow/Block disabled without a reason; stale reviews renew', () => {
   const src = fs.readFileSync(path.join(__dirname, '../src/renderer.ts'), 'utf8');
   const fn = src.slice(src.indexOf('function rememberBlockReason'), src.indexOf('async function prepareDecisions'));
   for (const reason of ['Disconnected', 'read-only', 'This request has ended.', 'Already submitted.', 'choose an expiry duration', 'Rule not available: ', 'Checking rule…', 'Rule review expired'])

@@ -580,7 +580,7 @@ try {
   });
   assert(await heading.isVisible());
   assert(await allow.isEnabled());
-  assert(await prompt.getByRole('button', { name: /Deny always/ }).isEnabled());
+  assert(await prompt.getByRole('button', { name: /Block always/ }).isEnabled());
   assert.match(await prompt.locator('#block').getAttribute('title'), /can disconnect verified TCP connections/);
   assert.doesNotMatch(await allow.getAttribute('title'), /disconnect/);
   const popupErrors = [];
@@ -815,7 +815,7 @@ try {
   assert.equal(await requestWindow(last.id), prompt);
   await prompt.waitForFunction(() => !document.querySelector('#allow')?.disabled);
   assert.equal(await prompt.locator('#allow').getAttribute('title'), 'Save an Allow rule for this scope.');
-  assert.equal(await prompt.locator('#blockForAWhile').getAttribute('title'), 'Deny this connection only.');
+  assert.equal(await prompt.locator('#blockForAWhile').getAttribute('title'), 'Block this connection only.');
   assert(await prompt.locator('#requestMore #rememberSummary').isHidden());
   await prompt.locator('#allow').click();
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled);
@@ -926,9 +926,9 @@ async function verifyPolish(app, requestWindow) {
   assert.equal(await duration.inputValue(), 'once');
   const label = (id) => prompt.locator('#' + id).innerText();
   assert.equal(await label('allow'), 'Allow always');
-  assert.equal(await label('block'), 'Deny always');
+  assert.equal(await label('block'), 'Block always');
   assert.equal(await label('allowForAWhile'), 'Allow once');
-  assert.equal(await label('blockForAWhile'), 'Deny once');
+  assert.equal(await label('blockForAWhile'), 'Block once');
 
   async function verifyDurations(flow) {
     await prompt.locator('#rememberPanel input[data-field=address]').check();
@@ -940,8 +940,8 @@ async function verifyPolish(app, requestWindow) {
     assert.match(await prompt.locator('footer #promptCountdown').innerText(), /^Respond in \d+ s$/);
     assert(await prompt.locator('#requestStatusLine').isHidden());
     for (const [id, text] of [
-      ['allow', 'Allow always'], ['block', 'Deny always'],
-      ['allowForAWhile', 'Allow process · 1 min'], ['blockForAWhile', 'Deny process · 1 min'],
+      ['allow', 'Allow always'], ['block', 'Block always'],
+      ['allowForAWhile', 'Allow process · 1 min'], ['blockForAWhile', 'Block process · 1 min'],
     ]) assert.equal(await label(id), text);
     const visible = await prompt.evaluate(() => Object.fromEntries([
       'promptLocalAddress', 'promptPeerAddress', 'promptCountdown', 'allow', 'block', 'allowForAWhile', 'blockForAWhile',
@@ -989,6 +989,8 @@ async function verifyPolish(app, requestWindow) {
   await main.locator('#requestsTab').click();
   await main.locator(`#requestRows tr[data-id="${second.id}"]`).click();
   assert(await main.getByRole('checkbox', { name: 'Remember', exact: true }).isVisible());
+  assert.equal(await main.locator('#block').innerText(), 'Block');
+  assert.doesNotMatch(await main.locator('#decisionDock').innerText(), /\bDeny\b/);
   second.state = 'expired';
   second.deadline = new Date(Date.now() - 1000).toISOString();
   second.request_rule = {

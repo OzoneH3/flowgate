@@ -218,7 +218,7 @@ try {
     'other destination not covered by narrow rule',
   );
   step(`Remember (protocol+address+port) stored narrow ${narrow.id}: udp 10.79.0.2:43001 only`);
-  // Clear the uncovered attempt with Deny once (creates no rule).
+  // Clear the uncovered attempt with Block once (creates no rule).
   const p2 = await wait(async () => promptWindow());
   await p2.locator('#block').waitFor();
   await p2.click('#block');
@@ -236,7 +236,7 @@ try {
   const order = await main.locator('.quick-popup .qs-action').allInnerTexts();
   assert.deepEqual(
     order.map((t) => t.replace(/[^A-Za-z]/g, '')),
-    ['Ask', 'Allow', 'Deny'],
+    ['Ask', 'Allow', 'Block'],
   );
   await main.locator('.quick-popup .qs-allow').click();
   const appRule = await wait(async () =>
@@ -341,7 +341,7 @@ try {
   await inPrompt.locator('#block').click();
   step('incoming to alpha held for a decision (Out Allow does not cover In)');
 
-  // 8. Conflicting Deny: scoped Deny tcp 10.79.0.3:44000 beats app Allow at equal weight.
+  // 8. Conflicting Block: scoped Block tcp 10.79.0.3:44000 beats app Allow at equal weight.
   const target = ready.alpha_target;
   const draft = {
     target_scope: 'application',
@@ -368,7 +368,7 @@ try {
     observed_draft: draft,
   });
   assert(!sv.error, JSON.stringify(sv));
-  assert(!(await send('alpha', 'tcp', '10.79.0.3', 44000)), 'scoped Deny wins (Deny before Allow)');
+  assert(!(await send('alpha', 'tcp', '10.79.0.3', 44000)), 'scoped Block wins (Block before Allow)');
   assert(
     await send('alpha', 'tcp', '10.79.0.2', 44000),
     'app Allow still covers other destinations',
@@ -378,7 +378,7 @@ try {
       /Allow/.test(await outCell().innerText()) && /\+2/.test(await outStrip().innerText()),
   );
   step(
-    'conflicting scoped Deny blocks 10.79.0.3:44000 while app Allow covers others; cell Allow +2 scoped',
+    'conflicting scoped Block blocks 10.79.0.3:44000 while app Allow covers others; cell Allow +2 scoped',
   );
 
   // 9. Stored Ask: application Out Ask, prompt attribution, Once, re-prompt, Remember replaces Ask.

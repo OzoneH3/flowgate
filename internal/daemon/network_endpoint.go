@@ -44,7 +44,7 @@ func endpointSentence(r policy.Rule) string {
 }
 func endpointDraft(d EndpointDraft, now time.Time) (EndpointDraft, string, error) {
 	if d.Expires == nil || (d.Action != "allow" && d.Action != "block") || d.RemotePort == 0 || len(d.RemoteAddress) > 64 {
-		return d, "", mutationError("invalid_request", "Explicit Allow/Deny, IP, TCP port and expiry (zero for persistent) required")
+		return d, "", mutationError("invalid_request", "Explicit Allow/Block, IP, TCP port and expiry (zero for persistent) required")
 	}
 	a, err := netip.ParseAddr(d.RemoteAddress)
 	if err != nil || a.Zone() != "" || !a.IsGlobalUnicast() || a.IsLoopback() {

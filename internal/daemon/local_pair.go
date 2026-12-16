@@ -325,7 +325,7 @@ func (e *Engine) DecidePair(generation string, ids []string, action, scope strin
 		view = &PairAdmissionView{Action: action, Until: adm.Until, Local: inFlow.Local.String(), Remote: inFlow.Remote.String(), Server: owner, Outcome: "pair"}
 		act, rule, _ := e.evaluateLocked(e.rules, inFlow, sa, now)
 		act, rule, _ = e.leaseOverlayLocked(act, rule, inFlow, sa, now)
-		verb := map[string]string{"allow": "Allowed", "block": "Denied"}
+		verb := map[string]string{"allow": "Allowed", "block": "Blocked"}
 		if act == "allow" || act == "block" {
 			view.Outcome, view.ConfiguredAction, view.ConfiguredRule = "rule", act, rule
 			view.Sentence = fmt.Sprintf("Incoming to %s: %s by %s, not by this decision", sa.Application.Name, map[string]string{"allow": "allowed", "block": "denied"}[act], rule)
@@ -374,7 +374,7 @@ func (e *Engine) DecidePair(generation string, ids []string, action, scope strin
 		row.RequestRule = e.requestRuleSourceLocked(v.ID)
 		result.Events = append(result.Events, row)
 	}
-	verb := map[string]string{"allow": "Allowed", "block": "Denied"}[action]
+	verb := map[string]string{"allow": "Allowed", "block": "Blocked"}[action]
 	result.Sentence = fmt.Sprintf("%s both sides of the local connection %s -> %s", verb, out.Flow.Local, out.Flow.Remote)
 	if view != nil && view.Outcome == "rule" && view.ConfiguredAction != action {
 		result.Sentence += "; the incoming side is " + map[string]string{"allow": "allowed", "block": "denied"}[view.ConfiguredAction] + " by " + view.ConfiguredRule

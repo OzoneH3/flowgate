@@ -37,8 +37,8 @@ test('rule chip shows action and scope, never Allow for absent', () => {
   assert.equal(ruleChip(undefined).text, 'Unavailable');
   const one = ruleChip(dir('scoped', [ref('block')]));
   assert.equal(one.glyph, '✕');
-  assert.equal(one.text, 'Deny · UDP');
-  assert.equal(ruleChip(dir('scoped', [ref('block')]), false, true).text, 'Deny UDP');
+  assert.equal(one.text, 'Block · UDP');
+  assert.equal(ruleChip(dir('scoped', [ref('block')]), false, true).text, 'Block UDP');
   const narrow = ref('allow', {
     scope: { ...ref('allow').scope, protocol: 'tcp', remote_address: '10.0.0.0/8' },
   });
@@ -53,12 +53,12 @@ test('rule chip shows action and scope, never Allow for absent', () => {
 test('rule chip keeps multiple scoped rules distinct and shows inactive', () => {
   const mixed = ruleChip(dir('mixed', [ref('allow'), ref('block')]));
   assert.equal(mixed.tone, 'mixed');
-  assert.match(mixed.text, /1 allow, 1 deny/);
+  assert.match(mixed.text, /1 allow, 1 block/);
   assert.equal(mixed.detail.split('\n').length, 2);
-  assert.equal(ruleChip(dir('scoped', [ref('block'), ref('block')])).text, 'Deny · 2 rules');
+  assert.equal(ruleChip(dir('scoped', [ref('block'), ref('block')])).text, 'Block · 2 rules');
   const off = ref('allow', { disabled: true, active: false });
   assert.equal(ruleChip(dir('inactive_only', [off])).text, 'Disabled');
-  assert.equal(ruleChip(dir('scoped', [ref('block'), off])).text, 'Deny · UDP +1 off');
+  assert.equal(ruleChip(dir('scoped', [ref('block'), off])).text, 'Block · UDP +1 off');
   assert.equal(
     ruleChip(dir('inactive_only', [ref('allow', { expired: true, active: false })])).text,
     'Expired',
@@ -66,16 +66,16 @@ test('rule chip keeps multiple scoped rules distinct and shows inactive', () => 
   assert.equal(ruleChip(dir('scoped', [ref('block')]), true).text, 'Inactive · ended');
   assert.equal(ruleChip(dir('scoped', [ref('block')]), true).tone, 'off');
 });
-test('rule chip never presents a non-block action as Deny; stored Ask has its own indicator', () => {
+test('rule chip never presents a non-block action as Block; stored Ask has its own indicator', () => {
   const ask = ref('ask');
   const one = ruleChip(dir('scoped', [ask]));
   assert.equal(one.tone, 'ask');
   assert.equal(one.glyph, '?');
   assert.match(one.text, /^Ask/);
-  assert.doesNotMatch(one.text, /Deny/);
+  assert.doesNotMatch(one.text, /Block/);
   assert.match(one.detail, /Ask: prompt for each new connection/);
   const mixed = ruleChip(dir('mixed', [ref('allow'), ask]));
-  assert.match(mixed.text, /1 allow, 0 deny, 1 ask/);
+  assert.match(mixed.text, /1 allow, 0 block, 1 ask/);
   const other = ruleChip(dir('scoped', [ref('limit')]));
   assert.equal(other.tone, 'unavailable');
   assert.match(other.text, /unsupported here/);
@@ -103,7 +103,7 @@ test('own rule chip: Not set (+1 scoped) when only scoped rules exist, never the
   }
   assert.equal(ownRuleChip(own([], null)).text, 'Not set');
 });
-test('own rule chip: Allow, Deny, Ask, disabled, expired, ended from application_rule only', () => {
+test('own rule chip: Allow, Block, Ask, disabled, expired, ended from application_rule only', () => {
   const allow = app('allow');
   assert.deepEqual(
     [ownRuleChip(own([allow, narrow('block')], allow)).text, ownRuleChip(own([allow], allow)).tone],
@@ -112,7 +112,7 @@ test('own rule chip: Allow, Deny, Ask, disabled, expired, ended from application
   const deny = app('block');
   assert.deepEqual(
     [ownRuleChip(own([deny], deny)).glyph, ownRuleChip(own([deny], deny)).text],
-    ['✕', 'Deny'],
+    ['✕', 'Block'],
   );
   const ask = app('ask');
   const chip = ownRuleChip(own([ask], ask));
@@ -140,7 +140,7 @@ test('old daemon summary (no application_rule): a single scoped rule never masqu
   const wide = ref('block');
   const both = ownRuleChip(dir('mixed', [wide, plainNarrow]));
   assert.equal(both.tone, 'block');
-  assert.equal(both.text, 'Deny · UDP · +1 scoped');
+  assert.equal(both.text, 'Block · UDP · +1 scoped');
 });
 test('compatibility inventory (no backend summary): narrow rules are "+N scoped", Ask keeps its tone', () => {
   const { ownConfigured } = require('../dist/test/rule-status.cjs');

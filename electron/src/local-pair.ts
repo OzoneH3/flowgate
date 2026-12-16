@@ -244,7 +244,7 @@ function sidePhase(e: Ev): PairSide['phase'] {
 const phaseText: Record<PairSide['phase'], string> = {
   pending: 'Waiting for a decision',
   allowed: 'Allowed',
-  blocked: 'Denied',
+  blocked: 'Blocked',
   ended: 'Ended (not delivered)',
   'not-requested': PAIR_NOT_REQUESTED,
   'not-intercepted': 'Not asked: no outgoing request was observed for this connection',
@@ -323,15 +323,15 @@ export function localPairView(e: Ev, events: Ev[], capabilities: string[] = []):
     target,
     details: [],
   };
-  // One Allow/Deny answers both hooks of this exact connection (Once), offered
+  // One Allow/Block answers both hooks of this exact connection (Once), offered
   // only for a backend-confirmed pair; the note is a Details field, never the first view.
   if (capabilities.includes(LOCAL_PAIR_CAPABILITY)) {
     if (other && out && inc && [out, inc].some((x) => sidePhase(x) === 'pending')) {
       view.pairIds = [out.id, inc.id];
-      view.pairNote = 'Allow/Deny (Once) answers the waiting side of this one connection; a side already decided keeps its verdict.';
+      view.pairNote = 'Allow/Block (Once) answers the waiting side of this one connection; a side already decided keeps its verdict.';
     } else if (!incoming && !other && verified && peer.role === 'server' && sidePhase(e) === 'pending') {
       view.pairIds = [e.id];
-      view.pairNote = `Allow/Deny (Once) also answers the incoming side at ${server} for this same connection only; an existing rule for that side still decides it and is reported.`;
+      view.pairNote = `Allow/Block (Once) also answers the incoming side at ${server} for this same connection only; an existing rule for that side still decides it and is reported.`;
     }
   }
   const sockets = e.attribution.sockets ?? [];
@@ -347,14 +347,14 @@ export function localPairView(e: Ev, events: Ev[], capabilities: string[] = []):
 
 /** Short text for a pair decision result; both verdicts, never only one. */
 export function pairResultText(r: PairResult): string {
-  const verdict = (s: string) => (s === 'allowed' ? 'Allowed' : s === 'blocked' ? 'Denied' : s);
+  const verdict = (s: string) => (s === 'allowed' ? 'Allowed' : s === 'blocked' ? 'Blocked' : s);
   const parts = r.events.map((e) => `${e.flow.direction === 'outgoing' ? 'Outgoing' : 'Incoming'}: ${verdict(e.state)}`);
   const a = r.incoming_admission;
   if (a)
     parts.push(
       a.outcome === 'rule'
-        ? `Incoming: ${a.configured_action === 'block' ? 'Denied' : 'Allowed'} by rule ${a.configured_rule} (not by this decision)`
-        : `Incoming: ${a.action === 'allow' ? 'Allowed' : 'Denied'} once when it arrives`,
+        ? `Incoming: ${a.configured_action === 'block' ? 'Blocked' : 'Allowed'} by rule ${a.configured_rule} (not by this decision)`
+        : `Incoming: ${a.action === 'allow' ? 'Allowed' : 'Blocked'} once when it arrives`,
     );
   return parts.join(' · ');
 }

@@ -180,7 +180,7 @@ async function setup(
             ? {
                 remember: q.remember,
                 duration_seconds: q.duration_seconds,
-                summary: `${q.action === 'allow' ? 'Allow' : 'Deny'} app · In · any address · any port · TCP+UDP · all zones · persistent`,
+                summary: `${q.action === 'allow' ? 'Allow' : 'Block'} app · In · any address · any port · TCP+UDP · all zones · persistent`,
                 replaces,
               }
             : {}),
@@ -591,7 +591,7 @@ test('fields capability: application-only Remember previews, shows summary and c
     fieldsDecision({ fields: DEFAULT_REMEMBER, duration: 0 }, 'block'),
   );
   assert.match(rememberReviewText(p, block), /^Rule: app · In · any address/);
-  assert.match(rememberReviewText(p, block), /Deny can disconnect verified TCP/);
+  assert.match(rememberReviewText(p, block), /Block can disconnect verified TCP/);
   const result = await b.decide({ ...d, preview_token: p.token });
   assert.equal(result.phase, 'acknowledged');
   const decide = sent.find((q) => q.operation === 'decide');
@@ -629,7 +629,7 @@ test('preview replacing a rule is shown as update; the event Ask rule as Ask rep
   assert.equal(allow.rule.version, 3);
   assert.match(
     rememberReviewText(allow, block, { id: 'user:ask', version: 2 }),
-    /replaces Ask rule user:ask \(Ask → Allow\/Deny\)$/,
+    /replaces Ask rule user:ask \(Ask → Allow\/Block\)$/,
   );
   assert.match(rememberReviewText(allow, block), /updates existing rule user:ask$/);
   assert.equal(rememberReviewText(allow, undefined), '');

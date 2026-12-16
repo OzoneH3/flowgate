@@ -1,3 +1,4 @@
+import { actionWord } from './rule-chip';
 import { rememberDecision, reviewFailureOf, type RememberFields } from './decision-remember';
 import { wineAllowScopes, isSavedWineScope, type Decision, type WineAllowScope } from './protocol';
 import type { PairChoice } from './local-pair';
@@ -12,7 +13,7 @@ import {
 import { durationLabel, forAWhileSupported, validForAWhileSeconds, type ProcessLease } from './process-lease';
 import type { ViewEvent } from './protocol';
 
-// What an Allow/Deny click does on the request card. Pure; the renderer only
+// What an Allow/Block click does on the request card. Pure; the renderer only
 // executes the returned plan. An ended request is never decided: with Remember
 // it saves a rule for future connections, otherwise nothing is sent.
 export const ENDED_RULE_RESULT = 'Rule saved for future connections; this request has ended.';
@@ -37,7 +38,7 @@ export const PREVIOUS_REVISION_NOTICE =
   'A rule exists for an earlier version of this application (updated executable).';
 export function previousRevisionTitle(rules: { id: string; action: string; revision: string }[]) {
   return rules
-    .map((r) => `${r.id} (${r.action === 'block' ? 'Deny' : r.action === 'allow' ? 'Allow' : r.action}) · revision ${r.revision}`)
+    .map((r) => `${r.id} (${r.action === 'block' ? 'Block' : r.action === 'allow' ? 'Allow' : r.action}) · revision ${r.revision}`)
     .concat('Not applied to this request: the executable changed since that rule was saved.')
     .join('\n');
 }
@@ -103,7 +104,7 @@ export function endedSummary(failure: { code: string; message: string }) {
         : 'This request can no longer be verified. No decision was submitted.';
 }
 export function endedLeaseResult(lease: Pick<ProcessLease, 'action' | 'pid' | 'seconds'>) {
-  return `For a while: ${lease.action === 'allow' ? 'Allow' : 'Deny'} for process ${lease.pid} (${durationLabel(lease.seconds)}). This ended request was not delivered.`;
+  return `For a while: ${actionWord(lease.action)} for process ${lease.pid} (${durationLabel(lease.seconds)}). This ended request was not delivered.`;
 }
 export interface PromptChoice {
   generation: string;
@@ -116,7 +117,7 @@ export interface PromptChoice {
   fields: RememberFields;
   duration: number;
   // local-pair-v1: the backend-verified pair of this connection (outgoing id
-  // first; the incoming id when it exists). Plain Allow/Deny answers exactly it.
+  // first; the incoming id when it exists). Plain Allow/Block answers exactly it.
   serverNow?: number;
   wineScope?: WineAllowScope;
   pairIds?: string[];
@@ -221,7 +222,7 @@ export function shortError(message: string) {
   return message.length > 140 ? message.slice(0, 137) + '…' : message;
 }
 
-// request-application-rule-v1 from an ended request, Allow/Deny with Remember.
+// request-application-rule-v1 from an ended request, Allow/Block with Remember.
 // Each action is reviewed first; once a save was sent, every retry reuses that
 // exact reviewed choice and token, so a lost acknowledgement can never create a
 // second rule.
@@ -262,7 +263,7 @@ export class EndedRuleFlow {
     if (held && held.action !== choice.action)
       return {
         phase: 'refused',
-        text: `The earlier ${held.action === 'allow' ? 'Allow' : 'Deny'} rule is unconfirmed; click it again to check (no duplicate).`,
+        text: `The earlier ${actionWord(held.action)} rule is unconfirmed; click it again to check (no duplicate).`,
         detail: '',
       };
     let sent = held?.choice;

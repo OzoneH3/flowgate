@@ -47,6 +47,6 @@ test('a same-generation reply is stored with the submitted generation and later 
 test('a delayed reply cannot overwrite an entry of the current generation', () => {
   const results = new Map();
   recordDecisionResult(results, 'e', 'g2', 'g2', { text: 'Allowed · rule saved.', detail: 'new', phase: 'acknowledged' });
-  assert.equal(recordDecisionResult(results, 'e', 'g', 'g2', { text: 'Denied once.', detail: 'old', phase: 'acknowledged' }), false);
+  assert.equal(recordDecisionResult(results, 'e', 'g', 'g2', { text: 'Blocked once.', detail: 'old', phase: 'acknowledged' }), false);
   assert.equal(results.get('e').detail, 'new');
 });

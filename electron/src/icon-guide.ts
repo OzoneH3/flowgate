@@ -101,7 +101,7 @@ export function createIconGuide(
   configuredLimit.append(limitGlyph('upload'));
   section('Rule indicators', [
     [blocker('allow'), 'Green check · Allow', 'The configured rule permits matching attempts.'],
-    [blocker('block'), 'Red cross · Deny', 'The configured rule blocks matching attempts.'],
+    [blocker('block'), 'Red cross · Block', 'The configured rule blocks matching attempts.'],
     [blocker('ask'), 'Yellow question mark · Ask', 'Matching new attempts prompt for a decision.'],
     [blocker('mixed'), 'Orange ± · Mixed', 'Rules in this summary have different actions. Check the matching scope.'],
     [blocker('off'), 'Dashed circle · Inactive', 'The rule is disabled, expired, or bound to an ended process.'],

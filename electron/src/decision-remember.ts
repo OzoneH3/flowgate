@@ -308,8 +308,8 @@ export function agreesWithDecision(p: DecisionPreview, d: Decision, e: RequestEv
   return p;
 }
 // Text shown before a Remember is submitted: the backend's compact summary
-// (without the action word: Allow and Deny share the scope) and, when the
-// preview updates a rule in place, which one (Ask rule -> Allow/Deny).
+// (without the action word: Allow and Block share the scope) and, when the
+// preview updates a rule in place, which one (Ask rule -> Allow/Block).
 export function rememberReviewText(
   allow?: DecisionPreview,
   block?: DecisionPreview,
@@ -321,7 +321,7 @@ export function rememberReviewText(
   const note = !r
     ? ''
     : askRule && askRule.id === r.id
-      ? ` · replaces Ask rule ${r.id} (Ask → Allow/Deny)`
+      ? ` · replaces Ask rule ${r.id} (Ask → Allow/Block)`
       : ` · updates existing rule ${r.id}`;
   const effect = tcpBlockWarning(block.rule);
   return `Rule: ${scope}${effect ? ' · ' + effect : ''}${note}`;

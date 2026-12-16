@@ -120,6 +120,12 @@ try {
   const label = (locator, text) => wait(text, async () => await locator.count() === 1 && await locator.innerText() === text);
   const snapshot = () => page.evaluate(() => window.flowgate.snapshot());
   const select = () => page.locator('#rows tr[data-id^="app:"] .name').first().click();
+  // An editor opened on another policy token must close before a fresh edit.
+  const reopen = async (direction, token) => {
+    await wait('policy token ' + token, async () => (await snapshot()).control.policy?.snapshot?.token === token);
+    await wait('stale editor closed', async () => await popup.count() === 0);
+    await cell(direction).click();
+  };
   await select();
   await cell('incoming').click();
   await label(popup.locator('.qs-row .rule-enabled-state'), 'Enabled (stored)');
@@ -131,7 +137,7 @@ try {
   await label(state(ask.id), 'Enabled (stored)');
   await label(state(old.id), 'Enabled (stored)');
   await label(state(temporary.id), 'Disabled');
-  console.log('Compatibility popup and Rules: Ask / Enabled (stored), older Allow / Enabled (stored), temporary Deny / Disabled');
+  console.log('Compatibility popup and Rules: Ask / Enabled (stored), older Allow / Enabled (stored), temporary Block / Disabled');
 
   compatibility = false;
   await wait('authoritative policy', async () => !!(await snapshot()).control.policy?.rule_eligibility);
@@ -148,15 +154,16 @@ try {
   console.log('Before expiry, popup and Rules: Ask / Enabled, older Allow / Masked by newer rule, different scope / Enabled');
 
   expired = true;
+  await reopen('outgoing', 'after');
   await label(popupState(old.id), 'Enabled');
   await label(popupState(temporary.id), 'Expired');
   await label(popupState(control.id), 'Enabled');
-  assert.equal(await popup.count(), 1, 'popup stayed open through refresh');
+  assert.equal(await popup.count(), 1, 'one current editor after reopening');
   await page.click('#rulesTab');
   await label(state(old.id), 'Enabled');
   await label(state(temporary.id), 'Expired');
   await label(state(control.id), 'Enabled');
-  console.log('After expiry, open popup refreshed: older Allow / Enabled, temporary Deny / Expired, different scope / Enabled');
+  console.log('After expiry, reopened popup shows older Allow / Enabled, temporary Block / Expired, different scope / Enabled');
 
   expired = false;
   await label(state(old.id), 'Masked by newer rule');
@@ -182,9 +189,13 @@ try {
   const canonical = popup.locator('[data-focus="qs:remembered-choice:enabled"]');
   assert.equal(await canonical.count(), 1);
   assert.equal(await canonical.isChecked(), false);
-  assert.equal(await popup.locator('.qs-block.current').count(), 1);
+  const current = popup.locator('.current[data-focus^="qs:remembered-choice:"]');
+  assert.match(await current.innerText(), /Block$/);
+  assert.doesNotMatch(await popup.innerText(), /\bDeny\b/);
   remembered.action = 'allow';
-  await wait('refreshed canonical Allow', async () => await popup.locator('.qs-allow.current').count() === 1);
+  await reopen('incoming', 'retained-allow');
+  // The separate scoped incoming rule is also Allow.
+  assert.match(await current.innerText(), /Allow$/);
   await label(popupState(ask.id), 'Enabled');
   await label(popup.locator('.qs-scoped').filter({ has: page.locator('[data-rule-id="ask"]') }).locator('h4'),
     'Additional whole-application rules (1)');

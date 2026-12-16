@@ -318,7 +318,7 @@ function hidePrompt(w: BrowserWindow) {
   });
   promptLayouts.set(id, hidden);
 }
-// Temporary Allow/Deny hides at once; remembered saves hide after acknowledgement.
+// Temporary Allow/Block hides at once; remembered saves hide after acknowledgement.
 // Outcomes stay in Pending requests › Results, and the next request is paced.
 function promptAnswered(sender: Electron.WebContents) {
   const w = prompt;

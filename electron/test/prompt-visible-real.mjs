@@ -192,7 +192,7 @@ try {
     }
     assert.equal(v.detailsHidden, true);
     assert.deepEqual(v.controls, [true, true, true, true, true], `${r.label}: all decision controls visible`);
-    assert.deepEqual(v.labels, ['Allow always', 'Deny always', 'Allow once', 'Deny once']);
+    assert.deepEqual(v.labels, ['Allow always', 'Block always', 'Allow once', 'Block once']);
     assert.equal(v.temporaryDuration, 'This connection only');
     assert(v.ruleScope, `${r.label}: rule scope visible on open`);
     assert(v.overflowX <= 0 && v.overflowY <= 0, `${r.label}: no scroll at ${v.width}x${v.height} (${v.overflowX}/${v.overflowY})`);
@@ -208,7 +208,7 @@ try {
     step(`round ${round}: hidden after press-hold-release Allow`);
     await sleep(1200);
   }
-  // Narrow window: a fourth request (incoming IPv6) at 420 px wide, answered with Deny.
+  // Narrow window: a fourth request (incoming IPv6) at 420 px wide, answered with Block.
   void issue({ op: 'incoming', name: 'alpha', protocol: 'tcp', v6: true });
   await wait(async () => { const x = prompt(); const id = x && new URL(x.url()).searchParams.get('request'); return id && !seen.includes(id) && onScreen(kwinProbe(pid)) ? x : undefined; }, 10000, 'fourth card');
   const w4 = await wait(async () => { const x = prompt(); return x && (await x.locator('#allowForAWhile').isEnabled()) ? x : undefined; }, 10000, 'allow enabled 4');
@@ -218,7 +218,7 @@ try {
   evidence.narrow = n;
   await w4.screenshot({ path: `${run}/4-narrow-incoming-ipv6.png` });
   assert(n.width <= 425 && n.overflowX <= 0, `narrow: no horizontal overflow at ${n.width} (${n.overflowX})`);
-  assert.deepEqual(n.controls.slice(0, 2), [true, true], 'narrow: Allow and Deny visible');
+  assert.deepEqual(n.controls.slice(0, 2), [true, true], 'narrow: Allow and Block visible');
   assert(n.header.startsWith('Incoming connection - TCP(6)') && n.rows.find(row => row.label === 'To')?.program, 'narrow: incoming, program on To');
   step(`narrow ${n.width}px: no horizontal overflow; controls visible ${JSON.stringify(n.controls)} (vertical scroll ${n.overflowY > 0 ? 'yes' : 'no'})`);
   const b4 = await w4.locator('#blockForAWhile').boundingBox();
@@ -226,8 +226,8 @@ try {
   await w4.mouse.down();
   await sleep(120);
   await w4.mouse.up();
-  await wait(async () => !onScreen(kwinProbe(pid)), 5000, 'hidden after Deny');
-  step('narrow card: hidden after press-hold-release Deny');
+  await wait(async () => !onScreen(kwinProbe(pid)), 5000, 'hidden after Block');
+  step('narrow card: hidden after press-hold-release Block');
   await Promise.race([pendingCommand, sleep(15000)]);
   assert.deepEqual(evidence.errors, []);
   evidence.pass = true;

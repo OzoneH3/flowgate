@@ -2,7 +2,7 @@
 // fixture (scripts/acceptance/process-rules-isolated.py --hold --continuous --zones --other; both directions intercepted).
 // Simplified permission popup: the first view shows application / owner / destination / status line and
 // Rule scope, Always and Once actions, and Temporary duration are visible on open.
-// Allow once or Deny once on a backend-verified local pair sends decide-pair for exactly that connection, the permission window hides at once and
+// Allow once or Block once on a backend-verified local pair sends decide-pair for exactly that connection, the permission window hides at once and
 // the outcome is listed in the main window (Pending requests › Results). Never the host daemon.
 //
 // Hide latency: on KDE the main process hides the prompt through a KWin script (opacity 0 + minimized;
@@ -214,7 +214,7 @@ async function firstView(w) {
 }
 function assertFirstView(v, port, label) {
   assert.deepEqual(v.oldPairPanel, [], label + ': old pair panel elements present');
-  assert(!/Allow both|Deny both/i.test(v.body), label + ': "Allow both"/"Deny both" visible');
+  assert(!/Allow both|Block both/i.test(v.body), label + ': "Allow both"/"Block both" visible');
   assert(!v.buttonsText.some((t) => /both/i.test(t)), label + ': a "both" button is visible');
   assert(!/\bPID\b|cookie|start_ticks|\bstart \d+/i.test(v.body), label + ': PID/cookie text in visible first view');
   assert.equal(v.detailsHidden, true, label + ': Details view hidden in the first view');
@@ -222,7 +222,7 @@ function assertFirstView(v, port, label) {
   assert(v.status !== null, label + ': #requestStatusLine');
   assert.equal(v.destination, `10.79.0.1:${port}`, label + ': request peer');
   assert(v.ruleScope, label + ': rule scope visible on open');
-  for (const caption of ['Allow always', 'Deny always', 'Allow once', 'Deny once'])
+  for (const caption of ['Allow always', 'Block always', 'Allow once', 'Block once'])
     assert(v.buttonsText.includes(caption), label + ': ' + caption + ' visible');
   for (const c of v.controls) assert(c.present && c.shown, `${label}: #${c.id} visible`);
 }
@@ -300,7 +300,7 @@ try {
   await shot(w, '01-first-view');
   step(
     `first view: application "${v1.application}", owner "${v1.owner ?? '(none)'}", destination "${v1.destination}", ` +
-      `status "${v1.status}"; no pair panel, no "Allow both"/"Deny both", no PID/cookie; Always and Once actions visible`,
+      `status "${v1.status}"; no pair panel, no "Allow both"/"Block both", no PID/cookie; Always and Once actions visible`,
   );
   const allowHide = await clickAndMeasureHide(w, '#allowForAWhile', 'allow');
   evidence.allow_hide = allowHide;
@@ -327,7 +327,7 @@ try {
   await main.locator('#activityTab').click();
   step(`alpha's listener received the connection; both sides allowed ${JSON.stringify(evidence.verdicts)}; Results ok: "${ok.text}"`);
 
-  // 2. Second connection: Deny. Details view + narrow layout are captured on this card first.
+  // 2. Second connection: Block. Details view + narrow layout are captured on this card first.
   before = await alphaCount();
   await command({ op: 'outgoing', name: 'beta', protocol: 'tcp', host: '10.79.0.1', port, v6: false, timeout_ms: 30000 });
   const w2 = await pairCard(port, [firstId]);
@@ -395,11 +395,11 @@ try {
   evidence.block_verdict = out2 && [out2.flow?.direction, out2.state];
   assert.equal(out2?.state, 'blocked', 'outgoing blocked');
   assert(!l2.events.some((e) => e.local_peer && e.state === 'awaiting-decision'), 'no side left pending');
-  assert.deepEqual(l2.rules.map((r) => r.id).sort(), rulesBefore, 'Deny created or changed rules');
+  assert.deepEqual(l2.rules.map((r) => r.id).sort(), rulesBefore, 'Block created or changed rules');
   const denied = await wait(async () => (await resultRows()).find((r) => r.event === secondId), 10000, 'Results deny entry');
   evidence.block_result = denied;
-  step(`Deny hid the window after ${blockHide.hide_ms} ms; nothing delivered, outgoing ${out2.state}, rules unchanged (${rulesBefore.length}); Results "${denied.text}"`);
-  if (!/\bresult-ok\b/.test(denied.cls)) finding('Deny result not ok: ' + JSON.stringify(denied));
+  step(`Block hid the window after ${blockHide.hide_ms} ms; nothing delivered, outgoing ${out2.state}, rules unchanged (${rulesBefore.length}); Results "${denied.text}"`);
+  if (!/\bresult-ok\b/.test(denied.cls)) finding('Block result not ok: ' + JSON.stringify(denied));
   assert.deepEqual(evidence.errors, []);
   await menus(true);
   await main.locator('#protectionStop').click();

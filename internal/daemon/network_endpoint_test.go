@@ -40,7 +40,7 @@ func TestEndpointPreviewSaveAtomicReplayAndDeletion(t *testing.T) {
 	e, now, disk := endpointEngine(t)
 	d := endpointDraftFixture()
 	p := requireEndpointPreview(t, e, d)
-	if p.Rule.Schema != 7 || !p.Rule.NetworkEndpoint || !p.Rule.Filter.AllUIDs || p.Rule.Filter.UID != 0 || !strings.Contains(p.ScopePreview, "overrides application Deny/Ask") || !strings.Contains(p.ScopePreview, "already admitted TCP") || len(e.rules) != 0 {
+	if p.Rule.Schema != 7 || !p.Rule.NetworkEndpoint || !p.Rule.Filter.AllUIDs || p.Rule.Filter.UID != 0 || !strings.Contains(p.ScopePreview, "overrides application Block/Ask") || !strings.Contains(p.ScopePreview, "already admitted TCP") || len(e.rules) != 0 {
 		t.Fatal(p)
 	}
 	for _, bad := range []struct {

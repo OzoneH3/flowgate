@@ -156,7 +156,7 @@ function shortPrefix(p: string) {
 
 /**
  * One backend preview as Details fields: the rule sentence without its verb
- * (Allow and Deny previews are never both shown) and the overlap list.
+ * (Allow and Block previews are never both shown) and the overlap list.
  */
 export function splitPreview(text: string): { preview: string; overlaps: string[] } {
   const overlaps: string[] = [];
@@ -169,7 +169,8 @@ export function splitPreview(text: string): { preview: string; overlaps: string[
       overlaps.push(`and ${n} more`);
       return '';
     })
-    .replace(/^(Allow|Deny|Block) /, '')
+    // Older daemons used Deny for the Block action.
+    .replace(/^(Allow|Block|Deny) /, '')
     .trim();
   return { preview, overlaps };
 }

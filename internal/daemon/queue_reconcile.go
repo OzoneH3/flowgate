@@ -139,7 +139,7 @@ func (e *Engine) ForAWhileFromRequest(generation, id, action string, seconds int
 				return ProcessLease{}, nil, retryChangedRequest() // never infer an ended request from missing evidence
 			}
 			if a.Application != nil && a.Principal() != nil && a.Fingerprint == v.Attribution.Fingerprint {
-				return ProcessLease{}, nil, mutationError("request_pending", "This request is still pending; use Allow or Deny with For a while")
+				return ProcessLease{}, nil, mutationError("request_pending", "This request is still pending; use Allow or Block with For a while")
 			}
 			// The connection ended: finalize it first (held packets drop).
 			_ = e.rejectPendingBindingLocked(v, a)
@@ -226,6 +226,6 @@ func (e *Engine) leaseViewLocked(l *processLease, now time.Time) ProcessLease {
 
 // endedLeaseSentence is the acknowledgement text for request-for-a-while.
 func endedLeaseSentence(l ProcessLease) string {
-	act := map[string]string{"allow": "Allow", "block": "Deny"}[l.Action]
+	act := map[string]string{"allow": "Allow", "block": "Block"}[l.Action]
 	return fmt.Sprintf("For a while: %s for process %d (%s), %s connections only. This ended request was not delivered.", act, l.PID, durationText(time.Duration(l.Seconds)*time.Second), l.Direction)
 }

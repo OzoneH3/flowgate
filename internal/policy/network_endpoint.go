@@ -11,7 +11,7 @@ import (
 // Network endpoint policy is explicit machine authority, independent of an
 // application or the availability of attribution. Older rules never acquire it.
 const NetworkEndpointSchema = 7
-const NetworkEndpointPrecedence = "Explicit network endpoint rules run before application rules and unsafe-attribution refusal: matching endpoint Deny wins over endpoint Allow, then smaller rule ID. Endpoint Allow overrides application Deny/Ask for all matching userspace, kernel and unidentified traffic."
+const NetworkEndpointPrecedence = "Explicit network endpoint rules run before application rules and unsafe-attribution refusal: matching endpoint Block wins over endpoint Allow, then smaller rule ID. Endpoint Allow overrides application Block/Ask for all matching userspace, kernel and unidentified traffic."
 
 func (r Rule) validateNetworkEndpoint() error {
 	f := r.Filter
@@ -21,7 +21,7 @@ func (r Rule) validateNetworkEndpoint() error {
 	}
 	expected := Filter{AllPrograms: true, AllUIDs: true, Direction: "outgoing", Protocol: "tcp", RemoteAddress: f.RemoteAddress, RemotePort: f.RemotePort}
 	if r.Schema != NetworkEndpointSchema || !r.NetworkEndpoint || r.ID == "" || r.Priority != 100 || f.RemotePort == 0 || f != expected || r.Preset != nil || r.Invocation != nil || r.Executable != "" || r.ShareWithRoot || r.RootApplication != "" || (r.Action != "allow" && r.Action != "block") {
-		return fmt.Errorf("network endpoint requires explicit schema7 machine outgoing TCP IP/port scope, fixed priority and Allow/Deny only")
+		return fmt.Errorf("network endpoint requires explicit schema7 machine outgoing TCP IP/port scope, fixed priority and Allow/Block only")
 	}
 	return nil
 }

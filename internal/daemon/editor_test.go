@@ -81,8 +81,8 @@ func TestEditorOverlapAndDuplicate(t *testing.T) {
 	if err != nil || !strings.Contains(sentence, "Overlap:") {
 		t.Fatal(sentence, err)
 	}
-	// Equal weight and priority: the advertised winner is the evaluator's (Deny).
-	if !strings.Contains(sentence, "this rule wins where both match: Deny › Allow › Ask") || !strings.Contains(sentence, policy.PrecedenceSentence) || strings.Contains(sentence, "then smallest ID") {
+	// Equal weight and priority: the advertised winner is the evaluator's (Block).
+	if !strings.Contains(sentence, "this rule wins where both match: Block › Allow › Ask") || !strings.Contains(sentence, policy.PrecedenceSentence) || strings.Contains(sentence, "then smallest ID") {
 		t.Fatal(sentence)
 	}
 	e.mu.Lock()

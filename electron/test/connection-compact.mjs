@@ -132,7 +132,7 @@ try {
     console.log('BASELINE', run);
   } else {
     assert.match(await prompt.locator('#requestDetails').innerText(), /Local Network/);
-    assert.equal(await prompt.locator('#block').innerText(), 'Deny');
+    assert.equal(await prompt.locator('#block').innerText(), 'Block');
     await prompt.locator('#requestDetails').focus();
     await prompt.keyboard.press('Enter');
     await prompt.keyboard.press('Enter');

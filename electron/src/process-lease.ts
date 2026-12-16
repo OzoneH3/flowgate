@@ -1,3 +1,4 @@
+import { actionWord } from './rule-chip';
 import { accountLabel } from './accounts';
 // decision-for-a-while-v1 (NetLimiter 5.3.28 "For a while"): the backend decides
 // the current request like Once and keeps an in-memory process-instance lease
@@ -148,7 +149,7 @@ export function remainingText(ms: number) {
 }
 // Countdown from the backend's `until` (never extended locally).
 export function leaseLine(lease: ProcessLease, now: number) {
-  return `For a while: ${lease.action === 'allow' ? 'Allow' : 'Deny'} · process ${lease.pid} · ${shortDirection(lease.direction)} · ${remainingText(leaseRemainingMs(lease, now))}`;
+  return `For a while: ${actionWord(lease.action)} · process ${lease.pid} · ${shortDirection(lease.direction)} · ${remainingText(leaseRemainingMs(lease, now))}`;
 }
 export function leaseDetails(lease: ProcessLease): [string, string][] {
   const until = new Date(lease.until);
@@ -158,7 +159,7 @@ export function leaseDetails(lease: ProcessLease): [string, string][] {
     ['Process', `PID ${lease.pid}${lease.start ? ' · start ' + lease.start : ''}`],
     ['UID', accountLabel(lease.uid).replace(/^UID /, '')],
     ['Direction', lease.direction === 'incoming' ? 'Incoming' : lease.direction === 'outgoing' ? 'Outgoing' : lease.direction || 'Unknown'],
-    ['Action', lease.action === 'allow' ? 'Allow' : 'Deny'],
+    ['Action', actionWord(lease.action)],
     ['Duration', durationLabel(lease.seconds)],
     ['Expires', `${until.toLocaleTimeString()} (${lease.until}) · earlier if the process exits`],
     ['Scope', 'This process instance only, same direction, all remote addresses and ports, TCP and UDP. Not saved as a rule.'],

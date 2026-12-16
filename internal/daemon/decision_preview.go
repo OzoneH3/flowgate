@@ -371,7 +371,7 @@ func (e *Engine) previewDecision(generation, id, action, scope, zone, revision s
 		sentence = fmt.Sprintf("Updates existing rule %s (version %d). ", replaces.ID, replaces.Version) + sentence
 	}
 	// The remembered rule must actually decide this request; otherwise (for
-	// example a higher-weight Ask/Deny keeps winning) it would be a silent no-op.
+	// example a higher-weight Ask/Block keeps winning) it would be a silent no-op.
 	simulated, err := e.rememberedRulesLocked(rule, replaces, *a.Application)
 	if err != nil {
 		return DecisionPreview{}, err
@@ -583,6 +583,6 @@ func rememberSummary(app string, r policy.Rule, scope string, duration int64) st
 	if scope == "application" {
 		life = "for " + (time.Duration(duration) * time.Second).String()
 	}
-	act := map[string]string{"allow": "Allow", "block": "Deny", "ask": "Ask"}[r.Action]
+	act := map[string]string{"allow": "Allow", "block": "Block", "ask": "Ask"}[r.Action]
 	return fmt.Sprintf("%s %s · %s · %s · %s · %s · %s · %s", act, app, dir, addr, port, proto, zone, life)
 }

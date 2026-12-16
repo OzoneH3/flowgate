@@ -67,7 +67,7 @@ the permission popup keep their usual behavior. See the
 3. For each request, read the identity and scope. In the popup, select
    **Once · UDP** for a UDP flow or **This connection only** for TCP.
    **Allow always** and
-   **Deny always** save rules. In **Pending requests**, check **Remember**
+   **Block always** save rules. In **Pending requests**, check **Remember**
    for a saved rule or **For a while** for a temporary process decision.
    Available choices depend on the daemon and identity evidence.
    On UDP requests the decision deadline tells you how long you have to

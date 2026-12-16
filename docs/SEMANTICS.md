@@ -22,9 +22,9 @@ firewall components can affect what FlowGate sees.
 ## Which rule wins?
 
 1. Explicit [network endpoint rules](NETWORK-ENDPOINTS.md) are a separate
-   machine-wide tier. Matching endpoint Deny precedes endpoint Allow,
+   machine-wide tier. Matching endpoint Block precedes endpoint Allow,
    then the smaller rule ID wins. An endpoint Allow can override an
-   application Deny.
+   application Block.
 2. Same-host traffic is allowed by default. Only rules specifically
    targeting loopback or the exact local address can override that default.
 3. For application policy, verify the owner, executable and user. A missing
@@ -36,7 +36,7 @@ firewall components can affect what FlowGate sees.
    sharing. A saved Wine consent is a fallback after ordinary matches.
 5. For competing ordinary matches use the [evaluator’s order](../internal/policy/precedence.go).
    Process outranks application, then zone, then all programs. Break ties
-   by higher priority, named zone over all networks, Deny over Allow over
+   by higher priority, named zone over all networks, Block over Allow over
    Ask, user rule over preset, then smaller rule ID.
 6. An eligible unmatched connection normally goes to Ask. Holding a request
    requires queue capacity and time. Unsafe attribution, overload or a

@@ -205,7 +205,7 @@ test('lease line shows remaining time and disappears at expiry or when the lease
     { id: 'bad', action: 'maybe', pid: 1, until: 'x' },
   ]);
   assert.equal(parsed.length, 2, 'malformed entry dropped individually');
-  assert.equal(lease.leaseLine(parsed[0], now), 'For a while: Deny · process 77 · In · 12 s left');
+  assert.equal(lease.leaseLine(parsed[0], now), 'For a while: Block · process 77 · In · 12 s left');
   assert.deepEqual(lease.activeLeases(parsed, now).map((l) => l.id), ['L1']);
   assert.deepEqual(lease.activeLeases(parsed, now + 12000), []);
   const details = Object.fromEntries(lease.leaseDetails(parsed[0]));
@@ -227,7 +227,7 @@ test('lease line shows remaining time and disappears at expiry or when the lease
   assert.equal(lease.parseProcessLeases('nope'), undefined);
 });
 
-test('ended request: Remember + Allow/Deny routes to request-rule with fields and duration preserved', () => {
+test('ended request: Remember + Allow/Block routes to request-rule with fields and duration preserved', () => {
   const e = endedEvent();
   const fields = { address: true, port: false, protocol: true, process: false };
   const allow = promptPlan(e, 'allow', choice({ remember: true, fields, duration: 3600 }));
@@ -246,7 +246,7 @@ test('ended request: Remember + Allow/Deny routes to request-rule with fields an
   });
 });
 
-test('ended request: plain Allow/Deny and For a while never create a rule or a decision', () => {
+test('ended request: plain Allow/Block and For a while never create a rule or a decision', () => {
   const e = endedEvent();
   for (const action of ['allow', 'block']) {
     assert.deepEqual(promptPlan(e, action, choice()), { kind: 'unavailable', note: ENDED_NEEDS_REMEMBER });
@@ -266,7 +266,7 @@ test('ended request save: exact result text, lost acknowledgement retried with t
   const bridge = {
     async requestRulePreview(c) {
       calls.push(['preview', c.action]);
-      return { token: 'tok-' + ++tokens + '-' + c.action, expires_at: new Date(Date.now() + 20000).toISOString(), event_id: c.id, action: c.action, scope_preview: 'Future connections only', summary: `${c.action === 'allow' ? 'Allow' : 'Deny'} curl · Out · any address`, rule: {}, replaces: null };
+      return { token: 'tok-' + ++tokens + '-' + c.action, expires_at: new Date(Date.now() + 20000).toISOString(), event_id: c.id, action: c.action, scope_preview: 'Future connections only', summary: `${c.action === 'allow' ? 'Allow' : 'Block'} curl · Out · any address`, rule: {}, replaces: null };
     },
     async requestRuleSave(c) {
       calls.push(['save', c.preview_token]);

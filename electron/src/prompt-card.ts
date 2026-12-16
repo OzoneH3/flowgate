@@ -374,7 +374,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   controls.append(options);
   for (const [id, label] of [
     ['allow', 'Allow'],
-    ['block', 'Deny'],
+    ['block', 'Block'],
   ] as const) {
     const button = el('button', o.popup ? label + ' always' : label, id, id);
     button.type = 'button';
@@ -385,7 +385,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   if (o.popup) {
     for (const [id, label, style] of [
       ['allowForAWhile', 'Allow once', 'allow'],
-      ['blockForAWhile', 'Deny once', 'block'],
+      ['blockForAWhile', 'Block once', 'block'],
     ] as const) {
       const button = el('button', label, style + ' while-action', id);
       button.type = 'button';

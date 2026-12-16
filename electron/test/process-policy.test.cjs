@@ -141,7 +141,7 @@ test('unverified process Block stays visible without reporting exit or inheritin
   const process = selectionInventory(row, state).processPolicy;
   assert.equal(process.state, 'unavailable');
   assert.equal(refState(process.incoming.rules[0]), 'Conditional');
-  assert.equal(ownRuleChip(process.incoming).text, 'May deny');
+  assert.equal(ownRuleChip(process.incoming).text, 'May block');
   assert.match(ownRuleChip(process.incoming).detail, /Block can still apply/);
   assert.equal(ownRuleChip(process.outgoing).text, 'Unverified');
   assert.equal(savedRuleState(deny, state.control), 'May block · process unverified');

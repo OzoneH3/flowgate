@@ -352,7 +352,7 @@ test('narrow remembered rule + application Allow: one-click canonical applicatio
   assert.equal(f.host.querySelector('.quick-popup'), null);
   assert.match(feedback.textContent, /^Allow · .* own v2/);
 });
-test('cell shows the own application rule: Allow, Deny, Disabled; scoped hint separate', () => {
+test('cell shows the own application rule: Allow, Block, Disabled; scoped hint separate', () => {
   const narrow = ref('narrow', 'block', 'scoped');
   let own = ref('own', 'allow', 'application');
   let f = setup([own, narrow], own);
@@ -361,7 +361,7 @@ test('cell shows the own application rule: Allow, Deny, Disabled; scoped hint se
   assert(f.cell.classList.contains('tone-allow'));
   own = ref('own', 'block', 'application');
   f = setup([own], own);
-  assert.equal(f.cell.textContent.replace(/\s/g, ''), '✕Deny');
+  assert.equal(f.cell.textContent.replace(/\s/g, ''), '✕Block');
   assert(f.cell.classList.contains('tone-block'));
   own = ref('own', 'allow', 'application', { disabled: true, active: false });
   f = setup([own], own);
@@ -369,7 +369,7 @@ test('cell shows the own application rule: Allow, Deny, Disabled; scoped hint se
   assert(f.cell.classList.contains('tone-off'));
   assert(!f.cell.classList.contains('tone-allow'));
 });
-test('existing own rule: Deny sets it through application_policy; enabled and Delete act on the own rule only', async () => {
+test('existing own rule: Block sets it through application_policy; enabled and Delete act on the own rule only', async () => {
   const own = ref('own', 'allow', 'application'),
     narrow = ref('narrow', 'allow', 'scoped');
   const f = setup([own, narrow], own);
@@ -403,7 +403,7 @@ test('without application-policy-v1 an app Allow creates a new app-wide rule, ne
   assert.equal(calls[1][1].creation_scope, 'application');
   assert.equal(calls[1][1].remote_address, '*');
 });
-test('stored Ask: NetLimiter order Ask | Allow | Deny and one-click ask policy; Ask indicator', async () => {
+test('stored Ask: NetLimiter order Ask | Allow | Block and one-click ask policy; Ask indicator', async () => {
   const f = setup([], null, ['application-policy-v1', 'stored-ask-v1']);
   await f.open();
   const order = f.host.querySelectorAll('.qs-action').map((b) => b.dataset.focus.split(':').pop());

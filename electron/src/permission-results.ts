@@ -2,7 +2,7 @@ import type { PairResult, PairSubmission } from './local-pair';
 import type { Attempt, RequestEvent } from './protocol';
 
 // Outcomes of permission submissions. The permission window hides on a valid
-// Allow/Deny click and the submission continues asynchronously, so its result
+// Allow/Block click and the submission continues asynchronously, so its result
 // (including refusals, uncertain acknowledgements and conflicts with existing
 // rules) is kept here for review in Pending requests. Never a false success.
 
@@ -54,7 +54,7 @@ export function acknowledgedRetryGrant(a?: Attempt) {
 
 /** Single-request decision (Once, For a while, Remember). */
 export function attemptResult(a: Attempt, action: 'allow' | 'block'): Pick<PermissionResult, 'severity' | 'text' | 'detail'> {
-  const verb = action === 'allow' ? 'Allowed' : 'Denied';
+  const verb = action === 'allow' ? 'Allowed' : 'Blocked';
   if (a.phase === 'unknown') return { severity: 'unknown', text: 'Result unknown · no retry sent', detail: a.message };
   if (a.phase === 'rejected') return { severity: 'error', text: 'Not decided: ' + a.message.replace(/^Backend rejected: /, ''), detail: a.message };
   if (a.phase === 'submitting') return { severity: 'unknown', text: 'Submitting…', detail: a.message };

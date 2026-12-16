@@ -16,7 +16,7 @@ put a limit on a busy app, or have FlowGate ask before an app connects.
 
 Say you’ve just started a backup. Atlas Sync wants to reach a server on port
 443. If outgoing protection is on, FlowGate can ask you first. You can allow
-the connection once, deny it, or [choose what FlowGate should remember](#connection-requests).
+the connection once, block it, or [choose what FlowGate should remember](#connection-requests).
 
 ## Start here
 
@@ -115,9 +115,9 @@ Atlas Sync connect to other ports too.*
 
 | What you want | What to choose |
 | --- | --- |
-| Answer just this request | **This connection only**, then **Allow once** or **Deny once**. A retry can prompt again. |
+| Decide without saving a rule | Choose **This connection only** for TCP or **Once · UDP** for UDP, then **Allow once** or **Block once**. Check the UDP window and queued-packet effects. |
 | Let an app retry for a few minutes | **For a while** in Pending requests, when offered. Check the duration and which other connections from that process it covers. |
-| Save a rule for future connections | Review the app, user, direction and checked fields. Choose **Allow always** or **Deny always**, or use **Remember** in Pending requests. |
+| Save a rule for future connections | Review the app, user, direction and checked fields. Choose **Allow always** or **Block always**, or use **Remember** in Pending requests. |
 
 **Using Wine or Proton?** Check the Windows executable, user and Wine prefix.
 Two copies of the same program in different prefixes have separate permissions.

@@ -129,7 +129,7 @@ try {
     if (save) {
       await wait('default rule review', () => popup.locator('#allow').isEnabled());
       assert.equal(await duration.locator('option:checked').innerText(), 'This connection only');
-      for (const label of ['Allow always', 'Deny always', 'Allow once', 'Deny once'])
+      for (const label of ['Allow always', 'Block always', 'Allow once', 'Block once'])
         assert(await popup.getByRole('button', { name: new RegExp(label + '$') }).isVisible());
       const fields = scope.locator('input[data-field]');
       assert.deepEqual(await fields.evaluateAll((inputs) => inputs.map((input) =>
@@ -147,7 +147,7 @@ try {
       await duration.selectOption('60');
       assert.equal(await popup.locator('#allowForAWhile').innerText(), 'Allow process · 1 min');
     }
-    const verb = action === 'allow' ? 'Allow' : 'Deny';
+    const verb = action === 'allow' ? 'Allow' : 'Block';
     const button = popup.getByRole('button', { name: new RegExp(verb + (save ? ' always' : ' once') + '$') });
     await wait('action enabled', () => button.isEnabled());
     const selectedFields = await scope.locator('input:checked').evaluateAll((inputs) =>
@@ -238,7 +238,7 @@ try {
   assert.equal(await outsideCard.duration.inputValue(), 'once');
   assert.equal(await count(), scopedCount, 'out-of-scope connection must still be held by the original Ask');
   const outsideScreenshot = await capture(outsideCard.popup, 'out-of-scope-prompt.png');
-  await outsideCard.popup.getByRole('button', { name: /Deny once$/ }).click();
+  await outsideCard.popup.getByRole('button', { name: /Block once$/ }).click();
   const denied = await finalDecision(outside.id, 'block');
   assert.equal(denied.decision.scope, 'once');
   assert.equal((await command('settle', { name: 'alpha' })).last_send?.status, 'dial-failed');

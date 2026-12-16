@@ -3,7 +3,7 @@ import { zoneLabel } from './network-zones';
 import type { DirectionPolicy, PolicyRuleRef } from './policy';
 // Presentation of a backend direction summary. Inventory only: no matching or precedence.
 export type ChipTone = 'none' | 'allow' | 'block' | 'ask' | 'mixed' | 'off' | 'unavailable';
-// NetLimiter Ask: a stored Blocker action with its own indicator (never Deny/disabled/unknown).
+// NetLimiter Ask: a stored Blocker action with its own indicator (never Block/disabled/unknown).
 export const ASK_TOOLTIP = 'Ask: prompt for each new connection';
 export const actionGlyph = (action: string) =>
   action === 'allow' ? '✓' : action === 'block' ? '✕' : '?';
@@ -22,15 +22,8 @@ export const endpointWide = (r: PolicyRuleRef) =>
   !r.scope.remote &&
   !r.scope.local_port &&
   !r.scope.remote_port;
-// Presentation only: the API action stays 'block'; the reference calls it Deny.
 export const actionWord = (action: string) =>
-  action === 'allow'
-    ? 'Allow'
-    : action === 'block'
-      ? 'Deny'
-      : action
-        ? action.charAt(0).toUpperCase() + action.slice(1)
-        : 'Unknown';
+  action ? action.charAt(0).toUpperCase() + action.slice(1) : 'Unknown';
 export const knownAction = (action: string) => action === 'allow' || action === 'block';
 // Presentable stored actions (Ask is shown as Ask even when this daemon cannot write it).
 export const storedAction = (action: string) => knownAction(action) || action === 'ask';
@@ -42,7 +35,7 @@ export function refState(r: PolicyRuleRef) {
 }
 function unverifiedChip(d: DirectionPolicy): RuleChip | undefined {
   if (d.configured === 'conditional')
-    return { glyph: '✕', text: 'May deny', tone: 'block', detail: d.reason };
+    return { glyph: '✕', text: 'May block', tone: 'block', detail: d.reason };
   if (d.rules.some(r => r.target_state === 'unavailable' && !r.disabled && !r.expired))
     return { glyph: '?', text: 'Unverified', tone: 'unavailable', detail: d.reason };
 }
@@ -97,19 +90,19 @@ export function ruleChip(
   const actions = new Set(active.map((r) => r.action));
   if (d.configured === 'mixed' || actions.size > 1) {
     const allow = active.filter((r) => r.action === 'allow').length,
-      deny = active.filter((r) => r.action === 'block').length,
+      block = active.filter((r) => r.action === 'block').length,
       ask = active.filter((r) => r.action === 'ask').length,
-      other = active.length - allow - deny - ask;
+      other = active.length - allow - block - ask;
     return {
       glyph: '±',
       text: compact
         ? 'Mixed'
-        : `Mixed · ${allow} allow, ${deny} deny${ask ? `, ${ask} ask` : ''}${other ? `, ${other} other` : ''}`,
+        : `Mixed · ${allow} allow, ${block} block${ask ? `, ${ask} ask` : ''}${other ? `, ${other} other` : ''}`,
       tone: 'mixed',
       detail,
     };
   }
-  // Only explicit allow/block are presented as Allow/Deny; Ask has its own indicator; anything
+  // Only explicit allow/block are presented as Allow/Block; Ask has its own indicator; anything
   // else stays neutral and read-only rather than being mislabelled.
   if (!knownAction(active[0].action))
     return active[0].action === 'ask'

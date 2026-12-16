@@ -31,8 +31,8 @@ func TestAdvertisedPrecedenceMatchesEvaluator(t *testing.T) {
 			name, winner, factor string
 			a, b                 Rule
 		}{
-			{"scoped Allow priority 1 vs broad Deny priority 0", "s-allow", "higher priority", rule("s-allow", "allow", 1, scoped), rule("b-deny", "block", 0, nil)},
-			{"equal priority: Deny over Allow", "z-deny", "Deny › Allow › Ask at equal weight and priority", rule("a-allow", "allow", 0, scoped), rule("z-deny", "block", 0, nil)},
+			{"scoped Allow priority 1 vs broad Block priority 0", "s-allow", "higher priority", rule("s-allow", "allow", 1, scoped), rule("b-deny", "block", 0, nil)},
+			{"equal priority: Block over Allow", "z-deny", "Block › Allow › Ask at equal weight and priority", rule("a-allow", "allow", 0, scoped), rule("z-deny", "block", 0, nil)},
 			{"application weight over machine priority", "z-app", "higher target weight", rule("z-app", "allow", 0, nil), rule("a-machine", "block", 1000, machine)},
 			{"user over preset", "z-user", "user rule over preset", rule("z-user", "allow", 0, scoped), rule("a-preset", "allow", 0, preset)},
 			{"smaller ID last", "a-one", "smaller rule ID", rule("a-one", "allow", 0, scoped), rule("b-two", "allow", 0, nil)},

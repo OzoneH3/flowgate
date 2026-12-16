@@ -170,5 +170,5 @@ export function zoneConfigured(rules: Rule[], now: number) {
   if (!rules.length) return {text:'Not set',tone:'none' as const};
   if (rules.length>1) return {text:`Multiple · ${rules.length}`,tone:'mixed' as const};
   const state=ruleState(rules[0],now);
-  return {text:state==='allow'?'Allow':state==='block'?'Deny':state==='ask'?'Ask':state==='disabled'?'Disabled':state==='expired'?'Expired':'Inactive',tone:state==='allow'?'allow' as const:state==='block'?'block' as const:state==='ask'?'ask' as const:'off' as const};
+  return {text:state==='allow'?'Allow':state==='block'?'Block':state==='ask'?'Ask':state==='disabled'?'Disabled':state==='expired'?'Expired':'Inactive',tone:state==='allow'?'allow' as const:state==='block'?'block' as const:state==='ask'?'ask' as const:'off' as const};
 }
