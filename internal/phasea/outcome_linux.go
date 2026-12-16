@@ -27,6 +27,12 @@ func (g *gate) Outcome(p *Item, allow bool, err error) {
 	g.Lock()
 	defer g.Unlock()
 	if p.item == 0 {
+		// Unpublished automatic candidates are not review IDs. Ordinary
+		// inspection failures must not produce an automatic prompt or flood the
+		// review stream with unrelated traffic.
+		if p.window.automatic && (p.window.ID == 0 || p.window.Port != p.Flow.Remote.Port()) {
+			return
+		}
 		// A relevant inspection failure or veto before admission may explain
 		// why a watch is still waiting. It never creates an answerable review.
 		g.notifyLocked(udp.Outcome{Code: "packet_refused", Reason: p.reason, ReviewID: dec(p.window.ID), ItemID: dec(nonce()), Direction: p.Flow.Direction})

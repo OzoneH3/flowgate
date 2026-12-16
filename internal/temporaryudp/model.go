@@ -4,23 +4,27 @@
 package temporaryudp
 
 const (
-	Version           = 1
-	Capability        = "temporary-udp-v1"
-	WakeCapability    = "temporary-udp-wakeup-v1"
-	Prefix            = "temporary-udp-"
-	DefaultDurationMS = 120000
-	MinDurationMS     = 1000
-	MaxDurationMS     = 900000
-	ReplyIdleMS       = 30000
-	MaxPermissions    = 8
-	MaxOutcomes       = 256
-	PageSize          = 32
+	Version               = 1
+	Capability            = "temporary-udp-v1"
+	WakeCapability        = "temporary-udp-wakeup-v1"
+	AutoCapability        = "temporary-udp-auto-review-v1"
+	InteractiveCapability = "temporary-udp-interactive-preview-v1"
+	Prefix                = "temporary-udp-"
+	DefaultDurationMS     = 120000
+	MinDurationMS         = 1000
+	MaxDurationMS         = 900000
+	ReplyIdleMS           = 30000
+	MaxPermissions        = 8
+	MaxOutcomes           = 256
+	PageSize              = 32
 )
 
 // Request is nested in the ordinary IPC envelope. Session, revision, attachment,
 // sequence, epoch and CLOCK_BOOTTIME timestamps are canonical decimal strings.
 // Confirm accepts only a daemon preview_token and explicit acknowledgements.
 type Request struct {
+	AutoID            string `json:"auto_id,omitempty"`
+	Interactive       bool   `json:"interactive,omitempty"`
 	Version           int    `json:"version"`
 	Session           string `json:"session,omitempty"`
 	Revision          string `json:"revision,omitempty"`
@@ -65,8 +69,18 @@ type Flow struct {
 	Reason string `json:"reason"`
 }
 
+// AutoReview enables questions only. It never gives a client or a packet
+// authority to create an application rule, grant or return binding.
+type AutoReview struct {
+	Attachment
+	ID     string `json:"auto_id"`
+	Zone   string `json:"zone"`
+	Policy string `json:"policy"`
+	Mode   string `json:"mode"`
+}
 type Review struct {
-	Reason string `json:"reason,omitempty"`
+	Automatic bool   `json:"automatic,omitempty"`
+	Reason    string `json:"reason,omitempty"`
 	Attachment
 	ID            string   `json:"review_id"`
 	State         string   `json:"state"`
@@ -149,6 +163,7 @@ type Outcome struct {
 }
 
 type Response struct {
+	AutoReview   *AutoReview  `json:"auto_review,omitempty"`
 	Features     *Features    `json:"features,omitempty"`
 	Inspection   *Review      `json:"inspection,omitempty"`
 	Version      int          `json:"version"`
@@ -198,33 +213,37 @@ type Controller interface {
 // Features describes the whole compiled policy surface. Available, actions
 // and attachments describe what this particular operator can use now.
 type Features struct {
-	Protocol          string   `json:"protocol"`
-	Reply             string   `json:"reply"`
-	DefaultDecision   string   `json:"default_decision"`
-	MachineWide       bool     `json:"machine_wide"`
-	Policies          []string `json:"policies"`
-	Zones             []string `json:"zones"`
-	Targets           []string `json:"targets"`
-	WatchModes        []string `json:"watch_modes"`
-	MaxFlows          int      `json:"max_flows"`
-	MaxPermissions    int      `json:"max_permissions"`
-	WatchDurationMS   int      `json:"watch_duration_ms"`
-	PreviewLifetimeMS int      `json:"preview_lifetime_ms"`
-	DefaultDurationMS int      `json:"default_duration_ms"`
-	MinDurationMS     int      `json:"min_duration_ms"`
-	MaxDurationMS     int      `json:"max_duration_ms"`
-	ReplyIdleMS       int      `json:"reply_idle_ms"`
-	OutcomeLimit      int      `json:"outcome_limit"`
+	InteractivePreviewMS int      `json:"interactive_preview_ms,omitempty"`
+	AutoCooldownMS       int      `json:"auto_cooldown_ms,omitempty"`
+	Protocol             string   `json:"protocol"`
+	Reply                string   `json:"reply"`
+	DefaultDecision      string   `json:"default_decision"`
+	MachineWide          bool     `json:"machine_wide"`
+	Policies             []string `json:"policies"`
+	Zones                []string `json:"zones"`
+	Targets              []string `json:"targets"`
+	WatchModes           []string `json:"watch_modes"`
+	MaxFlows             int      `json:"max_flows"`
+	MaxPermissions       int      `json:"max_permissions"`
+	WatchDurationMS      int      `json:"watch_duration_ms"`
+	PreviewLifetimeMS    int      `json:"preview_lifetime_ms"`
+	DefaultDurationMS    int      `json:"default_duration_ms"`
+	MinDurationMS        int      `json:"min_duration_ms"`
+	MaxDurationMS        int      `json:"max_duration_ms"`
+	ReplyIdleMS          int      `json:"reply_idle_ms"`
+	OutcomeLimit         int      `json:"outcome_limit"`
 }
 
 const (
-	MaxFlows          = 32
-	WatchDurationMS   = 120000
-	PreviewLifetimeMS = 3000
+	MaxFlows             = 32
+	WatchDurationMS      = 120000
+	PreviewLifetimeMS    = 3000
+	InteractivePreviewMS = 30000
+	AutoCooldownMS       = 30000
 )
 
 func Capabilities() *Features {
-	return &Features{Protocol: "udp4", Reply: "same-socket", DefaultDecision: "block", MachineWide: true,
+	return &Features{InteractivePreviewMS: InteractivePreviewMS, AutoCooldownMS: AutoCooldownMS, Protocol: "udp4", Reply: "same-socket", DefaultDecision: "block", MachineWide: true,
 		Policies: []string{"positive-clearance", "informed"}, Zones: []string{"local", "internet"},
 		Targets: []string{"exact", "one-port"}, WatchModes: []string{"retained", "retry-only"},
 		MaxFlows: MaxFlows, MaxPermissions: MaxPermissions, WatchDurationMS: WatchDurationMS, PreviewLifetimeMS: PreviewLifetimeMS,

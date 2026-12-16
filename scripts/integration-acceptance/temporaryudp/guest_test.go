@@ -215,9 +215,14 @@ func (g *guest) pending(v *udp.Response, count, held int) *udp.Response {
 		}
 		after = s.Next
 		if s.Notification.Code == "review_created" {
-			expect(g.t, s.Notification.ReviewID == v.Review.ID, "wrong notification")
+			id := s.Notification.ReviewID
+			if v.Review != nil {
+				expect(g.t, id == v.Review.ID, "wrong notification")
+			} else {
+				expect(g.t, v.AutoReview != nil && id != "" && s.Review != nil && s.Review.Automatic && s.Review.ID == id, "unexpected automatic review")
+			}
 			for time.Now().Before(end) {
-				r := g.must(g.client.Review(v.Review.ID))
+				r := g.must(g.client.Review(id))
 				if r.Review != nil && r.Review.FlowCount == count && r.Review.Retained == held {
 					expect(g.t, r.State == "pending" && r.Review.Decision == "block" && len(r.Permissions) == 0 && r.Review.Flows[0].Reason != "", "pending state", r)
 					return r

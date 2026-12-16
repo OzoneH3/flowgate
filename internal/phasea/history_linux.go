@@ -51,6 +51,11 @@ func (g *gate) notifyLocked(ev udp.Outcome) {
 }
 
 func (g *gate) changedLocked(ev udp.Outcome) {
+	// Do not let an older queued item create a question after an edit,
+	// manual watch, decline, or change in active permissions.
+	if g.automatic != nil {
+		g.automatic.next = nil
+	}
 	g.review = nonce()
 	g.notifyLocked(ev)
 }
@@ -86,7 +91,7 @@ func (g *gate) historyLocked(op string, q udp.Request, r *udp.Result) {
 }
 
 func (w *reviewWindow) view(at uint64) udp.Review {
-	v := udp.Review{Attachment: network(w.Scope, w.wire), ID: dec(w.ID), State: "waiting", Decision: "block",
+	v := udp.Review{Automatic: w.automatic, Attachment: network(w.Scope, w.wire), ID: dec(w.ID), State: "waiting", Decision: "block",
 		Protocol: "udp4", Zone: w.Zone, Policy: w.Policy, Port: w.Port, Mode: w.Mode, CreatedNS: dec(w.started), EndNS: dec(w.End),
 		Flows: slices.Clone(w.observed), FlowCount: len(w.observed), Peers: slices.Clone(w.Peers), Retained: w.Held,
 		FirstCutoffNS: dec(w.FirstCutoff), Original: "listening", Actions: []string{"decline"}}
@@ -136,6 +141,9 @@ func (g *gate) closeReviewLocked(state, reason string) {
 	}
 	g.ui.closed[g.ui.closedNext] = closedReview{at + historyLife, v}
 	g.ui.closedNext = (g.ui.closedNext + 1) % len(g.ui.closed)
+	if w.automatic && g.automatic != nil && (state == "declined" || state == "expired" || state == "refused") {
+		g.automatic.silence(w.Port, at)
+	}
 	w.terminal = reason
 	g.window = nil
 	code := "review_" + state
@@ -155,6 +163,7 @@ func (g *gate) forgetPermissionLocked(slot uint32, code, reason string) {
 }
 
 func (g *gate) retireLocked(reason string) {
+	g.stopAutoLocked(reason)
 	g.closeReviewLocked("superseded", reason)
 	for i := range g.ui.permissions {
 		g.forgetPermissionLocked(uint32(i), "permission_ended", reason)

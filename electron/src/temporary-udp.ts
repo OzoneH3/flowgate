@@ -5,6 +5,8 @@ import type { Reply } from './protocol';
 import { performance } from 'node:perf_hooks';
 
 export const TEMPORARY_UDP = 'temporary-udp-v1';
+export const TEMPORARY_UDP_AUTO = 'temporary-udp-auto-review-v1';
+export const TEMPORARY_UDP_INTERACTIVE = 'temporary-udp-interactive-preview-v1';
 export const TEMPORARY_UDP_WAKE = 'temporary-udp-wakeup-v1';
 export const defaults = Object.freeze({
   decision: 'block',
@@ -44,12 +46,18 @@ export type Permission = Scope & {
   end_ns: string;
   review_id?: string;
 };
+export type AutoReview = Attachment &
+  Pick<Service, 'zone' | 'policy'> & {
+    auto_id: string;
+    mode: 'retained' | 'retry-only';
+  };
 export type Review = Attachment &
   Service & {
     review_id: string;
     created_ns: string;
     end_ns: string;
     state: string;
+    automatic?: boolean;
     decision: 'block';
     protocol: 'udp4';
     mode: 'retained' | 'retry-only';
@@ -114,12 +122,15 @@ export type State = {
     max_permissions: number;
     watch_duration_ms: number;
     preview_lifetime_ms: number;
+    interactive_preview_ms?: number;
+    auto_cooldown_ms?: number;
     default_duration_ms: number;
     min_duration_ms: number;
     max_duration_ms: number;
     reply_idle_ms: number;
     outcome_limit: number;
   };
+  auto_review?: AutoReview;
   inspection?: Review;
   review?: Review;
   permissions: Permission[];
@@ -139,12 +150,13 @@ export type State = {
 };
 export type Stamp = Pick<Required<State>, 'session' | 'revision' | 'at_ns'> &
   Pick<Attachment, 'interface' | 'attachment'>;
+export type AutoReviewRequest = Stamp & Pick<AutoReview, 'zone' | 'policy' | 'mode'>;
 export type Watch = Stamp &
   Pick<Service, 'zone' | 'policy'> & { mode: 'retained' | 'retry-only' } & (
     { port: number; first_observed_port?: never } | { port?: never; first_observed_port: true }
   );
 export type Selection = Stamp &
-  Service & { duration_ms?: number } & (
+  Service & { duration_ms?: number; interactive?: boolean } & (
     { kind: 'advance'; review_id?: never } | { kind: 'answer'; review_id: string }
   ) &
   ({ target: 'one-port'; peer?: never } | { target?: 'exact'; peer: string });
@@ -215,6 +227,7 @@ function outcome(e: Outcome) {
 function parseReview(q: Review) {
   attachment(q);
   service(q, q.state !== 'pending');
+  check(q.automatic === undefined || typeof q.automatic === 'boolean');
   decimal(q.review_id);
   check(decimal(q.end_ns) > decimal(q.created_ns));
   check(
@@ -282,6 +295,7 @@ export function parseTemporaryUDP(raw: unknown): State {
     check(
       !s.available &&
         !s.review &&
+        !s.auto_review &&
         !s.permissions.length &&
         !s.preview &&
         !s.receipt &&
@@ -305,6 +319,8 @@ export function parseTemporaryUDP(raw: unknown): State {
         f.watch_duration_ms === 120000 &&
         f.reply_idle_ms === 30000 &&
         f.preview_lifetime_ms === 3000 &&
+        (f.interactive_preview_ms === undefined || f.interactive_preview_ms === 30000) &&
+        (f.auto_cooldown_ms === undefined || f.auto_cooldown_ms === 30000) &&
         f.max_flows === 32 &&
         f.max_permissions === 8 &&
         f.outcome_limit === 256,
@@ -343,6 +359,29 @@ export function parseTemporaryUDP(raw: unknown): State {
     decimal(s.sequence, true);
   }
   s.attachments?.forEach(attachment);
+  if (s.auto_review) {
+    const a = s.auto_review;
+    decimal(a.auto_id);
+    attachment(a);
+    service({ ...a, port: 0 }, true);
+    check(['retained', 'retry-only'].includes(a.mode));
+    if (s.available)
+      check(
+        s.attachments?.some((n) => n.interface === a.interface && n.attachment === a.attachment),
+      );
+  }
+  if (s.review?.automatic) {
+    const a = s.auto_review;
+    check(
+      a &&
+        a.interface === s.review.interface &&
+        a.attachment === s.review.attachment &&
+        a.zone === s.review.zone &&
+        a.policy === s.review.policy &&
+        a.mode === s.review.mode &&
+        s.review.state === 'pending',
+    );
+  }
   s.permissions.forEach(permission);
   if (s.inspection) parseReview(s.inspection);
   if (s.review) parseReview(s.review);
@@ -428,6 +467,34 @@ export type TemporaryUDPReply = {
   previewToken?: string;
   replayed: boolean;
 };
+// Keep the reviewed token only in trusted memory. A fresh status can
+// update its countdown without requesting a new preview or renewing consent.
+// Return zero whenever the preview cannot safely be offered for confirmation.
+export function previewRemaining(
+  reviewed: TemporaryUDPReply,
+  current: TemporaryUDPReply,
+  now = performance.now(),
+): number {
+  const before = reviewed.state;
+  const live = current.state;
+  const age = Math.ceil(now - current.requestedAt);
+  if (
+    !before.preview ||
+    !before.available ||
+    !live.available ||
+    reviewed.generation !== current.generation ||
+    before.session !== live.session ||
+    before.revision !== live.revision ||
+    before.review?.review_id !== live.review?.review_id ||
+    !bounded(age, 0, 2999) ||
+    current.requestedAt < reviewed.requestedAt ||
+    decimal(live.at_ns) < decimal(before.at_ns)
+  )
+    return 0;
+  const remaining =
+    decimal(before.preview.expires_ns) - decimal(live.at_ns) - BigInt(age) * 1000000n;
+  return remaining > 0n && remaining <= 30000000000n ? Number(remaining / 1000000n) : 0;
+}
 export class TemporaryUDPError extends Error {
   constructor(
     readonly code: string,
@@ -468,7 +535,7 @@ export class TemporaryUDPClient {
     this.generation = control.generation;
     this.socket = backend.controller;
   }
-  private checkTarget(op: string) {
+  private checkTarget(op: string, fields: object) {
     const c = this.backend.view().control;
     if (
       !c.connected ||
@@ -478,7 +545,14 @@ export class TemporaryUDPClient {
       this.issued.clear();
       throw new TemporaryUDPError('stale_generation');
     }
-    if (op === 'wait' && !c.capabilities?.includes(TEMPORARY_UDP_WAKE))
+    if (
+      ((op === 'auto-review' || op === 'stop-auto-review') &&
+        !c.capabilities?.includes(TEMPORARY_UDP_AUTO)) ||
+      (op === 'preview' &&
+        'interactive' in fields &&
+        !c.capabilities?.includes(TEMPORARY_UDP_INTERACTIVE)) ||
+      (op === 'wait' && !c.capabilities?.includes(TEMPORARY_UDP_WAKE))
+    )
       throw new TemporaryUDPError('unsupported');
     const a = availability(this.backend);
     if (op !== 'status' && a !== 'query-status') throw new TemporaryUDPError(a);
@@ -489,7 +563,7 @@ export class TemporaryUDPClient {
     token?: string,
     signal?: AbortSignal,
   ): Promise<TemporaryUDPReply> {
-    this.checkTarget(op);
+    this.checkTarget(op, fields);
     const requestedAt = performance.now();
     const r: Reply = await call(
       this.socket,
@@ -502,7 +576,7 @@ export class TemporaryUDPClient {
       4000,
       signal,
     );
-    this.checkTarget(op);
+    this.checkTarget(op, fields);
     if (r.generation !== this.generation) throw new TemporaryUDPError('stale_generation');
     if (!r.capabilities?.includes(TEMPORARY_UDP)) throw new TemporaryUDPError('unsupported');
     if (r.error)
@@ -535,6 +609,12 @@ export class TemporaryUDPClient {
   }
   wait(after: string, signal?: AbortSignal) {
     return this.request('wait', { after }, undefined, signal);
+  }
+  autoReview(q: AutoReviewRequest) {
+    return this.request('auto-review', q);
+  }
+  stopAutoReview(auto_id: string) {
+    return this.request('stop-auto-review', { auto_id });
   }
   watch(q: Watch) {
     return this.request('watch', q);

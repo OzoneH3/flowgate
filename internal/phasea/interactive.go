@@ -17,6 +17,7 @@ type Question struct {
 	Held                      int
 }
 type reviewWindow struct {
+	automatic bool
 	Question
 	index, wire  uint32
 	generation   uint64

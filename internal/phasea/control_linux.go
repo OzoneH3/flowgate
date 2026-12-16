@@ -28,8 +28,9 @@ const alive = uint64(600 * time.Millisecond)
 const ticketLife = uint64(200 * time.Millisecond)
 
 type gate struct {
-	ui   apiState
-	cont continuity
+	ui        apiState
+	automatic *automaticReview
+	cont      continuity
 	interactive
 	temporary bool
 	sync.Mutex
@@ -167,7 +168,7 @@ func Configure(ctx context.Context, barrier Boundary, selection string, temporar
 	return nil
 }
 func (g *gate) resetLocked() error {
-	if g.session != 0 || g.window != nil {
+	if g.session != 0 || g.window != nil || g.automatic != nil {
 		g.retireLocked("protection_stopped")
 	}
 	g.clearActivationLocked()

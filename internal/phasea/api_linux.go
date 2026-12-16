@@ -74,6 +74,13 @@ func (g *gate) snapshotLocked(r *udp.Result, ready bool, at uint64) {
 	r.Available = r.Reason == ""
 	r.Permissions = []udp.Permission{}
 	r.Actions = []string{"status", "outcomes", "permissions", "receipt", "wait"}
+	if g.automatic != nil {
+		view := g.automatic.config
+		r.AutoReview = &view
+		r.Actions = append(r.Actions, "stop-auto-review")
+	} else if r.Available && g.window == nil {
+		r.Actions = append(r.Actions, "auto-review")
+	}
 	if r.Available {
 		r.State = "idle"
 		for _, name := range g.pair {
@@ -144,17 +151,27 @@ func (g *gate) TemporaryUDP(op string, q udp.Request, token string, operator udp
 		} else {
 			g.closeReviewLocked("declined", "operator_declined")
 		}
+	case "stop-auto-review":
+		if g.automatic == nil || g.automatic.config.ID != q.AutoID {
+			result.ErrorCode = "stale_auto_review"
+		} else {
+			g.stopAutoLocked("operator_stopped")
+		}
 	case "end":
 		result.ErrorCode = g.endLocked(q)
 	case "receipt", "confirm":
 		g.resolveLocked(op, q, token, operator, code, &result)
-	case "preview", "watch":
+	case "preview", "watch", "auto-review":
 		if code != "" {
 			result.ErrorCode = code
 			break
 		}
 		if why := g.freshLocked(q, at); why != "" {
 			result.ErrorCode = why
+			break
+		}
+		if op == "auto-review" {
+			result.ErrorCode = g.startAutoLocked(q)
 			break
 		}
 		if op == "watch" {
@@ -362,7 +379,12 @@ func (g *gate) previewLocked(q udp.Request, operator udp.Principal, r *udp.Resul
 		g.ui.previews = make(map[string]plan)
 	}
 	v := g.describeLocked(q, at)
+	// Opt-in reading time only. Admission still requires a recent snapshot.
+	// Neither a live original nor a watch receives extra time.
 	until := at + previewLife
+	if q.Interactive {
+		until = at + uint64(udp.InteractivePreviewMS)*uint64(time.Millisecond)
+	}
 	if w := g.window; w != nil {
 		until = min(until, w.End)
 		if v.Original == "first-window-open" {

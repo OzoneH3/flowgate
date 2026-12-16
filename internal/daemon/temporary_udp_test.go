@@ -18,7 +18,7 @@ func TestTemporaryUDPSocketCapabilityAndIsolation(t *testing.T) {
 	defer l.Close()
 	for _, path := range []string{a.path, ro} {
 		hello, err := Call(path, Request{Version: 1, Operation: "list"})
-		if err != nil || !slices.Contains(hello.Capabilities, udp.WakeCapability) {
+		if err != nil || !slices.Contains(hello.Capabilities, udp.WakeCapability) || !slices.Contains(hello.Capabilities, udp.AutoCapability) || !slices.Contains(hello.Capabilities, udp.InteractiveCapability) {
 			t.Fatalf("hello %v %v", hello.Capabilities, err)
 		}
 		client, err := NewTemporaryUDPClient(path, hello)
@@ -29,10 +29,14 @@ func TestTemporaryUDPSocketCapabilityAndIsolation(t *testing.T) {
 		if err != nil || s.TemporaryUDP.Authorized || s.TemporaryUDP.Available || s.TemporaryUDP.Reason != "forbidden" || s.TemporaryUDP.Review != nil || len(s.TemporaryUDP.Permissions) != 0 || len(s.TemporaryUDP.Outcomes) > 0 {
 			t.Fatalf("unprivileged status %+v %v", s.TemporaryUDP, err)
 		}
-		for _, op := range []string{"permissions", "outcomes", "decline", "end", "receipt", "wait", "confirm"} {
+		for _, op := range []string{"auto-review", "stop-auto-review", "permissions", "outcomes", "decline", "end", "receipt", "wait", "confirm"} {
 			q := udp.Request{Version: udp.Version}
 			token := ""
 			switch op {
+			case "auto-review":
+				q = udp.Request{Session: "1", Revision: "1", AtNS: "1", Interface: "test0", Attachment: "1", Policy: "informed", Zone: "internet", Mode: "retry-only"}
+			case "stop-auto-review":
+				q.AutoID = "1"
 			case "outcomes", "wait":
 				q.After = "0"
 			case "decline":
@@ -50,6 +54,17 @@ func TestTemporaryUDPSocketCapabilityAndIsolation(t *testing.T) {
 			assertCode(t, result, "forbidden")
 		}
 		old := hello
+		old.Capabilities = []string{udp.Capability, udp.WakeCapability}
+		prior, err := NewTemporaryUDPClient(path, old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = prior.AutoReview(udp.Request{}); !errors.Is(err, ErrTemporaryUDPUnsupported) {
+			t.Fatal("old daemon must not receive auto-review")
+		}
+		if _, err = prior.Preview(udp.Request{Interactive: true}); !errors.Is(err, ErrTemporaryUDPUnsupported) {
+			t.Fatal("unsupported preview mode")
+		}
 		old.Capabilities = []string{"decision-remember-fields-v1"}
 		if _, err = NewTemporaryUDPClient(path, old); !errors.Is(err, ErrTemporaryUDPUnsupported) {
 			t.Fatal("old daemon must be detected")

@@ -67,13 +67,23 @@ func Validate(data []byte, op string, q *Request, token string) string {
 		if _, ok := Decimal(q.ReviewID, false); !ok {
 			return "invalid_review"
 		}
+	case "auto-review":
+		fields += " session revision at_ns interface attachment zone policy mode"
+		if q.Mode != "retained" && q.Mode != "retry-only" {
+			return "invalid_watch"
+		}
+	case "stop-auto-review":
+		fields += " auto_id"
+		if _, ok := Decimal(q.AutoID, false); !ok {
+			return "invalid_auto_id"
+		}
 	case "watch":
 		fields += scopeKeys + " mode first_observed_port"
 		if (q.Port != 0) == q.FirstObservedPort || (q.Mode != "retained" && q.Mode != "retry-only") {
 			return "invalid_watch"
 		}
 	case "preview":
-		fields += scopeKeys + " kind review_id target peer duration_ms reply"
+		fields += scopeKeys + " kind review_id target peer duration_ms reply interactive"
 		if q.Kind == "answer" {
 			if _, ok := Decimal(q.ReviewID, false); !ok {
 				return "invalid_review"
@@ -118,7 +128,7 @@ func Validate(data []byte, op string, q *Request, token string) string {
 	if !ok {
 		return "invalid_request"
 	}
-	if op == "preview" || op == "watch" {
+	if op == "preview" || op == "watch" || op == "auto-review" {
 		for _, s := range []string{q.Session, q.Revision, q.Attachment, q.AtNS} {
 			if _, ok := Decimal(s, false); !ok {
 				return "invalid_snapshot"

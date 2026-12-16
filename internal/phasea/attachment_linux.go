@@ -57,6 +57,9 @@ func attachment(s *identity.NetworkSnapshot, name string, ix uint32) string {
 
 func (g *gate) changeLocked(index uint32, next string) error {
 	g.changedLocked(udp.Outcome{Code: "state_changed", Reason: "attachment_changed"})
+	if g.automatic != nil && g.automatic.index == index {
+		g.stopAutoLocked("attachment_changed")
+	}
 	if g.window != nil && g.window.index == index {
 		g.closeReviewLocked("superseded", "attachment_changed")
 	}

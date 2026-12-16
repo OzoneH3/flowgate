@@ -37,9 +37,15 @@ func (g *gate) checkApprovalLocked(q udp.Request, l lease) bool {
 // Capture only the opportunity to ask. No grant created later may pick up
 // an old packet unless it was retained on this same question.
 func (g *gate) watchItemLocked(p *Item, wire uint32) {
+	if p.Candidate() || p.Reply || p.Flow.Direction != "outgoing" {
+		return
+	}
 	w := g.window
-	if w == nil || p.Candidate() || p.Reply || p.Flow.Direction != "outgoing" || w.generation != g.session ||
-		w.wire != wire || w.index != p.Flow.Interface || zoneValue(w.Zone) != p.Zone || now() >= w.End ||
+	if w == nil {
+		w = g.autoCandidateLocked(p, wire)
+	}
+	if w == nil || w.generation != g.session ||
+		w.wire != wire || w.index != p.Flow.Interface || zoneValue(w.Zone) != p.Zone || (w.End != 0 && now() >= w.End) ||
 		(w.Port != 0 && w.Port != p.Flow.Remote.Port()) {
 		return
 	}
@@ -52,12 +58,16 @@ func (g *gate) Offer(p *Item, a identity.Attribution, epoch uint64, until time.T
 	g.Lock()
 	defer g.Unlock()
 	g.expireQuestionLocked()
-	w := g.window
-	if !p.Reviewable() || w == nil || p.window != w || p.session != g.session || !p.InZone(g.zones.ClassifyFlow(p.Flow)) ||
+	w := p.window
+	if !p.Reviewable() || p.session != g.session || !p.InZone(g.zones.ClassifyFlow(p.Flow)) ||
 		(w.Port != 0 && w.Port != p.Flow.Remote.Port()) || !a.UDPReviewObserved() || !time.Now().Before(until) {
 		return false
 	}
 	f := tuple(p.Flow)
+	opening := w != g.window
+	if opening && !g.canOpenLocked(w, f.Dport, now()) {
+		return false
+	}
 	if w.history == nil {
 		w.history = map[flow][]identity.Process{}
 	}
@@ -65,8 +75,16 @@ func (g *gate) Offer(p *Item, a identity.Attribution, epoch uint64, until time.T
 	history, ok := negativeHolders(w.history[f], a.Owners)
 	if len(a.Sockets) > 16 || !ok || (!present && len(w.history) >= udp.MaxFlows) {
 		p.Refusal("capacity")
-		g.closeReviewLocked("refused", "capacity")
+		if !opening {
+			g.closeReviewLocked("refused", "capacity")
+		}
 		return false
+	}
+	if opening {
+		w.ID = nonce()
+		w.started = now()
+		w.End = w.started + uint64(udp.WatchDurationMS)*uint64(time.Millisecond)
+		g.window = w
 	}
 	w.history[f] = history
 	w.Port = f.Dport

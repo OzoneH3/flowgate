@@ -10,8 +10,8 @@ import (
 // reconnect discard the client, all previews and the notification cursor.
 // All methods perform exactly one call. In particular Confirm is never retried.
 type TemporaryUDPClient struct {
-	socket, generation string
-	wake               bool
+	socket, generation      string
+	wake, auto, interactive bool
 }
 
 var ErrTemporaryUDPUnsupported = errors.New("temporary UDP v1 is not supported by this daemon")
@@ -20,11 +20,13 @@ func NewTemporaryUDPClient(path string, list Response) (TemporaryUDPClient, erro
 	if list.Error != "" || path == "" || list.Generation == "" || list.Version != 1 || !slices.Contains(list.Capabilities, udp.Capability) {
 		return TemporaryUDPClient{}, ErrTemporaryUDPUnsupported
 	}
-	return TemporaryUDPClient{path, list.Generation, slices.Contains(list.Capabilities, udp.WakeCapability)}, nil
+	return TemporaryUDPClient{socket: path, generation: list.Generation, wake: slices.Contains(list.Capabilities, udp.WakeCapability),
+		auto: slices.Contains(list.Capabilities, udp.AutoCapability), interactive: slices.Contains(list.Capabilities, udp.InteractiveCapability)}, nil
 }
 
 func (c TemporaryUDPClient) call(op string, q udp.Request, token string) (Response, error) {
-	if c.generation == "" || (op == "wait" && !c.wake) {
+	if c.generation == "" || (op == "wait" && !c.wake) ||
+		((op == "auto-review" || op == "stop-auto-review") && !c.auto) || (q.Interactive && !c.interactive) {
 		return Response{}, ErrTemporaryUDPUnsupported
 	}
 	q.Version = udp.Version
@@ -41,6 +43,12 @@ func (c TemporaryUDPClient) call(op string, q udp.Request, token string) (Respon
 func (c TemporaryUDPClient) Status() (Response, error) { return c.call("status", udp.Request{}, "") }
 func (c TemporaryUDPClient) Wait(sequence string) (Response, error) {
 	return c.call("wait", udp.Request{After: sequence}, "")
+}
+func (c TemporaryUDPClient) AutoReview(q udp.Request) (Response, error) {
+	return c.call("auto-review", q, "")
+}
+func (c TemporaryUDPClient) StopAutoReview(id string) (Response, error) {
+	return c.call("stop-auto-review", udp.Request{AutoID: id}, "")
 }
 func (c TemporaryUDPClient) Watch(q udp.Request) (Response, error) { return c.call("watch", q, "") }
 func (c TemporaryUDPClient) Review(id string) (Response, error) {
