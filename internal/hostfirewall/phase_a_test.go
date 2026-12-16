@@ -1,6 +1,7 @@
 package hostfirewall
 
 import (
+	"context"
 	"flowgate/internal/phasea"
 	"strings"
 	"testing"
@@ -124,6 +125,28 @@ func TestSingleInterfaceUDPScopes(t *testing.T) {
 		phasea.Live = oneInterfaceFixture{}
 		if pair != rules+barrier {
 			t.Fatal("only the list of interfaces should change", accel)
+		}
+	}
+}
+
+func TestReceiverRequiresBothBeforeSavingIntent(t *testing.T) {
+	old := phasea.Live
+	defer func() { phasea.Live = old }()
+	phasea.Live = oneInterfaceFixture{}
+	m := NewEvaluation(context.Background(), nil, "", "", "")
+	m.desiredMode = "monitoring"
+	s := m.ProtectionStatus()
+	req := strings.Repeat("a", 32)
+	for _, op := range []func() error{
+		func() error { _, err := m.ProtectionReadiness("incoming"); return err },
+		func() error { _, err := m.ProtectionStart(s.ID, req, "incoming"); return err },
+		func() error { _, err := m.Start(s.ID, req); return err },
+	} {
+		if err := op(); err == nil || !strings.Contains(err.Error(), receiverProfileReason) {
+			t.Fatalf("profile failure: %v", err)
+		}
+		if a := m.ProtectionStatus(); a.DesiredMode != s.DesiredMode || a.State != s.State || a.ID != s.ID || a.RequestID != s.RequestID {
+			t.Fatalf("mutated intent: %+v", a)
 		}
 	}
 }

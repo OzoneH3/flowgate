@@ -85,9 +85,6 @@ import (
 	"unsafe"
 )
 
-const pins = "/sys/fs/bpf/fg_phase_a"
-const root = "/run/flowgate-phase-a"
-
 type provider func(string) (int, error)
 
 func pinFD(name string) (int, error) {

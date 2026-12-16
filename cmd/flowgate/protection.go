@@ -5,6 +5,7 @@ import (
 	"flag"
 	"flowgate/internal/essential"
 	"flowgate/internal/hostfirewall"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 	"flowgate/internal/store"
 	"fmt"
@@ -59,7 +60,7 @@ func protectionLocalCommand(op string, args []string) error {
 		}
 		return hostfirewall.InstallGuard(*state, bootstrap...)
 	}
-	if err := hostfirewall.RecoverContinuous(*state); err != nil {
+	if err := phasea.RecoverOwned(*state, hostfirewall.PhaseBoundary, func() error { return hostfirewall.RecoverContinuous(*state) }); err != nil {
 		return err
 	}
 	return hostfirewall.RemoveGuard(*state)

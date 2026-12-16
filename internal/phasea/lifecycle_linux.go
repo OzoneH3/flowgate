@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 
+	"flowgate/internal/identity"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"syscall"
 )
 
@@ -16,6 +19,8 @@ import (
 // this volatile journal. It records only the authority to manage kernel
 // objects for one boot. Publication and retirement can resume after SIGKILL.
 type manifest struct {
+	StateDir   string
+	NetNS      string
 	Pair       [2]string
 	IDs        map[string]int
 	Object     string
@@ -50,7 +55,56 @@ func (g *gate) reopenLocked() error {
 	return nil
 }
 
-func (g *gate) recover() error {
+func privateRoot() error {
+	st, err := os.Lstat(root)
+	if err != nil {
+		return err
+	}
+	if !st.IsDir() || st.Mode().Perm() != 0700 || st.Sys().(*syscall.Stat_t).Uid != 0 {
+		return errors.New("unsafe phase-a control directory")
+	}
+	return nil
+}
+
+func (g *gate) closeOwner() {
+	g.maps.close()
+	if g.owner != nil {
+		g.owner.Close()
+		g.owner = nil
+	}
+}
+
+// RecoverOwned runs only in the privileged local recovery command. Use the
+// recorded enrollment, never today's service configuration. Hold the same
+// lock as serve while reclaiming the stopped main consumer and the receiver.
+// A partial or mismatched journal must never authorize removal by name.
+func RecoverOwned(stateDir string, barrier Boundary, reclaim func() error) error {
+	if err := privateRoot(); os.IsNotExist(err) {
+		if err := CheckUnenrolled(); err != nil {
+			return err
+		}
+		return reclaim()
+	} else if err != nil {
+		return err
+	}
+	if os.Geteuid() != 0 || Live != nil || !filepath.IsAbs(stateDir) || reclaim == nil {
+		return errors.New("invalid local UDP receiver recovery")
+	}
+	g := &gate{stateDir: filepath.Clean(stateDir), boundary: barrier, removed: map[string]int{}}
+	defer g.closeOwner()
+	if err := g.recover(reclaim); err != nil {
+		return err
+	}
+	return g.Detach()
+}
+
+func (m manifest) matches(stateDir, namespace, object string, pair [2]string) bool {
+	return stateDir != "" && namespace != "" && m.StateDir == stateDir && m.NetNS == namespace &&
+		pair[0] != "" && m.Pair == pair && object != "" && m.Object == object &&
+		len(m.Generation) == 16 && strings.Trim(m.Generation, "0123456789abcdef") == "" && validInventory(pair, m.IDs)
+}
+
+func (g *gate) recover(reclaim func() error) error {
 	f, err := os.OpenFile(root+"/owner", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0600)
 	if err != nil {
 		return err
@@ -61,13 +115,23 @@ func (g *gate) recover() error {
 	}
 	// Held for the daemon lifetime, including protection toggles.
 	g.owner = f
-	data, err := os.ReadFile(root + "/ids")
+	st, err := os.Lstat(root + "/ids")
 	if os.IsNotExist(err) {
-		if _, e := os.Lstat(pins); !os.IsNotExist(e) {
-			return errors.New("unrecorded UDP receiver pins")
+		if err := CheckUnenrolled(); err != nil {
+			return err
+		}
+		if reclaim != nil {
+			return reclaim()
 		}
 		return g.boundary("probe", "")
 	}
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Uid != 0 || st.Sys().(*syscall.Stat_t).Nlink != 1 || st.Size() > 8192 {
+		return errors.New("unsafe UDP receiver journal")
+	}
+	data, err := os.ReadFile(root + "/ids")
 	if err != nil {
 		return err
 	}
@@ -75,11 +139,41 @@ func (g *gate) recover() error {
 	if err != nil {
 		return err
 	}
-	if json.Unmarshal(data, &g.record) != nil || !validInventory(g.pair, g.record.IDs) {
-		return errors.New("phase-a pin identity changed")
+	if json.Unmarshal(data, &g.record) != nil {
+		return errors.New("invalid UDP receiver journal")
 	}
-	if g.record.Pair != g.pair || g.record.Object != obj || len(g.record.Generation) != 16 {
-		return errors.New("phase-a pin identity changed")
+	if reclaim != nil {
+		names := g.record.Pair[0]
+		if g.record.Pair[1] != "" {
+			names += "," + g.record.Pair[1]
+		}
+		g.pair, g.links, err = enrollment(names, ethernet)
+		if err != nil {
+			return err
+		}
+	}
+	if !g.record.matches(g.stateDir, identity.NetNS(), obj, g.pair) {
+		return errors.New("UDP receiver state, network namespace, enrollment or object identity changed")
+	}
+	if reclaim != nil {
+		switch g.record.Stage {
+		case "ready":
+			var check maps
+			ids, err := check.inspect(pinFD, g.pair)
+			check.close()
+			if err != nil || !reflect.DeepEqual(ids, g.record.IDs) {
+				return fmt.Errorf("unconfirmed UDP receiver inventory (%v)", err)
+			}
+			if err := g.boundary("owned", g.record.Generation); err != nil {
+				return err
+			}
+		case "installing", "draining", "removing":
+		default:
+			return errors.New("ambiguous UDP receiver journal")
+		}
+		if err := reclaim(); err != nil {
+			return err
+		}
 	}
 	switch g.record.Stage {
 	case "ready":
@@ -117,9 +211,13 @@ func (g *gate) Install() error {
 	if err != nil {
 		return err
 	}
+	ns := identity.NetNS()
+	if ns == "" {
+		return errors.New("missing UDP receiver namespace")
+	}
 	gen := fmt.Sprintf("%016x", nonce())
 	err = stagePins(g.pair, func(ids map[string]int) error {
-		g.record = manifest{Pair: g.pair, IDs: ids, Object: obj, Generation: gen}
+		g.record = manifest{StateDir: g.stateDir, NetNS: ns, Pair: g.pair, IDs: ids, Object: obj, Generation: gen}
 		return g.save("installing")
 	})
 	if err == nil {

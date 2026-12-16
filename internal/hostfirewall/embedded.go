@@ -153,6 +153,11 @@ func (m *Evaluation) start(expected, request, profile string, continuous bool) (
 		m.mu.Unlock()
 		return m.Status(), lifecycleError("unavailable", "Daemon shutting down")
 	}
+	// Do not persist a profile the enrolled receiver cannot enforce.
+	if phasea.Live != nil && (!continuous || profile != "both") {
+		m.mu.Unlock()
+		return m.Status(), lifecycleError("unavailable", receiverProfileReason)
+	}
 	fromMonitoring := continuous && m.desiredMode == "monitoring"
 	if continuous {
 		if err := m.saveDesired(profile); err != nil {
@@ -389,13 +394,18 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	m.mu.Unlock()
 	if phasea.Live != nil {
 		if !continuous || profile != "both" {
-			m.finish(fmt.Errorf("UDP receiver protection requires continuous protection in both directions"), false)
+			m.finish(errors.New(receiverProfileReason), false)
 			return
 		}
 		if err := phasea.Live.Install(); err != nil {
 			m.finish(err, false)
 			return
 		}
+	} else if err := checkRetiredConnections(); err != nil {
+		// Disabling enrollment must not turn a former exception into a
+		// preserved ordinary connection during cutover.
+		m.finish(err, false)
+		return
 	}
 	if continuous {
 		if err := RecoverContinuous(m.dir); err != nil {

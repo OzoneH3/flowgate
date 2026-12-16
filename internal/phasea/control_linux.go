@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -38,6 +39,7 @@ type gate struct {
 	candidates   map[binding][]identity.Process
 	owner        *os.File
 	record       manifest
+	stateDir     string
 	boundary     Boundary
 	attached     bool
 	pair         [2]string
@@ -140,7 +142,7 @@ func enrollment(selection string, resolve func(string) (uint32, error)) ([2]stri
 	return pair, links, nil
 }
 
-func Configure(ctx context.Context, barrier Boundary, selection string, temporary bool) error {
+func Configure(ctx context.Context, barrier Boundary, stateDir, selection string, temporary bool) error {
 	if Live != nil || os.Geteuid() != 0 {
 		return errors.New("UDP verification requires one privileged daemon")
 	}
@@ -148,19 +150,24 @@ func Configure(ctx context.Context, barrier Boundary, selection string, temporar
 	if err != nil {
 		return err
 	}
-	g := &gate{pair: pair, temporary: temporary, links: links, removed: map[string]int{}}
+	if !filepath.IsAbs(stateDir) || identity.NetNS() == "" {
+		return errors.New("UDP receiver needs an absolute state directory and network namespace")
+	}
+	g := &gate{stateDir: filepath.Clean(stateDir), pair: pair, temporary: temporary, links: links, removed: map[string]int{}}
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return err
 	}
-	if st, err := os.Lstat(root); err != nil || !st.IsDir() || st.Mode().Perm() != 0700 || st.Sys().(*syscall.Stat_t).Uid != 0 {
-		return errors.New("unsafe phase-a control directory")
+	if err := privateRoot(); err != nil {
+		return err
 	}
 	g.boundary = barrier
 	g.attachments = map[uint32]string{}
-	if err := g.recover(); err != nil {
+	if err := g.recover(nil); err != nil {
+		g.closeOwner()
 		return err
 	}
 	if err := g.watch(ctx); err != nil {
+		g.closeOwner()
 		return err
 	}
 	Live = g

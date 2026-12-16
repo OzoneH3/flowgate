@@ -15,6 +15,8 @@ type desiredProtection struct {
 	Mode   string `json:"mode"`
 }
 
+const receiverProfileReason = "UDP receiver protection requires continuous protection in both directions"
+
 func validProfile(p string) bool { return p == "incoming" || p == "both" }
 
 // ConfigureProtection does not activate or mutate firewall state. Only explicit
@@ -101,6 +103,9 @@ func (m *Evaluation) ProtectionStatus() daemon.ProtectionStatus {
 func (m *Evaluation) ProtectionReadiness(profile string) (daemon.ProtectionStatus, error) {
 	if !validProfile(profile) {
 		return m.ProtectionStatus(), lifecycleError("invalid_request", "profile must be incoming or both")
+	}
+	if phasea.Live != nil && profile != "both" {
+		return m.ProtectionStatus(), lifecycleError("unavailable", receiverProfileReason)
 	}
 	m.mu.Lock()
 	if m.cancel != nil || m.probing {

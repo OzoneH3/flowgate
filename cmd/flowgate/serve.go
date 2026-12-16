@@ -267,7 +267,11 @@ func serveCommand(args []string) error {
 		}
 	}
 	if *udpInterfaces != "" {
-		if err = phasea.Configure(ctx, hostfirewall.PhaseBoundary, *udpInterfaces, *temporaryUDP); err != nil {
+		if err = phasea.Configure(ctx, hostfirewall.PhaseBoundary, *evaluationState, *udpInterfaces, *temporaryUDP); err != nil {
+			return err
+		}
+	} else if *allowProtection || *allowEvaluation {
+		if err := phasea.CheckUnenrolled(); err != nil {
 			return err
 		}
 	}

@@ -192,6 +192,18 @@ func finalizeRetirement() error {
 			return errors.New("owned firewall state is still present")
 		}
 	}
+	if err := checkRetiredConnections(); err != nil {
+		return err
+	}
+	if err := os.Remove(retiredFile); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// An unenrolled Start may proceed after every former exception has aged
+// out. This is observation only. The enrolled gate owns ledger mutation.
+func checkRetiredConnections() error {
 	retired := map[string]bool{}
 	if data, err := os.ReadFile(retiredFile); err == nil {
 		if err = json.Unmarshal(data, &retired); err != nil {
@@ -200,17 +212,20 @@ func finalizeRetirement() error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if retired == nil {
+		return errors.New("invalid UDP receiver retirement ledger")
+	}
+	if len(retired) == 0 {
+		return nil
+	}
 	fs, err := flows()
 	if err != nil {
 		return err
 	}
 	for _, f := range fs {
 		if retired[continuityKey(f)] {
-			return errors.New("retired flow still live; defer incompatible rollback")
+			return errors.New("retired UDP flow still live, keep receiver enrollment or wait for retirement before changing mode")
 		}
-	}
-	if err = os.Remove(retiredFile); err != nil && !os.IsNotExist(err) {
-		return err
 	}
 	return nil
 }

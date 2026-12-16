@@ -6,6 +6,8 @@ import pathlib
 import runpy
 import subprocess
 import time
+import tempfile
+import types
 import unittest
 from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parents[2]
@@ -43,4 +45,44 @@ class LaunchEnvironment(unittest.TestCase):
   self.assertNotIn('FLOWGATE_PROFILE_MANUAL',self.launch({'FLOWGATE_PROFILE_MANUAL':'1'})[2])
  def test_empty_opt_in_is_omitted(self):
   self.assertNotIn('FLOWGATE_PROFILE_DIR',self.launch({'FLOWGATE_PROFILE_DIR':''})[2])
+ def packaged(self,folder,uid=0):
+  original=os.open
+  stat=os.fstat
+  def load(path,*args,**kwargs):
+   return original(folder if path=='/etc/flowgate' else path,*args,**kwargs)
+  def info(fd):
+   st=stat(fd)
+   return types.SimpleNamespace(st_mode=st.st_mode,st_uid=uid,st_size=st.st_size,st_nlink=st.st_nlink)
+  with patch.object(pathlib.Path,'is_file',autospec=True,side_effect=lambda p:p.name=='standalone-release.json'),patch.object(os,'open',side_effect=load),patch.object(os,'fstat',side_effect=info):
+   return self.launch({'FLOWGATE_UDP_RECEIVER_INTERFACES':'untrusted','FLOWGATE_TEMPORARY_UDP':'1'})[1]
+ def test_no_enrollment_by_default_or_environment(self):
+  with tempfile.TemporaryDirectory() as folder:
+   args=self.packaged(folder)
+   self.assertNotIn('--udp-receiver-interfaces',args)
+   self.assertNotIn('--temporary-udp',args)
+ def test_ethernet_enrollment_is_separate_from_permissions(self):
+  with tempfile.TemporaryDirectory() as folder:
+   cfg=pathlib.Path(folder)/'udp-receiver.json'
+   for names,temporary in [(['enp1s0'],False),(['enp1s0'],True),(['enp1s0','enp2s0'],True)]:
+    cfg.write_text(json.dumps({'schema':1,'interfaces':names,'temporary':temporary}))
+    args=self.packaged(folder)
+    self.assertEqual(args[args.index('--udp-receiver-interfaces')+1],','.join(names))
+    self.assertEqual('--temporary-udp' in args,temporary)
+ def test_invalid_or_untrusted_udp_enrollment(self):
+  with tempfile.TemporaryDirectory() as folder:
+   cfg=pathlib.Path(folder)/'udp-receiver.json'
+   valid={'schema':1,'interfaces':['enp1s0'],'temporary':True}
+   for change in [{'schema':True},{'schema':2},{'automatic':True},{'temporary':1},{'temporary':None},{'interfaces':[]},{'interfaces':'eth0'},{'interfaces':['a','a']},{'interfaces':['bad,scope']},{'interfaces':['a','b','c']}]:
+    cfg.write_text(json.dumps({**valid,**change}))
+    with self.assertRaises(SystemExit): self.packaged(folder)
+   for invalid in [json.dumps(valid)[:-1]+',"temporary":true}',json.dumps(valid)+' '*4097,'{}','{']:
+    cfg.write_text(invalid)
+    with self.assertRaises(SystemExit):self.packaged(folder)
+   cfg.write_text(json.dumps(valid))
+   with self.assertRaises(SystemExit):self.packaged(folder,1000)
+   cfg.chmod(0o666)
+   with self.assertRaises(SystemExit):self.packaged(folder)
+   cfg.unlink()
+   cfg.symlink_to('absent')
+   with self.assertRaises(OSError): self.packaged(folder)
 if __name__=='__main__':unittest.main()

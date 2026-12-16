@@ -69,6 +69,14 @@ func TestJournalMatchesSelectedInterfaces(t *testing.T) {
 			}
 			ids[name] = previous
 		}
+		m := manifest{Generation: "0123456789abcdef", StateDir: "/run/sut", NetNS: "net:[7]", Object: "one", IDs: ids, Pair: pair}
+		if !m.matches("/run/sut", "net:[7]", "one", pair) || m.matches("/run/other", "net:[7]", "one", pair) || m.matches("/run/sut", "net:[8]", "one", pair) || m.matches("/run/sut", "net:[7]", "two", pair) || m.matches("/run/sut", "net:[7]", "one", [2]string{"other", pair[1]}) {
+			t.Fatal("mismatched recovery owner")
+		}
+		m.Generation = "0123456789abcdef!"
+		if m.matches("/run/sut", "net:[7]", "one", pair) {
+			t.Fatal("invalid generation")
+		}
 		ids["foreign"] = 42
 		if validInventory(pair, ids) {
 			t.Fatal("unexpected object accepted")
