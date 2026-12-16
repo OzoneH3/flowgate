@@ -554,6 +554,28 @@ body.hide-chart #activityView > #trafficGraph {
   font-variant-numeric: tabular-nums;
 }
 .udp-entry { flex: none; white-space: nowrap; }
+/* Give the recent queue cause priority over the two expandable text fields. */
+.toolbar .queue-health { flex: none; }
+@media (max-width: 1340px) {
+  .toolbar:has(> .queue-health:not([hidden])) .udp-entry,
+  .toolbar .queue-health {
+    max-width: 118px;
+    line-height: 1.15;
+    white-space: normal;
+    text-wrap: balance;
+  }
+}
+@media (max-width: 1220px) {
+  .toolbar .queue-health { max-width: 92px; }
+  /* With two advisories, keep the brand mark and make room for the warnings. */
+  #app .toolbar:has(> #runtimeHealth:not([hidden]) + .queue-health:not([hidden])) .brand {
+    font-size: 0;
+    letter-spacing: 0;
+    gap: 0;
+    padding-inline: 5px 10px;
+  }
+  #app .toolbar:has(> .queue-health:not([hidden])) #search { min-width: 60px; }
+}
 @media (max-width: 1120px) {
   #app > .toolbar { gap: 4px; }
   #app .toolbar #search { min-width: 76px; }

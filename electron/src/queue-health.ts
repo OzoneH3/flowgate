@@ -30,7 +30,7 @@ const counterLabels: Record<string, string> = {
   retained_shutdown_rejections: 'Held packets rejected during shutdown',
   parse_rejections: 'Packets that could not be parsed',
   missing_payload_rejections: 'Queue messages missing packet data',
-  netlink_overflow_notifications: 'Kernel queue overflow notifications',
+  netlink_overflow_notifications: 'Netlink overflow notifications',
   receive_failures: 'Queue receive failures',
   verdict_failures: 'Failures submitting a packet verdict',
   self_tracking_failures: 'Local connection tracking failures',
@@ -103,9 +103,24 @@ export function queueHealthNow(connected: boolean, health?: QueueHealth): string
   return state + details;
 }
 
-export function queueHealthWarning(connected: boolean, health?: QueueHealth): { text: string; title: string } | undefined {
+// The daemon alone decides whether to warn. Recent counts are bucketed,
+// so describe what was recorded without inferring ongoing congestion.
+function recentLabel(key: string, count: string): string {
+  switch (key) {
+    case 'retained_deadline_rejections': return count === '1' ? 'Held packet expired' : 'Held packets expired';
+    case 'retention_capacity_rejections': return 'Packet hold refused';
+    case 'deadline_rejections': return 'Queue deadline elapsed';
+    case 'netlink_overflow_notifications': return 'Recent netlink overflow';
+    case 'attribution_capacity_rejections':
+    case 'census_capacity_rejections':
+    case 'fairness_displacement_rejections': return 'Recent queue limit';
+    default: return 'Recent queue issue';
+  }
+}
+
+export function queueHealthWarning(connected: boolean, health?: QueueHealth): { text: string; title: string; tooltip: string } | undefined {
   if (!connected || !health || health.state === 'ready' || health.state === 'inactive') return undefined;
-  const lines = [health.state === 'pressure' ? 'Queue snapshot'
+  const lines = [health.state === 'pressure' ? 'Queue snapshot from when you opened this dialog'
     : health.malformed ? 'The GUI could not read the queue diagnostics returned by the daemon.'
     : 'The daemon reports that queue diagnostics are unavailable.'];
   if (health.sampled_at) lines.push('Sample taken: ' + localTime(health.sampled_at));
@@ -139,5 +154,25 @@ export function queueHealthWarning(connected: boolean, health?: QueueHealth): { 
     if (s.saturated) lines.push('At least one session total has reached its reporting limit.');
   }
   lines.push('', 'Rejections count packet attempts, not confirmed kernel drops. Netlink overflow notifications do not give a lost-packet count. Accounting coverage gaps are separate.');
-  return { text: health.state === 'pressure' ? 'Queue pressure / errors' : 'Queue health unavailable', title: lines.join('\n') };
+  const title = lines.join('\n');
+  if (health.state !== 'pressure') {
+    return { text: 'Queue health unavailable', title, tooltip: 'Queue health unavailable. Open queue diagnostics for details.' };
+  }
+
+  // A state-only response and older daemons cannot identify a recent cause.
+  // Never pick a cause from totals, ended sessions or a different active queue.
+  const active = sessions.filter(s => !s.stopped_at);
+  const current = active.length === 1 ? active[0] : undefined;
+  const recent = current?.recent_counters ?? {};
+  const keys = Object.keys(recent).filter(k => recent[k] !== '0');
+  const text = keys.length === 1 ? recentLabel(keys[0], recent[keys[0]])
+    : keys.length > 1 ? 'Recent queue issues' : 'Recent queue issue';
+  const hints = [queueHealthNow(true, health)];
+  if (current?.last_issue_at) hints.push('Last issue: ' + localTime(current.last_issue_at));
+  if (health.sampled_at) hints.push('Sample taken: ' + localTime(health.sampled_at));
+  if (keys.length) hints.push('About the last 30 seconds', ...counterLines(recent).slice(0, 3));
+  if (keys.length > 3) hints.push('More causes in queue diagnostics.');
+  if (keys.includes('retained_deadline_rejections')) hints.push('Expired packets cannot be released. The app may need to retry.');
+  hints.push('Open queue diagnostics');
+  return { text, title, tooltip: hints.join('\n') };
 }

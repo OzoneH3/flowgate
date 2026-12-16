@@ -1336,7 +1336,7 @@ function updateFirewallStatus() {
     const warning = queueHealthWarning(!!state?.control.connected, state?.control.queueHealth);
     queue.hidden = !warning;
     queue.textContent = warning?.text || '';
-    queue.title = warning ? 'Open queue diagnostics' : '';
+    queue.title = warning?.tooltip ?? '';
   }
   const queueLive = document.getElementById('queueDiagnosticsLive');
   if (queueLive) {

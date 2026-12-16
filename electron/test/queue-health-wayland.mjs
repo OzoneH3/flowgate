@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { _electron } from 'playwright-core';
+import { resizeDashboard, waylandDashboard } from './wayland-window.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const run = fs.mkdtempSync(path.join(root, '.workspace/queue-health-'));
@@ -42,18 +43,26 @@ try {
       '--observer', endpoint, '--control', endpoint],
     env: { ...process.env, XDG_CACHE_HOME: path.join(run, 'cache') },
   });
-  const page = await app.firstWindow();
-  await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'FlowGate')?.show(),
-  );
-  await page.setViewportSize({ width: 1280, height: 656 });
+  const page = await waylandDashboard(app);
+  await resizeDashboard(app, page, 1280, 656);
   const badge = page.locator('.toolbar > #queueHealth');
   const udp = page.locator('#extendedBadge');
   await badge.waitFor({ state: 'visible', timeout: 10000 });
-  assert.equal(await badge.textContent(), 'Queue pressure / errors');
-  assert.equal(await badge.getAttribute('title'), 'Open queue diagnostics');
+  assert.equal(await badge.textContent(), 'Queue deadline elapsed');
+  const tip = await badge.getAttribute('title');
+  assert.match(tip, /Packet decision deadline elapsed: 1 packet/);
+  assert.match(tip, /Last issue:/);
+  assert.match(tip, /Open queue diagnostics/);
+  assert.doesNotMatch(tip, /overflow notifications/);
+  await page.waitForFunction(() => document.getElementById('extendedBadge')?.textContent === 'UDP measurement: Unavailable');
   const udpBounds = await udp.boundingBox();
   assert.ok((await badge.boundingBox()).x >= udpBounds.x + udpBounds.width);
+  await resizeDashboard(app, page, 800, 550);
+  await page.waitForFunction(() => document.getElementById('extendedBadge')?.textContent.startsWith('UDP bytes'));
+  assert.ok(await badge.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight),
+    'the complete warning must fit at the minimum dashboard width');
+  const search = await page.locator('#search').boundingBox();
+  assert.ok(search.width >= 60 && search.x + search.width <= 800);
   const tabs = page.locator('.tabs');
   const tabsTop = (await tabs.boundingBox()).y;
   await badge.click();
@@ -64,7 +73,7 @@ try {
   assert.match(text, /Last issue:/);
   assert.match(text, /About the last 30 seconds\s*Packet decision deadline elapsed: 1 packet/);
   assert.match(text, /Packet decision deadline elapsed: 3 packets/);
-  assert.match(text, /Kernel queue overflow notifications: 2 notifications/);
+  assert.match(text, /Netlink overflow notifications: 2 notifications/);
   assert.match(text, /Recorded totals since this queue started/);
   const captured = diagnostics.locator('.queue-diagnostics-details');
   const snapshot = await captured.textContent();
@@ -75,6 +84,8 @@ try {
   await diagnostics.getByRole('button', { name: 'Close' }).click();
   await diagnostics.waitFor({ state: 'hidden' });
   assert.equal((await tabs.boundingBox()).y, tabsTop);
+  // The dialog dispatches close after it becomes hidden.
+  await page.waitForFunction(() => document.activeElement?.id === 'extendedBadge', null, { timeout: 3000 });
   console.log('PASS queue diagnostics open after UDP and remain readable after recovery on Wayland', run);
 } finally {
   if (app) await app.evaluate(({ app }) => app.exit()).catch(() => {});

@@ -8,7 +8,7 @@ test('queue warning is connected-only and clears independently of cumulative tot
  assert.equal(queueHealthWarning(false,h),undefined);assert.equal(queueHealthWarning(true,{...h,state:'ready'}),undefined);assert.equal(queueHealthWarning(true,{...h,state:'inactive'}),undefined);assert.equal(parseQueueHealth(undefined),undefined);
 });
 test('ordinary queue health has no invented machine detail',()=>{
- const h=parseQueueHealth({state:'pressure',sampled_at:now});assert.equal(h.sessions,undefined);assert.match(queueHealthWarning(true,h).text,/Queue pressure/);
+ const h=parseQueueHealth({state:'pressure',sampled_at:now});assert.equal(h.sessions,undefined);assert.equal(queueHealthWarning(true,h).text,'Recent queue issue');
 });
 test('queue diagnostics distinguish recent causes, session totals and live recovery', () => {
  const key = 'attribution_capacity_rejections';
@@ -48,4 +48,67 @@ test('bad diagnostics never reject connection or imply readiness',()=>{
 
 test('malformed JSON objects cannot invoke string coercion or inherit counter units',()=>{
  for (const raw of [{...admin,state:{toString:1}},{...admin,counter_units:{deadline_rejections:{toString:1}}},{...admin,sessions:[{...admin.sessions[0],direction:{toString:1}}]},{...admin,sessions:[{...admin.sessions[0],counters:{toString:'1'}}]}]) assert.equal(parseQueueHealth(raw).state,'unavailable');
+});
+
+function live(recent, extra = {}) {
+  const keys = Object.keys(recent);
+  const counters = {...admin.sessions[0].counters, ...recent};
+  const units = {...admin.counter_units, ...Object.fromEntries(keys.map(k => [k, admin.counter_units[k] ?? 'packets']))};
+  return parseQueueHealth({...admin, counter_units: units, sessions: [{
+    ...admin.sessions[0], counters, recent_counters: recent, last_issue_at: now,
+    gauges: {attribution_packets: 0, retained_packets: 0}, saturated: false, ...extra,
+  }]});
+}
+test('two hold expiries with empty gauges stay visible and do not imply overflow', () => {
+  const h = live({retained_deadline_rejections: '2'});
+  const w = queueHealthWarning(true, h);
+  assert.equal(w.text, 'Held packets expired');
+  assert.match(w.tooltip, /Held-packet deadline elapsed: 2 packets/);
+  assert.match(w.tooltip, /Last issue: /);
+  assert.match(w.tooltip, /Sample taken: /);
+  assert.match(w.tooltip, /No packets in owner lookup/);
+  assert.match(w.tooltip, /retry/);
+  assert.doesNotMatch(w.tooltip, /overflow|saturation|loss/i);
+  assert.match(w.title, /Netlink overflow notifications: 2 notifications/);
+  assert.match(w.title, /when you opened/);
+  assert.equal(queueHealthWarning(true, live({retained_deadline_rejections:'1'})).text, 'Held packet expired');
+  assert.equal(queueHealthWarning(true, {...h, state:'ready'}), undefined);
+});
+test('recent causes stay distinct without promoting history, a gauge or an ended session', () => {
+  for (const [k,expected] of [
+    ['retention_capacity_rejections','Packet hold refused'],
+    ['attribution_capacity_rejections','Recent queue limit'],
+    ['deadline_rejections','Queue deadline elapsed'],
+    ['netlink_overflow_notifications','Recent netlink overflow'],
+    ['receive_failures','Recent queue issue'],
+    ['unknown_counter','Recent queue issue'],
+  ]) assert.equal(queueHealthWarning(true, live({[k]:'1'})).text, expected);
+  const a = live({retained_deadline_rejections:'2'});
+  const b = live({netlink_overflow_notifications:'2'});
+  const ended = {...b.sessions[0], stopped_at:now};
+  const old = queueHealthWarning(true,{...a,sessions:[ended,...a.sessions]});
+  assert.equal(old.text,'Held packets expired');
+  assert.doesNotMatch(old.tooltip,/overflow/);
+  const mixed = queueHealthWarning(true,live({retained_deadline_rejections:'2',netlink_overflow_notifications:'1'}));
+  assert.equal(mixed.text,'Recent queue issues');
+  assert.match(mixed.tooltip,/Netlink overflow notifications: 1 notification/);
+  assert.match(mixed.tooltip,/Held-packet deadline elapsed: 2 packets/);
+  for (const s of [parseQueueHealth(admin),live({}),{...a,sessions:[ended]},{...a,sessions:[...a.sessions,...b.sessions]}]) {
+    const w=queueHealthWarning(true,s);
+    assert.equal(w.text,'Recent queue issue');
+    assert.doesNotMatch(w.tooltip,/packets expired|overflow notifications/i);
+  }
+  assert.equal(queueHealthWarning(true,live({deadline_rejections:'18446744073709551615'})).tooltip.includes(18446744073709551615n.toLocaleString()),true);
+});
+test('summary-only, absent, malformed and disconnected diagnostics do not invent cause details', () => {
+  const h=parseQueueHealth({state:'pressure',sampled_at:now});
+  const w=queueHealthWarning(true,h);
+  assert.equal(w.text,'Recent queue issue');
+  assert.match(w.tooltip,/30 seconds/);
+  assert.doesNotMatch(w.tooltip,/held|expired|Queue 101|Last issue/);
+  assert.equal(queueHealthWarning(false,h),undefined);
+  assert.equal(queueHealthWarning(true,undefined),undefined);
+  const bad=queueHealthWarning(true,parseQueueHealth({state:'pressure',sampled_at:now,sessions:42}));
+  assert.equal(bad.text,'Queue health unavailable');
+  assert.match(bad.tooltip,/unavailable/i);
 });

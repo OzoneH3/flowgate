@@ -5,10 +5,12 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { _electron } from 'playwright-core';
+import { resizeDashboard, waylandDashboard } from './wayland-window.mjs';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const run = fs.mkdtempSync(path.join(root, '.workspace/header-ui-'));
 const endpoint = path.join(run, 'api');
+const monitor = path.join(run, 'obs');
 const gui = path.join(run, 'electron');
 const revision = 'ab'.repeat(20);
 fs.cpSync(path.join(root, 'electron/dist'), path.join(gui, 'dist'), { recursive: true });
@@ -66,20 +68,18 @@ const serve = (readonly) => net.createServer((socket) => socket.once('data', (da
 }));
 const control = serve(false), observer = serve(true);
 await new Promise((resolve) => control.listen(endpoint, resolve));
-await new Promise((resolve) => observer.listen(endpoint + '.monitor', resolve));
+await new Promise((resolve) => observer.listen(monitor, resolve));
 
 let app;
 try {
   app = await _electron.launch({
     chromiumSandbox: true,
-    args: ['--ozone-platform=wayland', gui, '--observer', endpoint + '.monitor', '--control', endpoint],
+    args: ['--ozone-platform=wayland', gui, '--observer', monitor, '--control', endpoint],
     env: { ...process.env, XDG_CACHE_HOME: path.join(run, 'cache') },
   });
-  const page = await app.firstWindow();
+  const page = await waylandDashboard(app);
   page.setDefaultTimeout(10000);
-  await app.evaluate(({ BrowserWindow }) =>
-    BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'FlowGate')?.show(),
-  );
+  await resizeDashboard(app, page, 1280, 656);
   const firewallBadge = page.locator('#firewallMenuStatus[aria-label="Firewall: Both"]');
   await firewallBadge.waitFor();
   assert.equal(await page.locator('.toolbar').getByText(revision.slice(0, 7)).count(), 0);
@@ -173,7 +173,7 @@ try {
   partial = true;
   await page.locator('#extendedBadge[aria-label="UDP measurement: On (partial)"]').waitFor();
   assert.equal(await udpMenu.textContent(), 'UDP measurement: On (partial)');
-  await page.setViewportSize({ width: 800, height: 550 });
+  await resizeDashboard(app, page, 800, 550);
   await page.locator('#firewallMenuStatus').click();
   const firewallPanel = await page.locator('#controlMenu > .menu-panel').boundingBox();
   assert.ok(firewallPanel.x >= 0 && firewallPanel.x + firewallPanel.width <= 800);

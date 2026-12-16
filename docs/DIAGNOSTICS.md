@@ -73,13 +73,20 @@ packet queue counters recorded at the same time.
 If **Cleanup** says `unconfirmed`, keep local access available and follow
 the [recovery instructions](STANDALONE-RELEASE.md#recovery-and-removal).
 
-## Queue pressure
+## Queue diagnostics
 
-**Queue pressure / errors** indicates recent rejections or I/O errors in
-an active queue. The recent window is 30 seconds. Administrators can
-inspect `queue_health` for counters and the queue generation. Userspace
-counts do not measure kernel queue depth. A cleared warning leaves earlier
-decisions unchanged. Check the log at the time of the symptom.
+The toolbar reports queue issues recorded in roughly the last 30 seconds.
+**Held packets expired** means a decision came too late for those packets.
+The application may need to retry. **Packet hold refused** means the queue
+could not keep another packet. **Recent queue issue** appears when the
+daemon reports an issue without a specific cause the client can show.
+
+Open the warning to compare the captured counters with the live status.
+The live status can recover while the snapshot stays open. Administrators
+can inspect `queue_health` for counters and the queue generation.
+Rejection counts describe packet attempts. An overflow notification
+does not tell you how many packets were lost. Check the log at the time
+of the symptom.
 
 ### Measuring a slowdown
 
