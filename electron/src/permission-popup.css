@@ -173,6 +173,19 @@ footer {
   line-height: 1.2;
 }
 #requestApplication:focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+#requestIdentity, #requestIdentity .nl-cell, #requestApplication { min-width: 0; }
+#requestApplication strong {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  unicode-bidi: isolate;
+}
+#requestMore dd { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+#requestIdentity .nl-owner:has(.nl-owner-name) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .application-icon {
   display: grid;
   place-items: center;
@@ -323,6 +336,69 @@ footer {
   gap: 6px;
 }
 #requestCard.reported-wine-request #decisionActions button { min-width: 0; }
+
+/* Preserve the full application and executable in Details. In the compact
+   editor, keep a long name from pushing every other scope off screen. */
+#requestCard #rememberPanel label:has([data-field="application"]) .scope-value,
+#requestCard #fieldApplication .nl-link {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 440px) {
+  #app .prompt-heading { gap: 5px; padding: 6px 9px; }
+  #app .prompt-heading strong { font-size: 13px; padding-left: 24px; }
+  #app #promptPending { font-size: 12px; }
+  #app #requestCard #rememberPanel .remember-field:has(.scope-value) {
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 2px 8px;
+  }
+  #app #rememberPanel .scope-value { grid-column: 2; }
+  #app #requestApplication { font-size: 20px; gap: 8px; }
+  #app .application-icon { width: 30px; height: 30px; font-size: 18px; }
+  #app .application-icon img { width: 24px; height: 24px; }
+  #app #requestMore .connection-fields { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  #app #requestMore dd { margin-bottom: 5px; }
+}
+/* When the native minimum or high zoom leaves no room behind a fixed
+   footer, let the entire document scroll in keyboard order. */
+@media (max-height: 340px), (max-width: 310px), (max-width: 440px) and (max-height: 370px) {
+  #app .prompt-shell { display: block; overflow: auto; overflow-wrap: anywhere; }
+  #app #promptBody { overflow: visible; padding: 8px; }
+  #app .prompt-shell footer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'status' 'context' 'queue';
+    padding: 8px;
+  }
+  #app .prompt-shell footer::after { display: none; }
+  #app #decisionActions { position: static; background: none; margin-block: 6px; }
+  #app #decisionActions button { overflow-wrap: anywhere; }
+  #app #promptQueueControls { margin: 0; }
+  #app #promptLeaseDuration, #app #forAWhileDurationWrap { min-width: 0; }
+}
+@media (max-width: 310px) {
+  #app .prompt-heading { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  #app #promptPending { margin: 0; grid-row: 2; grid-column: 1 / -1; }
+  #app #closePrompt { grid-column: 2; grid-row: 1; }
+  #app #requestCard {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'identity' 'pid' 'direction' 'destination' 'status' 'connection'
+      'more' 'details' 'options' 'network' 'onceNote' 'leaseNote' 'remember' 'reconcile' 'future' 'decisions';
+  }
+  #app #requestCard::before, #app #connectionFields::before, #app #connectionFields::after { display: none; }
+  #app #connectionFields:not([hidden]) { display: block; padding: 0; margin: 0; }
+  #app #connectionFields :is(#fieldLocal, #fieldRemote, .nl-port-label) { display: block; }
+  #app #connectionFields :is(.nl-port-group, .nl-address) { display: flex; flex-wrap: wrap; }
+  #app #connectionHeader { flex-wrap: wrap; }
+  #app #requestApplication { font-size: 16px; }
+  #app #decisionActions { grid-template-columns: minmax(0, 1fr); }
+  #app #promptEndpoint > span, #app .details-head { display: block; }
+  #app #promptEndpoint bdi { display: block; }
+  #app #rememberPanel { padding-inline: 5px; }
+}
 .reported-wine-paths { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; }
 .reported-wine-paths dd { overflow-wrap: anywhere; }
 #requestCard.reported-wine-request .nl-fields dd { min-width: 0; overflow-wrap: anywhere; }

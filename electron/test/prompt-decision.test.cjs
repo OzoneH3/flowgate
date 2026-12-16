@@ -348,6 +348,10 @@ class El {
   get textContent() {
     return this.text + this.children.map((c) => c.textContent).join('');
   }
+  prepend(node) {
+    node.parent = this;
+    this.children.unshift(node);
+  }
   append(...nodes) {
     for (let n of nodes) {
       if (typeof n === 'string') {
@@ -387,6 +391,41 @@ function card(over = {}, options = {}) {
     byId = (id) => all.find((n) => n.id === id);
   return { root, all, byId, e };
 }
+
+test('permission names keep normal typography and disambiguate long Unicode suffixes', () => {
+  const { compactName } = require('../dist/test/prompt-card.cjs');
+  const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const fits = value => Array.from(graphemes.segment(value)).length <= 32;
+  assert.equal(compactName('Atlas Sync', fits), 'Atlas Sync');
+  const head = '🧑🏽‍💻e\u0301東京'.repeat(50);
+  const left = compactName(head + 'West.exe', fits);
+  const right = compactName(head + 'East.exe', fits);
+  assert.notEqual(left, right);
+  for (const [result, suffix] of [[left, 'West.exe'], [right, 'East.exe']]) {
+    assert.ok(fits(result));
+    assert(result.startsWith('🧑🏽‍💻e\u0301東京') && result.includes('…') && result.endsWith(suffix));
+    for (const { segment } of graphemes.segment(result.split('…')[0]))
+      assert(['🧑🏽‍💻', 'e\u0301', '東', '京'].includes(segment));
+  }
+});
+
+test('Details retains application names, executable paths, Wine prefixes and IPv6 endpoints', () => {
+  for (const kind of ['native', 'wine']) {
+    const name = 'Data'.repeat(128) + '東京-WEST' + (kind === 'wine' ? '.exe' : '');
+    const application = { kind, key: 'independent', name, revision: 'r',
+      executable: '/opt/' + 'very-long/'.repeat(60) + name, prefix: kind === 'wine' ? '/prefix/α' : undefined };
+    const base = awaitingEvent();
+    const remote = '[2001:db8:31ab:42cd:53ef:6400:7511:8622]:65432';
+    const { byId } = card({ attribution: { ...base.attribution, application,
+      owners: [{ ...base.attribution.owners[0], application, executable: application.executable }] },
+      flow: { ...base.flow, remote } },
+      { popup: true, name, forAWhileDurations: [60] });
+    assert.equal(byId('requestFullName').textContent, name);
+    assert.equal(byId('requestExecutable').textContent, application.executable);
+    assert(byId('requestMore').textContent.includes(remote));
+    if (application.prefix) assert(byId('requestMore').textContent.includes(application.prefix));
+  }
+});
 
 test('compact card: first view is short, everything technical behind one Details', () => {
   const { root, all, byId, e } = card();

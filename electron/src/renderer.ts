@@ -77,7 +77,7 @@ import {
   wineRetryOffer,
   shortError,
 } from './prompt-decision';
-import { buildRequestCard } from './prompt-card';
+import { buildRequestCard, observeRequestName } from './prompt-card';
 import { localPairView, pairSignature } from './local-pair';
 import { splitPreview } from './prompt-summary';
 import { ZONE_CAPABILITY, zoneLabel, type NetworkZone } from './network-zones';
@@ -821,6 +821,7 @@ let promptLayoutReady = false;
 let layoutFrame: number | undefined;
 let layoutFallback: ReturnType<typeof setTimeout> | undefined;
 let lastPromptLayout = '';
+let lastNaturalHeight: number | undefined;
 let layoutSequence = 0;
 let layoutRetry: ReturnType<typeof setTimeout> | undefined;
 let layoutRetryMs = 100;
@@ -838,11 +839,14 @@ function measurePrompt() {
     const padding = getComputedStyle(body);
     // Keep reporting input releases during handoff, but a placeholder with
     // no request has no useful geometry for the native window.
-    const height = currentEvent()
-      ? Math.ceil(shell.getBoundingClientRect().height - body.getBoundingClientRect().height +
-          $('requestDetails').getBoundingClientRect().height +
-          (parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom)) * promptZoom)
-      : null;
+    // At very high zoom the entire shell scrolls. Its viewport height is
+    // then a user constraint, not a new preferred height for the compositor.
+    const scrolling = getComputedStyle(shell).display === 'block';
+    const height = !currentEvent() ? null : scrolling ? lastNaturalHeight ?? shell.clientHeight
+      : Math.ceil(shell.getBoundingClientRect().height - body.getBoundingClientRect().height +
+        $('requestDetails').getBoundingClientRect().height +
+        (parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom)) * promptZoom);
+    if (!scrolling && height) lastNaturalHeight = height;
     const keysDown = [...promptKeysDown].sort();
     const reviewingRule = rememberOn && popupRuleEdited;
     const signature = height + ':' + pointerDown + ':' + keysDown.join(',') + ':' + reviewingRule;
@@ -2366,6 +2370,7 @@ function canReviewWineRetries(e: ViewEvent | undefined, scope?: string) {
     wineRetryOffer(e, scope, state.control.serverNow || Date.now());
 }
 let selectedInstance = '';
+let stopNameObserver: (() => void) | undefined;
 function selectRequest(id: string) {
   selectedRequest = id;
   selectedInstance = '';
@@ -2519,6 +2524,8 @@ function renderRequests() {
     const previousWineScope = requestChanged ? undefined : $<HTMLSelectElement>('wineAllowScope')?.value;
     container.dataset.generation = state.control.generation ?? '';
     container.dataset.eventId = e?.id ?? '';
+    stopNameObserver?.();
+    stopNameObserver = undefined;
     container.replaceChildren();
     if (!promptID && requestChanged) container.scrollTop = 0;
     const popupDuration = $('promptLeaseDuration');
@@ -2564,6 +2571,7 @@ function renderRequests() {
         },
       }),
     );
+    stopNameObserver = observeRequestName(container);
     if (popupContext) {
       $('promptLocalAddress').textContent = e.flow.local || 'Unavailable';
       $('promptPeerAddress').textContent = e.flow.remote || 'Unavailable';

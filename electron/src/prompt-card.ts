@@ -63,6 +63,67 @@ function section(parent: HTMLElement, title: string, key: string, open = false) 
   parent.append(box);
   return { box, list };
 }
+
+// Keep distinguishing suffixes, including extensions and variant names.
+// Measure in the real font and split only at Unicode grapheme boundaries.
+export function compactName(name: string, fits: (value: string) => boolean) {
+  if (fits(name)) return name;
+  const parts = Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(name), p => p.segment);
+  let low = 0, high = parts.length - 1, best = '…';
+  while (low <= high) {
+    const count = (low + high) >>> 1;
+    const tail = Math.ceil(count * .4);
+    const candidate = parts.slice(0, count - tail).join('') + '…' + parts.slice(parts.length - tail).join('');
+    if (fits(candidate)) {
+      best = candidate;
+      low = count + 1;
+    } else high = count - 1;
+  }
+  return best;
+}
+
+// The desktop name can arrive after the initial render. Keep the metadata
+// label, accessible name and tooltip in sync without another artwork lookup.
+export function observeRequestName(container: HTMLElement) {
+  const heading = container.querySelector<HTMLElement>('#requestApplication')!;
+  const label = heading.querySelector('strong')!;
+  const displayed = container.querySelector<HTMLElement>('#requestDisplayedName')!;
+  const identity = container.querySelector<HTMLElement>('#requestFullName')!;
+  const path = label.title;
+  let full = label.textContent || '';
+  let size = '';
+  const fit = () => {
+    const width = label.clientWidth;
+    if (!width) return;
+    const line = parseFloat(getComputedStyle(label).lineHeight);
+    const key = width + '/' + line;
+    if (size === key || !Number.isFinite(line)) return;
+    size = key;
+    changes.disconnect();
+    label.textContent = compactName(full, value => {
+      label.textContent = value;
+      return label.scrollHeight <= Math.ceil(2 * line) + 1 && label.scrollWidth <= width + 1;
+    });
+    heading.toggleAttribute('data-shortened', label.textContent !== full);
+    changes.observe(label, { childList: true });
+  };
+  const refresh = () => {
+    full = label.textContent || '';
+    heading.setAttribute('aria-label', full);
+    label.title = [full, path !== full && path].filter(Boolean).join('\n');
+    displayed.textContent = full;
+    displayed.hidden = full === identity.textContent;
+    displayed.previousElementSibling!.toggleAttribute('hidden', displayed.hidden);
+    size = '';
+    fit();
+  };
+  const changes = new MutationObserver(refresh);
+  changes.observe(label, { childList: true });
+  const resize = new ResizeObserver(fit);
+  resize.observe(label);
+  refresh();
+  return () => { resize.disconnect(); changes.disconnect(); };
+}
 export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const p = connectionPresentation(e.flow),
     protocol = e.flow.protocol.toUpperCase(),
@@ -278,10 +339,14 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   if (e.flow.netns) row(conn, 'Namespace', e.flow.netns);
   row(conn, 'Deadline', e.deadline);
 
-  const app = section(details, 'Application', 'application').list;
-  row(app, reported ? 'Executable reported by Wine' : 'Executable', reported?.executable || e.attribution.application?.executable || 'Unavailable');
-  if (reported?.prefix) row(app, 'Wine prefix', reported.prefix);
-  if (e.attribution.permission_target?.prefix) row(app, 'Prefix', e.attribution.permission_target.prefix);
+  const app = section(details, 'Application', 'application', true).list;
+  const identity = reported || e.attribution.application;
+  row(app, reported ? 'Reported name' : 'Name', identity?.name || 'Unavailable', 'requestFullName');
+  row(app, 'Displayed as', summary.title, 'requestDisplayedName');
+  row(app, reported ? 'Executable reported by Wine' : 'Executable', identity?.executable || 'Unavailable', 'requestExecutable');
+  if (identity?.prefix) row(app, 'Wine prefix', identity.prefix);
+  const prefix = e.attribution.permission_target?.prefix;
+  if (prefix && prefix !== identity?.prefix) row(app, 'Prefix', prefix);
   row(
     app,
     'Process',
@@ -486,7 +551,10 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   more.onclick = () => {
     const open = details.hidden === true;
     toggle(open);
-    if (open) back.focus({ preventScroll: !!o.popup });
+    if (open) {
+      back.focus();
+      if (o.popup) details.scrollIntoView({ block: 'start' });
+    }
     o.onDetails?.(open);
   };
   back.onclick = () => {

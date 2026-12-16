@@ -988,17 +988,61 @@ async function verifyPolish(app, requestWindow) {
   const heading = prompt.getByRole('heading', { name, level: 1 });
   await heading.waitFor();
   await prompt.waitForFunction(() => document.activeElement?.id === 'requestApplication' && document.hasFocus());
+  const fitted = await heading.locator('strong').evaluate((label) => ({
+    text: label.textContent, title: label.title, width: label.scrollWidth - label.clientWidth,
+    lines: label.clientHeight / parseFloat(getComputedStyle(label).lineHeight),
+  }));
+  assert(fitted.text.includes('…') && fitted.text.endsWith('Synchronization'));
+  assert(fitted.title.includes(name) && fitted.title.includes(second.attribution.application.executable));
+  assert(fitted.width <= 1 && fitted.lines <= 2.05);
   assert.equal(await heading.getAttribute('aria-describedby'), 'promptEndpoint');
   assert.equal(await prompt.locator('#promptPeerAddress').innerText(), second.flow.remote);
   assert.equal(await duration.inputValue(), 'once');
   assert.equal(decisions.length, 0);
   assert(events.some((event) => event.id === second.id && event.state === 'awaiting-decision'));
   await captureCard('keyboard-next.png');
+  await prompt.locator('#detailsToggle').focus();
+  await prompt.keyboard.press('Enter');
+  assert.equal(await prompt.locator('#requestFullName').innerText(), name);
+  assert.equal(await prompt.locator('#requestExecutable').innerText(), second.attribution.application.executable);
+  await prompt.locator('#requestFullName').scrollIntoViewIfNeeded();
+  assert(await prompt.locator('#requestFullName').isVisible());
+  assert(await prompt.locator('#promptBody').evaluate((el) => el.scrollWidth <= el.clientWidth));
+  await prompt.locator('#detailsBack').focus();
+  await prompt.keyboard.press('Enter');
+  assert(await heading.isVisible());
   await verifyDurations(second.flow);
   const capture = await captureCard('long-ipv6-durations.png');
   if (polish === 'scaled') {
     assert(capture.readUInt32BE(16) <= dims.screen[0] && capture.readUInt32BE(20) <= dims.screen[1],
       'the settled card must fit the scaled output');
+  } else {
+    // At the minimum native size the entire document must scroll. Verify
+    // actual focus targets, including the controls that start below the fold.
+    const original = await native.evaluate(w => w.getContentSize());
+    for (const factor of [1, 1.25, 1.5, 2]) {
+      await native.evaluate((w, factor) => w.webContents.setZoomFactor(factor), factor);
+      await native.evaluate(w => w.setContentSize(320, 180));
+      await prompt.waitForFunction(z => Math.abs(innerWidth * z - 320) <= 1 &&
+        Math.abs(innerHeight * z - 180) <= 1, factor);
+      for (const id of ['detailsToggle', 'allow', 'block', 'allowForAWhile', 'blockForAWhile', 'dismiss', 'forAWhileDuration']) {
+        const reachable = await prompt.locator('#' + id).evaluate(el => {
+          el.focus();
+          el.scrollIntoView({ block: 'center' });
+          const r = el.getBoundingClientRect();
+          const shell = el.closest('.prompt-shell');
+          return document.activeElement === el && shell.scrollWidth <= shell.clientWidth + 1 &&
+            r.left >= 0 && r.right <= innerWidth + 1 && r.height <= innerHeight &&
+            el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        });
+        assert(reachable, id + ' is accessible at ' + factor);
+      }
+    }
+    await native.evaluate((w, [width, height]) => {
+      w.webContents.setZoomFactor(1);
+      w.setContentSize(width, height);
+    }, original);
+    await prompt.waitForFunction(() => devicePixelRatio === 1 && innerWidth > 320);
   }
 
   await main.locator('#requestsTab').click();

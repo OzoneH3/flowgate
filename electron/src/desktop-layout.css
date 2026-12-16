@@ -337,12 +337,22 @@ body.hide-chart #activityView > #trafficGraph {
 }
 #requestsView .nl-cell { min-width: 0; overflow-wrap: anywhere; }
 #requestsView .request-panel-identity .compact-application { margin: 0; gap: 8px; }
+#requestsView .request-panel-identity .nl-cell { flex: 1; }
 #requestsView .request-panel-identity .compact-application strong {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  unicode-bidi: isolate;
   font-size: 16px;
   font-weight: 700;
   white-space: normal;
   overflow-wrap: anywhere;
 }
+#requestsView #requestMore dd { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #requestsView .request-panel-identity .application-icon {
   --fg-icon-size: 24px;
   flex: 0 0 24px;
