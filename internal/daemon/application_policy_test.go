@@ -3,6 +3,7 @@ package daemon
 import (
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
+	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -12,6 +13,73 @@ func appPolicyDraft(direction, action string) ObservedDraft {
 	zero := uint16(0)
 	expiry := time.Time{}
 	return ObservedDraft{Direction: direction, Protocol: "*", Action: action, RemoteAddress: "*", LocalPort: &zero, RemotePort: &zero, Expires: &expiry, ApplicationPolicy: true}
+}
+
+func TestApplicationSetterRuleCapacity(t *testing.T) {
+	for _, count := range []int{255, 256} {
+		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			a, _, _, _ := observedAPI(t)
+			old := requirePreview(t, a, appPolicyDraft("outgoing", "allow")).Rule
+			old.Version, old.Priority = 7, 125
+			expected := make(map[string]policy.Rule, count)
+			rules := []policy.Rule{old}
+			for i := 1; i < count; i++ {
+				scoped := old
+				scoped.ID, scoped.Filter.RemotePort = fmt.Sprintf("other-%03d", i), uint16(10000+i)
+				rules = append(rules, scoped)
+				expected[scoped.ID] = scoped
+			}
+			if err := a.s.Replace(rules); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.e.SetRules(rules); err != nil {
+				t.Fatal(err)
+			}
+
+			deny := appPolicyDraft("outgoing", "block")
+			p := requirePreview(t, a, deny)
+			if p.Replaces == nil || *p.Replaces != (RuleVersionRef{old.ID, old.Version}) {
+				t.Fatalf("wrong replacement: %+v", p.Replaces)
+			}
+			want := old
+			want.Action, want.Version = "block", old.Version+1
+			expected[old.ID] = want
+			for _, replay := range []bool{false, true} {
+				r := callResponse(a.path, saveRequest(a, p, deny))
+				if r.Error != "" || r.Replayed != replay || r.SavedRule == nil || *r.SavedRule != want {
+					t.Fatalf("replay=%v: saved %+v, error %s", replay, r.SavedRule, r.Error)
+				}
+			}
+			stored, err := a.s.Load()
+			if err != nil || len(stored) != count {
+				t.Fatalf("reloaded %d rules: %v", len(stored), err)
+			}
+			for _, rule := range stored {
+				if rule != expected[rule.ID] {
+					t.Fatalf("unexpected stored rule: %+v", rule)
+				}
+			}
+
+			// A new direction needs a slot. Saving it must also prevent
+			// another previously reviewed creation from exceeding the limit.
+			in := appPolicyDraft("incoming", "allow")
+			scoped := observedDraft("incoming")
+			if count == 255 {
+				pending := requirePreview(t, a, scoped)
+				create := requirePreview(t, a, in)
+				if r := callResponse(a.path, saveRequest(a, create, in)); create.Replaces != nil || r.Error != "" || r.SavedRule == nil {
+					t.Fatalf("last slot: %+v", r)
+				}
+				assertCode(t, callResponse(a.path, saveRequest(a, pending, scoped)), "limit_exceeded")
+			} else {
+				assertCode(t, callResponse(a.path, previewRequest(a, in)), "limit_exceeded")
+			}
+			assertCode(t, callResponse(a.path, previewRequest(a, scoped)), "limit_exceeded")
+			if got, err := a.s.Load(); err != nil || len(got) != 256 {
+				t.Fatalf("final inventory: %d rules, %v", len(got), err)
+			}
+		})
+	}
 }
 
 // NetLimiter Blocker: Application → Out → Allow means all outgoing connections of

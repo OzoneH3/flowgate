@@ -267,9 +267,6 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 	if len(e.creationPreviews) >= 256 || own >= 16 {
 		return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Outstanding preview/receipt capacity reached; wait for expiry")
 	}
-	if len(e.rules) >= 256 {
-		return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Rule capacity reached")
-	}
 	candidate := policy.Rule{ShareWithRoot: draft.ShareWithRoot, ID: "user:" + randomID(), Version: 1, Created: now, Executable: current.Application.KeyPath(), Invocation: ruleInvocation(current.Application, p.Provenance), Priority: 100, Action: draft.Action, Disabled: draft.Disabled, Expires: *draft.Expires, Filter: policy.Filter{NetworkZone: draft.NetworkZone, Application: current.Application.Key, Revision: current.Application.Revision, UID: current.UID, Direction: draft.Direction, Protocol: draft.Protocol, RemoteAddress: draft.RemoteAddress, LocalPort: *draft.LocalPort, RemotePort: *draft.RemotePort}}
 	if processScope(draft) == "process" {
 		if _, err = e.attachProcessTarget(current, &candidate); err != nil {
@@ -289,6 +286,9 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 			candidate.ID, candidate.Created, candidate.Priority, candidate.Version = old.ID, old.Created, old.Priority, old.Version+1
 			replaces = &RuleVersionRef{old.ID, old.Version}
 		}
+	}
+	if replaces == nil && len(e.rules) >= 256 {
+		return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Rule capacity reached")
 	}
 	candidate, sentence, err := e.reviewRuleLocked(candidate, now, false)
 	if err != nil {
