@@ -24,6 +24,18 @@
   not prove ordinary Allow avoids repeat prompts; API acknowledgement does not
   prove delivery; model tests do not prove native UI behavior.
 
+## Local commits during development
+
+- Commit each coherent, tested change locally as it is ready. During longer
+  tasks, make separate commits at reviewable milestones and before switching
+  tasks or handing off completed work. Follow any instructions to keep work
+  read-only, isolated or uncommitted.
+- Check the working tree and index before committing. Coordinate overlapping
+  files with other agents, stage only your own changes and review the exact
+  diff. Preserve other agents' staged and unstaged work.
+- Report commit IDs, checks run and any work still uncommitted with the reason.
+  Local commits do not authorize a push, release or deployment.
+
 ## Feature deployment
 
 - Keep build outputs, tool caches, and release archives under `build/`. Shipped
