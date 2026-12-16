@@ -4,10 +4,12 @@ import api from '../../electron/dist/test/temporary-udp.cjs';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-export const { defaults, display, parseTemporaryUDP, disclosure, availability } = api;
+export const { defaults, display, previewRemaining, parseTemporaryUDP, disclosure, availability } = api;
 
-export function loadStates() {
-  const file = new URL('../../electron/test/fixtures/temporary-udp-v1.json', import.meta.url);
+export function loadStates(desktop = false) {
+  const file = new URL(desktop
+    ? '../../electron/test/fixtures/temporary-udp-desktop-v1.json'
+    : '../../electron/test/fixtures/temporary-udp-v1.json', import.meta.url);
   const frames = JSON.parse(readFileSync(file, 'utf8'));
   return Object.fromEntries(Object.entries(frames).map(([name, value]) => [name, parseTemporaryUDP(value)]));
 }

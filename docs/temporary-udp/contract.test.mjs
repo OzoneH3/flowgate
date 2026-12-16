@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaults, display, loadStates, stamp, disclosure } from './contract.mjs';
+import { defaults, display, previewRemaining, loadStates, stamp, disclosure } from './contract.mjs';
 
 const f = loadStates();
 
@@ -42,4 +42,25 @@ test('review notification, packet retention, receipt and End are separate', () =
   assert.equal(f.ended.permissions.length,0);
   assert.equal(f.expired.permissions.length,0);
   assert.equal(display(f.preview,3000).refresh,true);
+});
+
+test('one Ethernet device, automatic questions and separate reading time', () => {
+  const d = loadStates(true);
+  assert.equal(d.idle.attachments.length, 1);
+  assert.equal(d.enabled.auto_review.interface, d.idle.attachments[0].interface);
+  assert.equal(d.enabled.review, undefined);
+  assert.equal(d.enabled.permissions.length, 0);
+  assert.equal(d.notification.notification.code, 'review_created');
+  assert.equal(d.pending.review.automatic, true);
+  assert.equal(d.pending.review.decision, 'block');
+  const reviewed = {generation: 'same', requestedAt: 0, state: d.preview};
+  const live = {generation: 'same', requestedAt: 3170, state: d.refreshed};
+  assert.equal(previewRemaining(reviewed, reviewed, 3170), 0);
+  assert.ok(previewRemaining(reviewed, live, 3180) > 0);
+  assert.equal(d.preview.preview.expires_ns, d.pending.review.first_cutoff_ns);
+  assert.equal(d.disabled_active.auto_review, undefined);
+  assert.equal(d.disabled_active.permissions.length, 1);
+  assert.equal(d.ended.permissions.length, 0);
+  assert.ok(d.retry_preview.preview.requires.includes('future_acknowledged'));
+  assert.equal(d.refused.receipt.code, 'permission_refused');
 });

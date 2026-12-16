@@ -9,8 +9,8 @@ Start every opening, replacement, reconnection and new review at **Block**. No s
 > This permission applies to every account on this computer. An unidentified app could have a hidden Block or Ask rule. Confirmed restrictions still apply. Replies require the same socket after a permitted send. Ending permission cannot recall packets already released.
 
 1. Preflight using `list`, `status` and `features`. Hide mutation controls for unsupported or forbidden sessions. Explain unavailable protection, missing enrollment and attachment failure separately. Recheck server `actions` before acting.
-2. Select a current named network and attachment, Local or Internet, policy and port. Offer **Require positive clearance** and **Allow despite incomplete application attribution** distinctly. Never preselect the second option from a previous choice.
-3. Choose **Watch for traffic** in retained or retry-only mode, or **Authorize in advance**. Only watch offers explicit first-observed-port selection. Neither selection is a permission. One shared watch can be open at a time.
+2. Select a current named network and attachment, Local or Internet and a policy. Ask for the port when the chosen action needs it. Offer **Require positive clearance** and **Allow despite incomplete application attribution** distinctly. Never preselect the second option from a previous choice.
+3. Choose **Watch for traffic**, **Ask automatically** or **Authorize in advance**. For a manual watch choose a port or explicitly select the first qualifying port. Automatic questions use the first eligible observed port. Both observation modes support retained and retry-only requests. Only one shared question can be open at a time.
 4. Subscribe on a separate cancellable wait. On `review_created` inspect its ID. Display endpoints, stable reason, total matching flows, retained count and available actions. Refresh if an item changes while the dialog is open. Do not reopen a terminal review from history.
 5. The initial proposed target is one selected address on one port for two minutes. Offer **Changing addresses on this UDP port** as a separate unchecked choice. A changed target, peer or duration requires a fresh preview.
 6. Display the exact daemon preview and its machine-wide disclosure. Explain the effect on originals and future sends separately. Require all listed acknowledgements from the user. On stale state discard the pending token and re-present the reviewed facts. Do not reuse consent after a material change.
@@ -20,6 +20,7 @@ Start every opening, replacement, reconnection and new review at **Block**. No s
 
 | Condition | Suggested wording |
 |---|---|
+| Automatic questions on | Watching this attachment and zone until protection stops, the attachment changes or you turn questions off. No permission created. |
 | Watch open | Waiting for unidentified outgoing UDP. Nothing is allowed yet. |
 | Live first original | First packet still eligible for checking. Delivery is unconfirmed. |
 | Multi-peer exact choice | The first-packet deadline for this destination is unknown. A new send may be needed. |
@@ -30,6 +31,16 @@ Start every opening, replacement, reconnection and new review at **Block**. No s
 | No receipt after a lost response | Decision unconfirmed. Check active permissions and recent outcomes. |
 
 **Clocks.** Use the request dispatch time on the trusted client, integer boot timestamps from the same snapshot and conservative rounding. `display` returns `refresh: true` at three seconds. Refresh on resume even if the client's elapsed clock paused. Show the watch deadline, first original deadline, preview validity and permission lifetime separately. Never manufacture a per-peer timer from aggregate retention data. For an exact choice with multiple observed peers use `peer-window-unknown`. No timer establishes a reply right.
+
+## Notification lifecycle and human reading time
+
+Use `temporary-udp-auto-review-v1` only after a deliberate choice on the authorized primary client. The setting is machine-wide and starts off. A nonempty `auto_review` can coexist with `idle`, `active` or a manual watch. Never invent a pending item or deadline from this flag. Explain that retained mode can hold other accounts’ eligible sends. Retry-only mode discards originals. Keep the hidden-restriction warning and separate confirmation in both modes.
+
+Follow the current `sequence` with one outstanding wait. Each response can contain both a historical event and a more recent snapshot. Advance from `next` when present. If the event identifies an already closed question, show the current state. On reconnect read status first, including existing pending questions, then subscribe. Cancel a listener with Go `WaitContext` or the Electron `AbortSignal`. This closes only the read. An abandoned daemon wait can still occupy a slot until its bounded timeout. Use explicit `StopAutoReview` or `stopAutoReview` for the setting. Use **End** for each permission. See the [activation scope, manual precedence and cooldowns](../TEMPORARY-UDP.md#opt-in-review-notifications).
+
+Negotiate `temporary-udp-interactive-preview-v1`. For interactive previews set `Interactive: true` in Go or `interactive: true` in Electron. The server may allow up to `features.interactive_preview_ms` (30,000). Never offer more than the returned `expires_ns`. A three-second input snapshot, a held original with at most five seconds, the two-minute review and a permission's own lifetime remain different clocks.
+
+Refresh **status** before three seconds elapse and on resume. Electron main can call `previewRemaining(reviewed, refreshed, performance.now())`. Go callers must match generation, session, state revision and review, use the refreshed BOOTTIME and deduct elapsed time since dispatch. A fresh snapshot can update the display of an unchanged token. It cannot renew that token. Discard changed or expired previews. Require a new user-reviewed preview and explicit confirmation. When the original becomes ineligible, display the retry requirement and obtain the separate future-send acknowledgement. Never repeat a previous click after refresh.
 
 ## Clients
 
@@ -50,6 +61,7 @@ preview, err := client.Preview(temporaryudp.Request{
     Interface: w.Interface, Attachment: w.Attachment, Zone: w.Zone,
     Port: w.Port, Policy: w.Policy, Reply: "same-socket",
     Kind: "answer", ReviewID: w.ID, Target: "exact", Peer: selectedPeer,
+    Interactive: slices.Contains(hello.Capabilities, temporaryudp.InteractiveCapability),
 })
 if err != nil { return err }
 // Display preview.TemporaryUDP.Preview. Store preview.PreviewToken privately.
@@ -79,6 +91,22 @@ if (wake.state.notification?.code === 'review_created' && wake.state.review) {
 ```
 
 For advance, pass `kind: "advance"` to `preview` with the same snapshot and service fields, a selected IPv4 `peer` and no review ID. For changing addresses, explicitly use `target: "one-port"` and omit `peer`. The Electron adapter fixes `reply` to `same-socket`. Both clients support direct `decline(reviewID)`, `end(permissionID, epoch)` and `receipt(token)`, with exported Go method names capitalized. When the transport fails during confirmation, use `receipt` once on the same generation. Do not follow an unknown receipt with another approval.
+
+For automatic notifications, use the same validated attachment and stamp. This example starts only after the user has selected the setting, mode and policy. A normal status refresh must never issue this command.
+
+```ts
+if (!control.capabilities?.includes(TEMPORARY_UDP_AUTO)) return
+if (!state.actions.includes('auto-review')) return
+const enabled = await client.autoReview({
+  session: state.session!, revision: state.revision!, at_ns: state.at_ns!,
+  interface: link.interface, attachment: link.attachment,
+  zone: selectedZone, policy: selectedPolicy, mode: selectedMode
+})
+// Keep enabled.state.auto_review?.auto_id for the explicit Stop action.
+// On an event, fetch the current review. Never call confirm from the listener.
+```
+
+The corresponding Go methods are `client.AutoReview(q)`, `client.WaitContext(ctx, cursor)` and `client.StopAutoReview(id)`. Require `temporaryudp.AutoCapability` in `hello.Capabilities` for the setting. Configure `q` with only session, revision, BOOTTIME, interface, attachment, zone, policy and mode. Never include a port, peer, consent, rule or owner in the opt-in.
 
 ## Example wire requests
 
@@ -111,5 +139,7 @@ Run from the checkout with the project's Electron dependencies installed.
 node docs/temporary-udp/contract.mjs
 node --test docs/temporary-udp/contract.test.mjs
 ```
+
+The [desktop fixture](../../electron/test/fixtures/temporary-udp-desktop-v1.json) contains 22 additional responses from a single-interface guest. Replay them with `loadStates(true)`. Check `enabled`, `notification`, `preview`, `refreshed`, `disabled_active`, `retry_only` and `declined`. The refreshed status follows a pause longer than the legacy preview lifetime. The fixture intentionally omits every token.
 
 The executable contract uses the production main-process parser and clocks. It never submits a request.

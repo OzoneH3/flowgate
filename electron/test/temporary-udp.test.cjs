@@ -8,6 +8,9 @@ const {
   TemporaryUDPClient,
   TEMPORARY_UDP,
   TEMPORARY_UDP_WAKE,
+  TEMPORARY_UDP_AUTO,
+  TEMPORARY_UDP_INTERACTIVE,
+  previewRemaining,
 } = require('../dist/test/temporary-udp.cjs');
 const snapshots = require('./fixtures/temporary-udp-v1.json');
 
@@ -129,15 +132,76 @@ test('capability, authorization and reconnect checks precede any socket operatio
   control.capabilities.push(TEMPORARY_UDP);
   const c = new TemporaryUDPClient(backend);
   await assert.rejects(c.wait('0'), { code: 'unsupported' });
-  control.capabilities.push(TEMPORARY_UDP_WAKE);
+  await assert.rejects(c.autoReview({}), { code: 'unsupported' });
+  await assert.rejects(c.stopAutoReview('1'), { code: 'unsupported' });
+  await assert.rejects(c.preview({ interactive: true }), { code: 'unsupported' });
+  control.capabilities.push(TEMPORARY_UDP_WAKE, TEMPORARY_UDP_AUTO, TEMPORARY_UDP_INTERACTIVE);
   assert.equal(availability(backend), 'query-status');
   assert.throws(() => c.confirm('unsolicited', {}), { code: 'preview_unavailable' });
   control.readOnly = true;
   assert.equal(availability(backend), 'forbidden');
+  await assert.rejects(c.autoReview({}), { code: 'forbidden' });
+  await assert.rejects(c.stopAutoReview('1'), { code: 'forbidden' });
   await assert.rejects(c.decline('17'), { code: 'forbidden' });
   control.readOnly = false;
   control.generation = 'g2';
   await assert.rejects(c.status(), { code: 'stale_generation' });
   control.connected = false;
   assert.equal(availability(backend), 'disconnected');
+});
+
+const desktop = require('./fixtures/temporary-udp-desktop-v1.json');
+
+test('automatic questions on a single Ethernet attachment never preapprove an answer', () => {
+  for (const [label, raw] of Object.entries(desktop)) {
+    const s = parseTemporaryUDP(raw);
+    assert.equal(display(s, 0).decision, 'block', label);
+    assert.equal(s.preview_token, undefined);
+    if (s.available) assert.equal(s.attachments.length, 1);
+  }
+  assert.equal(desktop.enabled.review, undefined);
+  assert.equal(desktop.enabled.permissions.length, 0);
+  assert.equal(desktop.enabled.auto_review.mode, 'retained');
+  assert.equal(desktop.pending.review.automatic, true);
+  assert.equal(desktop.pending.review.review_id, desktop.notification.notification.review_id);
+  assert.equal(desktop.preview.preview.expires_ns, desktop.pending.review.first_cutoff_ns);
+  assert.equal(desktop.disabled_active.auto_review, undefined);
+  assert.deepEqual(desktop.disabled_active.permissions, desktop.active.permissions);
+  assert.equal(desktop.ended.permissions.length, 0);
+  assert.equal(desktop.retry_only.review.retained, 0);
+  assert.ok(desktop.retry_preview.preview.requires.includes('future_acknowledged'));
+  for (const change of [
+    (s) => delete s.auto_review,
+    (s) => (s.auto_review.auto_id = 1),
+    (s) => (s.auto_review.attachment = '99'),
+    (s) => (s.auto_review.zone = 'internet'),
+    (s) => (s.review.policy = 'positive-clearance'),
+    (s) => (s.review.mode = 'retry-only'),
+    (s) => (s.review.automatic = 'true'),
+  ]) {
+    const s = structuredClone(desktop.pending);
+    change(s);
+    assert.throws(() => parseTemporaryUDP(s));
+  }
+});
+
+test('interactive confirmation needs recent live state even while the preview is valid', () => {
+  const x = { generation: 'g', requestedAt: 0, state: structuredClone(desktop.preview) };
+  const y = { generation: 'g', requestedAt: 3170, state: structuredClone(desktop.refreshed) };
+  assert.equal(previewRemaining(x, x, 3170), 0);
+  const ahead = 2n ** 57n;
+  const shifted = (s) => String(BigInt(s) + ahead);
+  x.state.at_ns = shifted(x.state.at_ns);
+  x.state.preview.expires_ns = shifted(x.state.preview.expires_ns);
+  y.state.at_ns = shifted(y.state.at_ns);
+  const remaining = BigInt(x.state.preview.expires_ns) - BigInt(y.state.at_ns);
+  assert.ok(remaining > 0n && remaining < 2000000000n);
+  assert.equal(previewRemaining(x, y, 3170.1), Number(remaining / 1000000n) - 1);
+  assert.equal(previewRemaining(x, y, 6170), 0);
+  assert.equal(previewRemaining(x, { ...y, generation: 'new' }, 3171), 0);
+  for (const key of ['session', 'revision', 'review', 'available']) {
+    assert.equal(previewRemaining(x, { ...y, state: { ...y.state, [key]: undefined } }, 3171), 0);
+  }
+  y.state.at_ns = x.state.preview.expires_ns;
+  assert.equal(previewRemaining(x, y, 3170), 0);
 });

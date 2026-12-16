@@ -3,8 +3,12 @@
 package temporaryudp_test
 
 import (
+	"context"
+	"errors"
 	"flowgate/internal/daemon"
 	udp "flowgate/internal/temporaryudp"
+	"fmt"
+	"os"
 	"testing"
 	"time"
 )
@@ -45,12 +49,17 @@ func TestTemporaryUDPAutomatic(t *testing.T) {
 	g.sendTo(a, "off", peerA, service)
 	g.received("off", false)
 	expect(t, g.must(c.Status()).Review == nil, "unsolicited review")
-	cfg := g.enableAuto("retained")
-	id := cfg.AutoReview.ID
-	// This address also terminates in the private guest. Its zone differs.
-	g.sendTo(a, "off-zone", "11.77.1.2", service)
+	// The known local listener also supplies the positive control. Never
+	// send to a public address to test a mismatched Internet subscription.
+	off := scope(g.must(c.Status()))
+	off.Port, off.Mode, off.Zone = 0, "retained", "internet"
+	internet := g.must(c.AutoReview(off))
+	g.sendTo(a, "off-zone", peerA, service)
 	g.received("off-zone", false)
 	expect(t, g.must(c.Status()).Review == nil, "promoted off-zone traffic")
+	g.must(c.StopAutoReview(internet.AutoReview.ID))
+	cfg := g.enableAuto("retained")
+	id := cfg.AutoReview.ID
 	g.sendTo(a, "declined-auto", peerA, service)
 	pending := g.pending(cfg, 1, 1)
 	expect(t, pending.Review.Automatic && pending.Review.Port == service, "missing actual service")
@@ -156,4 +165,92 @@ func TestTemporaryUDPReadingTime(t *testing.T) {
 	g.reply(a, "advance", true)
 	g.end(lease)
 	g.requireOutcomes("original_expired", "permission_refused", "future_send_required", "permission_ended")
+}
+
+// The daemon owns the opt-in. An absent UI, a cancelled read, and a manual
+// watch expiring must not turn it into a grant or consume its next event.
+func TestTemporaryUDPAutomaticIdle(t *testing.T) {
+	if os.Getenv("FLOWGATE_UDP_LONG_WATCH") != "1" {
+		t.Skip("requires uninterrupted two-minute guest trial")
+	}
+	g := setup(t)
+	cfg := g.enableAuto("retained")
+	c := g.client
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	_, err := c.WaitContext(ctx, cfg.Sequence)
+	expect(t, errors.Is(err, context.DeadlineExceeded), "cancelled wait", err)
+	manual := g.watch("retry-only")
+	expect(t, manual.AutoReview != nil && manual.AutoReview.ID == cfg.AutoReview.ID && !manual.Review.Automatic, "manual watch displaced notification setting")
+	a := g.flow()
+	g.sendTo(a, "other-service-during-manual", peerA, service+1)
+	g.received("other-service-during-manual", false)
+	s := g.must(c.Status())
+	expect(t, s.Review != nil && s.Review.ID == manual.Review.ID && s.State == "waiting" && s.Review.FlowCount == 0, "manual watch did not have priority")
+	time.Sleep(121 * time.Second)
+	reconnected, err := daemon.NewTemporaryUDPClient(g.path, callList(t, g.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = g.must(reconnected.Status())
+	expect(t, s.Review == nil && s.AutoReview != nil && s.AutoReview.ID == cfg.AutoReview.ID && len(s.Permissions) == 0, "passive opt-in lost with no subscriber")
+	g.sendTo(a, "late-service", peerA, service+1)
+	g.received("late-service", false)
+	g.client = reconnected
+	pending := g.pending(s, 1, 1)
+	expect(t, pending.Review.Automatic && pending.Review.Port == service+1, "missing notification after idle")
+	s = g.must(reconnected.StopAutoReview(cfg.AutoReview.ID))
+	expect(t, s.Review == nil && s.AutoReview == nil && len(s.Permissions) == 0, "implicit release at opt-out")
+	g.received("late-service", false)
+	t.Log("PASS manual priority, cancelled subscriber, offline for 121 seconds, catch-up event and opt-out")
+}
+
+// Same-service retries need no new answer in retry-only mode until the
+// observed flow set changes. A new peer invalidates even a long-lived token.
+func TestTemporaryUDPAutomaticPeers(t *testing.T) {
+	g := setup(t)
+	c := g.client
+	a := g.flow()
+	cfg := g.enableAuto("retry-only")
+	g.sendTo(a, "first-peer", peerA, service)
+	s := g.pending(cfg, 1, 0)
+	old := g.interactive(s)
+	for i := 0; i < 4; i++ {
+		g.sendTo(a, fmt.Sprintf("again-%d", i), peerA, service)
+		time.Sleep(45 * time.Millisecond)
+	}
+	same := g.must(c.Status())
+	expect(t, same.Revision == s.Revision && same.Review != nil && same.Review.FlowCount == 1 && same.Review.Retained == 0, "retry changed scope")
+	g.sendTo(a, "other-peer", peerB, service)
+	after := same.Sequence
+	for until := time.Now().Add(3 * time.Second); time.Now().Before(until); {
+		s = g.must(c.Wait(after))
+		if s.Review != nil && s.Review.FlowCount == 2 {
+			break
+		}
+		after = s.Sequence
+	}
+	expect(t, s.Review != nil && s.Review.FlowCount == 2 && s.Revision != same.Revision, "second peer did not invalidate old review")
+	ack := udp.Consent{MachineAcknowledged: true, HiddenRiskAcknowledged: true, FutureAcknowledged: true}
+	stale, err := c.Confirm(old.PreviewToken, ack)
+	expect(t, err != nil && stale.ErrorCode == "stale_state", "stale peer selection approved")
+	g.received("first-peer", false)
+	g.received("other-peer", false)
+	now := g.interactive(g.must(c.Status()))
+	time.Sleep(3200 * time.Millisecond)
+	l := g.confirm(now, ack)
+	expect(t, l.Peer == peerA && l.Target == "exact", "expanded peer scope")
+	g.must(c.StopAutoReview(cfg.AutoReview.ID))
+	g.sendTo(a, "authorized-peer", peerA, service)
+	g.sendTo(a, "excluded-peer", peerB, service)
+	g.received("authorized-peer", true)
+	g.reply(a, "authorized-peer", true)
+	g.received("excluded-peer", false)
+	g.received("first-peer", false)
+	g.received("other-peer", false)
+	for i := 0; i < 4; i++ {
+		g.received(fmt.Sprintf("again-%d", i), false)
+	}
+	g.end(l)
+	t.Log("PASS repeated attempts, additional peer, exact decision and no resend")
 }

@@ -18,9 +18,11 @@ def record(**fields):
 
 
 def run():
-    if os.geteuid() == 0 or os.getenv("FLOWGATE_UDP_GUEST") != "isolated-pair":
+    layout = os.getenv("FLOWGATE_UDP_GUEST")
+    if os.geteuid() == 0 or layout not in ("isolated-pair", "isolated-single"):
         raise SystemExit("Use an unprivileged user in the disposable receiver guest")
-    for n, device in enumerate(("ens18", "ens19"), start=2):
+    devices = ("ens18",) if layout == "isolated-single" else ("ens18", "ens19")
+    for n, device in enumerate(devices, start=2):
         actual = Path("/sys/class/net", device, "address").read_text().strip()
         if actual != f"52:54:00:f6:0{n}:02":
             raise SystemExit("Wrong peer network")

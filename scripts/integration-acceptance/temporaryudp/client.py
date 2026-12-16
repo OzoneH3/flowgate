@@ -8,7 +8,7 @@ import socket
 import subprocess
 import sys
 
-CASES = ("Guest", "Concurrency", "Limits", "WatchExpiry", "Automatic", "ReadingTime")
+CASES = ("Guest", "Concurrency", "Limits", "WatchExpiry", "Automatic", "ReadingTime", "AutomaticIdle", "AutomaticPeers")
 
 
 def call(path, operation, **args):
