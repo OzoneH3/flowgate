@@ -2,9 +2,12 @@ package hostfirewall
 
 import (
 	"context"
+	"flowgate/internal/phasea"
+
 	"flowgate/internal/policy"
 	"fmt"
 	ct "github.com/ti-mo/conntrack"
+	"strings"
 	"time"
 )
 
@@ -12,12 +15,16 @@ import (
 // The continuous priority9 guard remains authoritative. The same owned table
 // token and cleanup path cover this temporary table and the final profile.
 func preservationRules(token string) string {
-	return fmt.Sprintf(`add table inet %s { comment "flowgate:%s"; }
+	s := fmt.Sprintf(`add table inet %s { comment "flowgate:%s"; }
 add chain inet %s input { type filter hook input priority 10; policy accept; }
 add chain inet %s output { type filter hook output priority 10; policy accept; }
 add rule inet %s input meta l4proto { tcp, udp } ct mark set ct mark | 0x20000000 accept
 add rule inet %s output meta l4proto { tcp, udp } ct mark set ct mark | 0x20000000 accept
 `, Table, token, Table, Table, Table, Table)
+	if phasea.Live != nil {
+		s = strings.ReplaceAll(s, "ct mark set ct mark | 0x20000000", "ct mark & 0x08000000 == 0 ct mark set ct mark | 0x20000000")
+	}
+	return s
 }
 
 func preserveConfirmed(ctx context.Context, fs []ct.Flow, mark func(ct.Flow, uint32) error) error {
@@ -33,7 +40,7 @@ func preserveConfirmed(ctx context.Context, fs []ct.Flow, mark func(ct.Flow, uin
 			return err
 		}
 		p := f.TupleOrig.Proto.Protocol
-		if (p == 6 || p == 17) && f.Status.Confirmed() {
+		if (p == 6 || p == 17) && f.Status.Confirmed() && !phasea.IsQuarantined(f.Mark) {
 			if err := mark(f, preserved); err != nil {
 				return err
 			}
@@ -100,6 +107,7 @@ func activateProfileWithSocketGate(ctx context.Context, token, profile string, c
 			}
 			var err error
 			expectedDigest, err = tableDigest()
+
 			return err
 		},
 		func() error {

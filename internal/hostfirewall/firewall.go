@@ -12,6 +12,7 @@ import (
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/monitor"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 	"flowgate/internal/queue"
 	"flowgate/internal/readiness"
@@ -272,6 +273,9 @@ add rule inet flowgate_host output counter drop
 	if socketGate && profile == "both" {
 		const queuedUDP = "add rule inet flowgate_host output meta l4proto udp jump inspect\n"
 		r = strings.Replace(r, queuedUDP, "add chain inet flowgate_host socket_output\nadd rule inet flowgate_host output meta nfproto ipv4 meta l4proto udp jump socket_output\n"+queuedUDP, 1)
+	}
+	if profile == "both" && phasea.Live != nil {
+		r = phaseProfile(r)
 	}
 	return scopedBootstrap(r, Table, bootstrap)
 }

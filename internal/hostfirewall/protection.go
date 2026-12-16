@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"flowgate/internal/daemon"
 	"flowgate/internal/decisionlog"
+	"flowgate/internal/phasea"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -91,7 +92,11 @@ func (m *Evaluation) ProtectionStatus() daemon.ProtectionStatus {
 			s.Reason = "Bounded evaluation owns interception; stop it before continuous Start"
 		}
 	}
-	return daemon.ProtectionStatus{ID: s.ID, RequestID: s.RequestID, DesiredMode: m.desiredMode, State: s.State, Profile: s.Profile, Cleanup: s.Cleanup, ReasonCode: s.ReasonCode, Reason: s.Reason, Readiness: s.Readiness, ExistingConnections: "Existing connections are preserved at activation. " + daemon.TCPBlockEffect, FailurePolicy: "New TCP/UDP fail closed on consumer loss; pre-existing admitted connections may continue. Explicit Stop returns to monitoring.", GUIRequired: false}
+	existing := "Existing connections are preserved at activation. "
+	if phasea.Live != nil && s.Profile == "both" {
+		existing = "Enrolled IPv4 UDP connections require current permission and receiver checks after activation. Other existing connections are preserved. "
+	}
+	return daemon.ProtectionStatus{ID: s.ID, RequestID: s.RequestID, DesiredMode: m.desiredMode, State: s.State, Profile: s.Profile, Cleanup: s.Cleanup, ReasonCode: s.ReasonCode, Reason: s.Reason, Readiness: s.Readiness, ExistingConnections: existing + daemon.TCPBlockEffect, FailurePolicy: "New TCP/UDP fail closed on consumer loss; pre-existing admitted connections may continue. Explicit Stop returns to monitoring.", GUIRequired: false}
 }
 func (m *Evaluation) ProtectionReadiness(profile string) (daemon.ProtectionStatus, error) {
 	if !validProfile(profile) {
@@ -131,6 +136,11 @@ func (m *Evaluation) Restore() error {
 		// cleanup before a new API reports monitoring. No application policy changes.
 		if err := RecoverContinuous(m.dir); err != nil {
 			return err
+		}
+		if phasea.Live != nil {
+			if err := phasea.Live.Detach(); err != nil {
+				return err
+			}
 		}
 		if err := RemoveGuard(m.dir); err != nil {
 			return err

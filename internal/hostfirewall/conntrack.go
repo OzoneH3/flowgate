@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"fmt"
 	"github.com/mdlayher/netlink"
 	ct "github.com/ti-mo/conntrack"
@@ -42,7 +43,8 @@ func flowsContext(ctx context.Context) ([]ct.Flow, error) {
 
 // Masked conntrack update, including both the tuple and kernel ID. It never
 // resets another firewall's bits or deletes a connection.
-func setMark(f ct.Flow, value uint32) error {
+func setMark(f ct.Flow, value uint32) error { return setMaskedMark(f, value, mask) }
+func setMaskedMark(f ct.Flow, value, bits uint32) error {
 	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
 	if err != nil {
 		return err
@@ -61,7 +63,7 @@ func setMark(f ct.Flow, value uint32) error {
 		family = netfilter.ProtoIPv6
 	}
 	p := f.TupleOrig.Proto
-	attrs := []netfilter.Attribute{nest(1, nest(1, a(st, src.AsSlice()), a(dt, dst.AsSlice())), nest(2, a(1, []byte{p.Protocol}), a(2, netfilter.Uint16Bytes(p.SourcePort)), a(3, netfilter.Uint16Bytes(p.DestinationPort)))), a(12, netfilter.Uint32Bytes(f.ID)), a(8, netfilter.Uint32Bytes(value)), a(21, netfilter.Uint32Bytes(mask))}
+	attrs := []netfilter.Attribute{nest(1, nest(1, a(st, src.AsSlice()), a(dt, dst.AsSlice())), nest(2, a(1, []byte{p.Protocol}), a(2, netfilter.Uint16Bytes(p.SourcePort)), a(3, netfilter.Uint16Bytes(p.DestinationPort)))), a(12, netfilter.Uint32Bytes(f.ID)), a(8, netfilter.Uint32Bytes(value)), a(21, netfilter.Uint32Bytes(bits))}
 	if f.Zone != 0 {
 		attrs = append(attrs, a(18, netfilter.Uint16Bytes(f.Zone)))
 	}
@@ -165,7 +167,7 @@ func bootstrapSnapshots(ctx context.Context, claim func() error, socketSnapshot 
 			return err
 		}
 		p := f.TupleOrig.Proto.Protocol
-		if (p == 6 || p == 17) && f.Status.Confirmed() {
+		if (p == 6 || p == 17) && f.Status.Confirmed() && !phasea.IsQuarantined(f.Mark) {
 			if err = mark(f, preserved); err != nil {
 				return err
 			}

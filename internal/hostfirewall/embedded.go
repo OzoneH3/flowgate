@@ -8,6 +8,7 @@ import (
 	"flowgate/internal/daemon"
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
 	"flowgate/internal/policy"
 	"flowgate/internal/queue"
 	"flowgate/internal/readiness"
@@ -36,6 +37,7 @@ type Evaluation struct {
 	dir, socket, database string
 	status                daemon.EvaluationStatus
 	stopRequested         bool
+	removeStopGuard       func(string) error // test seam for exact-owned cleanup
 	cancel                context.CancelFunc
 	done                  chan struct{}
 	probing               bool
@@ -211,6 +213,7 @@ func (m *Evaluation) stop(expected string, continuous bool) (daemon.EvaluationSt
 		_ = ctx
 		m.cancel = cancel
 		m.done = make(chan struct{})
+		m.stopRequested = true
 		id := m.status.ID
 		m.status.State = "stopping"
 		m.status.ReasonCode = "cleanup_retry"
@@ -222,9 +225,6 @@ func (m *Evaluation) stop(expected string, continuous bool) (daemon.EvaluationSt
 			}
 			if err == nil {
 				err = m.releaseSocketSession()
-			}
-			if err == nil && continuous {
-				err = RemoveGuard(m.dir)
 			}
 			m.finish(err, err == nil)
 		}()
@@ -268,7 +268,40 @@ func (m *Evaluation) finishWithExpiry(err error, clean, expired bool) {
 }
 
 func (m *Evaluation) finishLocked(err error, clean, expired bool) {
+	// Serialize the last gate transition with Stop and the next Start. A
+	// failed consumer keeps its crash barrier, a deliberate Stop removes it
+	// only after owned main-table and accelerator cleanup is confirmed.
+	if m.continuous && phasea.Live != nil {
+		if clean && err == nil && !expired && m.stopRequested && m.desiredMode == "monitoring" {
+			phasea.Live.EndForStop()
+		} else {
+			phasea.Live.End()
+		}
+		if clean && m.desiredMode == "monitoring" {
+			if er := phasea.Live.Detach(); er != nil {
+				err = errors.Join(err, er)
+				clean = false
+			}
+		}
+	}
+	// Recovery can install a guard before the queue exists. An explicit,
+	// persisted Stop must complete that same ownership-checked cleanup even
+	// when cancellation wins during preflight. Never remove a crash guard on
+	// shutdown, failed cleanup or a competing generation's behalf.
+	if clean && m.continuous && m.stopRequested && m.desiredMode == "monitoring" {
+		remove := m.removeStopGuard
+		if remove == nil {
+			remove = RemoveGuard
+		}
+		if er := remove(m.dir); er != nil {
+			err = errors.Join(err, er)
+			clean = false
+		}
+	}
 	if err != nil {
+		if m.continuous && phasea.Live != nil {
+			phasea.Live.End()
+		}
 		m.status.State = "failed"
 		m.status.ReasonCode = "activation_failed"
 		m.status.Reason = err.Error()
@@ -354,6 +387,16 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	m.mu.Lock()
 	continuous, profile := m.continuous, m.status.Profile
 	m.mu.Unlock()
+	if phasea.Live != nil {
+		if !continuous || profile != "both" {
+			m.finish(fmt.Errorf("UDP receiver protection requires continuous protection in both directions"), false)
+			return
+		}
+		if err := phasea.Live.Install(); err != nil {
+			m.finish(err, false)
+			return
+		}
+	}
 	if continuous {
 		if err := RecoverContinuous(m.dir); err != nil {
 			m.finish(err, false)
@@ -403,8 +446,7 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 				m.mu.Lock()
 				if m.desiredMode == "monitoring" {
 					m.mu.Unlock()
-					cleanupErr := RemoveGuard(m.dir)
-					m.finish(cleanupErr, cleanupErr == nil)
+					m.finish(nil, true)
 					return
 				}
 				m.mu.Unlock()
@@ -420,8 +462,7 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 					return
 				}
 				m.mu.Unlock()
-				cleanupErr := RemoveGuard(m.dir)
-				m.finish(cleanupErr, cleanupErr == nil)
+				m.finish(nil, true)
 				return
 			}
 		}
@@ -526,6 +567,11 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 					if _, er = nft("delete", "table", "inet", GuardTable); er != nil {
 						return er
 					}
+				}
+			}
+			if phasea.Live != nil {
+				if er := phasea.Live.Start(); er != nil {
+					return er
 				}
 			}
 			activated = true
@@ -721,9 +767,6 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	if cleanupErr == nil {
 		cleanupErr = m.releaseSocketSession()
 	}
-	if cleanupErr == nil && continuous {
-		cleanupErr = RemoveGuard(m.dir)
-	}
 	m.e.Decisions.SetRecording(false)
 	if cleanupErr != nil {
 		finish(cleanupErr, false)
@@ -739,6 +782,12 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 }
 
 func auditInterception(dir string, record Record, expectedDigest string) (bool, error) {
+	if phasea.Live != nil {
+		if err := checkBoundary(); err != nil {
+			phasea.Live.End()
+			return false, err
+		}
+	}
 	verify := func() error {
 		present, err := owns(record)
 		if err != nil {
