@@ -5,7 +5,6 @@ import (
 	"flowgate/internal/fditer"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"slices"
@@ -280,6 +279,12 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 	if err != nil {
 		return nil, "group_unreadable"
 	}
+	return p.scanGroupFrom(tgid, start, zombie, wanted, lim, total, fdCount)
+}
+
+// scanGroupFrom consumes only the leader sample taken immediately before
+// enumerating this group. Every member, including the leader, is read again.
+func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted map[string]bool, lim holderLimits, total, fdCount *int) (*holderGroup, string) {
 	tids, err := p.tasks(tgid, lim.TasksPerGroup)
 	if holderGone(err) {
 		return nil, ""
@@ -316,7 +321,7 @@ func (p holderProc) scanGroup(tgid int, wanted map[string]bool, lim holderLimits
 		if err != nil {
 			return nil, "task_unreadable"
 		}
-		if tid == tgid && z != zombie {
+		if tid == tgid && (z != zombie || s != start) {
 			return nil, "group_changed"
 		}
 		g.tasks[tid] = holderTask{start: s, zombie: z}
@@ -539,6 +544,10 @@ func (p holderProc) recheckGroup(tgid int, g *holderGroup) error {
 	if err := p.sameTopology(tgid, g); err != nil {
 		return err
 	}
+	return p.recheckLinks(tgid, g)
+}
+
+func (p holderProc) recheckLinks(tgid int, g *holderGroup) error {
 	checked := 0
 	for path, socket := range g.paths {
 		if checked%256 == 0 && p.late() {
@@ -624,6 +633,11 @@ func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 	if err != nil || start != g.start || zombie != g.leaderExited {
 		return errors.New("group_changed")
 	}
+	return p.sameMembers(tgid, g)
+}
+
+// sameMembers must immediately follow a successful leader generation check.
+func (p holderProc) sameMembers(tgid int, g *holderGroup) error {
 	tids, err := p.tasks(tgid, len(g.tasks))
 	if err != nil && !holderGone(err) {
 		return errors.New("task_list_unreadable")
@@ -721,36 +735,6 @@ func (p holderProc) checkMembers(tgid int, g *holderGroup, tids []int) error {
 	return nil
 }
 
-// readFDTable visits every listed descriptor, including one that closed while
-// listing (target ""), so the caller's descriptor budget and deadline count
-// every attempt; a vanished entry never matches a wanted socket.
-func readFDTable(base string, readlink func(string) (string, error), visit func(path, target string) bool) error {
-	d, err := os.Open(base)
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	for {
-		entries, err := d.ReadDir(256)
-		for _, e := range entries {
-			path := base + "/" + e.Name()
-			target, linkErr := readlink(path)
-			if linkErr != nil && !os.IsNotExist(linkErr) {
-				return linkErr
-			}
-			if !visit(path, target) {
-				return nil
-			}
-		}
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
-}
-
 func procHolders() holderProc {
 	reader := holderIterator.Load()
 	var sharesLeader func(int, time.Time) (bool, error)
@@ -774,46 +758,18 @@ func procHolders() holderProc {
 			return out, nil
 		},
 		tasks: func(tgid, max int) ([]int, error) {
-			f, err := os.Open(fmt.Sprintf("/proc/%d/task", tgid))
-			if err != nil {
-				return nil, err
-			}
-			defer f.Close()
 			var out []int
-			for len(out) <= max {
-				entries, err := f.ReadDir(256)
-				for _, e := range entries {
-					if tid, err := strconv.Atoi(e.Name()); err == nil {
-						out = append(out, tid)
-					}
+			err := walkHolderDir("/proc/"+strconv.Itoa(tgid)+"/task", func(_ int, name string) (bool, error) {
+				if tid, err := strconv.Atoi(name); err == nil {
+					out = append(out, tid)
 				}
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					return nil, err
-				}
-			}
-			return out, nil
+				return len(out) <= max, nil
+			})
+			return out, err
 		},
-		stat: func(tgid, tid int) (string, bool, error) {
-			b, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%d/stat", tgid, tid))
-			if err != nil {
-				return "", false, err
-			}
-			s := string(b)
-			i := strings.LastIndex(s, ") ")
-			if i < 0 {
-				return "", false, fmt.Errorf("task stat unavailable")
-			}
-			f := strings.Fields(s[i+2:])
-			if len(f) < 20 {
-				return "", false, fmt.Errorf("short task stat")
-			}
-			return f[19], f[0] == "Z", nil
-		},
+		stat: readHolderStat,
 		fds: func(tgid, tid int, visit func(path, target string) bool) error {
-			return readFDTable(fmt.Sprintf("/proc/%d/task/%d/fd", tgid, tid), os.Readlink, visit)
+			return readFDTable("/proc/"+strconv.Itoa(tgid)+"/task/"+strconv.Itoa(tid)+"/fd", holderSocketLink, visit)
 		},
 		readlink: os.Readlink,
 		sameFiles: func(a, b int) (bool, error) {

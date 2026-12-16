@@ -447,7 +447,7 @@ func TestHolderCensusVanishedDescriptorsAreCounted(t *testing.T) {
 		os.WriteFile(fmt.Sprintf("%s/%d", dir, i), nil, 0600)
 	}
 	visits := 0
-	err := readFDTable(dir, func(string) (string, error) { return "", fs.ErrNotExist }, func(path, target string) bool {
+	err := readFDTable(dir, func(int, string) (string, error) { return "", fs.ErrNotExist }, func(path, target string) bool {
 		if target != "" {
 			t.Fatal("vanished descriptor reported a target")
 		}
@@ -457,7 +457,7 @@ func TestHolderCensusVanishedDescriptorsAreCounted(t *testing.T) {
 	if err != nil || visits != 300 {
 		t.Fatalf("visits=%d err=%v", visits, err)
 	}
-	if err := readFDTable(dir, func(string) (string, error) { return "", syscall.EACCES }, func(string, string) bool { return true }); err == nil {
+	if err := readFDTable(dir, func(int, string) (string, error) { return "", syscall.EACCES }, func(string, string) bool { return true }); err == nil {
 		t.Fatal("unreadable descriptor hidden")
 	}
 }

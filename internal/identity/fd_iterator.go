@@ -88,7 +88,7 @@ func probeHolderIterator(r *fditer.Reader) error {
 		}
 		return true
 	}
-	if err = readFDTable(base, os.Readlink, collect); err != nil {
+	if err = readFDTable(base, holderSocketLink, collect); err != nil {
 		return err
 	}
 	rows, err := r.Read(tid, fditer.MaxFDs, time.Now().Add(time.Second))
@@ -109,7 +109,7 @@ func probeHolderIterator(r *fditer.Reader) error {
 	}
 	after := map[uint32]string{}
 	before, after = after, before
-	if err = readFDTable(base, os.Readlink, collect); err != nil {
+	if err = readFDTable(base, holderSocketLink, collect); err != nil {
 		return err
 	}
 	if len(before) != len(after) {

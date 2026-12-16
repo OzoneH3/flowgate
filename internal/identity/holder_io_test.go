@@ -69,21 +69,16 @@ func TestHolderStableGroupEndStatIOIsNotTopology(t *testing.T) {
 		t.Run(injected.Error(), func(t *testing.T) {
 			f := holderFixture()
 			p := f.proc()
-			original := p.stat
-			calls := 0
-			p.stat = func(gid, tid int) (string, bool, error) {
+			// Inject at the actual bookend after descriptor enumeration.
+			f.onFDs = func(gid, tid int) {
 				if gid == 60 && tid == 60 {
-					calls++
-					if calls == 4 {
-						return "", false, injected
-					}
+					f.statErr[tid] = injected
 				}
-				return original(gid, tid)
 			}
 			tasks, fds := 0, 0
 			_, code := p.scanStableGroup(60, censusWanted, defaultHolderLimits, &tasks, &fds)
 			if code != "group_unreadable" || holderTopologyChange(code) {
-				t.Fatalf("end stat error: %q calls=%d", code, calls)
+				t.Fatalf("end stat error: %q", code)
 			}
 		})
 	}

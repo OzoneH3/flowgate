@@ -84,7 +84,13 @@ func (p holderProc) scanStableGroup(tgid int, wanted map[string]bool, lim holder
 		if p.late() {
 			return g, "time_limit"
 		}
-		g, code = p.scanGroup(tgid, wanted, lim, total, fdCount)
+		// The start sample immediately precedes the first task enumeration.
+		// A retry gets a new sample and still must match the outer bookends.
+		if attempt == 0 {
+			g, code = p.scanGroupFrom(tgid, start, zombie, wanted, lim, total, fdCount)
+		} else {
+			g, code = p.scanGroup(tgid, wanted, lim, total, fdCount)
+		}
 		// A later group exit cannot erase an already observed visibility error.
 		if code != "" && !holderTopologyChange(code) {
 			return g, code
@@ -100,7 +106,14 @@ func (p holderProc) scanStableGroup(tgid int, wanted map[string]bool, lim holder
 			return g, "group_changed"
 		}
 		if code == "" && g != nil {
-			if err := p.recheckGroup(tgid, g); err != nil {
+			// End is the fresh leader check for this immediate topology pass.
+			// Still re-list every task and re-read members and matched links.
+			if end != g.start || z != g.leaderExited {
+				return g, "group_changed"
+			}
+			if err := p.sameMembers(tgid, g); err != nil {
+				code = err.Error()
+			} else if err := p.recheckLinks(tgid, g); err != nil {
 				code = err.Error()
 			}
 		}
