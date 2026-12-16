@@ -247,6 +247,13 @@ func (e *Engine) applyRuleLocked(candidate policy.Rule, index int, now time.Time
 	} else {
 		next[index] = candidate
 	}
+	// EditRule fixes the application target on both sides of an edit.
+	// Keep new rules and process-wide changes on the conservative path.
+	otherApp := ""
+	if index >= 0 && !candidate.Filter.AllPrograms && candidate.Filter.Process.IsZero() &&
+		candidate.Filter.Application == e.rules[index].Filter.Application && !e.rules[index].Filter.AllPrograms {
+		otherApp = candidate.Filter.Application
+	}
 	if err := e.publishRulesLocked(next); err != nil {
 		return policy.Rule{}, "", err
 	}
@@ -255,6 +262,13 @@ func (e *Engine) applyRuleLocked(candidate policy.Rule, index int, now time.Time
 	// final release still revalidates the fingerprint and original deadline.
 	for key, v := range e.events {
 		if v.State != "awaiting-decision" {
+			// A saved answer can still be in the queue. Keep only the original
+			// lookup ID for a different application. RetainedState still checks
+			// ownership, deadline and current policy before every release.
+			if otherApp != "" && v.Flow.Direction == "outgoing" && e.keepRememberedHoldLocked(v) &&
+				!v.decided.Filter.AllPrograms && v.decided.Filter.Application != "" && v.decided.Filter.Application != otherApp {
+				continue
+			}
 			delete(e.events, key)
 			continue
 		}

@@ -235,8 +235,8 @@ func (e *Engine) resetDecisionsLocked(reason string, zoneRefresh bool) {
 }
 
 // An answered prompt can still have packets in the kernel. Preserve the
-// request ID across an unrelated classification refresh only. This is not
-// a verdict: RetainedState still resolves ownership and checks the winning
+// request ID across an unrelated classification refresh or a disjoint
+// application edit. RetainedState resolves ownership and checks the winning
 // rule. Observe checks fresh policy before reusing any event.
 type rememberedUDPHold struct {
 	until time.Time
