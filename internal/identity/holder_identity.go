@@ -126,6 +126,7 @@ type holderIdentities struct {
 	// runtime classification re-run, descriptor and topology rechecked).
 	Reconciled    int
 	retryTopology bool
+	retryNewGroup bool
 }
 
 // inspectHolderIdentities verifies every member with cheap raw proc facts,
@@ -162,9 +163,24 @@ type holderInspection struct {
 }
 
 func inspectHolderIdentitiesWith(c HolderCensus, inspect func(int) (Process, error), facts func(Holder, HolderMember) (holderTaskFacts, error), descriptor func(string, string) bool, recheck func() HolderRecheck) holderIdentities {
-	return inspectHolderLinks(c, inspect, facts, func(path, socket string) (bool, error) {
+	var transient bool
+	out := inspectHolderLinks(c, inspect, facts, func(path, socket string) (bool, error) {
 		return descriptor(path, socket), nil
-	}, recheck)
+	}, func() HolderRecheck {
+		d := recheck()
+		transient = d.newGroupOnly && d.Err != nil && d.Err.Error() == "group_changed" &&
+			len(d.Groups) == 0 && len(d.Appeared) == 0 && len(d.Reconcilable) == 0
+		return d
+	})
+	// Only the packet verifier opts in. A read failure, a change to any
+	// observed holder, or a second global error disqualifies this retry.
+	if transient && c.Complete && len(c.Holders) > 0 && c.Inaccessible == 0 &&
+		len(c.src.readFailures) == 0 && len(c.SocketIssues) == 0 && out.Unavailable == 0 &&
+		slices.Equal(out.Issues, []string{"group_changed", "holder_census_incomplete"}) {
+		out.retryNewGroup = true
+		out.retryTopology = true
+	}
+	return out
 }
 
 // Only the Activity display distinguishes a closed FD from an inspection

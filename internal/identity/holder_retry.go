@@ -2,6 +2,7 @@ package identity
 
 import (
 	diagnostics "flowgate/internal/serveprofile"
+	"reflect"
 	"slices"
 	"time"
 )
@@ -64,6 +65,8 @@ func retryHolderIdentities(now func() time.Time, lim holderLimits, refresh func(
 	var c HolderCensus
 	var out holderIdentities
 	var firstIssues []string
+	var firstHolders []Holder
+	var firstOwners map[string][]Process
 	expire := func() {
 		out.Complete = false
 		out.retryTopology = false
@@ -86,6 +89,23 @@ func retryHolderIdentities(now func() time.Time, lim holderLimits, refresh func(
 			diagnostics.Count(diagnostics.HolderRetry, 1)
 		}
 		c, out = attempt(budget)
+		if firstHolders != nil {
+			// A second observation is positive only if it is complete and
+			// independently proves the entire original binding again. Never
+			// forget a linked restriction or accept partial second-pass evidence.
+			if !c.Complete || !out.Complete || len(c.src.readFailures) != 0 ||
+				!reflect.DeepEqual(firstHolders, c.Holders) || !reflect.DeepEqual(firstOwners, out.Owners) {
+				out.Complete = false
+				out.retryTopology = false
+				out.Issues = append(out.Issues, "holder_refresh_unverified")
+				if out.SocketIssues == nil {
+					out.SocketIssues = map[string]string{}
+				}
+				for _, h := range firstHolders {
+					out.SocketIssues[h.Socket] = "holder_refresh_unverified"
+				}
+			}
+		}
 		if !diagnostics.ObservationTime().IsZero() {
 			if n == 0 {
 				firstIssues = append([]string(nil), out.Issues...)
@@ -99,6 +119,9 @@ func retryHolderIdentities(now func() time.Time, lim holderLimits, refresh func(
 		}
 		if out.Complete || !out.retryTopology || n == 1 || budget.tasks >= lim.Tasks || budget.fds >= lim.FDs {
 			return c, out
+		}
+		if out.retryNewGroup {
+			firstHolders, firstOwners = c.Holders, out.Owners
 		}
 		if refresh != nil {
 			refresh()

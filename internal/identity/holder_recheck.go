@@ -12,6 +12,9 @@ import (
 // exclude hidden holders. Groups names stale groups; Appeared names sockets
 // newly held by a rescanned group. None of these may authorize a Resolve result.
 type HolderRecheck struct {
+	// Set only by one unmatched, newly listed group changing at rescan.
+	// Err remains terminal for this observation, including every direct caller.
+	newGroupOnly          bool
 	singleUnreadableTable bool // same inaccessible group at both checks; no observed wanted FD in its partial table
 	Err                   error
 	Groups                map[int]string
@@ -152,6 +155,7 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 	}
 	p := c.src
 	global := func(code string) {
+		d.newGroupOnly = false
 		// A directly observed global failure must not be hidden by the initial
 		// census marker, which may describe only a retryable topology change.
 		if d.Err == nil || d.Err.Error() == "census_incomplete" {
@@ -309,7 +313,10 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 			if tgid == repeat && code == "fd_table_unreadable" && len(c.unreadableGroup.paths) == 0 && c.sameUnreadableRepeat(tgid, fresh, d) {
 				d.singleUnreadableTable = !c.unreadableGroup.matchedGroupSocket && !fresh.matchedGroupSocket
 			}
+			retry := d.Err == nil && !known && code == "group_changed" &&
+				(fresh == nil || (!fresh.deniedFDRead && !fresh.matchedGroupSocket && len(fresh.paths) == 0))
 			global(code)
+			d.newGroupOnly = retry
 			continue
 		}
 		appeared(fresh)
