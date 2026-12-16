@@ -101,3 +101,43 @@ func TestWineUDPImageFailureStages(t *testing.T) {
 		t.Fatal("missing path", code)
 	}
 }
+
+// A late response on the unnumbered stream must not be used by a later
+// socket, or trigger the new *startup* recovery path.
+func TestWineUDPRunningTimeoutDoesNotRestart(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "started.sh")
+	script := "read -r first\nprintf '%s\\n' '{\"schema\":3,\"version\":\"11.0\",\"family\":4,\"rows\":[],\"complete\":true}'\nwhile read -r line; do :; done\n"
+	if err := os.WriteFile(path, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWineTable("/bin/sh", path, "/bin/sh", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if _, err = w.snapshot("tcp"); err != nil {
+		t.Fatal(err)
+	}
+	w.session = &RuntimeSession{Build: udpWine11Build}
+	if _, _, code := w.udpProcess(12, 21); code != udpTimeLimit || !w.dead || w.lifecycleExited() || !w.stopping.Load() {
+		t.Fatal("late process response left a usable stream", code)
+	}
+	x := newCensusFixture(t)
+	defer x.m.Close()
+	p := x.broker(t, "alpha")
+	s := newObservedWine(*p)
+	s.table = w
+	close(s.ready)
+	x.m.sessions[wineSessionKey(*p)] = s
+	for _, d := range []wineDemand{wineTry, winePacket, wineActivity, wineRecheck} {
+		got, setup, why := x.m.pinSession(*p, d)
+		if got != s || setup || why != "" || got.retryDue(d) {
+			t.Fatalf("running failure treated as startup for %d", d)
+		}
+		x.m.unpin(got)
+	}
+	if _, _, code := w.udpProcess(12, 21); code != udpObserverLost {
+		t.Fatalf("stopped observer %q", code)
+	}
+}

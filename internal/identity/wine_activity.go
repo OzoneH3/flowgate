@@ -1,7 +1,6 @@
 package identity
 
 import (
-	"fmt"
 	"path/filepath"
 	"sort"
 	"time"
@@ -68,57 +67,87 @@ func (m *WineObservers) annotateActivityFresh(s *ActivitySnapshot, useDispatch b
 			break
 		}
 		indices := groups[key]
-		p := s.Processes[key]
-		sessionKey := fmt.Sprintf("%d:%s:%s:%s", p.PID, p.Start, p.ExecutableRevision, p.Application.Prefix)
-		m.mu.Lock()
-		record := m.sessions[sessionKey]
-		m.mu.Unlock()
-		if record == nil {
-			// Discovery/setup remains subject to the normal pinned-broker validation.
-			row := s.Rows[indices[0]]
-			flow := Flow{NetNS: row.Socket.NetNS, Protocol: row.Socket.Protocol, Direction: "outgoing", Local: row.Socket.Local, Remote: row.Socket.Remote}
-			if useDispatch {
-				m.TryResolve(flow)
-			} else {
-				// Setup may validate a new runtime session. The analyzer does
-				// not consult or populate the admission dispatch hints.
-				m.resolveAttribution(flow, Resolve(flow), false)
-			}
-		}
+		p := wineActivityProcess(s.Processes[key])
+		sessionKey := wineSessionKey(p)
 		if !m.tryActivityCensus() {
 			continue
 		}
-
-		m.mu.Lock()
-		record = m.sessions[sessionKey]
-		if record == nil || record.closed || m.closed {
-			m.mu.Unlock()
+		d := wineActivity
+		if !useDispatch {
+			d = wineRecheck
+		}
+		record := m.activitySession(s.Rows[indices[0]].Socket, sessionKey, d)
+		if record == nil {
 			<-m.census
 			continue
 		}
-		select {
-		case <-record.ready:
-		default:
-			m.mu.Unlock()
-			<-m.census
-			continue
-		}
-		record.pins++
-		m.mu.Unlock()
 		var result map[int]*RuntimeApplication
+		if !m.currentSession(record, p) {
+			m.unpin(record)
+			<-m.census
+			continue
+		}
 		if record.table != nil {
 			result = record.table.activityBatch(s, indices, &record.broker, useDispatch, func() bool {
 				return m.admissionDemand.Load() == 0
 			})
 		}
+		failure, retryAt := record.failure, record.retryAt
 		retired := m.unpin(record)
 		<-m.census
 		if !retired {
+			if failure != "" {
+				msg := "Wine observer startup failed. No Windows owner was verified."
+				if !retryAt.IsZero() {
+					msg = "Wine observer startup timed out. Use Recheck Unidentified after the cooldown."
+					if !time.Now().Before(retryAt) {
+						msg = "Wine observer startup timed out. Recheck Unidentified can retry it."
+					}
+				}
+				for _, i := range indices {
+					s.Rows[i].Evidence += " " + msg
+				}
+			}
 			for i, a := range result {
 				s.Rows[i].RuntimeApplication = a
 			}
 		}
 	}
+}
+
+func wineActivityProcess(p ActivityProcess) Process {
+	return Process{BootID: p.BootID, PIDNS: p.PIDNS, ThreadGroup: p.ThreadGroup, PID: p.PID, Start: p.Start, UID: p.UID, NetNS: p.NetNS, MountNS: p.MountNS, Executable: p.Executable, ExecutableRevision: p.ExecutableRevision, Application: p.Application, Provenance: p.Provenance}
+}
+
+// The Activity caller holds a slot and never waits for a concurrent setup.
+// Discovery can join an existing broker even in monitoring mode. Only an
+// explicit analysis may retry a failed setup. Neither path publishes a hint.
+func (m *WineObservers) activitySession(socket Socket, key string, d wineDemand) *observedWine {
+	m.mu.Lock()
+	s := m.sessions[key]
+	if m.closed || (s != nil && (!s.readyNow() || s.closed)) {
+		m.mu.Unlock()
+		return nil
+	}
+	if s != nil && !s.retryDue(d) {
+		s.pins++
+		m.mu.Unlock()
+		return s
+	}
+	m.mu.Unlock()
+	flow := Flow{NetNS: socket.NetNS, Protocol: socket.Protocol, Direction: "outgoing", Local: socket.Local, Remote: socket.Remote}
+	broker, bin, _ := m.selectBroker(Resolve(flow))
+	if broker == nil || wineSessionKey(*broker) != key || m.admissionDemand.Load() != 0 {
+		return nil
+	}
+	s, setup, _ := m.pinSession(*broker, d)
+	if s == nil {
+		return nil
+	}
+	if setup {
+		m.startSession(s, broker, bin)
+	}
+	return s
 }
 
 // A fresh runtime census on either side of a fresh, complete kernel FD census
@@ -211,7 +240,7 @@ func activityAttribution(s *ActivitySnapshot, r ActivityRow) Attribution {
 			a.VisibilityComplete = false
 			continue
 		}
-		a.Owners = append(a.Owners, Process{BootID: p.BootID, PIDNS: p.PIDNS, ThreadGroup: p.ThreadGroup, PID: p.PID, Start: p.Start, UID: p.UID, NetNS: p.NetNS, MountNS: p.MountNS, Executable: p.Executable, ExecutableRevision: p.ExecutableRevision, Application: p.Application, Provenance: p.Provenance})
+		a.Owners = append(a.Owners, wineActivityProcess(p))
 	}
 	return a
 }

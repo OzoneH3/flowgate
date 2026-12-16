@@ -40,6 +40,25 @@ limitations and the broader on-disk version review separate. The
 [temporary decisions](../internal/daemon/wine_retries.go) also bind the
 broker, observer, Windows process generation and network context.
 
+## When the observer times out at startup
+
+If the first owner-table query times out, later traffic can start a fresh
+observer for the same verified broker and prefix. The first three cooldowns
+are 1, 2 and 4 seconds. After four timeouts, automatic attempts pause.
+Wait at least 30 seconds, then use **Recheck Unidentified** in **Analyze
+connections** while the socket is still visible. A manual attempt that
+times out starts another 30-second cooldown.
+
+Activity can start discovery in monitoring mode. Routine refreshes leave
+a failed startup alone. A label in Activity describes an observation.
+Each new request still needs fresh ownership checks and current policy.
+Retry the connection if an earlier packet was dropped.
+
+This recovery applies only to the initial query timeout. A changed broker,
+an unsupported contract or an intentionally stopped observer cannot use
+this retry. A timeout after startup can stop the shared observer for both
+TCP and UDP in that broker session.
+
 ## Runtime support
 
 - The [owner-table adapter](../internal/identity/table.go) recognizes Wine

@@ -1,8 +1,10 @@
 package identity
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -16,6 +18,57 @@ type fakeCensus struct {
 	mu    sync.Mutex
 	gate  chan struct{}
 	entry chan struct{}
+}
+
+// Use the real table timer and child reaper. The child consumes its input but
+// never emits a row. A nonwaiting observation must never start it.
+func TestWineCensusSilentInitialHelper(t *testing.T) {
+	x := newCensusFixture(t)
+	defer x.m.Close()
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "silent.sh")
+	if err := os.WriteFile(helper, []byte("while read -r line; do :; done\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	healthy := x.m.setupSession
+	calls := 0
+	x.m.setupSession = func(s *observedWine, p *Process, bin string) {
+		calls++
+		if calls > 1 {
+			healthy(s, p, bin)
+			return
+		}
+		defer close(s.ready)
+		w, err := NewWineTable("/bin/sh", helper, "/bin/sh", dir, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		_, err = w.snapshot("tcp")
+		if !errors.Is(err, errWineCensusDeadline) || !w.dead || w.lifecycleExited() {
+			t.Fatalf("expected a reaped timeout, got %v", err)
+		}
+		s.initialFailure(err)
+	}
+	start := time.Now()
+	a, ok := x.resolve(t, "alpha", false)
+	if ok || a.Application != nil || calls != 0 {
+		t.Fatal("cold try must defer without a helper")
+	}
+	t.Log("cold nonwaiting lookup deferred in", time.Since(start))
+	a, ok = x.resolve(t, "alpha", true)
+	if !ok || a.ReasonCode != ReasonRuntimeObserverUnavailable || calls != 1 {
+		t.Fatalf("silent child result %+v", a)
+	}
+	b, ok := x.resolve(t, "alpha", true)
+	if !ok || b.Application != nil || b.Reason != a.Reason || calls != 1 {
+		t.Fatal("cooldown did not hold")
+	}
+	time.Sleep(time.Second)
+	after, ok := x.resolve(t, "alpha", true)
+	if !ok || after.Application == nil || after.Application.Key != "key-alpha" || calls != 2 {
+		t.Fatal("startup did not recover")
+	}
 }
 
 func (c *fakeCensus) resolve(f Flow, _ Attribution, wait bool) (Attribution, bool) {
@@ -65,7 +118,7 @@ func (x *censusFixture) broker(t *testing.T, name string) *Process {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Process{PID: os.Getpid(), Start: start, ExecutableRevision: "wineserver-rev", Application: Application{Prefix: "/prefixes/" + name}}
+	return &Process{PID: os.Getpid(), UID: uint32(os.Getuid()), Start: start, ExecutableRevision: "wineserver-rev", Application: Application{Prefix: "/prefixes/" + name}}
 }
 
 func (x *censusFixture) resolve(t *testing.T, name string, wait bool) (Attribution, bool) {
@@ -274,4 +327,72 @@ func TestWineObserverLifecycleExitRenewsOnlyThatSession(t *testing.T) {
 		t.Fatal("permissions crossed prefix")
 	}
 	x.m.Close()
+}
+
+// Setup owns a pin until it publishes a result. Even a helper launched
+// before shutdown but published afterwards must be reaped by the last user.
+func TestWineCensusShutdownDuringSetupReapsHelper(t *testing.T) {
+	x := newCensusFixture(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "inert.sh")
+	if err := os.WriteFile(path, []byte("while read -r line; do :; done\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w, err := NewWineTable("/bin/sh", path, "/bin/sh", dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	started := make(chan *observedWine, 1)
+	release := make(chan struct{})
+	x.m.setupSession = func(s *observedWine, p *Process, _ string) {
+		defer close(s.ready)
+		started <- s
+		<-release
+		s.table = w
+		s.resolve = x.byPfx[p.Application.Prefix].resolve
+	}
+	results := make(chan Attribution, 1)
+	go func() { a, _ := x.resolve(t, "alpha", true); results <- a }()
+	s := <-started
+	x.m.Close()
+	close(release)
+	if a := <-results; a.Application != nil || a.Table != nil || !s.released || s.pins != 0 || !w.dead || !w.stopping.Load() {
+		t.Fatal("late helper survived retirement or published ownership")
+	}
+	select {
+	case <-w.reaped:
+	default:
+		t.Fatal("helper cleanup returned before reaping")
+	}
+}
+
+func TestWineCensusHelperRevalidatedBeforeEachStart(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "observer.exe")
+	if err := os.WriteFile(path, []byte("MZ-initial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewWineObservers(WineObserverOptions{UID: uint32(os.Getuid()), Discover: true, Scratch: dir, Helper: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for _, mode := range []os.FileMode{0600, 0622} {
+		if err = os.WriteFile(path, []byte("MZ-changed"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		s := newObservedWine(Process{})
+		s.timeouts = 1
+		m.setup(s, &Process{}, dir)
+		if !s.readyNow() || s.failure != wineStartupHelper || s.table != nil || !s.retryAt.IsZero() {
+			t.Fatal("helper validation did not precede retry")
+		}
+	}
 }

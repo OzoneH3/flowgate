@@ -40,7 +40,7 @@ func fileHash(path string) string {
 }
 func (s RuntimeSession) current() bool {
 	p, e := Inspect(s.Broker.PID)
-	return e == nil && p.Start == s.Broker.Start && p.ExecutableRevision == s.Broker.ExecutableRevision && p.UID == s.Broker.UID && p.NetNS == s.Broker.NetNS && p.MountNS == s.Broker.MountNS && p.Application.Prefix == s.Broker.Application.Prefix
+	return e == nil && sameWineBroker(p, s.Broker)
 }
 
 // DiscoverRuntimes only reads proc and files. Runtime directories are explicitly

@@ -7,8 +7,8 @@ import (
 )
 
 type wineGroupSession struct {
-	resolve func(*WineTable) Attribution
-	retired bool
+	resolve func(*WineTable) []Attribution
+	rows    []Attribution
 }
 
 // MaxRuntimeObservationFlows bounds one scheduler-frozen observation group.
@@ -70,7 +70,7 @@ func (m *WineObservers) ResolveFrozenRuntime(flows []Flow, emit func(int, *Attri
 			emit(i, &a)
 			continue
 		}
-		key := fmt.Sprintf("%d:%s:%s:%s", broker.PID, broker.Start, broker.ExecutableRevision, broker.Application.Prefix)
+		key := wineSessionKey(*broker)
 		g := byKey[key]
 		if g == nil {
 			g = &prefixWork{broker: broker, bin: bin}
@@ -93,30 +93,18 @@ func (m *WineObservers) ResolveFrozenRuntime(flows []Flow, emit func(int, *Attri
 			phase := &renewalPhase{Flow: fs[0].Key(), Start: phaseStart, InitialDone: initialDone, GroupSize: len(fs)}
 			as[0].renewalPhase = phase
 			defer func() { phase.Finished = renewalBootNow(); m.renewalPhases.add(*phase) }()
-			var resolved []Attribution
-			session := &wineGroupSession{resolve: func(w *WineTable) Attribution {
-				resolved = w.resolveFrozenPrefix(fs, as, observed)
-				return resolved[0]
+			session := &wineGroupSession{resolve: func(w *WineTable) []Attribution {
+				return w.resolveFrozenPrefix(fs, as, observed)
 			}}
-			result, _ := m.sessionResolvePriority(fs[0], as[0], g.broker, g.bin, true, true, session)
-			if len(resolved) == 0 {
+			m.sessionResolvePriority(fs[0], as[0], g.broker, g.bin, true, true, session)
+			if len(session.rows) == 0 {
 				for _, i := range g.indices {
 					emit(i, nil)
 				}
 				return
 			}
-			// sessionResolve rechecks retirement after releasing its pin. Never publish
-			// any group result that bypasses that existing lifecycle guard.
-			if session.retired {
-				for j := range resolved {
-					resolved[j].Application = nil
-					resolved[j].Association = nil
-					resolved[j].Status = "unidentified"
-					resolved[j].setReason(result.ReasonCode, result.Reason)
-				}
-			}
 			for j, i := range g.indices {
-				a := resolved[j]
+				a := session.rows[j]
 				a.renewalPhase = nil
 				emit(i, &a)
 			}

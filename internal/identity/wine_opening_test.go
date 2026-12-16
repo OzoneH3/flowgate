@@ -17,9 +17,10 @@ func openingCase(name, prefix string) (*WineObservers, Flow, Attribution, Activi
 	r := WineConnectionReport{Application: app, Generation: "one", Cookie: s.Cookie, UID: b.UID, BrokerPID: b.PID, BrokerStart: b.Start, Row: owner}
 	a := Attribution{Fingerprint: "native-bookends", ReasonCode: ReasonProcessVisibilityIncomplete, Owners: []Process{b}, Sockets: []Socket{s}, diagnosticIssues: []string{"descriptor_unreadable", "holder_census_incomplete"}, DescriptorReadFailure: &DescriptorReadFailure{Errno: syscall.EACCES}}
 	a.bindWineReport(f, &r, &b)
-	ready := make(chan struct{})
-	close(ready)
-	m := &WineObservers{options: WineObserverOptions{UID: b.UID}, sessions: map[string]*observedWine{"7:10:v1:" + prefix: {broker: b, table: &WineTable{generation: "one"}, ready: ready}}}
+	record := newObservedWine(b)
+	record.table = &WineTable{generation: "one"}
+	close(record.ready)
+	m := &WineObservers{options: WineObserverOptions{UID: b.UID}, sessions: map[string]*observedWine{wineSessionKey(b): record}}
 	m.noteWineOpening(f, &a)
 	s.State = 1
 	snap := ActivitySnapshot{Started: time.Now(), Processes: map[string]ActivityProcess{

@@ -24,13 +24,19 @@ type WineObserverOptions struct {
 	Scratch                string
 }
 type observedWine struct {
-	broker  Process
-	table   *WineTable
-	failure string
-	scratch *wineNamespace
-	ready   chan struct{} // closed once setup stored table or failure
-	pins    int           // in-flight users; release happens at the last unpin
-	closed  bool
+	broker   Process
+	table    *WineTable
+	failure  wineStartupFailure
+	timeouts uint8
+	retryAt  time.Time
+	manual   bool
+	scratch  *wineNamespace
+	// Only one admission can use the helper stream at a time. Queue
+	// same-session callers here before they occupy a global slot.
+	turn   chan struct{}
+	ready  chan struct{} // closed once setup stored table or failure
+	pins   int           // in-flight users; release happens at the last unpin
+	closed bool
 	// resolve runs one census on this session; wait=false must not block.
 	resolve  func(f Flow, initial Attribution, wait bool) (Attribution, bool)
 	released bool
@@ -49,12 +55,13 @@ type WineObservers struct {
 	renewalServiceMax  atomic.Uint64
 	admissionDemand    atomic.Int64 // waiting or running censuses; presentation yields to these
 
-	mu       sync.Mutex // guards sessions/closed/pins only; never held across setup or a census
-	options  WineObserverOptions
-	sessions map[string]*observedWine
-	dispatch map[string]*wineDispatchHint
-	closed   bool
-	census   chan struct{} // bounds concurrent session setups plus runtime censuses
+	mu         sync.Mutex // guards sessions/closed/pins only; never held across setup or a census
+	options    WineObserverOptions
+	helperHash string
+	sessions   map[string]*observedWine
+	dispatch   map[string]*wineDispatchHint
+	closed     bool
+	census     chan struct{} // bounds concurrent session setups plus runtime censuses
 	// setupSession prepares a new session outside m.mu (tests substitute it).
 	setupSession func(record *observedWine, broker *Process, bin string)
 }
@@ -72,13 +79,9 @@ func NewWineObservers(o WineObserverOptions) (*WineObservers, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := os.Stat(o.Helper)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 2<<20 || st.Mode().Perm()&0022 != 0 {
-		return nil, fmt.Errorf("bounded non-writable PE observer required")
-	}
-	b := readBound(o.Helper, 2)
-	if string(b) != "MZ" {
-		return nil, fmt.Errorf("PE observer required")
+	hash, err := wineHelperHash(o.Helper)
+	if err != nil {
+		return nil, err
 	}
 	for _, list := range [][]string{o.RuntimeBins, o.Prefixes} {
 		for i, p := range list {
@@ -94,7 +97,7 @@ func NewWineObservers(o WineObserverOptions) (*WineObservers, error) {
 	if st, err := os.Stat(o.Scratch); err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("private existing observer scratch directory required")
 	}
-	m := &WineObservers{options: o, sessions: map[string]*observedWine{}, census: make(chan struct{}, WineCensusLimit)}
+	m := &WineObservers{options: o, helperHash: hash, sessions: map[string]*observedWine{}, census: make(chan struct{}, WineCensusLimit)}
 	if o.ReserveRenewalCapacity {
 		m.queueCensus = make(chan struct{}, 1)
 	}
@@ -367,26 +370,78 @@ func (m *WineObservers) selectBroker(a Attribution) (*Process, string, Attributi
 	return broker, bin, a
 }
 
-// sessionResolve attributes a broker-held socket through its runtime session. The slot
-// is taken first; m.mu only guards lookup and pins and is never held while a
-// session is set up or a census runs.
+func (a *Attribution) rejectWineSession(code, reason string) {
+	a.Application, a.Association, a.Table = nil, nil, nil
+	a.ReportedWine, a.WineUDPCheck, a.freshConnectionProof = nil, nil, false
+	a.Status = "unidentified"
+	a.setReason(code, reason)
+}
+
+// Session startup is shared. Each admission still runs a current census.
 func (m *WineObservers) sessionResolve(f Flow, a Attribution, broker *Process, bin string, wait bool) (Attribution, bool) {
 	return m.sessionResolvePriority(f, a, broker, bin, wait, false)
 }
-func (m *WineObservers) sessionResolvePriority(f Flow, a Attribution, broker *Process, bin string, wait, priority bool, grouped ...*wineGroupSession) (Attribution, bool) {
+func (m *WineObservers) sessionResolvePriority(f Flow, a Attribution, broker *Process, bin string, wait, priority bool, grouped ...*wineGroupSession) (result Attribution, ok bool) {
 	m.admissionDemand.Add(1)
 	defer m.admissionDemand.Add(-1)
 	fail := func(reason string) Attribution {
-		a.Application = nil
-		a.Association = nil
-		a.Status = "unidentified"
-		a.setReason(ReasonRuntimeObserverUnavailable, "Wine owner observer: "+reason)
+		a.rejectWineSession(ReasonRuntimeObserverUnavailable, "Wine owner observer: "+reason)
 		return a
+	}
+	demand := winePacket
+	if !wait {
+		// Avoid taking the session lock and scanning generations when an
+		// immediate slot is already impossible. This is only a busy check.
+		// A free slot must still be acquired below, after pinning.
+		if len(m.census) == cap(m.census) || (!priority && m.queueCensus != nil && len(m.queueCensus) == cap(m.queueCensus)) {
+			if a.renewalPhase != nil {
+				a.renewalPhase.SlotRequested = renewalBootNow()
+			}
+			return Attribution{}, false
+		}
+		demand = wineTry
+	}
+	record, setup, refusal := m.pinSession(*broker, demand)
+	if record == nil {
+		if refusal != "" {
+			return fail(refusal), true
+		}
+		return Attribution{}, false
+	}
+	defer func() {
+		if m.unpin(record) && ok {
+			result = fail("session retired during census")
+			// A frozen batch publishes every row after the pin is released.
+			// Invalidate all of them at the same boundary as a single result.
+			if len(grouped) > 0 {
+				for i := range grouped[0].rows {
+					grouped[0].rows[i].rejectWineSession(result.ReasonCode, result.Reason)
+				}
+			}
+		}
+	}()
+	if !setup {
+		sessionWait := diagnostics.Begin(diagnostics.WineSessionWait)
+		<-record.ready // pinSession defers nonwaiting callers unless ready is closed.
+		sessionWait.End()
+		if record.resolve == nil {
+			return fail(string(record.failure)), true
+		}
 	}
 	if a.renewalPhase != nil {
 		a.renewalPhase.SlotRequested = renewalBootNow()
 	}
 	waitStarted := time.Now()
+	if wait {
+		record.turn <- struct{}{}
+	} else {
+		select {
+		case record.turn <- struct{}{}:
+		default:
+			return Attribution{}, false
+		}
+	}
+	defer func() { <-record.turn }()
 	slot := diagnostics.Begin(diagnostics.WineSlotWait)
 	release, ok := m.acquireCensus(wait, priority)
 	slot.End()
@@ -411,94 +466,54 @@ func (m *WineObservers) sessionResolvePriority(f Flow, a Attribution, broker *Pr
 		}()
 	}
 
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		return fail("stopped"), true
-	}
-	// Expired generations never donate evidence or revive a stopped collector.
-	var retired []*observedWine
-	for k, s := range m.sessions {
-		exited := false
-		select {
-		case <-s.ready:
-			exited = s.table != nil && s.table.lifecycleExited()
-		default:
-		}
-		if exited || !InstanceRunning(s.broker.PID, s.broker.Start) {
-			retired = append(retired, m.retireLocked(k, s)...)
-		}
-	}
-	defer cleanupAll(retired)
-	key := fmt.Sprintf("%d:%s:%s:%s", broker.PID, broker.Start, broker.ExecutableRevision, broker.Application.Prefix)
-	record := m.sessions[key]
-	setup := record == nil
 	if setup {
-		if len(m.sessions) >= 32 {
-			m.mu.Unlock()
-			return fail("session limit"), true
-		}
-		record = &observedWine{broker: *broker, ready: make(chan struct{})}
-		m.sessions[key] = record
-	}
-	record.pins++
-	m.mu.Unlock()
-	result, ok := m.useSession(f, a, record, broker, bin, setup, wait, fail, grouped...)
-	// A session retired by Close or prune while in use never donates evidence.
-	if m.unpin(record) && ok {
-		if len(grouped) > 0 {
-			grouped[0].retired = true
-		}
-		return fail("session retired during census"), true
-	}
-	return result, ok
-}
-
-func (m *WineObservers) useSession(f Flow, initial Attribution, record *observedWine, broker *Process, bin string, setup, wait bool, fail func(string) Attribution, grouped ...*wineGroupSession) (Attribution, bool) {
-	sessionWait := diagnostics.Begin(diagnostics.WineSessionWait)
-	defer func() { sessionWait.End() }()
-	if setup {
-		if m.setupSession != nil {
-			m.setupSession(record, broker, bin)
-		} else {
-			m.setup(record, broker, bin)
-		}
-	} else if wait {
-		<-record.ready
-	} else {
-		select {
-		case <-record.ready:
-		default:
-			return Attribution{}, false
+		sessionWait := diagnostics.Begin(diagnostics.WineSessionWait)
+		m.startSession(record, broker, bin)
+		sessionWait.End()
+		if record.resolve == nil {
+			return fail(string(record.failure)), true
 		}
 	}
-	if record.resolve == nil {
-		return fail(record.failure), true
+	if !m.currentSession(record, *broker) {
+		return fail("session changed during setup or slot wait"), true
 	}
-	sessionWait.End()
-	sessionWait = diagnostics.Span{}
 	if len(grouped) > 0 && record.table != nil {
-		return grouped[0].resolve(record.table), true
+		group := grouped[0]
+		group.rows = group.resolve(record.table)
+		return group.rows[0], true
 	}
-	return record.resolve(f, initial, wait)
+	return record.resolve(f, a, wait)
 }
 
 // setup starts the census helper for one broker generation outside m.mu and
 // publishes the table or failure to every waiter.
 func (m *WineObservers) setup(record *observedWine, broker *Process, bin string) {
 	defer close(record.ready)
-	fail := func(reason string) { record.failure = reason }
+	fail := func(reason wineStartupFailure) { record.failure = reason }
+	if hash, err := wineHelperHash(m.options.Helper); err != nil || hash != m.helperHash {
+		fail(wineStartupHelper)
+		return
+	}
 	// Discover every broker build. The helper negotiates the supported census
 	// contract after joining this exact generation; a filename is not authority.
 	version := ""
 	runner, err := observerRunner(bin)
 	if err != nil {
-		fail(err.Error())
+		fail(wineStartupLoader)
 		return
 	}
-	session := RuntimeSession{Broker: *broker, Runner: runner, Build: fileHash(filepath.Join(bin, "wineserver"))}
-	if !session.current() {
-		fail("broker generation changed")
+	// A slot wait may outlive a runtime update. Pin capabilities to the
+	// running executable and confirm the selected directory still names it.
+	exe := fmt.Sprintf("/proc/%d/exe", broker.PID)
+	server := filepath.Join(bin, "wineserver")
+	session := RuntimeSession{Broker: *broker, Runner: runner, Build: fileHash(exe)}
+	live, err := Inspect(broker.PID)
+	running, procErr := os.Stat(exe)
+	selected, serverErr := os.Stat(server)
+	if err != nil || session.Build == "" || !sameWineBroker(*broker, live) || broker.UID != m.options.UID ||
+		procErr != nil || serverErr != nil || !os.SameFile(running, selected) ||
+		broker.ExecutableRevision == "" || statStamp(selected) != broker.ExecutableRevision {
+		fail(wineStartupBroker)
 		return
 	}
 	// Only rendezvous paths and bounded boolean synchronization settings are copied. No inherited preload, DLL search path,
@@ -528,12 +543,12 @@ func (m *WineObservers) setup(record *observedWine, broker *Process, bin string)
 	var credential *syscall.Credential
 	if uint32(os.Geteuid()) != broker.UID {
 		if os.Geteuid() != 0 {
-			fail("observer cannot change user")
+			fail(wineStartupUID)
 			return
 		}
 		st, err := os.Stat(fmt.Sprintf("/proc/%d", broker.PID))
 		if err != nil {
-			fail("broker exited")
+			fail(wineStartupBroker)
 			return
 		}
 		credential = &syscall.Credential{Uid: broker.UID, Gid: st.Sys().(*syscall.Stat_t).Gid, Groups: []uint32{}}
@@ -543,7 +558,7 @@ func (m *WineObservers) setup(record *observedWine, broker *Process, bin string)
 		var er error
 		namespace, er = prepareWineNamespace(*broker, session.Runner, m.options.Helper, m.options.Scratch, runtime)
 		if er != nil {
-			fail(er.Error())
+			fail(wineStartupNamespace)
 			return
 		}
 		defer namespace.close()
@@ -557,21 +572,21 @@ func (m *WineObservers) setup(record *observedWine, broker *Process, bin string)
 			}
 		}
 	}
-	w, err := newWineTableConfigured(session.Runner, m.options.Helper, filepath.Join(bin, "wineserver"), broker.Application.Prefix, version, env, credential, namespace)
+	w, err := newWineTableConfigured(session.Runner, m.options.Helper, server, broker.Application.Prefix, version, env, credential, namespace)
 	if err != nil {
-		fail(err.Error())
+		fail(wineStartupLaunch)
 		return
 	}
 	w.session = &session
 	w.startupDeadline = time.Now().Add(4 * time.Second)
 	if _, err = w.snapshot("tcp"); err != nil {
 		w.Close()
-		fail(err.Error())
+		record.initialFailure(err)
 		return
 	}
 	if !session.current() || !w.sameServer(broker) {
 		w.Close()
-		fail("helper did not join the selected existing broker")
+		fail(wineStartupJoin)
 		return
 	}
 	session.Version = w.version
