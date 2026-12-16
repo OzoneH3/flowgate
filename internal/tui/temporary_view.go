@@ -569,12 +569,8 @@ func (s *screen) temporaryDashboard(m *model, chartH int, now time.Time) bool {
 	switch {
 	case u.action != nil:
 		help = "Waiting for daemon…"
-	case u.focus == "confirm" && u.validPreview(now) > 0:
-		help = "Enter to confirm"
-	case u.focus == "block":
+	case u.focus == "block" && state.Review.State != "waiting":
 		help = "Default · no access"
-	case strings.HasPrefix(u.focus, "end/"):
-		help = "Enter ends now"
 	case u.page == "history":
 		help = "PgUp/Dn through events"
 	case u.last > 0:
@@ -595,17 +591,67 @@ func (s *screen) temporaryDashboard(m *model, chartH int, now time.Time) bool {
 	}
 	if u.focus == "duration" || u.focus == "port" || u.focus == "peer" && u.page == "advance" {
 		if u.message == "" {
-			msg = "Type digits · x clear · Backspace erase · Enter next"
+			msg = "Type digits · x clear · Backspace erase"
 		}
 	}
 	s.put(1, s.h-2, clip(msg, s.w-2), ink, inset, true)
 	switch {
-	case len(fields) == 0:
+	case len(fields) == 0 || u.action != nil:
 		s.shortcuts("PgUp/Dn read   Esc back")
-	case u.page == "home" || u.page == "history":
-		s.shortcuts("↑↓ choose   Enter select   Esc back")
+	case !visible:
+		s.shortcuts("↑↓ choose   PgUp/Dn read   Esc back")
 	default:
-		s.shortcuts("↑↓ choose  ←→ change  Space check  Enter confirm  Esc back")
+		s.shortcuts("↑↓ choose   " + u.controlHint(now) + "   Esc back")
 	}
 	return visible && previous == u.focus && u.action == nil
+}
+
+// Show what Enter does on the focused control. In particular, refreshing
+// an expired preview never confirms the permission.
+func (u *temporaryPanel) controlHint(now time.Time) string {
+	switch u.focus {
+	case "block":
+		if u.state.Review.State == "waiting" {
+			return "Enter stop watch"
+		}
+		return "Enter Block"
+	case "confirm":
+		switch {
+		case u.validPreview(now) == 0:
+			return "Enter refresh preview"
+		case !u.acknowledged():
+			return "Check required boxes"
+		case u.unreadPreview():
+			return "Enter read full preview"
+		default:
+			return "Enter confirm"
+		}
+	case "preview":
+		return "Enter preview"
+	case "duration", "port":
+		return "Enter next"
+	case "peer":
+		if u.page == "advance" {
+			return "Enter next"
+		}
+		fallthrough
+	case "link", "zone", "policy", "mode", "target":
+		return "←→ change"
+	case "start":
+		return "Enter start"
+	case "cancel":
+		return "Enter cancel"
+	case "edit":
+		return "Enter edit scope"
+	}
+	switch {
+	case strings.HasPrefix(u.focus, "end/"):
+		return "Enter end permission"
+	case strings.HasPrefix(u.focus, "stop/"):
+		return "Enter stop automatic reviews"
+	case u.flag(u.focus) != nil:
+		return "Space toggle"
+	default:
+		return "Enter select"
+	}
 }

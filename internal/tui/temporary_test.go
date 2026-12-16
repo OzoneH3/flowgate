@@ -75,7 +75,7 @@ func TestTemporaryUDPPendingInActivity(t *testing.T) {
 		for _, size := range [][2]int{{60, 15}, {80, 24}, {104, 24}, {120, 30}, {144, 36}, {216, 46}} {
 			s, _ := m.render(size[0], size[1], now)
 			output := plain(s)
-			if !strings.Contains(output, "[Block]") || strings.Contains(output, "p Review") || strings.Contains(s.draw(nil, false), "38;2") {
+			if !strings.Contains(output, "[Block]") || !strings.Contains(output, "Enter Block") || strings.Contains(output, "p Review") || strings.Contains(s.draw(nil, false), "38;2") {
 				t.Fatalf("%v\n%s", size, output)
 			}
 			if size[0] >= 104 && (!strings.Contains(output, "Applications") || !strings.Contains(output, "Network")) {
@@ -126,12 +126,21 @@ func TestTemporaryUDPFreshConfirmationAndRecovery(t *testing.T) {
 	if !strings.Contains(plain(s), "future sends only") || !strings.Contains(plain(s), "[ ]") || strings.Contains(plain(s), "first-token") {
 		t.Fatal(plain(s))
 	}
+	u.focus = "confirm"
+	s, _ = m.render(158, 44, now)
+	if !strings.Contains(plain(s), "Check required boxes") || strings.Contains(plain(s), "Enter confirm") {
+		t.Fatal(plain(s))
+	}
 	u.approve(now)
 	if u.action != nil {
 		t.Fatal("confirmed without consent")
 	}
 	for _, key := range u.preview.Requires {
 		u.focus = key
+		s, _ = m.render(158, 44, now)
+		if !strings.Contains(plain(s), "Space toggle") {
+			t.Fatal(plain(s))
+		}
 		u.key(" ", now, true)
 	}
 	checks := u.consent
@@ -145,7 +154,8 @@ func TestTemporaryUDPFreshConfirmationAndRecovery(t *testing.T) {
 	recordedReply(t, u, "status", current, "", later)
 	u.focus = "confirm"
 	s, allowed := m.render(158, 44, later)
-	if !strings.Contains(plain(s), "Refresh preview") || !strings.Contains(plain(s), "[x]") {
+	if !strings.Contains(plain(s), "Refresh preview") || !strings.Contains(plain(s), "[x]") ||
+		!strings.Contains(plain(s), "Enter refresh preview") || strings.Contains(plain(s), "Enter confirm") {
 		t.Fatal(plain(s))
 	}
 	m.key("enter", later, allowed)
@@ -160,6 +170,9 @@ func TestTemporaryUDPFreshConfirmationAndRecovery(t *testing.T) {
 		t.Fatal("unchanged scope lost choices or auto-submitted", u.message)
 	}
 	s, allowed = m.render(158, 44, later)
+	if !strings.Contains(plain(s), "Enter confirm") || strings.Contains(plain(s), "Enter refresh preview") {
+		t.Fatal(plain(s))
+	}
 	m.key("enter", later, allowed)
 	a := u.action
 	if a == nil || a.op != "confirm" || a.token != "second" || a.q.Consent != checks || u.token != "" {
@@ -252,7 +265,10 @@ func TestTemporaryUDPEndBindsEpochEvenWhenStale(t *testing.T) {
 		t.Fatal("End was gated on freshness")
 	}
 	u.focus = endKey(p)
-	_, allowed := m.render(144, 36, later)
+	s, allowed := m.render(144, 36, later)
+	if !strings.Contains(plain(s), "Enter end permission") || strings.Contains(plain(s), "Enter confirm") {
+		t.Fatal(plain(s))
+	}
 	m.key("enter", later, allowed)
 	if a := u.action; a == nil || a.op != "end" || a.q.Epoch != p.Epoch || a.q.PermissionID != p.ID {
 		t.Fatal("wrong epoch")
@@ -458,7 +474,10 @@ func TestTemporaryUDPReviewRequiresReadingAllPages(t *testing.T) {
 	m.render(60, 15, now)
 	u.focus = "confirm"
 	u.offset = u.last
-	_, allowed := m.render(60, 15, now)
+	s, allowed := m.render(60, 15, now)
+	if strings.Contains(plain(s), "Enter confirm") || !strings.Contains(plain(s), "Enter read") {
+		t.Fatal(plain(s))
+	}
 	m.key("enter", now, allowed)
 	if u.action != nil || !strings.Contains(u.message, "full preview") {
 		t.Fatal("skipped critical effects", u.message)

@@ -128,6 +128,19 @@ func (u *temporaryPanel) prepare(now time.Time) {
 	u.queue("preview", q, "")
 }
 
+func (u *temporaryPanel) acknowledged() bool {
+	for _, k := range u.preview.Requires {
+		if f := u.flag(k); f == nil || !*f {
+			return false
+		}
+	}
+	return true
+}
+
+func (u *temporaryPanel) unreadPreview() bool {
+	return u.last > 0 && u.seen < u.last+u.height
+}
+
 func (u *temporaryPanel) approve(now time.Time) {
 	if u.preview == nil || !u.fresh(now) || !u.state.Available {
 		return
@@ -136,13 +149,11 @@ func (u *temporaryPanel) approve(now time.Time) {
 		u.prepare(now)
 		return
 	}
-	for _, k := range u.preview.Requires {
-		if f := u.flag(k); f == nil || !*f {
-			u.message = "Check each required acknowledgement"
-			return
-		}
+	if !u.acknowledged() {
+		u.message = "Check each required acknowledgement"
+		return
 	}
-	if u.last > 0 && u.seen < u.last+u.height {
+	if u.unreadPreview() {
 		u.offset = min(u.last, u.seen)
 		u.message = "Read the full preview before confirming"
 		return
