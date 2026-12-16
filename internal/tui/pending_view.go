@@ -92,8 +92,7 @@ func (s *screen) reviewDashboard(m *model, chartH int, now time.Time) bool {
 	r.seen = max(r.seen, r.offset+r.page)
 	seen := r.seen >= len(p.lines)
 	s.reviewControls(m, x, y+h-4, w, len(p.lines))
-	s.reviewStatus(m, seen, now)
-	return seen && m.restriction() == "" && m.sending == nil && r.waiting == nil
+	return s.reviewStatus(m, seen, now)
 }
 
 func (s *screen) reviewHeader(m *model, x, y, w int, now time.Time) {
@@ -210,19 +209,17 @@ func (s *screen) reviewControls(m *model, x, y, w, total int) {
 	}
 }
 
-func (s *screen) reviewStatus(m *model, seen bool, now time.Time) {
-	action := "confirm"
-	note, ink := "No saved rule · this request only · delivery unconfirmed", muted
-	if m.demo {
-		note = "Simulation only · no firewall changes"
-	}
+func (s *screen) reviewStatus(m *model, seen bool, now time.Time) bool {
+	restriction := m.restriction()
+	ready := seen && restriction == "" && m.sending == nil && m.review.waiting == nil
+	note, ink := "", muted
 	switch {
 	case m.sending != nil:
 		note, ink = m.note, amber
 	case m.review.waiting != nil:
 		note, ink = "Requesting preview · no decision sent", amber
-	case m.restriction() != "":
-		note, ink = m.restriction(), amber
+	case restriction != "":
+		note, ink = restriction, amber
 	case !seen:
 		note, ink = "PgDn to read the full scope before confirming", amber
 	case m.note != "":
@@ -232,20 +229,27 @@ func (s *screen) reviewStatus(m *model, seen bool, now time.Time) {
 	case m.review.remember && m.choice != 0:
 		note = "Enter previews the selected scope · no rule saved yet"
 	case m.choice == 0:
-		note = "Later leaves this request pending · Esc returns without deciding"
+		note = "Later leaves this pending · Esc returns without deciding"
+	default:
+		note = m.onceFooter(s.w)
 	}
-	if m.choice == 0 {
-		action = "later"
-	} else if m.review.remember && m.review.preview == nil {
-		action = "preview"
+	enter := ""
+	switch {
+	case m.choice == 0:
+		enter = "Enter later  "
+	case ready && m.review.remember && m.review.preview == nil:
+		enter = "Enter preview  "
+	case ready:
+		enter = "Enter confirm  "
 	}
 	s.center(s.h-2, note, ink)
-	hint := "←→ choose  Enter " + action + "  Tab next  Esc back  ? help"
+	hint := "←→ choose  " + enter + "Tab next  Esc back  ? help"
 	if s.w >= 80 {
-		hint = "←→ choose  Enter " + action + "  Tab next  Shift+Tab prev  PgUp/Dn read  Esc back"
+		hint = "←→ choose  " + enter + "Tab next  Shift+Tab prev  PgUp/Dn read  Esc back"
 	}
 	if s.w >= 104 {
 		hint += "  m remember  ? help  q quit"
 	}
 	s.shortcuts(hint)
+	return ready
 }

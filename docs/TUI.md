@@ -218,7 +218,9 @@ Click an action or use the arrows to select it. Only **Enter** can submit.
 The **decision deadline** is how long you have to answer. **Permission
 duration** is how long the selected permission lasts. With **Later**
 selected, **If allowed** describes what Allow would do. Without Remember,
-the daemon's **Once** scope applies to the reviewed request. For TCP the
+the footer summarizes the selected **Once** action. It shows the permission
+window separately from the decision countdown. A Block that discards only
+held packets can prompt again on the next packet. For TCP the
 admission window limits how long the application has to connect. It does not time
 out an established connection. A local connection has separate decisions
 for each direction.

@@ -10,6 +10,62 @@ import (
 	"flowgate/internal/daemon"
 )
 
+func TestOnceFooterFollowsSelectedEffect(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		protocol, key, mode, want string
+	}{
+		{"udp", "right", daemon.QueueFutureOnly, "Future sends only · 1m 13s · retry required"},
+		{"udp", "left", daemon.QueueReprompt, "Block held packets only · may prompt again"},
+		{"udp", "right", daemon.QueueRecheck, "Allow 1 UDP flow for 1m 13s"},
+		{"udp", "left", daemon.QueueDiscard, "Block 1 UDP flow for 1m 13s"},
+		{"tcp", "right", daemon.QueueRecheck, "Allow 1 TCP connection · 1m 13s to admit"},
+		{"tcp", "left", daemon.QueueDiscard, "Block 1 TCP connection for 1m 13s"},
+		{"udp", "right", daemon.QueueDiscard, "See request scope"},
+		{"udp", "right", "unknown", "See request scope"},
+		{"udp", "left", "", "See request scope"},
+	} {
+		for _, size := range [][2]int{{60, 15}, {80, 24}, {120, 30}, {144, 36}, {216, 46}} {
+			var m model
+			m.resetDemo(now)
+			m.demo = false
+			e := &m.pending[0]
+			e.Flow.Protocol = tc.protocol
+			if tc.mode == daemon.QueueReprompt {
+				e.Flow.Direction = "incoming"
+			}
+			e.DecisionEffects.OnceWindowSeconds = 73
+			e.ScopePreviews["once"] = "Example description: 818 seconds"
+			switch {
+			case tc.mode == "":
+				e.DecisionEffects = nil
+			case tc.key == "left":
+				e.DecisionEffects.BlockOnce = tc.mode
+			default:
+				e.DecisionEffects.AllowOnce = tc.mode
+			}
+			m.openCard(0)
+			m.key(tc.key, now, false)
+			for pages := 0; ; pages++ {
+				s, ready := m.render(size[0], size[1], now)
+				lines := strings.Split(plain(s), "\n")
+				note, hint := strings.TrimSpace(lines[s.h-2]), lines[s.h-1]
+				if ready {
+					if !strings.HasPrefix(note, tc.want+" · no saved rule") || !strings.Contains(hint, "Enter confirm") ||
+						strings.Contains(note, "this request only") || (tc.key == "left" && strings.Contains(note, "delivery")) {
+						t.Fatalf("%v %v got %q / %q", tc, size, note, hint)
+					}
+					break
+				}
+				if pages > 10 || !strings.Contains(note, "PgDn") || strings.Contains(hint, "Enter confirm") {
+					t.Fatalf("%v %v unread scope: %q / %q", tc, size, note, hint)
+				}
+				m.key("pgdn", now, false)
+			}
+		}
+	}
+}
+
 func TestPendingCountTargetsAndThemes(t *testing.T) {
 	now := time.Now()
 	var m model

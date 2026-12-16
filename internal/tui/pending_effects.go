@@ -60,6 +60,47 @@ func (m *model) singleScope() string {
 	}
 }
 
+// onceFooter describes the selected action, not the time left to decide.
+// The daemon's full scope remains in the review, including on legacy servers.
+func (m *model) onceFooter(w int) string {
+	const suffix = " · no saved rule"
+	const fallback = "See request scope" + suffix
+	mode := m.queueEffect()
+	tcp := m.card.Flow.Protocol == "tcp"
+	if mode == daemon.QueueReprompt && m.choice == 2 && !tcp {
+		return "Block held packets only · may prompt again" + suffix
+	}
+	d := m.card.DecisionEffects
+	if d == nil || d.OnceWindowSeconds <= 0 {
+		return fallback
+	}
+	window := secondsLabel(d.OnceWindowSeconds)
+	var effect string
+	switch {
+	case mode == daemon.QueueFutureOnly && m.choice == 1 && !tcp:
+		effect = "Future sends only · " + window + " · retry required"
+	case mode == daemon.QueueRecheck && m.choice == 1:
+		effect = "Allow 1 UDP flow for " + window
+		if tcp {
+			effect = "Allow 1 TCP connection · " + window + " to admit"
+		}
+		if full := effect + suffix + " · delivery unconfirmed"; width(full) <= w {
+			return full
+		}
+	case mode == daemon.QueueDiscard && m.choice == 2:
+		effect = "Block 1 UDP flow for " + window
+		if tcp {
+			effect = "Block 1 TCP connection for " + window
+		}
+	default:
+		return fallback
+	}
+	if width(effect+suffix) > w {
+		return fallback
+	}
+	return effect + suffix
+}
+
 func (m *model) decisionEffects(p *infoPanel, compact bool, now time.Time) {
 	e, r := m.card, &m.review
 	mode := m.queueEffect()
