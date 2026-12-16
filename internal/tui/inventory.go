@@ -112,7 +112,7 @@ func logItem(r decisionlog.Record) item {
 			it.ink = red
 		case "submission_failed":
 			it.value += " / failed"
-			it.ink = red
+			it.ink = amber
 		case "held", "deferred":
 			it.value += " / " + v.State
 			it.ink = amber
@@ -282,7 +282,8 @@ func (m *model) settingsPage() page {
 			{"active", "Active only", "Activity", yes(m.active), lime, []string{"Show applications with an open socket and a positive sampled rate. Press a on Activity to toggle."}},
 			{"order", "Sort by", "Activity", sortNames[m.order], cyan, []string{"Press s on Activity to cycle columns. Limits and priority sort on the all-networks setting."}},
 			{"reverse", "Reverse order", "Activity", yes(m.reverse), lime, []string{"Press S on Activity to reverse the sort."}},
-			{"details", "Show app details", "Activity", yes(!m.hidePane), lime, []string{"At 80 columns and wider, show details alongside the table. Use Tab in a narrower terminal."}},
+			{"details", "Show app details", "Activity", yes(!m.hidePane), lime, []string{"Press v for full-width graphs and applications. Press v again for split view at 80 columns or wider. Tab focuses details at any width."}},
+			{"scale", "Graph scale", "Activity", m.scaleLabel(), cyan, []string{"Press g on Activity to switch scales.", "Auto fits each direction to its own peak. Sync uses one scale for both. Very small values can fall below one dot."}},
 			{"mouse", "Mouse input", "Startup", yes(!m.noMouse), muted, []string{"Use --no-mouse to leave mouse events to the terminal. Click to select, wheel to scroll."}},
 			{"daemon", "Protection", "Daemon", m.mode, muted,
 				[]string{"Read-only status", m.mode, "Role " + m.role, "Generation " + m.generation, "Rule changes " + yes(m.canRules), "One-time decisions " + yes(m.canDecide)}},
@@ -303,6 +304,8 @@ func (m *model) changeSetting(id string, d int) {
 		m.changeSort(m.order)
 	case "details":
 		m.hidePane = !m.hidePane
+	case "scale":
+		m.syncScale = !m.syncScale
 	default:
 		m.paneFocus = !m.paneFocus
 	}

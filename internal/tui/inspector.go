@@ -14,11 +14,13 @@ type infoLine struct {
 	left, right string
 	ink         color
 	heading     bool
+	share       *float64
 }
 
 type infoPanel struct {
 	w     int
 	lines []infoLine
+	total rate
 }
 
 func (p *infoPanel) line(s string, ink color) {
@@ -28,7 +30,24 @@ func (p *infoPanel) line(s string, ink color) {
 }
 
 func (p *infoPanel) section(name string) {
-	p.lines = append(p.lines, infoLine{left: name + " " + strings.Repeat("─", max(0, p.w-width(name)-1)), ink: cyan, heading: true})
+	p.lines = append(p.lines, infoLine{left: name, ink: cyan, heading: true})
+}
+
+// Compare the selected application's current sample with the same direction
+// in the aggregate. An idle link has no defined share.
+func (p *infoPanel) share(label string, part, total float64, known bool, ink color) {
+	if !known || !(total > 0 && part >= 0 && part <= total) {
+		p.field(label, "—", muted)
+		return
+	}
+	fraction := part / total
+	value := fmt.Sprintf("%.0f%%", 100*fraction)
+	if fraction > 0 && fraction < .01 {
+		value = "<1%"
+	} else if fraction > .99 && fraction < 1 {
+		value = ">99%"
+	}
+	p.lines = append(p.lines, infoLine{left: label, right: value, ink: ink, share: &fraction})
 }
 
 func (p *infoPanel) field(label, v string, ink color) {
@@ -154,7 +173,7 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		p.field("Not running", fmt.Sprintf("UID %d", row.uid), text)
 		p.line(row.summary, text)
 		p.line("Stored rules only · no observed running instance", muted)
-		p.ruleScopes(row)
+		p.savedRules(row)
 		return
 	}
 	if len(row.protocols) > 0 {
@@ -179,11 +198,6 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		p.field("Down/s", speed(row.rate.down, row.rate.known), cyan)
 		p.field("Up/s", speed(row.rate.up, row.rate.known), lime)
 	} else {
-		p.section("Saved rules")
-		for _, dir := range []string{"Incoming", "Outgoing"} {
-			label, ink := row.saved.label(dir == "Incoming", false)
-			p.field(dir, label, ink)
-		}
 		p.limits(row, v, now)
 	}
 	if row.app.Executable != "" {
@@ -209,16 +223,21 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		p.field("Downloaded", bytesLabel(row.usage.Downloaded), cyan)
 		p.field("Uploaded", bytesLabel(row.usage.Uploaded), lime)
 	}
-	p.field("Sockets", strconv.Itoa(row.sockets), text)
+	if row.app.Key != "" {
+		p.section("Share of sampled traffic")
+		known := row.rate.known && p.total.known && !row.partialRate()
+		p.share("Down", row.rate.down, p.total.down, known, cyan)
+		p.share("Up", row.rate.up, p.total.up, known, lime)
+	}
+	if row.kind != protocolRow {
+		p.savedRules(row)
+	}
+	p.section("Sockets · " + strconv.Itoa(row.sockets))
 	if len(row.protocols) > 0 {
 		label, ink := row.fastPath(now)
 		p.field("UDP fast path", label, ink)
 	}
-	if row.kind != protocolRow {
-		p.ruleScopes(row)
-	}
 	if len(row.endpoints) > 0 {
-		p.section("Local / Remote / State")
 		for _, ep := range row.endpoints {
 			p.line(ep, text)
 		}
@@ -229,25 +248,41 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 	}
 }
 
-func (p *infoPanel) ruleScopes(row *appRow) {
-	if row.saved != nil && len(row.saved.in.Rules)+len(row.saved.out.Rules) > 0 {
-		p.section("Rule scopes")
-		for _, d := range []*daemon.DirectionPolicy{&row.saved.in, &row.saved.out} {
-			for i := range d.Rules {
-				ref := &d.Rules[i]
-				value, ink := ruleWord(ref)
-				if ref.Disabled || ref.Expired {
-					value += " · " + ref.Action
+func (p *infoPanel) savedRules(row *appRow) {
+	p.section("Saved rules")
+	if row.saved == nil {
+		p.line("Unavailable", muted)
+		return
+	}
+	for _, d := range []*daemon.DirectionPolicy{&row.saved.in, &row.saved.out} {
+		direction := "Incoming"
+		if d.Direction == "outgoing" {
+			direction = "Outgoing"
+		}
+		if len(d.Rules) == 0 {
+			p.field(direction, "Not set", muted)
+		}
+		for i := range d.Rules {
+			ref := &d.Rules[i]
+			label := direction
+			if ref.Kind != "application" {
+				label += " · scoped"
+			}
+			value, ink := ruleWord(ref)
+			if ref.Disabled || ref.Expired {
+				value += " · " + ref.Action
+			}
+			if d.ApplicationRule != nil && ref.ID == d.ApplicationRule.ID && d.ScopedRules > 0 {
+				value += fmt.Sprintf(" +%d scoped", d.ScopedRules)
+			}
+			p.field(label, value, ink)
+			p.line(ruleScope(*ref), text)
+			if row.kind == inactiveRow {
+				if ref.Scope.WineReportedPrefix != "" {
+					p.field("Wine prefix", ref.Scope.WineReportedPrefix, text)
 				}
-				p.field(strings.ToUpper(d.Direction), value, ink)
-				p.line(ruleScope(*ref), text)
-				if row.kind == inactiveRow {
-					if ref.Scope.WineReportedPrefix != "" {
-						p.field("Wine prefix", ref.Scope.WineReportedPrefix, text)
-					}
-					p.field("Revision", ref.Scope.Revision, muted)
-					p.field("Rule ID", ref.ID, muted)
-				}
+				p.field("Revision", ref.Scope.Revision, muted)
+				p.field("Rule ID", ref.ID, muted)
 			}
 		}
 	}
@@ -260,11 +295,15 @@ func (m *model) toggleInfo(row *appRow) {
 }
 
 func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
-	s.frame(x, 1, w, h, "App details", paneBorder(m.paneFocus), bg)
+	edge := paneBorder(m.paneFocus)
+	s.frame(x, 1, w, h, "App details", edge, bg)
 	s.target(x, 1, w, h, "pane", 0, row.id)
-	p := infoPanel{w: w - 4}
+	if w < s.w {
+		s.borderKey(x+16, x+w-2, 1, "v", "full", edge, false)
+	}
+	p := infoPanel{w: w - 4, total: m.meter.current()}
 	p.properties(row, &m.limits, now)
-	available := h - 3
+	available := m.panePage
 	m.paneLast = max(0, len(p.lines)-available)
 	m.paneScroll = min(m.paneScroll, m.paneLast)
 	heading := clip(row.name, p.w)
@@ -276,15 +315,25 @@ func (s *screen) appInfo(m *model, row *appRow, x, w, h int, now time.Time) {
 			ink = muted
 		}
 		s.put(x+2, yy, l.left, ink, bg, l.heading)
+		if l.heading {
+			n := max(0, p.w-width(l.left)-1)
+			s.right(x+w-2, yy, strings.Repeat("─", n), grid, bg, false)
+		}
+		if l.share != nil {
+			n := p.w - 10
+			filled := int(*l.share*float64(n) + .5)
+			s.put(x+7, yy, strings.Repeat("■", filled), l.ink, bg, false)
+			s.put(x+7+filled, yy, strings.Repeat("·", n-filled), grid, bg, false)
+		}
 		if l.right != "" {
 			s.right(x+w-2, yy, l.right, l.ink, bg, true)
 		}
 	}
 	if len(p.lines) > available {
-		hint := " Tab to scroll "
+		hint := "Tab to scroll"
 		if m.paneFocus {
-			hint = fmt.Sprintf(" %d-%d / %d ", m.paneScroll+1, m.paneScroll+available, len(p.lines))
+			hint = fmt.Sprintf("%d–%d / %d", m.paneScroll+1, m.paneScroll+available, len(p.lines))
 		}
-		s.right(x+w-2, h, hint, cyan, bg, false)
+		s.footer(x+w-2, h, hint, edge)
 	}
 }

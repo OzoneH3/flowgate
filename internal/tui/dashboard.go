@@ -15,20 +15,15 @@ func paneBorder(focused bool) color {
 	return border
 }
 
-func (s *screen) graphs(w, h int, m *meter) {
-	half := (w - 1) / 2
-	s.graph(0, 1, half, h, m, true)
-	s.graph(w-half, 1, half, h, m, false)
-}
-
 func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	w, h := s.w, s.h-3
 	if len(m.pending) > 0 && !(w < splitWidth && m.paneFocus) {
-		s.pendingBanner(m, s.h-3)
+		s.pendingBanner(m, s.h-3, now)
 		s.target(1, s.h-3, s.w-2, 1, "review", 0, m.pending[0].ID)
 		h--
 	}
-	m.panePage = max(1, h-4)
+	// The details pane reserves the two borders and the pinned app name.
+	m.panePage = max(1, h-3)
 	row := m.currentRow()
 	if row != nil && !m.hidePane {
 		if w >= splitWidth {
@@ -41,7 +36,7 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 		}
 	}
 	if w > 0 {
-		s.graphs(w, chartH, &m.meter)
+		s.graphs(w, chartH, m)
 		s.applicationList(m, w, chartH+1, h-chartH, now)
 	}
 	hint := "↑↓ select  ←→ column  Enter sockets  Tab details  v pane  / search  s sort  a active  p review  ? help  q quit"
@@ -65,26 +60,33 @@ func (s *screen) dashboard(m *model, chartH int, now time.Time) {
 	if m.paneFocus {
 		hint = "↑↓ scroll  PgUp/Dn page  Tab list  Esc back  p pending  q"
 	}
-	s.center(s.h-1, hint, text)
+	s.shortcuts(hint)
 }
 
-func (s *screen) pendingBanner(m *model, y int) {
+func (s *screen) pendingBanner(m *model, y int, now time.Time) {
 	e := m.pending[0]
 	a, _, ok := subject(e)
 	name := a.Name
 	if !ok || name == "" {
 		name = "Unidentified"
 	}
-	prefix := "p  Review  /  " + clip(name, max(10, s.w/4)) + "  /  " + strings.ToUpper(e.Flow.Direction) + " " + strings.ToUpper(e.Flow.Protocol) + "  "
+	timer := timeLeft(e.Deadline, now)
+	available := s.w - 17 - width(timer)
+	detail := strings.ToUpper(e.Flow.Direction) + " " + strings.ToUpper(e.Flow.Protocol)
+	remote := e.Flow.Remote.String()
+	nameWidth := min(s.w/4, max(5, available-width(detail)-width(remote)-5))
+	prefix := clip(name, nameWidth) + " · " + detail + "  "
 	arrow := " → "
 	if e.Flow.Direction == "incoming" {
 		arrow = " ← "
 	}
-	pair := e.Flow.Local.String() + arrow + e.Flow.Remote.String()
-	if width(prefix+pair) > s.w-4 {
-		pair = e.Flow.Remote.String()
+	pair := e.Flow.Local.String() + arrow + remote
+	if width(prefix+pair) > available {
+		pair = remote
 	}
-	s.put(2, y, clip(prefix+pair, s.w-4), amber, bg, true)
+	s.put(1, y, " p Review ", inset, amber, true)
+	s.put(13, y, clip(prefix+pair, available), amber, bg, true)
+	s.right(s.w-2, y, timer, amber, bg, true)
 }
 
 func stateInk(state string) color {
@@ -107,11 +109,19 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	if idx >= 0 && m.tree.rows[idx].appNumber > 0 {
 		title += fmt.Sprintf("  %d/%d", m.tree.rows[idx].appNumber, m.tree.appCount)
 	}
-	title += " · " + m.sortArrow() + " " + sortNames[m.order]
+	edge := paneBorder(!m.paneFocus)
+	s.frame(0, y, w, h, title, edge, bg)
+	left := width(title) + 5
+	right := s.borderKey(left, w-2, y, "s", m.sortArrow()+" "+sortNames[m.order], edge, false)
+	filter := "All"
 	if m.active {
-		title += " · Active only"
+		filter = "Active"
 	}
-	s.frame(0, y, w, h, title, paneBorder(!m.paneFocus), bg)
+	right = s.borderKey(left, right, y, "a", filter, edge, m.active)
+	right = s.borderKey(left, right, y, "/", "filter", edge, m.search[activityTab] != "")
+	if m.hidePane && w >= splitWidth {
+		s.borderKey(left, right, y, "v", "split", edge, false)
+	}
 	name, up := 3, w-2
 	ruleW, limitW, rateW := 6, 6, 8
 	switch {
@@ -188,7 +198,7 @@ func (s *screen) applicationList(m *model, w, y, h int, now time.Time) {
 	}
 	end := min(len(m.tree.rows), start+space)
 	if len(m.tree.rows) > space {
-		s.right(w-2, y+h-1, fmt.Sprintf(" %d–%d / %d ", start+1, end, len(m.tree.rows)), cyan, bg, false)
+		s.footer(w-2, y+h-1, fmt.Sprintf("%d–%d / %d", start+1, end, len(m.tree.rows)), edge)
 	}
 	for j, row := range m.tree.rows[start:end] {
 		yy := y + 2 + j

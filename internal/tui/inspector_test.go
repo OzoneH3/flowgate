@@ -72,6 +72,39 @@ func TestActivityPaneFocusBorders(t *testing.T) {
 	check(cyan, border)
 }
 
+func TestInspectorKeepsRulesTogetherAndShowsSocketFacts(t *testing.T) {
+	now := time.Now()
+	var m model
+	m.resetDemo(now)
+	s, _ := m.render(144, 38, now)
+	var detail strings.Builder
+	for _, line := range strings.Split(plain(s), "\n") {
+		if width(line) == s.w {
+			detail.WriteString(string([]rune(line)[96:]) + "\n")
+		}
+	}
+	v := detail.String()
+	for _, label := range []string{"Saved rules", "Incoming", "Outgoing", "Block", "Allow", "Sockets · 2", "Established · outgoing · Internet", "Connected · Internet"} {
+		if strings.Count(v, label) != 1 {
+			t.Fatalf("expected one %q in inspector\n%s", label, v)
+		}
+	}
+	if strings.Contains(v, "Rule scopes") || strings.Count(v, "follows updates") != 2 {
+		t.Fatal(v)
+	}
+	r := m.activity.Rows[2]
+	r.Initiation.State = "ambiguous"
+	r.NetworkScope.State = "unknown"
+	if got := socketSummary(r); strings.Contains(got, "outgoing") || strings.Contains(got, "Internet") {
+		t.Fatal("inferred ambiguous socket details", got)
+	}
+	r.Initiation.State = "known"
+	r.Socket.Protocol = "udp"
+	if got := socketSummary(r); strings.Contains(got, "outgoing") {
+		t.Fatal("TCP direction shown on UDP", got)
+	}
+}
+
 func TestActivityArrowsStayInColumns(t *testing.T) {
 	now := time.Now()
 	for _, w := range []int{60, 120} {

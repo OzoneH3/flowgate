@@ -79,7 +79,7 @@ func (s *screen) editView(m *model) bool {
 		s.put(x+3, y+1+i, line, ink, bg, i+e.offset == 0)
 	}
 	if e.last > 0 {
-		s.right(x+w-2, y+h-1, fmt.Sprintf(" PgUp/Dn %d–%d / %d ", e.offset+1, e.offset+n, len(lines)), cyan, bg, false)
+		s.footer(x+w-2, y+h-1, fmt.Sprintf("PgUp/Dn %d–%d / %d", e.offset+1, e.offset+n, len(lines)), cyan)
 	}
 	valueY := y + h - 4
 	s.put(x+3, valueY-1, "Current   "+e.current(), muted, bg, false)
@@ -120,7 +120,7 @@ func (s *screen) editView(m *model) bool {
 		hint = "← → choose   PgDn page   Esc cancel"
 	}
 	if e.status != "" {
-		note, ink = "! "+e.status, red
+		note, ink = "! "+e.status, amber
 	}
 	status := wrap(note, w-6)
 	if len(status) > 2 {
@@ -128,8 +128,8 @@ func (s *screen) editView(m *model) bool {
 		status = status[:2]
 	}
 	for i, line := range status {
-		s.put(x+3, y+h-1-len(status)+i, line, ink, bg, ink == red)
+		s.put(x+3, y+h-1-len(status)+i, line, ink, bg, e.status != "")
 	}
-	s.center(s.h-1, hint, text)
+	s.shortcuts(hint)
 	return canSave
 }

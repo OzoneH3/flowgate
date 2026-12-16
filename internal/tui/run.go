@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"time"
 
+	"flowgate/internal/identity"
+
 	"golang.org/x/sys/unix"
 )
 
@@ -108,9 +110,17 @@ func run(m *model, c *client, colors bool) error {
 	}
 
 	var keys keyboard
+	var sampler linkSampler
+	if c != nil {
+		sampler.namespace = identity.NetNS()
+	}
 	var previous *screen
 	var input [512]byte
 	var next, countdown time.Time
+	if m.demo {
+		// resetDemo has already drawn the first sample.
+		next = m.updated.Add(time.Second)
+	}
 	fds := []unix.PollFd{{Fd: int32(unix.Stdin), Events: unix.POLLIN}}
 	dirty, confirm := true, false
 	for {
@@ -136,6 +146,9 @@ func run(m *model, c *client, colors bool) error {
 				c.apply(m, v, now)
 				dirty = true
 			default:
+			}
+			if sampler.poll(m, now) {
+				dirty = true
 			}
 		}
 		nw, nh, err := size()

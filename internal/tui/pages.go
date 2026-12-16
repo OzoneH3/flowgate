@@ -165,10 +165,7 @@ func (s *screen) page(m *model, now time.Time) {
 			info = w
 		}
 		x := w - info
-		edge := border
-		if m.paneFocus {
-			edge = cyan
-		}
+		edge := paneBorder(m.paneFocus)
 		s.frame(x, 2, info, h, "Details", edge, bg)
 		s.target(x, 2, info, h, "info", 0, "")
 		it := p.items[idx]
@@ -185,13 +182,17 @@ func (s *screen) page(m *model, now time.Time) {
 			s.put(x+2, 4+j, l, text, bg, false)
 		}
 		if len(lines) > n {
-			s.right(s.w-2, h+1, fmt.Sprintf(" %d–%d / %d ", m.pageOffset+1, m.pageOffset+n, len(lines)), cyan, bg, false)
+			s.footer(s.w-2, h+1, fmt.Sprintf("%d–%d / %d", m.pageOffset+1, m.pageOffset+n, len(lines)), edge)
 		}
 		w = x - 1
 	}
 	m.pageSize = h - 3
 	if w > 0 {
-		s.frame(0, 2, w, h, title, border, bg)
+		edge := paneBorder(!m.paneFocus)
+		s.frame(0, 2, w, h, title, edge, bg)
+		if m.tab != settingsTab {
+			s.borderKey(5+width(title), w-2, 2, "/", "filter", edge, m.search[m.tab] != "")
+		}
 		mid, end := w-35, w-20
 		if m.tab == settingsTab {
 			mid, end = w-32, w-23
@@ -209,7 +210,7 @@ func (s *screen) page(m *model, now time.Time) {
 			s.put(mid, y, clip(parts[1], end-mid-1), muted, back, false)
 			s.put(end, y, clip(parts[2], w-end-2), ink, back, focus)
 		}
-		line(3, p.headings, muted, false)
+		line(3, p.headings, cyan, false)
 		if idx < 0 {
 			s.put(3, 5, clip(p.empty, w-6), amber, bg, false)
 		} else {
@@ -223,7 +224,7 @@ func (s *screen) page(m *model, now time.Time) {
 	if m.paneFocus {
 		p.hint = "↑ ↓ scroll    Tab list    Esc back    ? help    q quit"
 	}
-	s.center(s.h-1, p.hint, text)
+	s.shortcuts(p.hint)
 }
 
 func (m *model) pendingPage(now time.Time) page {
@@ -237,7 +238,7 @@ func (m *model) pendingPage(now time.Time) page {
 			who = fmt.Sprintf("User %d · %s", uid, app.Kind)
 		}
 		p.items = append(p.items, item{e.ID, name + " · " + e.Flow.Remote.String(), e.Flow.Direction,
-			fmt.Sprintf("%s · %ds", strings.ToUpper(e.Flow.Protocol), int(max(0, e.Deadline.Sub(now).Seconds()+.999))), amber,
+			strings.ToUpper(e.Flow.Protocol) + " · " + timeLeft(e.Deadline, now), amber,
 			[]string{who, app.Executable, app.Prefix, "Local " + e.Flow.Local.String(), "Remote " + e.Flow.Remote.String(), e.ScopePreviews["once"], "Request " + e.ID}})
 	}
 	return p

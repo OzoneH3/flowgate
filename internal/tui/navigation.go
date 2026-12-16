@@ -67,6 +67,7 @@ type navigation struct {
 	column                           field
 	order                            sortKey
 	reverse, active                  bool
+	syncScale                        bool
 	searching                        bool
 	search                           [tabCount]string
 	original                         string
@@ -245,8 +246,23 @@ func (s *screen) tabs(m *model) {
 			label = "[" + label[1:len(label)-1] + "]"
 		}
 		s.put(x, 1, label, fg, back, true)
+		if tab(i) != m.tab {
+			s.put(x+1, 1, strconv.Itoa(i+1), cyan, inset, true)
+		}
 		s.target(x, 1, width(label), 1, "tab", i, "")
 		x += width(label) + 1
+	}
+	right := s.w - 2
+	for _, control := range []struct{ key, name string }{{"?", "help"}, {"t", "theme"}} {
+		label := control.key + " " + control.name
+		if right-width(label) < x || control.key == "t" && m.noColor {
+			continue
+		}
+		right -= width(label)
+		s.put(right, 1, label, text, inset, false)
+		s.put(right, 1, control.key, cyan, inset, true)
+		s.target(right, 1, width(label), 1, "key", 0, control.key)
+		right -= 3
 	}
 }
 
@@ -295,6 +311,15 @@ func (m *model) navKey(key string, now time.Time) bool {
 		return false
 	}
 	switch key {
+	case "g":
+		m.syncScale = !m.syncScale
+	case "[", "]":
+		if len(m.links.devices) == 0 {
+			m.note = "Interface counters unavailable · showing all interfaces"
+			return true
+		}
+		m.note = ""
+		m.links.cycle(key == "]")
 	case "a":
 		m.active = !m.active
 		m.filterApps()

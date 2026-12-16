@@ -52,7 +52,9 @@ Log does not observe delivery to the remote application.
 | Shift+Tab | Same as Tab on Activity | Previous request |
 | I | Same as Tab on the dashboard | |
 | ← → or h l | Move between the app name, P, UL, DL, IR and OR. Arrows stop at either end of the row. | Choose Later, Allow once or Deny once |
-| v | Hide or show the side pane. Tab opens details even when hidden. | |
+| v | Toggle full-width Activity and split view. Tab opens details even when hidden. | |
+| g | Switch the graph scale between Auto and Sync. | |
+| `[` / `]` | Cycle through available interfaces for the graph. | |
 | Space | Expand or collapse a group or app. Enter on the name or a click on its [+] or [-] marker also works. | |
 | / | Filter the current list as you type. Enter keeps the filter, Ctrl+U clears the text and Esc cancels. | |
 | s / S | Cycle sort columns / reverse the order | |
@@ -66,17 +68,47 @@ Log does not observe delivery to the remote application.
 | Q | Quit the terminal client | Quit the terminal client |
 
 Click a tab or row to select it, click an Activity heading to sort, and
-scroll the wheel over a list or its details. Double-click a setting to open
+scroll the wheel over a list or its details. The panel borders show clickable
+shortcuts when space permits. For example, **a All** switches to **a Active**
+and **s** cycles the sort column. Click the pending count to see the queue
+or **p Review** to open the earliest request. Double-click a setting to open
 its editor. Click an option to select it. Confirmation stays on the keyboard.
 The terminal discards bracketed paste. **Esc** clears an applied search
 when the list has focus. Press **?** and use the arrows to scroll help.
 
 ## Reading Activity
 
+The **Network** graph shows downloads above uploads. The newest samples are
+on the right, two per Braille cell. The time label covers the visible sampling
+intervals. If their timestamps are missing or discontinuous, the graph shows
+the number of usable samples. Press **v** to widen the graph and table.
+
+- **Auto** scales each direction to its own visible peak so small transfers
+  remain visible.
+- **Sync** gives both directions the same scale. A rate below the graph's
+  resolution still appears in the numeric readout.
+
+Press **g** or click the scale label to switch. Taller terminals show each
+direction's peak and average. Missing samples leave gaps and do not count
+toward the average. A dash means a rate is unavailable.
+
+**All interfaces** uses FlowGate's [sampled application traffic](TRAFFIC.md).
+When an administrator has current machine-wide usage and Activity confirms
+the same network namespace, the terminal can also show [Linux link counters](https://docs.kernel.org/networking/statistics.html)
+by device name. Use `[` and `]` on the graph border to select an
+Ethernet, Wi-Fi, Tailscale or other VPN device. The demo uses simulated
+devices. If 64-bit counters are unavailable or the namespace has more than
+128 devices, the graph stays on **All interfaces**.
+
+**Link bytes** changes only the graph. Applications, their traffic shares and
+rules retain their original scope. Device counters include different bytes
+from application counters. A VPN and its physical interface can carry the
+same transfer, so FlowGate never sums those counters. If a device disappears,
+the graph returns to **All interfaces**.
+
 **Computer** starts open. Press **Enter** on **Internet** or **Local
 Network** to see endpoints. [Zone](AUTOMATIC-ZONES.md) rates can omit
-unclassified sockets. The plots scale each direction independently.
-A dash means a rate is unavailable. See [what is measured](TRAFFIC.md).
+unclassified sockets.
 
 An application using both TCP and UDP starts folded. Press **Enter** or
 **Space** on its name to see a row per protocol. **Enter** on a protocol
@@ -89,10 +121,18 @@ application row.
 saved applications with no observed running instance. Search also reveals
 matches inside collapsed groups.
 
-At 80 columns or wider the right pane follows the selection. **Tab**
+At 80 columns or wider the right pane follows the selection. **Saved rules**
+shows each direction, action and scope together. Socket details show the
+local endpoint first, then the peer and state. TCP initiation and network
+zone appear when observed. **Tab**
 focuses details or opens them full screen on smaller terminals. Check the
 user, executable, PIDs, Wine prefix and saved scopes before making changes.
 **Tab** again returns to the selected cell.
+
+**Share of sampled traffic** compares the selected app or protocol with the
+latest sampled total for each direction, including unattributed traffic.
+Filtering the list leaves the totals unchanged. A dash appears when the
+total is zero, a sample is unavailable or the combined app rate is partial.
 
 | Column | Meaning |
 | --- | --- |

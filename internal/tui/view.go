@@ -9,6 +9,15 @@ import (
 
 const minWidth, minHeight = 60, 15
 
+func timeLeft(deadline, now time.Time) string {
+	left := max(0, deadline.Sub(now))
+	seconds := left / time.Second
+	if left%time.Second > 0 {
+		seconds++
+	}
+	return strconv.FormatInt(int64(seconds), 10) + "s"
+}
+
 func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	s := newScreen(w, h)
 	s.theme = m.theme
@@ -18,8 +27,8 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 		s.center(h/2, "Resize to 60 × 15 or larger · q quit", muted)
 		return s, false
 	}
-	s.fill(0, inset)
-	s.put(0, 0, "  FLOWGATE  ", inset, lime, true)
+	s.put(0, 0, strings.Repeat("─", w), muted, bg, false)
+	s.caption(2, 0, "FLOWGATE", muted, lime, false)
 	mode := m.mode
 	switch {
 	case m.demo:
@@ -27,16 +36,22 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	case !m.live:
 		mode = "DISCONNECTED"
 	}
-	if m.live && !m.canDecide && !m.canRules && !m.canShape {
-		mode += " · read-only"
-	}
 	queue := fmt.Sprintf("PENDING %d", len(m.pending))
-	s.put(14, 0, clip("/  "+mode, w-width(queue)-16), muted, inset, false)
+	queueX := w - width(queue) - 4
+	suffix := ""
+	if m.live && !m.canDecide && !m.canRules && !m.canShape {
+		suffix = " · read-only"
+	}
+	mode = clip(mode, queueX-16-width(suffix)) + suffix
+	s.caption(13, 0, mode, muted, text, false)
+	if x := (w - 10) / 2; x >= 16+width(mode) && x+10 < queueX {
+		s.caption(x, 0, now.Format("15:04:05"), muted, text, false)
+	}
 	ink := muted
 	if len(m.pending) > 0 {
 		ink = amber
 	}
-	s.right(w-1, 0, queue, ink, inset, true)
+	s.caption(queueX, 0, queue, muted, ink, false)
 	s.fill(h-1, inset)
 	s.fill(h-2, inset)
 	if m.help {
@@ -47,7 +62,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 		s.frame(0, 2, w, h-5, "Daemon connection", border, bg)
 		s.center(h/2-1, clip(m.offline, w-5), amber)
 		s.center(h/2+1, "Reconnecting · no decisions available", muted)
-		s.center(h-1, "r retry    ? help    q quit", text)
+		s.shortcuts("r retry    ? help    q quit")
 		if m.note != "" {
 			s.center(h-2, m.note, amber)
 		}
@@ -70,17 +85,17 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	if m.card != nil || m.details && m.currentRow() != nil {
 		y := 1
 		if chartH > 0 {
-			s.graphs(w, chartH, &m.meter)
+			s.graphs(w, chartH, m)
 			y += chartH
 		}
 		if m.card != nil {
 			return s, s.card(m, y, h-y-2, lines, now)
 		}
 		s.socketList(m, y, h-y-2)
-		s.center(h-1, "↑ ↓ scroll    p pending    Esc back    q quit", text)
+		s.shortcuts("↑ ↓ scroll    p pending    Esc back    q quit")
 	} else {
 		s.tabs(m)
-		s.target(w-1-width(queue), 0, width(queue), 1, "tab", int(pendingTab), "")
+		s.target(queueX, 0, width(queue)+2, 1, "tab", int(pendingTab), "")
 		if m.tab == activityTab {
 			// Give the plots, table and inspector the same origin as before
 			// while reserving one terminal line for the navigation bar.
@@ -97,6 +112,12 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	note, ink := m.meter.label, muted
 	if m.demo {
 		note = "Simulated traffic only · r reset"
+	}
+	if m.links.current() != nil {
+		note = m.meter.label + " · apps on all interfaces"
+		if m.demo {
+			note = "Simulated link bytes · app rates cover all interfaces"
+		}
 	}
 	if m.tab != activityTab {
 		note = m.pageStatus
@@ -117,7 +138,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 			note = "…" + string([]rune(note)[width(note)-w+3:])
 		}
 		s.fill(h-1, inset)
-		s.center(h-1, "Enter keep    Ctrl+U clear    Esc cancel", text)
+		s.shortcuts("Enter keep    Ctrl+U clear    Esc cancel")
 	}
 	s.put(1, h-2, clip(note, w-2), ink, inset, false)
 	return s, false
@@ -187,6 +208,9 @@ func wrap(v string, w int) []string {
 
 func (s *screen) help(m *model) {
 	s.frame(0, 2, s.w, s.h-5, "Keyboard", cyan, bg)
+	if m.live && m.card == nil && m.editor == nil {
+		s.borderKey(13, s.w-2, 2, "?", "back", cyan, false)
+	}
 	lines := []string{
 		"1–6   Activity, Rules, Pending, Log, Statistics, Settings",
 		"/     Search the current list · Esc clears the filter",
@@ -196,10 +220,13 @@ func (s *screen) help(m *model) {
 		"Enter Open sockets on a TCP or UDP row",
 		"Home  First row · End jumps to the last row",
 		"Tab   Focus app details · ↑ ↓ or PgUp/PgDn to scroll",
-		"v     Hide or show the app details pane",
+		"v     Full-width Activity or split with app details",
+		"g     Auto scales each graph · Sync shares one peak",
+		"[ ]   Previous / next interface for the graph only",
 		"← →   Select setting · Enter edits or opens sockets",
 		"Enter Save a setting and close · Esc cancels",
-		"Click a row or heading · double-click opens · wheel scrolls",
+		"Click a row or border shortcut · double-click opens",
+		"Click a column to sort · wheel scrolls",
 		"t     Cycle color theme for this session",
 		"p     Review pending requests · Tab switches request",
 		"← →   Choose Later, Allow once or Deny once",
@@ -215,6 +242,8 @@ func (s *screen) help(m *model) {
 		"Alw / Blk / Scp mean Allow / Block / Scoped.",
 		"? means unavailable. Unset means no app-wide rule.",
 		"Rates use sampled TCP payload and UDP API bytes.",
+		"Graph peaks and averages use visible samples.",
+		"App shares use the latest sampled total per direction.",
 		"Partial counts can miss traffic. A dash means no rate.",
 		"An approved request does not confirm delivery.",
 	}
@@ -225,7 +254,7 @@ func (s *screen) help(m *model) {
 		}
 		s.put(2, 3+j, clip(v, s.w-4), text, bg, false)
 	}
-	s.center(s.h-1, "↑ ↓ scroll    ? or Esc back    q quit", text)
+	s.shortcuts("↑ ↓ scroll    ? or Esc back    q quit")
 }
 
 func (m *model) reviewLines(w int) []string {
@@ -260,8 +289,8 @@ func (s *screen) card(m *model, y, h int, lines []string, now time.Time) bool {
 	w := s.w
 	title := fmt.Sprintf("Connection permission  %d/%d", m.cardIndex()+1, len(m.pending))
 	s.frame(0, y, w, h, title, cyan, panel)
-	seconds := max(0, (e.Deadline.Sub(now)+time.Second-1)/time.Second)
-	s.right(w-2, y, " "+strconv.Itoa(int(seconds))+"s ", amber, bg, true)
+	timer := timeLeft(e.Deadline, now)
+	s.caption(w-width(timer)-4, y, timer, cyan, amber, false)
 	s.put(2, y+1, clip("#"+e.ID, min(25, w-25)), muted, panel, false)
 	s.right(w-2, y+1, strings.ToUpper(e.Flow.Direction)+"  /  "+strings.ToUpper(e.Flow.Protocol), cyan, panel, true)
 	fits := len(lines) <= h-5
@@ -310,6 +339,6 @@ func (s *screen) card(m *model, y, h int, lines []string, now time.Time) bool {
 		note, ink = why, amber
 	}
 	s.center(s.h-2, note, ink)
-	s.center(s.h-1, "← → choose   Enter confirm   Tab next   Esc back   q quit", text)
+	s.shortcuts("← → choose   Enter confirm   Tab next   Esc back   q quit")
 	return fits
 }

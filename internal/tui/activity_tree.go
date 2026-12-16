@@ -106,7 +106,7 @@ func kernelLifecycle(r identity.ActivityRow) bool {
 // Use only the daemon's classification. A listener, unconnected datagram
 // socket or unclassified peer contributes to neither zone.
 func (m *model) overviews() (computer, internet, local, closing *appRow) {
-	computer = &appRow{id: "group:computer", kind: computerGroup, name: "Computer", rate: m.meter.current(), summary: "Visible sockets in this network namespace. The rates follow the traffic charts."}
+	computer = &appRow{id: "group:computer", kind: computerGroup, name: "Computer", rate: m.meter.current(), summary: "Visible sockets in this network namespace. Rates cover all interfaces in the sampled scope."}
 	internet = &appRow{id: "network:internet", kind: networkRow, name: "Internet"}
 	local = &appRow{id: "network:local", kind: networkRow, name: "Local Network"}
 	closing = &appRow{id: "group:lifecycle", kind: lifecycleGroup, name: "Kernel TCP lifecycle", summary: "Closing TCP records that can outlive their process. No application is assigned."}

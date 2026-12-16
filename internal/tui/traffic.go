@@ -17,18 +17,37 @@ type rate struct {
 	known    bool
 }
 
+// A rate covers the interval between two counter observations. Keep both
+// ends so resizing the plot never assumes a fixed sampling frequency.
+type rateSample struct {
+	rate
+	start, end time.Time
+}
+
+type rateHistory []rateSample
+
 type meter struct {
 	previous *accounting.Snapshot
 	rates    map[string]rate
-	history  []rate
+	history  rateHistory
 	label    string
+}
+
+// Two samples per column, including when the details pane is hidden.
+const historyLimit = 2 * maxWidth
+
+func (h *rateHistory) add(s rateSample) {
+	*h = append(*h, s)
+	if len(*h) > historyLimit {
+		*h = (*h)[len(*h)-historyLimit:]
+	}
 }
 
 func (m *meter) current() rate {
 	if len(m.history) == 0 {
 		return rate{}
 	}
-	return m.history[len(m.history)-1]
+	return m.history[len(m.history)-1].rate
 }
 
 // Subtract exact decimal counters before converting the delta to a rate.
@@ -121,10 +140,7 @@ func (m *meter) sample(s *accounting.Snapshot, now time.Time) {
 	if !total.known {
 		m.label = "Waiting for traffic"
 	}
-	m.history = append(m.history, total)
-	if len(m.history) > 60 {
-		m.history = m.history[len(m.history)-60:]
-	}
+	m.history.add(rateSample{total, *old.SampledAt, *s.SampledAt})
 }
 
 func protocol(src string) string {
@@ -153,6 +169,27 @@ type appRow struct {
 	usage                  *accounting.Entry
 	saved                  *appRules
 	target                 daemon.ObservedTarget
+}
+
+// Show observed initiation separately from network classification. A
+// connected socket or a familiar port alone doesn't tell us who opened it.
+func socketSummary(r identity.ActivityRow) string {
+	line := fmt.Sprintf("%s / %s  %s", r.Socket.Local, r.Socket.Remote, r.State)
+	if r.Socket.Protocol == "tcp" && r.Initiation.State == "known" {
+		switch r.Initiation.Direction {
+		case "incoming", "outgoing":
+			line += " · " + r.Initiation.Direction
+		}
+	}
+	if r.NetworkScope.State == "known" {
+		switch r.NetworkScope.Zone {
+		case "local":
+			line += " · Local"
+		case "internet":
+			line += " · Internet"
+		}
+	}
+	return line
 }
 
 func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
@@ -212,7 +249,7 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 					row.fast = append(row.fast, r.FastPath)
 				}
 			}
-			row.endpoints = append(row.endpoints, fmt.Sprintf("%s  /  %s  /  %s", r.Socket.Local, r.Socket.Remote, r.State))
+			row.endpoints = append(row.endpoints, socketSummary(r))
 			row.sockets++
 			if r.Socket.Protocol == "udp" || r.Socket.State != 10 {
 				row.state = "Open"

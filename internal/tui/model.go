@@ -23,6 +23,7 @@ type model struct {
 	canDecide                 bool
 	updated                   time.Time
 	meter                     meter
+	links                     linkView
 	activity                  *identity.ActivitySnapshot
 	apps                      []appRow
 	tree                      activityTree

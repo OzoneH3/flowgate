@@ -7,8 +7,7 @@ import (
 	"unicode/utf8"
 )
 
-// Signal Deck. Color is supplementary: each selected control also has a
-// visible marker, and status is always expressed in words.
+// Each selected control also has a visible marker in monochrome.
 type color uint8
 
 const (
@@ -22,27 +21,40 @@ const (
 	panel
 	red
 	amber
+	network
+	grid
+	downLow
+	downMid
+	upLow
+	upMid
+	colorCount
 )
+
+type palette [colorCount]string
 
 var themes = []struct {
 	name   string
-	colors [10]string
+	colors palette
 }{
-	{"signal", [10]string{
-		"14;24;28", "9;18;22", "83;108;115", "241;246;245", "176;195;201",
-		"200;243;38", "105;228;224", "21;34;39", "255;133;143", "255;200;121",
+	{"signal", palette{
+		"13;16;23", "8;11;17", "127;146;188", "231;237;247", "156;173;192",
+		"135;234;162", "103;215;255", "32;53;74", "255;126;140", "255;202;116",
+		"171;146;240", "54;70;89", "55;106;162", "70;164;226", "42;122;99", "71;187;141",
 	}},
-	{"ocean", [10]string{
-		"16;23;42", "9;14;29", "79;103;145", "238;244;255", "170;190;221",
-		"111;239;196", "128;199;255", "31;45;73", "255;139;159", "247;202;126",
+	{"ocean", palette{
+		"16;23;42", "9;14;29", "135;152;208", "238;244;255", "170;190;221",
+		"111;239;196", "128;199;255", "34;55;87", "255;139;159", "247;202;126",
+		"109;192;204", "56;76;110", "63;99;167", "95;150;217", "39;120;136", "62;183;163",
 	}},
-	{"ember", [10]string{
-		"31;24;30", "20;15;20", "130;94;99", "255;245;234", "220;189;170",
-		"255;183;103", "142;224;221", "57;39;46", "255;141;151", "246;222;138",
+	{"ember", palette{
+		"31;24;30", "20;15;20", "169;152;194", "255;245;234", "220;189;170",
+		"255;183;103", "142;224;221", "76;47;50", "255;141;151", "246;222;138",
+		"208;147;193", "92;66;72", "58;115;134", "89;172;179", "161;72;52", "224;126;70",
 	}},
-	{"light", [10]string{
-		"246;248;252", "255;255;255", "125;146;165", "17;36;52", "66;86;104",
-		"17;107;62", "6;93;142", "222;233;245", "166;36;58", "139;78;0",
+	{"light", palette{
+		"246;248;252", "255;255;255", "92;111;149", "17;36;52", "66;86;104",
+		"17;107;62", "6;93;142", "210;227;242", "166;36;58", "139;78;0",
+		"104;77;152", "183;198;214", "119;169;209", "51;126;180", "109;177;157", "42;142;107",
 	}},
 }
 
@@ -59,9 +71,11 @@ type screen struct {
 	hits  []target
 }
 
+const maxWidth = 240
+
 func newScreen(w, h int) *screen {
 	// Bound both allocation and output on unusually large virtual terminals.
-	w, h = min(240, max(w, 1)), min(100, max(h, 1))
+	w, h = min(maxWidth, max(w, 1)), min(100, max(h, 1))
 	s := &screen{w: w, h: h, cells: make([]cell, w*h)}
 	for i := range s.cells {
 		s.cells[i] = cell{' ', text, bg, false}
@@ -75,7 +89,7 @@ func newScreen(w, h int) *screen {
 func clean(v string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= ' ' && r <= '~' || r >= 0xa1 && r <= 0x52f && unicode.IsPrint(r) && !unicode.IsMark(r) ||
-			strings.ContainsRune("–—…↑↓←→╭╮╯╰│─├▁▂▃▄▅▆▇█›‹", r) {
+			strings.ContainsRune("–—…↑↓←→╭╮╯╰│─├┤┬┴┐┌┘└▁▂▃▄▅▆▇█■›‹", r) {
 			return r
 		}
 		return '?'
@@ -118,6 +132,22 @@ func (s *screen) center(y int, v string, c color) {
 	s.put((s.w-width(v))/2, y, v, c, inset, false)
 }
 
+// Keep the shortcuts legible in plain text and highlight the keys in color.
+func (s *screen) shortcuts(hint string) {
+	hint = clip(hint, s.w)
+	x, y := (s.w-width(hint))/2, s.h-1
+	for word := range strings.SplitSeq(hint, " ") {
+		ink := text
+		switch word {
+		case "←", "→", "↑", "↓", "↑↓", "←→", "Enter", "Space/Enter", "Tab", "Esc", "PgDn", "PgUp/Dn", "Ctrl+U",
+			"?", "/", "a", "p", "q", "r", "s", "u", "v", "2":
+			ink = cyan
+		}
+		s.put(x, y, word, ink, inset, ink == cyan)
+		x += width(word) + 1
+	}
+}
+
 func (s *screen) fill(y int, c color) {
 	s.put(0, y, strings.Repeat(" ", s.w), text, c, false)
 }
@@ -125,11 +155,44 @@ func (s *screen) fill(y int, c color) {
 func (s *screen) frame(x, y, w, h int, title string, edge, back color) {
 	bar := strings.Repeat("─", w-2)
 	s.put(x, y, "╭"+bar+"╮", edge, bg, false)
-	s.put(x+2, y, " "+clip(title, w-6)+" ", cyan, bg, true)
+	s.caption(x+2, y, clip(title, w-6), edge, text, false)
 	for j := 1; j < h-1; j++ {
 		s.put(x, y+j, "│"+strings.Repeat(" ", w-2)+"│", edge, back, false)
 	}
 	s.put(x, y+h-1, "╰"+bar+"╯", edge, bg, false)
+}
+
+// A caption interrupts the top or bottom rule without consuming a content row.
+func (s *screen) caption(x, y int, label string, edge, ink color, bottom bool) {
+	left, right := "┐", "┌"
+	if bottom {
+		left, right = "┘", "└"
+	}
+	s.put(x, y, left, edge, bg, false)
+	s.put(x+1, y, label, ink, bg, true)
+	s.put(x+1+width(label), y, right, edge, bg, false)
+}
+
+// Place a whole shortcut on the right of a panel border, leaving a gap
+// before the next caption. A hidden control has no mouse target.
+func (s *screen) borderKey(left, right, y int, key, label string, edge color, active bool) int {
+	value := key + " " + label
+	x := right - width(value) - 2
+	if x < left {
+		return right
+	}
+	ink := text
+	if active {
+		ink = amber
+	}
+	s.caption(x, y, value, edge, ink, false)
+	s.put(x+1, y, key, cyan, bg, true)
+	s.target(x, y, right-x, 1, "key", 0, key)
+	return x - 1
+}
+
+func (s *screen) footer(right, y int, label string, edge color) {
+	s.caption(right-2-width(label), y, label, edge, cyan, true)
 }
 
 // Diff whole rows to avoid flicker on slow links. All cursor movement and
@@ -174,47 +237,4 @@ func (s *screen) draw(prev *screen, colors bool) string {
 		b.WriteString("\x1b[0m")
 	}
 	return b.String()
-}
-
-func (s *screen) graph(x, y, w, h int, m *meter, down bool) {
-	title, ink := "Upload", lime
-	value := func(v rate) float64 { return v.up }
-	if down {
-		title, ink = "Download", cyan
-		value = func(v rate) float64 { return v.down }
-	}
-	s.frame(x, y, w, h, title, border, bg)
-	current := m.current()
-	label := speed(value(current), current.known)
-	if current.known {
-		label += "/s"
-	}
-	s.put(x+2, y+1, label, ink, bg, true)
-	// Both plots cover the same samples, including on an even-width screen.
-	n := min(w-4, len(m.history))
-	if w >= 33 && n > 1 {
-		s.right(x+w-2, y+1, fmt.Sprintf("%d samples", n), muted, bg, false)
-	}
-	data := m.history[len(m.history)-n:]
-	var peak float64
-	for _, r := range data {
-		peak = max(peak, value(r))
-	}
-	if peak == 0 {
-		return
-	}
-	const bars = " ▁▂▃▄▅▆▇█"
-	ramp := []rune(bars)
-	for i, v := range data {
-		units := int(value(v)/peak*float64(8*(h-3)) + .5)
-		if value(v) > 0 {
-			units = max(1, units)
-		}
-		for j := 0; j < h-3; j++ {
-			amount := max(0, min(8, units-j*8))
-			if amount > 0 {
-				s.put(x+w-2-n+i, y+h-2-j, string(ramp[amount]), ink, bg, false)
-			}
-		}
-	}
 }

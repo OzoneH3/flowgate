@@ -74,6 +74,10 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 		m.key(key, now, false)
 		return
 	case "0":
+		if m.help && hit.kind == "key" && hit.id == "?" {
+			m.key("?", now, false)
+			return
+		}
 		if m.help || m.details {
 			return
 		}
@@ -83,6 +87,8 @@ func (m *model) mouse(s *screen, seq string, now time.Time) {
 	double := m.lastClick == hit && now.Sub(m.clickedAt) < 400*time.Millisecond
 	m.lastClick, m.clickedAt = hit, now
 	switch hit.kind {
+	case "key":
+		m.key(hit.id, now, false)
 	case "tab":
 		m.switchTo(tab(hit.value))
 	case "sort":

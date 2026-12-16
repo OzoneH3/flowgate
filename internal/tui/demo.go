@@ -17,9 +17,9 @@ import (
 // The demo is entirely local. It has no socket client and cannot send a
 // permission to the machine, even if a real request arrives at the same time.
 func (m *model) resetDemo(now time.Time) {
-	theme, mouse, plain := m.theme, m.noMouse, m.noColor
+	theme, mouse, plain, syncScale := m.theme, m.noMouse, m.noColor, m.syncScale
 	*m = model{demo: true, live: true, readOnly: m.readOnly, canDecide: !m.readOnly, generation: "demo", sent: make(map[string]bool)}
-	m.theme, m.noMouse, m.noColor = theme, mouse, plain
+	m.theme, m.noMouse, m.noColor, m.syncScale = theme, mouse, plain, syncScale
 	m.canRules, m.canShape, m.role = !m.readOnly, !m.readOnly, "demo"
 	m.mode = "Simulated"
 	m.log = &decisionlog.Page{Scope: "Simulated", Health: decisionlog.Health{State: "offline"}}
@@ -41,13 +41,25 @@ func (m *model) resetDemo(now time.Time) {
 	}
 	add("Atlas", "wine", "outgoing", "udp", "192.0.2.10:52318", "203.0.113.7:4040")
 	add("Beacon", "native", "incoming", "tcp", "192.0.2.10:8443", "198.51.100.8:52003")
+	socket := func(proto, local, remote, zone string) identity.ActivityRow {
+		return identity.ActivityRow{
+			Socket:       identity.Socket{Protocol: proto, Local: netip.MustParseAddrPort(local), Remote: netip.MustParseAddrPort(remote), State: 1},
+			NetworkScope: identity.NetworkScope{State: "known", Zone: zone},
+			State:        "Established",
+		}
+	}
+	webTCP := socket("tcp", "192.0.2.10:50802", "203.0.113.11:443", "internet")
+	webTCP.Initiation = identity.Initiation{State: "known", Direction: "outgoing"}
+	syncTCP := socket("tcp", "192.0.2.10:50804", "198.51.100.6:443", "internet")
+	datagram := socket("udp", "192.0.2.10:50803", "198.51.100.9:443", "internet")
+	datagram.State = "Connected"
 	m.apps = []appRow{
 		{id: "web", name: "Browser", proto: "TCP", state: "Active", sockets: 1, pids: []string{"4102"},
 			usage:     &accounting.Entry{Downloaded: "367542202", Uploaded: "2904003"},
-			endpoints: []string{"192.0.2.10:50802  /  203.0.113.11:443  Established"}},
+			endpoints: []string{socketSummary(webTCP)}},
 		{id: "sync", name: "Sync", proto: "TCP", state: "Active", sockets: 1, pids: []string{"8010"},
 			usage:     &accounting.Entry{Downloaded: "13094341", Uploaded: "18444"},
-			endpoints: []string{"192.0.2.10:50804  /  198.51.100.6:443  Established"}},
+			endpoints: []string{socketSummary(syncTCP)}},
 		{id: "updater", name: "Updater", proto: "TCP", state: "Blocked"},
 		{id: "41", name: "Atlas", proto: "UDP", state: "Pending"},
 		{id: "42", name: "Beacon", proto: "TCP", state: "Pending"},
@@ -93,32 +105,18 @@ func (m *model) resetDemo(now time.Time) {
 	udp.proto, udp.state = "UDP", "Open"
 	udp.pids = []string{"4140"}
 	udp.usage = &accounting.Entry{Downloaded: "40838022", Uploaded: "322667"}
-	udp.endpoints = []string{"192.0.2.10:50803  /  198.51.100.9:443  Connected"}
+	udp.endpoints = []string{socketSummary(datagram)}
 	udp.rate.known = true
 	m.apps[0] = joinProtocols(m.apps[0], udp)
 	m.sourceApps = m.apps
 	m.apps = nil
-	// The demo exercises the same zone and closing-socket projection as the
-	// daemon. The first three entries correspond to Browser and Sync above.
-	socket := func(proto, local, remote, zone string) identity.ActivityRow {
-		return identity.ActivityRow{
-			Socket:       identity.Socket{Protocol: proto, Local: netip.MustParseAddrPort(local), Remote: netip.MustParseAddrPort(remote), State: 1},
-			NetworkScope: identity.NetworkScope{State: "known", Zone: zone},
-			State:        "Established",
-		}
-	}
 	unknown := socket("udp", "127.0.0.1:51001", "127.0.0.1:25100", "local")
 	unknown.State, unknown.OwnershipCategory = "Connected", "shared"
 	closing := socket("tcp", "127.0.0.1:51101", "127.0.0.1:25100", "local")
 	closing.Socket.State, closing.State, closing.OwnershipCategory = 6, "TIME_WAIT", "no-userspace-inode"
 	m.activity = &identity.ActivitySnapshot{Complete: true, Rows: []identity.ActivityRow{unknown, closing}}
 	m.sourceApps = append(m.sourceApps, m.meter.apps(m.activity)...)
-	datagram := socket("udp", "192.0.2.10:50803", "198.51.100.9:443", "internet")
-	datagram.State = "Connected"
-	m.activity.Rows = append(m.activity.Rows,
-		socket("tcp", "192.0.2.10:50802", "203.0.113.11:443", "internet"),
-		datagram,
-		socket("tcp", "192.0.2.10:50804", "198.51.100.6:443", "internet"))
+	m.activity.Rows = append(m.activity.Rows, webTCP, datagram, syncTCP)
 	m.log.Records = []decisionlog.Record{
 		{ID: "demo-2", Sequence: "2", Time: now.Add(-4 * time.Second), Kind: "final",
 			Application: &decisionlog.Application{Name: "Browser", Executable: "/opt/demo/Browser"},
@@ -130,27 +128,50 @@ func (m *model) resetDemo(now time.Time) {
 			Decision:    &decisionlog.Decision{Action: "block", Source: "rule", Rule: decisionlog.Snapshot(rules[3])},
 			Verdict:     &decisionlog.Verdict{State: "drop_submitted"}},
 	}
-	for i := 59; i >= 0; i-- {
-		m.tickDemo(now.Add(-time.Duration(i) * time.Second))
+	m.links.devices = []linkSeries{
+		{linkReading: linkReading{id: linkID{1, "Ethernet"}}},
+		{linkReading: linkReading{id: linkID{2, "Wi-Fi"}}},
+		{linkReading: linkReading{id: linkID{3, "VPN"}}},
 	}
+	for i := historyLimit - 1; i > 0; i-- {
+		at := now.Add(-time.Duration(i) * time.Second)
+		m.demoSample(at.Add(-time.Second), at)
+	}
+	m.updated = now.Add(-time.Second)
+	m.tickDemo(now)
+}
+
+func demoRate(t time.Time) rate {
+	k := float64(t.Unix() % 3000)
+	return rate{(1.7 + .83*math.Sin(k*.24) + .42*math.Cos(k*.82) + .28*math.Sin(k*1.73)) * 1048576,
+		(4.2 + 1.9*math.Cos(k*.33) + .88*math.Sin(k*.71) + .65*math.Cos(1.9*k)) * 1024, true}
+}
+
+func (m *model) demoSample(start, end time.Time) rate {
+	v := demoRate(end)
+	m.meter.history.add(rateSample{v, start, end})
+	for i, fraction := range [...]float64{.76, .27, .32} {
+		d := demoRate(end.Add(-time.Duration(i) * 5 * time.Second))
+		r := rate{fraction * d.down, fraction * d.up, true}
+		m.links.devices[i].history.add(rateSample{r, start, end})
+	}
+	return v
 }
 
 func (m *model) tickDemo(t time.Time) {
+	start := m.updated
 	m.updated = t
 	m.limits.sampled = t
+	v := m.demoSample(start, t)
+	// Vary the two directions separately, keeping both app and socket
+	// totals consistent with the graph as the meters move.
 	k := float64(t.Unix() % 3000)
-	v := rate{(1.7 + .83*math.Sin(k*.24) + .42*math.Cos(k*.82) + .28*math.Sin(k*1.73)) * 1048576,
-		(4.2 + 1.9*math.Cos(k*.33) + .88*math.Sin(k*.71) + .65*math.Cos(1.9*k)) * 1024, true}
-	m.meter.history = append(m.meter.history, v)
-	if len(m.meter.history) > 60 {
-		m.meter.history = m.meter.history[1:]
-	}
-	for i, p := range []float64{.7, .3} {
-		m.sourceApps[i].rate = rate{v.down * p, v.up * p, true}
-	}
-	m.sourceApps[0].protocols[0].rate = m.sourceApps[0].rate
-	for i, share := range []float64{.7, 0, .3} {
-		d, u := share*v.down, share*v.up
+	web := rate{v.down * (.7 + .12*math.Sin(k*.24)), v.up * (.35 + .18*math.Cos(k*.33)), true}
+	sync := rate{v.down - web.down, v.up - web.up, true}
+	m.sourceApps[0].rate, m.sourceApps[1].rate = web, sync
+	m.sourceApps[0].protocols[0].rate = web
+	for i, sample := range []rate{web, {}, sync} {
+		d, u := sample.down, sample.up
 		m.activity.Rows[i+2].Traffic = identity.Traffic{Available: true, DownloadRate: &d, UploadRate: &u}
 	}
 	m.filterApps()

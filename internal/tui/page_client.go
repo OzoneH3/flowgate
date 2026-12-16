@@ -18,6 +18,7 @@ type access struct {
 	caps               []string
 	role               string
 	canRules, canShape bool
+	canViewLinks       bool
 }
 
 func (m *model) has(cap string) bool { return slices.Contains(m.caps, cap) }
@@ -26,6 +27,7 @@ func (m *model) readAccess(r daemon.Response, now time.Time) {
 	a := access{inventory: r.Rules, caps: r.Capabilities}
 	if p := r.Permissions; p != nil {
 		a.role = p.Role
+		a.canViewLinks = p.CanViewMeasurements && p.ObservationScope == "machine" && p.Role == "administrator"
 		writable := !r.ReadOnly && !m.readOnly && r.Mode != "host-monitor"
 		a.canRules = writable && p.CanManageRules
 		a.canShape = writable && p.Role == "administrator"
@@ -53,6 +55,7 @@ var ranges = [...]string{"Live", "1h", "24h", "7d", "30d"}
 
 func (m *model) resetSession() {
 	m.pages = pages{}
+	m.links = linkView{}
 	m.access = access{}
 	m.sourceApps = nil
 	m.tree.openApps = nil
