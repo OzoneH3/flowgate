@@ -944,7 +944,8 @@ async function verifyPolish(app, requestWindow) {
       ['allowForAWhile', 'Allow process · 1 min'], ['blockForAWhile', 'Block process · 1 min'],
     ]) assert.equal(await label(id), text);
     const visible = await prompt.evaluate(() => Object.fromEntries([
-      'promptLocalAddress', 'promptPeerAddress', 'promptCountdown', 'allow', 'block', 'allowForAWhile', 'blockForAWhile',
+      'promptLocalAddress', 'promptPeerAddress', 'promptCountdown', 'dismiss', 'forAWhileDuration',
+      'allow', 'block', 'allowForAWhile', 'blockForAWhile',
     ].map((id) => {
       const el = document.getElementById(id);
       const lines = Array.from(el.getClientRects());
@@ -954,6 +955,15 @@ async function verifyPolish(app, requestWindow) {
         && el.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)))];
     })));
     assert(Object.values(visible).every(Boolean), JSON.stringify({ dims, visible }));
+    // The middle of a select can be clickable while its arrow sits under Allow.
+    const bounds = await prompt.evaluate(() => {
+      const rect = (id) => document.getElementById(id).getBoundingClientRect();
+      return {
+        queueRight: Math.max(rect('dismiss').right, rect('forAWhileDuration').right),
+        actionsLeft: Math.min(rect('allow').left, rect('allowForAWhile').left),
+      };
+    });
+    assert(bounds.queueRight <= bounds.actionsLeft, JSON.stringify({ dims, bounds }));
   }
   await verifyDurations(first.flow);
   await captureCard('action-durations.png');

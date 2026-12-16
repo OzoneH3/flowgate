@@ -85,9 +85,21 @@ footer {
 #promptEndpoint bdi { overflow-wrap: anywhere; font: 600 13px ui-monospace, monospace; color: var(--text); }
 #promptCountdown { color: var(--muted); }
 #dismiss { flex: none; margin-left: auto; font-size: 13px; }
-#promptQueueControls { grid-area: queue; display: grid; align-content: start; gap: 6px; margin-left: auto; min-width: 0; }
+/* The widest duration option must not stretch the queue track under Allow. */
+#promptQueueControls {
+  grid-area: queue;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 6px;
+  margin-left: auto;
+  min-width: 0;
+}
 #promptQueueControls #dismiss { margin: 0; }
-#promptLeaseDuration select { max-width: 100%; }
+#promptLeaseDuration select { min-width: 0; max-width: 100%; }
+@media (max-width: 620px) {
+  #promptLeaseDuration select { font-size: 13px; padding-inline: 4px; }
+}
 
 /* Section placement. State wrappers yield their visible children to this grid.
    Empty tracks collapse, including those for unsupported permission options. */
