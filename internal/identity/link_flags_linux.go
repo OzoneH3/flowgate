@@ -53,7 +53,7 @@ func freshLinkFlags(index uint32, expectedNS string) (uint32, error) {
 	if ns == "" || (expectedNS != "" && ns != expectedNS) {
 		return 0, fmt.Errorf("link namespace unavailable or changed")
 	}
-	return loopbackQueries.query(index, ns, time.Now().Add(time.Second), func() (linkQueryConnection, error) { return netlink.Dial(unix.NETLINK_ROUTE, nil) })
+	return loopbackQueries.query(index, ns, time.Now().Add(time.Second), dialIndexedLink)
 }
 
 // Only transport connections are reused, never link observations. Each checkout
@@ -119,4 +119,71 @@ func exactLinkFlags(index uint32, rows []netlink.Message) (uint32, error) {
 		return 0, fmt.Errorf("link index changed")
 	}
 	return binary.NativeEndian.Uint32(b[8:12]), nil
+}
+
+// The pool checks out each socket exclusively. Keep the receive buffer with
+// the socket, but always request a new observation, with its own sequence.
+// A reply is consumed and validated before the socket is returned to the pool.
+type indexedLinkConn struct {
+	*netlink.Conn
+	buf [4096]byte
+}
+
+func dialIndexedLink() (linkQueryConnection, error) {
+	c, err := netlink.Dial(unix.NETLINK_ROUTE, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &indexedLinkConn{Conn: c}, nil
+}
+
+func (c *indexedLinkConn) Execute(m netlink.Message) ([]netlink.Message, error) {
+	req, err := c.Send(m)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		return nil, err
+	}
+	var n, flags int
+	var from unix.Sockaddr
+	var receiveErr error
+	b := c.buf[:]
+	// A zero-length peek with MSG_TRUNC returns the full datagram length on
+	// Linux. A larger link description still gets a complete, one-off read.
+	err = raw.Read(func(fd uintptr) bool {
+		for {
+			size, _, _, _, e := unix.Recvmsg(int(fd), nil, nil, unix.MSG_PEEK|unix.MSG_TRUNC|unix.MSG_DONTWAIT)
+			if e == unix.EINTR {
+				continue
+			}
+			if e != nil {
+				receiveErr = e
+				return e != unix.EAGAIN
+			}
+			if size > len(b) {
+				b = make([]byte, size)
+			}
+			n, _, flags, from, receiveErr = unix.Recvmsg(int(fd), b, nil, unix.MSG_DONTWAIT)
+			if receiveErr != unix.EINTR {
+				return receiveErr != unix.EAGAIN
+			}
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	if receiveErr != nil {
+		return nil, receiveErr
+	}
+	sender, ok := from.(*unix.SockaddrNetlink)
+	if !ok || sender.Pid != 0 || sender.Groups != 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 {
+		return nil, fmt.Errorf("unexpected link reply source or length")
+	}
+	rows := make([]netlink.Message, 1)
+	if err := rows[0].UnmarshalBinary(b[:n]); err != nil {
+		return nil, err
+	}
+	return rows, netlink.Validate(req, rows)
 }
