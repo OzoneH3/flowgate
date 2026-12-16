@@ -13,7 +13,7 @@ import (
 const (
 	Strict   = "positive-clearance"
 	Informed = "informed"
-	Notice   = "Machine-wide UDP permission for every account. An unidentified app may have a hidden Block or Ask. Confirmed restrictions still apply. Replies go only to the same socket. End stops new gate authorizations. Packets already released may still arrive."
+	Notice   = "Machine-wide UDP permission for every account. An unidentified app may have a hidden Block or Ask. Confirmed restrictions still apply. Replies go only to the same socket. End stops further use of this permission. Packets already released may still arrive."
 )
 
 // A projection of the selected scope, not a grant. No acknowledgement is

@@ -1,7 +1,13 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { UDPDesk } = require('../dist/test/udp-desk.cjs');
-const { packetEffect, samePreview, timeLabel, udpLabel } = require('../dist/test/udp-view.cjs');
+const {
+  additionalWarnings,
+  packetEffect,
+  samePreview,
+  timeLabel,
+  udpLabel,
+} = require('../dist/test/udp-view.cjs');
 const {
   TEMPORARY_UDP,
   TEMPORARY_UDP_INTERACTIVE,
@@ -330,4 +336,19 @@ test('unknown receipt remains unconfirmed and is never resubmitted', async () =>
   assert.equal(result.frame.state.permissions.length, 0);
   assert.equal((await f.run('confirm', { handle, checks: both })).problem, 'preview_unavailable');
   assert.equal(f.calls.filter(([op]) => op === 'confirm').length, 1);
+});
+
+test('preview cards cover v1 warnings and keep additional warnings readable', () => {
+  const previews = Object.values(recorded)
+    .map((x) => x.preview)
+    .filter(Boolean);
+  assert.ok(previews.length);
+  for (const v of previews) {
+    assert.deepEqual(additionalWarnings(v.warnings), []);
+    assert.deepEqual(additionalWarnings([...v.warnings, 'new_restriction']), ['new restriction']);
+  }
+  assert.match(packetEffect('first-window-open', 150, false), /may proceed/);
+  assert.match(packetEffect('first-window-open', 0, false), /closed/);
+  assert.match(packetEffect('peer-window-unknown', 150, true), /unknown.*may need to retry/);
+  assert.doesNotMatch(udpLabel('unsupported'), /still available/);
 });

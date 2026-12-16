@@ -16,17 +16,31 @@ type Draft = {
 type Intent<T = UDPIntent> = T extends UDPIntent ? Omit<T, 'version'> : never;
 type Reviewed = { preview: Preview; handle: number; checks: Consent };
 const checks: Record<keyof Consent, string> = {
-  machine_acknowledged: 'I understand this applies to all accounts on this computer.',
-  hidden_risk_acknowledged:
-    'I accept that an unidentified app may have a hidden Block or Ask rule.',
-  changing_acknowledged: 'Allow changing addresses in this zone on the selected port.',
-  future_acknowledged: 'I understand the app may have to send again.',
-  duration_chosen: 'Use the selected permission duration.',
+  machine_acknowledged: 'Apply to all accounts on this computer.',
+  hidden_risk_acknowledged: 'I accept the risk of a hidden Block or Ask.',
+  changing_acknowledged: 'Allow any address in this zone on this port.',
+  future_acknowledged: 'I understand the app may need to retry.',
+  duration_chosen: 'Use the selected duration.',
 };
+// These v1 warnings are presented in the scope, packet effects and full
+// disclosure. Keep additional warnings visible if the daemon adds any.
+const presentedWarnings = new Set([
+  'machine_wide',
+  'current_attachment_only',
+  'same_socket_after_send',
+  'no_resend',
+  'delivery_unconfirmed',
+  'hidden_restriction_possible',
+  'positive_clearance_required',
+  'changing_addresses',
+  'original_not_assured',
+]);
+export function additionalWarnings(warnings: string[]) {
+  return warnings.filter((w) => !presentedWarnings.has(w)).map(udpLabel);
+}
 const reasons: Record<string, string> = {
   disconnected: 'Connect to the control daemon to manage temporary UDP.',
-  unsupported:
-    'This daemon does not support temporary UDP. Ordinary permissions are still available.',
+  unsupported: 'This daemon does not support temporary UDP.',
   forbidden: 'Use a writable machine administrator connection with protection controls.',
   protection_inactive: 'Temporary UDP requires active protection in both directions.',
   disabled: 'Temporary UDP is disabled on this daemon.',
@@ -134,15 +148,19 @@ function network(s: Pick<Scope, 'interface' | 'network' | 'zone'>) {
 }
 function scopeView(v: Scope) {
   return rows([
-    ['Destination', v.target === 'one-port' ? 'Changing addresses' : v.peer!],
+    ['Destination', v.target === 'one-port' ? 'Any address in this zone' : v.peer!],
     ['Service port', `UDP ${v.port}`],
-    ['Network', network(v)],
-    ['Restriction check', policy(v.policy)],
+    ['This network only', network(v)],
+    ['Accounts', 'All on this computer'],
+    [
+      'Restriction check',
+      v.policy === 'informed' ? 'Incomplete identity accepted' : 'Rule out restrictions first',
+    ],
     [
       'Permission duration',
       v.duration_ms % 1000 ? v.duration_ms / 1000 + 's' : timeLabel(v.duration_ms),
     ],
-    ['Replies', `Same socket · ${timeLabel(v.reply_idle_ms)} idle`],
+    ['Replies', `Sending socket only · ${timeLabel(v.reply_idle_ms)} idle`],
   ]);
 }
 function field(name: string, control: HTMLElement) {
@@ -243,7 +261,8 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
   );
   queue.append(row);
   const context = node('section', '', 'udp-context');
-  document.getElementById('requests')!.after(context);
+  const table = document.getElementById('requests')!;
+  table.after(context);
   context.hidden = queue.hidden = true;
 
   let frame: UDPFrame = { version: 0, sent: 0, auto: false, previewMs: 0 };
@@ -260,6 +279,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
   function ordinary() {
     inspector.hidden = true;
     context.hidden = true;
+    if (table.nextElementSibling !== context) table.after(context);
     row.setAttribute('aria-selected', 'false');
     sidebar.classList.remove('udp-show');
     reviewed = undefined;
@@ -347,7 +367,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
     const first = timer(
       draft.target === 'one-port' ? frame.firstAllMs : c && !c.refresh ? c.firstMs : 0,
     );
-    const waiting = body.querySelector<HTMLElement>('[data-first-effect]');
+    const waiting = (reviewed ? context : body).querySelector<HTMLElement>('[data-first-effect]');
     if (waiting && !first) waiting.textContent = packetEffect('first-window-open', 0, true);
     for (const el of document.querySelectorAll<HTMLElement>(
       '.udp-inspector [data-clock],.udp-context [data-clock]',
@@ -599,7 +619,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
   function active(s: State) {
     body.append(
       section('Machine-wide permissions'),
-      hint('End stops new authorizations immediately. Packets already released may still arrive.'),
+      hint('End stops further use of this permission. Packets already released may still arrive.'),
     );
     if (!s.permissions.length)
       body.append(node('p', 'No active temporary permissions.', 'udp-empty'));
@@ -627,7 +647,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
   function history() {
     body.append(
       section('Outcome history'),
-      hint('Newest first on this page. Packet release and API receipts do not prove delivery.'),
+      hint('Newest first on this page. Approval or packet release does not confirm delivery.'),
     );
     if (gap) body.append(node('p', 'Some earlier outcomes are unavailable.', 'udp-attention'));
     if (!events.length) body.append(node('p', 'No outcomes available.', 'udp-empty'));
@@ -673,7 +693,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
         : r.original;
     const first = original === 'first-window-open' && r.retained > 0;
     const el = node('div', '', 'udp-effect');
-    el.append(node('strong', 'Original packets'));
+    if (!reviewed) el.append(node('strong', 'Original packets'));
     if (first) el.append(clock('First packet window', 'first'));
     const c = frame.clocks;
     const disposition = node(
@@ -686,8 +706,8 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
     );
     if (first) disposition.dataset.firstEffect = 'true';
     el.append(disposition);
-    if (r.retained) el.append(hint(`${r.retained} held across this review. No automatic resend.`));
-    body.append(el);
+    if (r.retained) el.append(hint(`${r.retained} held across this review.`));
+    return el;
   }
   function preview() {
     const d = draft;
@@ -715,19 +735,16 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
   }
   function approval(q: Reviewed) {
     const v = q.preview;
-    body.append(
-      section('Review temporary access'),
-      clock('Preview valid for', 'preview'),
-      scopeView(v.scope),
-    );
-    effect(v);
     const note = node('div', '', 'udp-disclosure');
-    note.append(
-      node('strong', 'Eligible unidentified sends only'),
-      node('p', v.notice),
-      hint(v.warnings.map(udpLabel).join(' · ')),
+    note.append(node('p', v.notice));
+    for (const warning of additionalWarnings(v.warnings))
+      note.append(node('p', warning, 'udp-attention'));
+    body.append(
+      clock('Preview valid for', 'preview'),
+      section('Important restrictions'),
+      note,
+      section('Required acknowledgements'),
     );
-    body.append(note, section('Required acknowledgements'));
     for (const k of v.requires) {
       const label = node('label', '', 'udp-check');
       const checkbox = node('input');
@@ -832,7 +849,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
           body.append(details);
         }
       }
-      effect(r);
+      body.append(effect(r));
       if (!r.actions.includes('preview')) return;
     } else {
       body.append(
@@ -1018,20 +1035,29 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
       q = reviewed?.preview;
     const overview = node('article'),
       limits = node('article');
+    // Keep the scope ahead of long queues and keyboard-scrollable. Moving
+    // it back after review preserves the ordinary Pending table and its rows.
+    context.classList.toggle('udp-proposal', !!q);
+    context.tabIndex = q ? 0 : -1;
+    context.setAttribute('aria-label', q ? 'Temporary permission details' : 'Temporary UDP status');
     if (q) {
-      overview.append(section('Proposed access'), scopeView(q.scope));
-      limits.append(section('Decision effects'));
-      if (r) limits.append(clock('Decision deadline', 'watch'));
-      limits.append(clock('Preview valid for', 'preview'));
-      if (q.original === 'first-window-open') limits.append(clock('First held packet', 'first'));
+      if (strip.nextElementSibling !== context) {
+        strip.after(context);
+        strip.parentElement!.scrollTop = 0;
+      }
+    } else if (table.nextElementSibling !== context) table.after(context);
+    if (q) {
+      overview.append(section('Permission scope'), scopeView(q.scope));
       limits.append(
+        section('Packet effects'),
+        effect(q),
         rows([
-          ['Applies to', 'All accounts'],
-          ['Direction', 'Outgoing UDP'],
+          ['Future sends', 'Eligible unidentified outgoing UDP only'],
+          ['Automatic resend', 'None'],
+          ['Delivery', 'Not guaranteed'],
           ['Saved app rule', 'None'],
         ]),
       );
-      limits.append(hint('Only eligible unidentified sends. Approval cannot prove delivery.'));
     } else if (r && page === 'review') {
       overview.append(
         section('Unidentified traffic'),
@@ -1056,7 +1082,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
       overview.append(
         section('Temporary UDP status'),
         rows([
-          ['Protection', 'Available'],
+          ['Temporary UDP', 'Available'],
           ['Interfaces', s.attachments?.map((v) => v.interface).join(', ') || 'None'],
           ['Current review', r?.state ?? 'None'],
           ['Automatic reviews', s.auto_review ? network(s.auto_review) : 'Off'],
@@ -1120,6 +1146,13 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
     summary(s);
     tick();
     body.scrollTop = top;
+    if (restore && reviewed && notice.textContent) {
+      // A refreshed preview keeps the checks. The status has its own row,
+      // so leave the last acknowledgement in view in a short window.
+      const last = body.querySelector<HTMLElement>('.udp-check:last-child');
+      if (last && last.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom)
+        body.scrollTop = body.scrollHeight;
+    }
     if (focus && focus.startsWith('udp-'))
       document.getElementById(focus)?.focus({ preventScroll: true });
   }

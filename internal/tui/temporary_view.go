@@ -96,13 +96,23 @@ func (p *udpSheet) button(id, label string, ink color) {
 func (p *udpSheet) scope(q udp.Scope) {
 	addr := q.Peer
 	if q.Target == "one-port" {
-		addr = "Changing addresses"
+		addr = "Any address in zone"
 	}
-	p.field("Destination", fmt.Sprintf("%s · %d", addr, q.Port), amber)
-	p.field("Network", udpNetwork(q.Attachment, q.Zone), text)
-	p.field("Policy", policyTitle(q.Policy), text)
-	p.field("Duration", (time.Millisecond * time.Duration(q.DurationMS)).String(), lime)
-	p.field("Replies", "Same socket · "+udpTime(time.Duration(q.ReplyIdleMS)*time.Millisecond)+" idle", text)
+	p.field("Destination", fmt.Sprintf("%s · UDP %d", addr, q.Port), amber)
+	p.field("This network only", udpNetwork(q.Attachment, q.Zone), text)
+	p.field("Accounts", "All on this computer", text)
+	check := policyTitle(q.Policy)
+	if q.Policy == "informed" {
+		check = "Incomplete identity accepted"
+	}
+	p.field("Policy", check, text)
+	duration := time.Millisecond * time.Duration(q.DurationMS)
+	label := duration.String()
+	if duration > 0 && duration%time.Second == 0 {
+		label = durationLabel(int64(duration / time.Second))
+	}
+	p.field("Duration", label, lime)
+	p.field("Replies", "Sending socket only · "+udpTime(time.Duration(q.ReplyIdleMS)*time.Millisecond)+" idle", text)
 }
 func udpNetwork(a udp.Attachment, zone string) string {
 	name := a.Interface
@@ -119,7 +129,7 @@ func policyTitle(v string) string {
 		return "Accept hidden risk"
 	}
 	if v == "positive-clearance" {
-		return "Positive clearance"
+		return "Rule out restrictions first"
 	}
 	return v
 }
@@ -133,7 +143,7 @@ func (p *udpSheet) effect(original string, retained int, cutoff time.Duration, r
 		p.field("First packet window", udpTime(cutoff), amber)
 		p.line("First held packet may proceed. Later packets can have different deadlines.", text)
 	case original == "first-window-open":
-		p.line("First window closed · refresh the preview. The app may need to retry.", amber)
+		p.line("First window closed. Refresh before approving. The app may need to retry.", amber)
 	case original == "original-window-ended" || original == "no-longer-held" || original == "no-held-original":
 		p.line("First packet unavailable. The app must retry. Other packets have separate deadlines.", amber)
 	case retry || original == "retry-required":
@@ -147,39 +157,34 @@ func (p *udpSheet) effect(original string, retained int, cutoff time.Duration, r
 }
 
 var udpFlags = map[string]string{
-	"machine_acknowledged":     "All accounts on this machine",
+	"machine_acknowledged":     "All accounts on this computer",
 	"hidden_risk_acknowledged": "Accept possible hidden Block or Ask",
 	"changing_acknowledged":    "Any address in this zone on this port",
-	"future_acknowledged":      "Future sends may require a retry",
+	"future_acknowledged":      "The app may need to retry",
 	"duration_chosen":          "Use the selected duration",
-}
-var udpWarnings = map[string]string{
-	"machine_wide":                "Every account",
-	"current_attachment_only":     "current attachment only",
-	"same_socket_after_send":      "same socket after send",
-	"no_resend":                   "no resend",
-	"delivery_unconfirmed":        "delivery unconfirmed",
-	"hidden_restriction_possible": "possible hidden Block or Ask",
-	"changing_addresses":          "changing addresses",
-	"original_not_assured":        "original packet may be lost",
 }
 
 func (p *udpSheet) confirm(u *temporaryPanel, now time.Time) {
 	v := u.preview
-	p.section("Temporary · all accounts")
+	p.section("Permission scope")
 	p.scope(v.Scope)
 	p.section("Packet effects")
 	p.effect(v.Original, v.Retained, u.left(v.FirstCutoffNS, now), v.RetryRequired)
-	p.line("Only eligible unidentified sends. "+v.Notice, text)
-	var warnings []string
+	p.line("Only eligible unidentified sends. No automatic resend or delivery guarantee.", text)
+	p.section("Important restrictions")
+	p.line(v.Notice, text)
+	// The v1 fields above and the unabridged notice cover these warnings.
+	// Keep any additional daemon warnings visible, even on an older client.
 	for _, w := range v.Warnings {
-		label := udpWarnings[w]
-		if label == "" {
-			label = udpReason(w)
+		switch w {
+		case "machine_wide", "current_attachment_only", "same_socket_after_send",
+			"no_resend", "delivery_unconfirmed", "hidden_restriction_possible",
+			"positive_clearance_required", "changing_addresses", "original_not_assured":
+			continue
+		default:
+			p.line(udpReason(w), amber)
 		}
-		warnings = append(warnings, label)
 	}
-	p.line(strings.Join(warnings, " · "), amber)
 	p.section("Required acknowledgements")
 	for _, k := range v.Requires {
 		box := "[ ]"
@@ -356,10 +361,10 @@ func (u *temporaryPanel) sheet(w int, now time.Time) udpSheet {
 				p.button(endKey(q), fmt.Sprintf("End permission %d now", i+1), red)
 			}
 		}
-		p.line("End stops new authorizations. Released packets may still arrive.", muted)
+		p.line("End stops further use of this permission. Packets already released may still arrive.", muted)
 	case "history":
 		p.section("Outcomes · newest first")
-		p.line("Gate decisions do not prove delivery.", muted)
+		p.line("Approval does not confirm delivery.", muted)
 		if u.gap {
 			p.line("Earlier outcomes are unavailable.", amber)
 		}

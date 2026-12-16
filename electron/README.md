@@ -43,10 +43,11 @@ administrator connection.
   this machine. Positive clearance refuses possible restrictions. Accepting
   hidden risk requires acknowledging a possible hidden application Block or
   Ask. Known restrictions still apply. Replies require the same socket.
-* Read the preview and check the required acknowledgements before confirming.
+* Check **Permission scope** and **Packet effects** above the queue.
+  Read **Important restrictions** and check each required acknowledgement.
   Refreshing an expired preview preserves unchanged choices and requires
   separate confirmation. A changed scope requires a fresh review.
-* **End now** stops new authorizations for that permission. Released packets
+* **End now** stops further use of that permission. Packets already released
   may still arrive. **History** distinguishes packet outcomes and refusals.
   A receipt records the decision. Only **Active** shows current authority.
 

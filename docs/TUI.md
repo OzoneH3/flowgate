@@ -287,14 +287,15 @@ acknowledgement of a possible hidden application Block or Ask. Known
 restrictions still apply. The permission covers **every account**.
 Replies require the same socket after a permitted send.
 
-Read the preview, using **PgDn** if necessary. Check each required item,
+Review **Permission scope**, **Packet effects** and **Important restrictions**.
+Use **PgDn** if necessary. Check each required acknowledgement,
 select **Confirm temporary Allow** and press **Enter**. An expired preview
 can be refreshed. Unchanged choices are retained, but confirmation is a
 separate step. A material change requires review again.
 
 The first held packet can expire before the decision deadline. A retry-only
 watch discards the original. The application must send again. No approval
-resends a packet. **End** stops new authorizations and cannot recall packets
-already released. A lost acknowledgement triggers a receipt check only.
-Check **Active** and **History** for current state. Gate outcomes alone do
-not prove receipt. See the [temporary UDP contract](TEMPORARY-UDP.md).
+resends a packet. **End** stops further use of the permission.
+Packets already released may still arrive. A lost acknowledgement triggers a receipt check only.
+Check **Active** and **History** for current state. Approval alone cannot
+confirm delivery. See the [temporary UDP contract](TEMPORARY-UDP.md).

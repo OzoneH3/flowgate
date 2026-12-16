@@ -473,3 +473,43 @@ func TestTemporaryUDPReviewRequiresReadingAllPages(t *testing.T) {
 		t.Fatal("full preview not actionable", u.message)
 	}
 }
+
+func TestTemporaryUDPReviewDisclosures(t *testing.T) {
+	now := time.Now()
+	m := udpModel(t, now)
+	u := &m.temporary
+	recordedReply(t, u, "review", udpRecord(t, "retry_only"), "", now)
+	m.openUDP("")
+	u.prepare(now)
+	r := udpRecord(t, "retry_preview")
+	r.Preview.Warnings = append(r.Preview.Warnings, "new_warning")
+	recordedReply(t, u, "preview", r, "token", now)
+	for _, width := range []int{36, 46, 74, 300} {
+		p := u.sheet(width, now)
+		var headers, summary, checks []string
+		for _, line := range p.lines {
+			if line.heading {
+				headers = append(headers, line.left)
+			}
+			summary = append(summary, line.left, line.right)
+		}
+		for _, id := range p.fields {
+			if _, ok := udpFlags[id]; ok {
+				checks = append(checks, id)
+			}
+		}
+		if !slices.Equal(headers, []string{"Permission scope", "Packet effects", "Important restrictions", "Required acknowledgements"}) ||
+			!slices.Equal(checks, r.Preview.Requires) {
+			t.Fatalf("width %d: %v %v", width, headers, checks)
+		}
+		text := strings.Join(strings.Fields(strings.Join(summary, " ")), " ")
+		for _, phrase := range []string{r.Preview.Notice, "All on this computer", "Sending socket only", "The app must retry", "No automatic resend or delivery guarantee", udpReason("new_warning")} {
+			if strings.Count(text, phrase) != 1 {
+				t.Fatalf("width %d: missing or repeated %q in %s", width, phrase, text)
+			}
+		}
+		if strings.Contains(text, "current attachment only") || strings.Contains(text, "gate authorizations ·") {
+			t.Fatalf("coded warnings repeated: %s", text)
+		}
+	}
+}

@@ -598,7 +598,11 @@ body.hide-chart #activityView > #trafficGraph {
   background: var(--fg-selected);
   font-weight: 600;
 }
-.udp-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; }
+.udp-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; scroll-padding-block: 8px; }
+.udp-body:has(.udp-check) { padding-block: 8px; }
+.udp-body:has(.udp-check) .udp-clock { margin: 3px 0; }
+.udp-body:has(.udp-check) .udp-section { margin: 10px 0 6px; }
+.udp-disclosure p:first-child { margin-block: 0; }
 .udp-dock { border-bottom: none; border-top: 1px solid var(--fg-border); justify-content: flex-end; }
 .udp-dock button { min-height: 30px; }
 .udp-dock #udpBlock { margin-right: auto; }
@@ -627,12 +631,17 @@ body.hide-chart #activityView > #trafficGraph {
   margin: 8px 0;
   gap: 5px 10px;
 }
+.udp-facts dt { margin: 0; line-height: 1.5; }
 .udp-facts dd { margin: 0; text-align: right; }
 .udp-field { display: grid; grid-template-columns: 39% minmax(0,1fr); align-items: center; gap: 9px; margin: 8px 0; }
 .udp-field :is(input, select) { width: 100%; height: 28px; min-width: 0; padding-inline: 7px; }
 .udp-check { display: flex; gap: 8px; align-items: start; padding: 6px 0; line-height: 1.4; }
 .udp-check input[type=checkbox] { margin: 2px 0; min-width: 14px; min-height: 14px; }
 .udp-inspector .udp-message {
+  flex: none;
+  position: static;
+  max-height: 24%;
+  overflow: auto;
   color: var(--udp-amber);
   background: var(--fg-section);
   padding: 8px 10px;
@@ -670,6 +679,24 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+/* Approval facts remain readable above a wide table, even when the queue
+   or past results need scrolling. Keep the application controls in place. */
+#requestsView .request-list:has(> .udp-proposal:not([hidden])) {
+  margin-top: var(--desktop-tabs-height);
+  padding-top: 0;
+  overflow-y: auto;
+}
+#requestsView .request-list:has(> .udp-proposal:not([hidden])) > * { flex-shrink: 0; }
+#requestsView .request-list:has(> .udp-proposal:not([hidden])) > .table-scroll { min-height: 105px; }
+.udp-context.udp-proposal {
+  grid-template-columns: repeat(auto-fit, minmax(min(195px, 100%), 1fr));
+  padding: 8px 0;
+  gap: 12px;
+}
+.udp-proposal:focus-visible { outline: 1px solid var(--desktop-accent); outline-offset: -2px; }
+.udp-context.udp-proposal .udp-effect { margin: 0 0 12px; }
+.udp-context.udp-proposal .udp-effect p { margin: 0; }
+.udp-context.udp-proposal .udp-hint { margin: 6px 0 0; }
 .udp-context article {
   min-width: 0;
   background: var(--fg-section);
@@ -701,4 +728,8 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
   .udp-dock { padding: 6px; gap: 4px; }
   .udp-dock button { padding-inline: 5px; }
   .udp-context { gap: 8px; padding: 8px; }
+  .udp-context.udp-proposal { gap: 6px; padding: 4px 0; }
+  .udp-proposal article { padding: 8px; }
+  .udp-proposal .udp-facts { gap: 5px; }
+  .udp-proposal .udp-section { margin-bottom: 6px; }
 }
