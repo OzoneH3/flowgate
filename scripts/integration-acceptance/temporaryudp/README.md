@@ -1,0 +1,44 @@
+# Temporary UDP v1 guest acceptance
+
+Use **only** a fresh disposable Linux guest pair on two private virtual Ethernet segments. The daemon guest starts and stops actual protection. The independent receiver has no daemon. The ordinary Go suite skips this fixture. Do not run these commands against an installed service. The scripts do not install packages, create networks or provision VMs.
+
+| Link | Daemon guest | Receiver guest |
+|---|---|---|
+| `ens18` | `52:54:00:f6:02:01`, `10.77.1.1/24` | `52:54:00:f6:02:02`, `10.77.1.2/24` and `10.77.1.3/24` |
+| `ens19` | `52:54:00:f6:03:01`, `10.77.2.1/24` | `52:54:00:f6:03:02`, `10.77.2.2/24` |
+
+The pair requires the daemon's normal Linux protection prerequisites, including matching runtime libraries, nftables, a kernel with the required BPF, TCX, cgroup and NFQUEUE facilities, a mounted bpffs and a fresh policy database. Use an isolated management path. Enable both test links before starting the daemon. The independently running Python receiver accepts only the expected client and returns a test tag only to its observed source. Use Python 3 and a current Go toolchain. Build the client once from the same source as the daemon.
+
+```sh
+go test -c -o build/api.test ./scripts/integration-acceptance/temporaryudp
+```
+
+Use a tagged daemon built after `sh scripts/build-socket-authorization.sh`. Place it and `api.test` in a clean guest working directory. Copy `client.py` to that directory, and `peer.py` to the receiver guest. Start the receiver as a non-root account in its guest.
+
+```sh
+FLOWGATE_UDP_GUEST=isolated-pair python3 -u peer.py
+```
+
+In the daemon guest only, use a root-owned private socket directory with mode 0711 and a fresh root-owned database directory with mode 0700. Start the daemon as root in the foreground. Leave protection stopped until the client opens its independent control connection.
+
+```sh
+./flowgate serve --uid 1000 --administrator --allow-protection \
+  --udp-receiver-interfaces ens18,ens19 --temporary-udp --decision-timeout 8s \
+  --socket /run/phase-case/main.sock \
+  --database /var/lib/phase-case/flowgate.db \
+  --protection-state /var/lib/phase-case/protection.json \
+  --evaluation-state /var/lib/phase-case/evaluation
+```
+
+From a second console as UID 1000 in the daemon guest, run **one case per fresh daemon**. The client starts continuous protection in both directions, runs the test and stops that same protection instance in cleanup. It refuses to attach to an already active instance. Save the two consoles independently.
+
+```sh
+FLOWGATE_UDP_GUEST=isolated-pair python3 client.py ./api.test /run/phase-case/main.sock Guest
+```
+
+* `Guest` covers retained and discarded originals, default Block, exact and changing addresses, monitor denial, stale previews, expiry, advance, End, reply binding and outcome consistency.
+* `Concurrency` submits competing decisions and exercises lost acknowledgements and recovery by receipt.
+* `Limits` checks overlapping scopes, slot and queue limits, and bounded history.
+* `WatchExpiry` spends a full watch lifetime without traffic. Allow more than 120 seconds.
+
+Repeat with `--socket-authorization` for the separate accelerated configuration. Match the random run tag in each client log to the independent peer's receipt records and the client's response labels. Require live positive controls alongside expected absences. A successful IPC response cannot substitute for either log. All addresses, interface names, MACs and service ports here belong only to the fixture.
