@@ -113,6 +113,7 @@ type holderProc struct {
 	readFailures  map[string]*DescriptorReadFailure
 	refusedTables map[string]refusedTable
 	iterator      *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
+	bulkInode     uint64         // only for a single UDP receiver, within Resolve
 	groups        func() ([]int, error)
 	tasks         func(tgid, max int) ([]int, error)
 	stat          func(tgid, tid int) (start string, zombie bool, err error)
@@ -132,6 +133,7 @@ type holderTask struct {
 	rep    int // class representative TID; 0 for zombies
 }
 type holderGroup struct {
+	bulkBirth uint64 // negative-only singleton, checked again before returning
 	// For a group with only its leader and no wanted descriptor, start and
 	// leaderExited are the entire topology. Keep a task map for every holder.
 	single              bool
@@ -202,10 +204,20 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 		return c
 	}
 	perSocket := map[string]int{}
+	excluded := p.bulkExclusions(lim, budget)
+	if len(excluded) == 0 {
+		c.src.bulkInode = 0
+	}
 	for _, tgid := range groups {
 		if p.late() {
 			issue("time_limit")
 			break
+		}
+		if s, ok := excluded[tgid]; ok {
+			if g := p.confirmNegative(tgid, s, lim, budget); g != nil {
+				c.groups[tgid] = g
+				continue
+			}
 		}
 		g, code := p.scanStableGroup(tgid, wanted, lim, &budget.tasks, &budget.fds)
 		if tgid == pid && unchanged != nil && code == "membership_changed" && g != nil && len(g.paths) > 0 {

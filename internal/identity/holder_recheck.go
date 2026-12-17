@@ -289,6 +289,7 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 			repeat = c.unreadableTGID
 		}
 	}
+	current := c.recheckRoster()
 	for _, tgid := range groups {
 		if p.late() {
 			global("time_limit")
@@ -297,6 +298,14 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 		old, known := c.groups[tgid]
 		if known && len(old.paths) > 0 {
 			continue
+		}
+		if known && old.bulkBirth != 0 && current[tgid].Born == old.bulkBirth {
+			continue
+		}
+		// On a changed kernel generation even a matching /proc tick can
+		// describe a replacement. Run the full table path below instead.
+		if known && old.bulkBirth != 0 && current != nil {
+			known = false
 		}
 		if known {
 			err := p.sameTopology(tgid, old)

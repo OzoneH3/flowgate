@@ -19,6 +19,10 @@ var holderIteratorReason atomic.Pointer[string]
 var iteratorTableCount, iteratorFallbackCount, procTableCount atomic.Uint64
 
 type HolderEnumerationStatus struct {
+	BulkPasses     uint64 `json:"bulk_passes,omitempty"`
+	BulkFailures   uint64 `json:"bulk_failures,omitempty"`
+	BulkNegatives  uint64 `json:"bulk_negatives,omitempty"`
+	BulkChecks     uint64 `json:"bulk_checks,omitempty"`
 	Mechanism      string `json:"mechanism"`
 	Reason         string `json:"reason,omitempty"`
 	IteratorTables uint64 `json:"iterator_tables"`
@@ -31,6 +35,7 @@ func HolderEnumeration() HolderEnumerationStatus {
 	if holderIterator.Load() != nil {
 		s.Mechanism = "task_file_iterator_with_proc_fallback"
 	}
+	s.BulkPasses, s.BulkFailures, s.BulkNegatives, s.BulkChecks = bulkPasses.Load(), bulkFailures.Load(), bulkNegatives.Load(), bulkChecks.Load()
 	if p := holderIteratorReason.Load(); p != nil {
 		s.Reason = *p
 	}

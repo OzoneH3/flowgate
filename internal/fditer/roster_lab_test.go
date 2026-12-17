@@ -49,12 +49,26 @@ func TestRosterAndTrailerGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { in.Close(); child.Wait() }()
+	// Close the parent's copy to leave one single-threaded matching
+	// group; the observer itself must never become a negative.
+	file.Close()
+	fd, err = unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
 	for _, target := range []uint64{st.Ino, st.Ino + 1<<32} {
 		m, err := r.Exclude(target, 16384, MaxCensusFDs, until)
+		if target != st.Ino {
+			if err == nil || m != nil {
+				t.Fatal("accepted an unwitnessed target")
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := m[child.Process.Pid]; ok == (target == st.Ino) {
+		if _, ok := m[child.Process.Pid]; ok || len(m) == 0 {
 			t.Fatalf("wrong exclusion for child: %v", ok)
 		}
 		if _, ok := m[os.Getpid()]; ok {

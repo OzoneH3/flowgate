@@ -112,19 +112,28 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 	}
 	self := os.Getpid()
 	seenSelf := false
+	matches := make(map[int]bool)
+	uncertain := false
 	err = r.iterate(0, false, false, until, func(f io.Reader, b *readBuffer) error {
 		_, e := b.decodeStream(f, fds, until, time.Now, true, nil, func(t uint32, row Row) {
 			id := int(t)
 			if id == self {
 				seenSelf = true
 			}
-			if s := a[id]; s.Born != 0 {
-				if row.Inode == inode {
-					delete(a, id)
+			s := a[id]
+			if row.Inode == inode {
+				// A private worker may not even have existed at either
+				// bookend. Its file tag alone does not say which leader
+				// to disqualify. Discard the entire optimization.
+				if s.Born == 0 || len(matches) >= 32 && !matches[id] {
+					uncertain = true
 				} else {
-					s.Descriptors++
-					a[id] = s
+					matches[id] = true
 				}
+			}
+			if s.Born != 0 {
+				s.Descriptors++
+				a[id] = s
 			}
 		})
 		return e
@@ -132,12 +141,18 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 	if err != nil {
 		return nil, err
 	}
-	if !seenSelf {
-		return nil, fmt.Errorf("missing observer table")
+	if !seenSelf || uncertain || len(matches) == 0 {
+		return nil, fmt.Errorf("unconfirmed bulk observation")
 	}
 	b, err := r.Roster(tasks, until)
 	if err != nil {
 		return nil, err
+	}
+	for id := range matches {
+		if b[id].Born != a[id].Born {
+			return nil, fmt.Errorf("matching group changed")
+		}
+		delete(a, id)
 	}
 	for id, s := range a {
 		if id == self || s.Born == 0 || b[id].Born != s.Born || s.Descriptors > MaxFDs {

@@ -326,7 +326,7 @@ func Resolve(f Flow) (result Attribution) {
 		diagnosticNoSocket("resolve", f, sockets, begin)
 		return a
 	}
-	census, resolved := resolveHolderIdentities(wanted, inspectWithProvenance, nil)
+	census, resolved := resolveFlowHolders(f, wanted, a.Sockets)
 	a.recordDescriptorReadFailure(census)
 	a.diagnosticIssues = resolved.Issues
 	a.singleUnreadableTable = resolved.singleUnreadableTable
