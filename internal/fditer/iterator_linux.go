@@ -32,6 +32,7 @@ type Reader struct {
 	mu      sync.RWMutex
 	program *os.File
 	sharing *os.File
+	roster  *os.File
 	slots   chan *readBuffer
 	success atomic.Uint64
 	failure atomic.Uint64
@@ -59,6 +60,10 @@ func (r *Reader) Close() error {
 	}
 	err := r.program.Close()
 	r.program = nil
+	if r.roster != nil {
+		err = errors.Join(err, r.roster.Close())
+		r.roster = nil
+	}
 	if r.sharing != nil {
 		err = errors.Join(err, r.sharing.Close())
 		r.sharing = nil
@@ -175,6 +180,9 @@ func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consum
 	program := r.program
 	if sharing {
 		program = r.sharing
+		if id == 0 {
+			program = r.roster
+		}
 		if program == nil {
 			return errors.ErrUnsupported
 		}
@@ -223,6 +231,10 @@ func (r *Reader) iterate(id int, group, sharing bool, deadline time.Time, consum
 var ErrBudget = errors.New("descriptor iterator budget exceeded")
 
 func (buf *readBuffer) decode(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool, visit func(Row)) ([]Row, error) {
+	return buf.decodeStream(src, limit, deadline, now, group, visit, nil)
+}
+
+func (buf *readBuffer) decodeStream(src io.Reader, limit int, deadline time.Time, now func() time.Time, group bool, visit func(Row), all func(uint32, Row)) ([]Row, error) {
 	// One read is at most 4096 records; memory and residence never grow with a
 	// hostile task beyond the existing descriptor/deadline budget.
 	used := 0
@@ -256,7 +268,7 @@ func (buf *readBuffer) decode(src io.Reader, limit int, deadline time.Time, now 
 		full := n / rowSize * rowSize
 		// Size the initial allocation by complete records actually read.
 		// A tiny descriptor table need not pay for 1024 possible descriptors.
-		if visit == nil && rows == nil && full > 0 {
+		if visit == nil && all == nil && rows == nil && full > 0 {
 			rows = make([]Row, 0, min(limit, full/rowSize))
 		}
 		for p := 0; p < full; p += rowSize {
@@ -279,6 +291,9 @@ func (buf *readBuffer) decode(src io.Reader, limit int, deadline time.Time, now 
 				return nil, ErrBudget
 			}
 			if tag != table {
+				if all != nil && tag < table {
+					return nil, fmt.Errorf("non-monotonic global table")
+				}
 				if table != 0 && (!group || visited[tag]) {
 					return nil, fmt.Errorf("iterator table changed unexpectedly")
 				}
@@ -292,7 +307,9 @@ func (buf *readBuffer) decode(src io.Reader, limit int, deadline time.Time, now 
 			lastFD = fd
 			count++
 			row := Row{Inode: inode, FD: fd}
-			if visit != nil {
+			if all != nil {
+				all(tag, row)
+			} else if visit != nil {
 				visit(row)
 			} else {
 				rows = append(rows, row)

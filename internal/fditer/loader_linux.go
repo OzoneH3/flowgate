@@ -22,6 +22,15 @@ import (
 // through its already-open file descriptor. It receives unattached programs.
 // The helper exits immediately. No executable path is reopened after check.
 func Load(path, expectedSHA256 string) (*Reader, error) {
+	if enableRoster {
+		if r, err := load(path, expectedSHA256, true); err == nil {
+			return r, nil
+		}
+	}
+	return load(path, expectedSHA256, false)
+}
+
+func load(path, expectedSHA256 string, bulk bool) (*Reader, error) {
 	expected, err := hex.DecodeString(expectedSHA256)
 	if err != nil || len(expected) != sha256.Size {
 		return nil, fmt.Errorf("iterator requires the matched loader SHA256")
@@ -62,7 +71,11 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 	defer child.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/proc/self/fd/4", "--send-program-fd")
+	option := "--send-program-fd"
+	if bulk {
+		option = "--send-roster-fds"
+	}
+	cmd := exec.CommandContext(ctx, "/proc/self/fd/4", option)
 	cmd.ExtraFiles = []*os.File{child, image}
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	cmd.Stderr = os.Stderr
@@ -72,7 +85,7 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 	child.Close()
 	// Receiving is bounded independently of helper exit/exec failures.
 	unix.SetsockoptTimeval(pair[0], unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 3})
-	data := make([]byte, 21)
+	data := make([]byte, 29)
 	control := make([]byte, unix.CmsgSpace(4*4))
 	n, oob, flags, _, recvErr := unix.Recvmsg(pair[0], data, control, unix.MSG_CMSG_CLOEXEC)
 	if recvErr != nil {
@@ -89,13 +102,17 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 			fds = append(fds, rights...)
 		}
 	}
-	if recvErr != nil || waitErr != nil || parseErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(fds) < 1 || len(fds) > 2 || n != 5+8*len(fds) || string(data[:5]) != "FGFI4" {
+	valid := !bulk && len(fds) >= 1 && len(fds) <= 2 && string(data[:5]) == "FGFI4"
+	if bulk {
+		valid = len(fds) == 3 && string(data[:5]) == "FGFI5"
+	}
+	if recvErr != nil || waitErr != nil || parseErr != nil || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || n != 5+8*len(fds) || !valid {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
 		return nil, fmt.Errorf("iterator loader handoff failed: receive=%v exit=%v control=%v", recvErr, waitErr, parseErr)
 	}
-	names := []string{"fds", "leader_files"}
+	names := []string{"fds", "leader_files", "task_roster"}
 	for i, fd := range fds {
 		if err = verifyProgram(fd, data[5+8*i:13+8*i], names[i]); err != nil {
 			for _, f := range fds {
@@ -105,8 +122,11 @@ func Load(path, expectedSHA256 string) (*Reader, error) {
 		}
 	}
 	reader := New(os.NewFile(uintptr(fds[0]), "holder-iterator-program"))
-	if len(fds) == 2 {
+	if len(fds) >= 2 {
 		reader.sharing = os.NewFile(uintptr(fds[1]), "holder-leader-files")
+	}
+	if bulk {
+		reader.roster = os.NewFile(uintptr(fds[2]), "holder-task-roster")
 	}
 	return reader, nil
 }

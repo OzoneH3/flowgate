@@ -11,10 +11,12 @@
 const char flowgate_fd_iterator_protocol[] __attribute__((used)) = "FLOWGATE_FD_ITERATOR=4";
 
 static int send_programs(struct fds_bpf *s, int count) {
-  int fds[2] = {bpf_program__fd(s->progs.fds), -1};
-  if (count == 2) fds[1] = bpf_program__fd(s->progs.leader_files);
-  const char *names[] = {"fds", "leader_files"};
-  unsigned char payload[5 + 2 * 8] = "FGFI4";
+  int fds[3] = {bpf_program__fd(s->progs.fds), -1, -1};
+  if (count >= 2) fds[1] = bpf_program__fd(s->progs.leader_files);
+  if (count == 3) fds[2] = bpf_program__fd(s->progs.task_roster);
+  const char *names[] = {"fds", "leader_files", "task_roster"};
+  unsigned char payload[5 + 3 * 8] = "FGFI4";
+  if (count == 3) payload[4] = '5';
   for (int i = 0; i < count; ++i) {
     struct bpf_prog_info info = {0};
     unsigned len = sizeof(info);
@@ -37,15 +39,25 @@ static int send_programs(struct fds_bpf *s, int count) {
 }
 
 int main(int argc, char **argv) {
-  if (argc != 2 || strcmp(argv[1], "--send-program-fd")) return 2;
-  struct fds_bpf *s = fds_bpf__open_and_load();
-  int count = 2;
+  if (argc != 2) return 2;
+  int bulk = !strcmp(argv[1], "--send-roster-fds");
+  if (!bulk && strcmp(argv[1], "--send-program-fd")) return 2;
+  struct fds_bpf *s = fds_bpf__open();
+  if (!s) return 1;
+  if ((!bulk && bpf_program__set_autoload(s->progs.task_roster, false)) ||
+      fds_bpf__load(s)) {
+    fds_bpf__destroy(s);
+    s = NULL;
+  }
+  int count = bulk ? 3 : 2;
   if (!s) {
+    if (bulk) return 1;
     // Lack of the optional task query must not disable task_file enumeration.
     count = 1;
     s = fds_bpf__open();
     if (!s) return 1;
-    if (bpf_program__set_autoload(s->progs.leader_files, false) || fds_bpf__load(s)) {
+    if (bpf_program__set_autoload(s->progs.task_roster, false) ||
+        bpf_program__set_autoload(s->progs.leader_files, false) || fds_bpf__load(s)) {
       fds_bpf__destroy(s);
       return 1;
     }

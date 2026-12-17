@@ -59,4 +59,28 @@ int leader_files(struct bpf_iter__task *ctx) {
   bpf_seq_write(ctx->meta->seq, &result, sizeof(result));
   return 0;
 }
+// Optional, freshly selected all-task inventory. Never export kernel pointers.
+// Userspace may only use matching singleton records for negative filtering.
+struct task_record {
+  __u64 born;
+  __u32 tid, group, threads, state;
+};
+SEC("iter/task")
+int task_roster(struct bpf_iter__task *ctx) {
+  struct task_record r = {};
+  struct task_struct *task = ctx->task;
+  if (task) {
+    struct signal_struct *sig = 0;
+    if (bpf_core_read(&r.tid, sizeof(r.tid), &task->pid) ||
+        bpf_core_read(&r.group, sizeof(r.group), &task->tgid) ||
+        bpf_core_read(&r.born, sizeof(r.born), &task->start_boottime) ||
+        bpf_core_read(&sig, sizeof(sig), &task->signal) || !sig ||
+        bpf_core_read(&r.threads, sizeof(r.threads), &sig->nr_threads) ||
+        bpf_core_read(&r.state, sizeof(r.state), &task->exit_state) ||
+        !r.tid || !r.group)
+      r.state = ~0U;
+  }
+  bpf_seq_write(ctx->meta->seq, &r, sizeof(r));
+  return 0;
+}
 char LICENSE[] SEC("license") = "GPL";
