@@ -723,3 +723,56 @@ func TestLargeCensusFindsLateHolder(t *testing.T) {
 		})
 	}
 }
+
+func TestHolderSingleTaskRechecks(t *testing.T) {
+	f := holderFixture()
+	p := f.proc()
+	var tasks, fds int
+	g, code := p.scanStableGroup(60, censusWanted, defaultHolderLimits, &tasks, &fds)
+	if code != "" || g == nil || !g.single || g.tasks != nil || g.paths != nil || tasks != 1 || fds != 1 {
+		t.Fatal(g, code, tasks, fds)
+	}
+	if err := p.sameTopology(60, g); err != nil {
+		t.Fatal(err)
+	}
+	f.statErr[60] = syscall.EIO
+	if err := p.sameMembers(60, g); err == nil || err.Error() != "task_unreadable" {
+		t.Fatal("unreadable member accepted", err)
+	}
+	delete(f.statErr, 60)
+	f.groups[60][60].start = "6001"
+	if err := p.sameMembers(60, g); err == nil || err.Error() != "membership_changed" {
+		t.Fatal("replacement accepted", err)
+	}
+	f.groups[60][60].start = "6000"
+	f.groups[60][60].zombie = true
+	if err := p.sameMembers(60, g); err == nil || err.Error() != "membership_changed" {
+		t.Fatal("exited leader accepted", err)
+	}
+	f.groups[60][60].zombie = false
+	// A newly visible private worker cannot hide behind an old singleton.
+	f.groups[60][61] = &censusTask{"6100", false, 9}
+	f.tables[9] = map[int]string{4: s1}
+	if err := p.sameTopology(60, g); err == nil || err.Error() != "membership_changed" {
+		t.Fatal("worker omitted", err)
+	}
+	delete(f.groups[60], 61)
+	f.tables[8] = map[int]string{3: s1, 4: s2}
+	g, code = p.scanStableGroup(60, censusWanted, defaultHolderLimits, &tasks, &fds)
+	if code != "" || g == nil || g.single || len(g.holders(60)) != 2 || g.tasks[60].rep != 60 || g.tasks[60].start != "6000" {
+		t.Fatal("holder evidence", g, code)
+	}
+}
+
+func TestHolderSingleTaskPrivateArrival(t *testing.T) {
+	f := holderFixture()
+	c := f.proc().census(censusWanted, defaultHolderLimits)
+	if !c.Complete || !c.groups[60].single {
+		t.Fatal(c.Issues)
+	}
+	f.groups[60][61] = &censusTask{"6100", false, 9}
+	f.tables[9] = map[int]string{4: s1}
+	if d := c.RecheckDetail(); !slices.Contains(d.Appeared, s1) {
+		t.Fatalf("new holder lost: %+v", d)
+	}
+}

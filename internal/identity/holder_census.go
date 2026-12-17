@@ -132,6 +132,9 @@ type holderTask struct {
 	rep    int // class representative TID; 0 for zombies
 }
 type holderGroup struct {
+	// For a group with only its leader and no wanted descriptor, start and
+	// leaderExited are the entire topology. Keep a task map for every holder.
+	single              bool
 	deniedFDRead        bool
 	excludedByGroupScan bool
 	matchedGroupSocket  bool
@@ -299,7 +302,10 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 	if *total += len(tids); *total > lim.Tasks {
 		return nil, "stop"
 	}
-	g := &holderGroup{start: start, leaderExited: zombie, proven: true, tasks: map[int]holderTask{}, paths: map[string]string{}}
+	g := &holderGroup{start: start, leaderExited: zombie, proven: true, single: len(tids) == 1 && tids[0] == tgid}
+	if !g.single {
+		g.tasks = make(map[int]holderTask, len(tids))
+	}
 	// Leader first: its table is class 0 while it is alive.
 	slices.SortFunc(tids, func(a, b int) int {
 		if a == b {
@@ -310,7 +316,8 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 		}
 		return a - b
 	})
-	var live []int
+	var first [1]int
+	live := first[:0]
 	for _, tid := range tids {
 		if p.late() {
 			return nil, "time_limit"
@@ -325,7 +332,9 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 		if tid == tgid && (z != zombie || s != start) {
 			return nil, "group_changed"
 		}
-		g.tasks[tid] = holderTask{start: s, zombie: z}
+		if !g.single {
+			g.tasks[tid] = holderTask{start: s, zombie: z}
+		}
 		if !z {
 			live = append(live, tid)
 		}
@@ -333,7 +342,8 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 	if !zombie && !slices.Contains(live, tgid) {
 		return nil, "group_changed"
 	}
-	var reps []int
+	var one [1]int
+	reps := one[:0]
 	compareLeader := false
 	for i, tid := range live {
 		rep := 0
@@ -376,6 +386,9 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 			reps = append(reps, tid)
 			rep = tid
 		}
+		if g.single {
+			continue
+		}
 		task := g.tasks[tid]
 		task.rep = rep
 		g.tasks[tid] = task
@@ -416,6 +429,13 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 				return false
 			}
 			if wanted[target] {
+				if g.paths == nil {
+					g.paths = map[string]string{}
+				}
+				if g.single {
+					g.tasks = map[int]holderTask{tgid: {start: start, rep: tgid}}
+					g.single = false
+				}
 				g.paths[path] = target
 				delete(groupMatches, target)
 			}
@@ -649,11 +669,15 @@ func (p holderProc) sameTopology(tgid int, g *holderGroup) error {
 
 // sameMembers must immediately follow a successful leader generation check.
 func (p holderProc) sameMembers(tgid int, g *holderGroup) error {
-	tids, err := p.tasks(tgid, len(g.tasks))
+	count := len(g.tasks)
+	if g.single {
+		count = 1
+	}
+	tids, err := p.tasks(tgid, count)
 	if err != nil && !holderGone(err) {
 		return errors.New("task_list_unreadable")
 	}
-	if err != nil || len(tids) != len(g.tasks) {
+	if err != nil || len(tids) != count {
 		return errors.New("membership_changed")
 	}
 	if tgid == p.parallelTGID && len(tids) >= parallelTaskThreshold {
@@ -711,6 +735,9 @@ func (p holderProc) checkMembers(tgid int, g *holderGroup, tids []int) error {
 			return errors.New("time_limit")
 		}
 		old, ok := g.tasks[tid]
+		if g.single && tid == tgid {
+			old, ok = holderTask{start: g.start, zombie: g.leaderExited, rep: tgid}, true
+		}
 		if !ok {
 			return errors.New("membership_changed")
 		}
