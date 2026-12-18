@@ -312,8 +312,17 @@ func (l *Log) encode(docs []Record) []row {
 	out := make([]row, 0, len(docs))
 	for _, r := range docs {
 		b, err := json.Marshal(r)
+		// Optional observation must never cost a verdict or its rule list.
+		if err == nil && len(b) > MaxDocument && r.Attribution != nil && r.Attribution.WineUDPCheck != nil {
+			a := *r.Attribution
+			a.WineUDPCheck = nil
+			r.Attribution = &a
+			b, err = json.Marshal(r)
+		}
 		if err == nil && len(b) > MaxDocument && r.Decision != nil {
-			r.Decision.MatchingRules = nil
+			d := *r.Decision
+			d.MatchingRules = nil
+			r.Decision = &d
 			b, err = json.Marshal(r)
 		}
 		if err != nil || len(b) > MaxDocument {
