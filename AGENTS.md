@@ -24,6 +24,22 @@
   not prove ordinary Allow avoids repeat prompts; API acknowledgement does not
   prove delivery; model tests do not prove native UI behavior.
 
+
+## Canonical development branch
+
+- Use local `master` for backend, frontend, performance and correctness work.
+  Avoid long-lived development branches unless the user explicitly requests one.
+  Keep unqualified implementations behind explicit gates with a safe fallback.
+- Check shared coordination notes before overlapping work. Announce ownership
+  and coordinate file changes, VM slots and CPU use. Recheck the branch tip,
+  index and worktree before each small commit. Never overwrite another
+  contributor's work, including untracked files.
+- Use isolated worktrees or private build copies for tests, benchmarks, history
+  review, reproduction and independent qualification. Record immutable commit
+  IDs, build settings and binary hashes. Master may advance during a campaign.
+  Leave running campaigns alone and qualify each new revision independently.
+- Read [development status](docs/DEVELOPMENT.md) before changing UDP gates.
+
 ## Local commits during development
 
 - Commit each coherent, tested change locally as it is ready. During longer
