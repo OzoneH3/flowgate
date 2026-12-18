@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 )
@@ -84,20 +83,15 @@ func stamp(path string) string {
 	return statStamp(st)
 }
 func processStat(base string) (string, int, error) {
-	return parseProcessStat(string(readBound(base+"/stat", 8192)))
+	record, err := readProcStat(base + "/stat")
+	return record.start, record.parent, err
 }
+
 func parseProcessStat(s string) (string, int, error) {
-	i := strings.LastIndex(s, ") ")
-	if i < 0 {
-		return "", 0, fmt.Errorf("process stat unavailable")
-	}
-	f := strings.Fields(s[i+2:])
-	if len(f) < 20 {
-		return "", 0, fmt.Errorf("short process stat")
-	}
-	p, _ := strconv.Atoi(f[1])
-	return f[19], p, nil
+	record, err := parseProcStat([]byte(s))
+	return record.start, record.parent, err
 }
+
 func Inspect(pid int) (Process, error) {
 	defer diagnostics.Begin(diagnostics.FullInspect).End()
 	base := fmt.Sprintf("/proc/%d", pid)
