@@ -118,6 +118,11 @@ func IsPEExecutable(path string) bool {
 }
 
 func wineMemfdImage(base, path, maps, start string) bool {
+	// The proof below needs a mapped /memfd:wine-mapping row. Avoid reading
+	// the process clock and source PE when the fresh maps already exclude it.
+	if !strings.Contains(maps, "/memfd:wine-mapping") {
+		return false
+	}
 	return wineMemfdImageBefore(base, path, maps, processStartUnix(start))
 }
 func wineMemfdImageBefore(base, path, maps string, cutoff int64) bool {
