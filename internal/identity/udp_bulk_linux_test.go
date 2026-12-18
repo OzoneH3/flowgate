@@ -46,3 +46,19 @@ func TestBulkNegativeRequiresVisibleUnchangedSingleton(t *testing.T) {
 		})
 	}
 }
+
+func TestBulkNegativeWithoutFinalRosterRequiresFreshScan(t *testing.T) {
+	f := holderFixture()
+	c := f.proc().census(censusWanted, defaultHolderLimits)
+	if !c.Complete || c.groups[60] == nil {
+		t.Fatal("expected a complete census including group 60")
+	}
+	// The final roster is unavailable. The same coarse /proc start tick
+	// cannot confirm the exact generation used by a bulk exclusion.
+	c.groups[60].bulkBirth = 60_000_000_000
+	f.tables[8][3] = s1
+	d := c.RecheckDetail()
+	if len(d.Appeared) != 1 || d.Appeared[0] != s1 {
+		t.Fatalf("missed newly held descriptor without a final roster: %+v", d)
+	}
+}

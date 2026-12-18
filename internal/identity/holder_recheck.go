@@ -302,9 +302,9 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 		if known && old.bulkBirth != 0 && current[tgid].Born == old.bulkBirth {
 			continue
 		}
-		// On a changed kernel generation even a matching /proc tick can
+		// On a changed or unavailable roster even a matching /proc tick can
 		// describe a replacement. Run the full table path below instead.
-		if known && old.bulkBirth != 0 && current != nil {
+		if known && old.bulkBirth != 0 {
 			known = false
 		}
 		if known {
