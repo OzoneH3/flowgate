@@ -12,7 +12,7 @@ import (
 // default. This is a discovery hint; it does not identify a socket or an app.
 func defaultWinePath(raw string) string {
 	var home string
-	for _, entry := range strings.Split(raw, "\x00") {
+	for entry := range strings.SplitSeq(raw, "\x00") {
 		key, value, _ := strings.Cut(entry, "=")
 		switch key {
 		case "WINEPREFIX", "STEAM_COMPAT_DATA_PATH":

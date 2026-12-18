@@ -79,7 +79,7 @@ func (w *WineTable) activityImagesVisible(broker *Process, keys []wineImageKey, 
 		// Image validation intentionally allows a different mount namespace.
 		// The helper's stricter mount filter is not a complete image candidate set.
 		candidate: func(pid int, b *Process) bool {
-			return mayHaveWinePrefix(pid, w.prefix) && mayShareWineScope(pid, b, false) && mayShareWinePrefix(pid, w.prefix) && mayBeWineProcess(pid)
+			return wineScanCandidate(pid, b, w.prefix, false) && mayBeWineProcess(pid)
 		},
 		inspect: func(pid int) (Process, error) {
 			diagnostics.Count(diagnostics.ActivityImageInspections, 1)

@@ -664,7 +664,7 @@ func (w *WineTable) helperPeersCounted(broker *Process, activity bool) int {
 		if err != nil {
 			continue
 		}
-		if !mayHaveWinePrefix(pid, w.prefix) || !mayShareWineScope(pid, broker, true) || !mayShareWinePrefix(pid, w.prefix) {
+		if !wineScanCandidate(pid, broker, w.prefix, true) {
 			continue
 		}
 		fds, scanErr := winePeerSockets(pid, true)
@@ -708,7 +708,7 @@ func wineProcessCandidate(pid int, stat func(string) (string, int, error), readL
 		return true
 	}
 	exe := readLink(base + "/exe")
-	if exe == "" {
+	if exe == "" || (enableWinePrefixProbe && wineRuntimeHint(exe, "")) {
 		return true
 	}
 	_, wine, err := scan(base+"/maps", exe)
@@ -742,7 +742,7 @@ func (w *WineTable) imageRevisionProof(broker *Process, path, revision string) w
 		if err != nil {
 			continue
 		}
-		if !mayHaveWinePrefix(pid, w.prefix) || !mayShareWineScope(pid, broker, false) || !mayShareWinePrefix(pid, w.prefix) {
+		if !wineScanCandidate(pid, broker, w.prefix, false) {
 			continue
 		}
 		if !mayBeWineProcess(pid) {
