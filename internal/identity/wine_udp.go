@@ -18,6 +18,11 @@ import (
 // version alone. This pin does not opt the server into direct-holder support.
 const udpWine11Build = "d05f2aca1d657240906ea6b40f504a5e4783a4ee3146c2c82d8a6166f9cd386a"
 
+// Additional validated Wine 11.0 process-image ABI. This capability is
+// limited to the restricted UDP join. The helper also checks the runtime
+// build string, structure lengths and independent public process results.
+const udpWine11Build20261014 = "4b16a9c918307a360165cc324160336dde5e9e3ac43a0691b735a2639ded40ba"
+
 type udpDescriptor struct {
 	table refusedTable
 	path  string

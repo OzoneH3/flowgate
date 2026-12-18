@@ -211,6 +211,9 @@ func TestUDPImageSectionBindsExactFile(t *testing.T) {
 func TestUDPProcessBuildPin(t *testing.T) {
 	for _, test := range []struct{ version, server, build string }{
 		{"11.0", udpWine11Build, "wine-11.0 (CachyOS)"},
+		{"11.0", udpWine11Build20261014, "wine-11.0 (CachyOS)"},
+		{"11.20", udpWine11Build20261014, ""},
+		{"11.0", udpWine11Build20261014[:63] + "0", ""},
 		{"11.0", directWine11Build, "wine-11.0 (Staging)"},
 		{"11.20", directWine1120Build, "wine-11.20"},
 		{"11.20", udpWine11Build, ""},
@@ -221,7 +224,7 @@ func TestUDPProcessBuildPin(t *testing.T) {
 			t.Fatalf("unexpected process ABI %q for %s / %s", got, test.version, test.server)
 		}
 	}
-	if processPIDContract("11.0", udpWine11Build) {
+	if processPIDContract("11.0", udpWine11Build) || processPIDContract("11.0", udpWine11Build20261014) {
 		t.Fatal("UDP socket capability leaked into direct client attribution")
 	}
 }

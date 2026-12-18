@@ -20,7 +20,7 @@ import (
 // build identifier before using the response.
 func udpProcessBuild(version, server string) string {
 	switch {
-	case version == "11.0" && server == udpWine11Build:
+	case version == "11.0" && (server == udpWine11Build || server == udpWine11Build20261014):
 		return "wine-11.0 (CachyOS)"
 	case version == "11.0" && server == directWine11Build:
 		return "wine-11.0 (Staging)"
