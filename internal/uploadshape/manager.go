@@ -1042,7 +1042,7 @@ func (m *Manager) run() {
 			for i := 0; i < DiscoveryScanBudget && len(candidates) < width; i++ {
 				var s identity.Socket
 				var ok bool
-				// At most four priority attempts; the remainder always advances
+				// Use at most half the width for hints. The remainder advances
 				// background discovery, including during repeated configuration edits.
 				if i < width/2 {
 					s, ok = priority.next()

@@ -22,15 +22,16 @@ reported as incomplete. There is no periodic process hint polling. Disabled
 shaping has no new worker or polling. Configuration acknowledgement performs no
 hint I/O; the worker performs it outside configuration and policy locks.
 
-Hints select at most128 unique rows from the retained complete snapshot, including
+Hints select at most 128 unique rows from the retained complete snapshot, including
 rows behind its cursor. If there has not yet been a complete snapshot, selection
 waits for one. Sockets absent from that generation produce snapshot_not_present
 and use ordinary discovery or existing attribution offers; no extra full census
 is added. A snapshot is historical and may become stale immediately.
 
-Each discovery batch has up to 128 candidates (eight for legacy controllers). Up to four
-priority rows are attempted, reserving space for at least4 background candidates
-when available within the bounded scan. Repeated cap changes supersede priority
+Each discovery batch has up to 128 candidates (eight for legacy controllers).
+Priority hints can use the first half of the batch, up to 64 attempts
+(four on the legacy path). Remaining attempts advance the background
+cursor when rows are available. Repeated cap changes supersede priority
 work but do not reset background snapshot/cursor progress. Cookie deduplication
 prevents the same row being resolved twice in one batch. All selected rows require
 fresh resolution, generation equality, the current cap/version and the controller's
@@ -42,7 +43,8 @@ incomplete/reason, hint_duration_ms and completed. Completion means this bounded
 hint attempt finished; it never implies complete application coverage. Existing
 configured_caps, applied_version, actual kernel bindings and receiver delivery
 remain distinct. AppliedVersion means controller configuration reconciled, not
-that all application sockets have been found. Status remains Partial.
+that all application sockets have been found. The legacy global status remains Partial.
+See BANDWIDTH.md for fresh directional coverage.
 
 Provisional responsiveness objective (not a supported latency guarantee):
 acknowledgement <2s, first verified binding and receiver-observed cap within15s of

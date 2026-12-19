@@ -39,7 +39,11 @@ already queued bytes can change application readings. Compare sustained
 rates as well as startup. Download shaping requires supported TCP traffic.
 Native ownership must be unambiguous. The special Wine path needs its own
 fresh outgoing TCP proof and allows at most eight Wine bindings overall.
-An unidentified shared descriptor cannot borrow someone else's limit.
+Ambiguous initial ownership does not qualify a socket. Once verified, a
+native socket keeps its class across fork, exec or descriptor transfer.
+The class follows that socket until close or removal. It does not grant
+permissions to a new holder or cover the holder's other sockets. A fresh
+socket needs a fresh proof. See [the ownership contract](UPLOAD-SHAPING-API.txt).
 
 ## Timing, capacity and recovery
 
@@ -69,3 +73,20 @@ use the supported disable operation for verified cleanup. Resolve any
 reported ownership conflict before re-enabling. Existing five-second
 kernel leases expire when renewal stops. This returns traffic to default
 shaping and leaves firewall authorization separate.
+
+## Interpreting startup measurements
+
+With an already running 24 MiB/s synthetic download, a disposable Debian
+guest running `89df7a12` took 1.36 seconds from submission to observing
+164 of 164 covered sockets. The same test took 21.25 seconds on
+`b75c7175`. Both settled around 3.82 MiB/s of application data under
+a 4 MiB/s network ceiling. The newer run read about 31 MiB before the
+first binding observation. That includes buffering and observation delay.
+It is not a measured bypass count. Results depend on storage, CPU,
+adapter and socket activity.
+
+Changing an existing rate avoids most of the initial setup. Removing the
+last limit and adding it back requires setup again. After an application
+restart, traffic can arrive while new sockets are being verified. Use the
+directional state and a sustained transfer to check results. A momentary
+Unknown at high load means the freshness check could not confirm coverage.
