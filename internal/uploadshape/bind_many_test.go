@@ -55,3 +55,19 @@ func TestBindingBatchKeepsCurrentIdentityDirectionsAndVersion(t *testing.T) {
 		t.Fatal(m.Snapshot().LastError)
 	}
 }
+
+func TestShapingGroupUsesDistinctProtocolAndBound(t *testing.T) {
+	m := newManager(Options{})
+	m.cfg = Config{Enabled: true, Caps: []Cap{{Application: "app", DownloadBitsPerSecond: 33554432}}}
+	tr := &batchTransport{}
+	var hints []hint
+	for _, r := range censusRows(identity.MaxShapingBatch) {
+		hints = append(hints, hint{flow: identity.Flow{Protocol: r.Protocol, Local: r.Local, Remote: r.Remote}, app: "0:app", cookie: r.Cookie})
+	}
+	if m.bindGroup(tr, hints, 1, identity.MaxShapingBatch) != len(hints) || len(tr.calls) != 1 || tr.calls[0]["op"] != "bind_group" {
+		t.Fatal("missing bounded group")
+	}
+	if m.bindGroup(tr, append(hints, hints[0]), 1, identity.MaxShapingBatch) != 0 || m.bindGroup(tr, hints, 0, identity.MaxShapingBatch) != 0 || len(tr.calls) != 1 {
+		t.Fatal("stale or oversize group published")
+	}
+}

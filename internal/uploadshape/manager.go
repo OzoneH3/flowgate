@@ -147,6 +147,11 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
+	BindingCapacity int `json:"binding_capacity,omitempty"`
+	PerAppCapacity  int `json:"per_app_capacity,omitempty"`
+	ReservedPerApp  int `json:"reserved_per_app,omitempty"`
+	ProofBatch      int `json:"proof_batch,omitempty"`
+
 	Compatibility json.RawMessage `json:"compatibility,omitempty"`
 	Download      json.RawMessage `json:"download,omitempty"`
 	// Observation of the controller's last successful verification, measured by
@@ -258,6 +263,7 @@ type Manager struct {
 	done            chan struct{}
 	hints           chan hint
 	pending         map[string]bool
+	boundCookies    map[string]bool
 	start           func() (transport, error)
 	sockets         func() ([]identity.Socket, error)
 	cleanup         func() error
@@ -656,12 +662,8 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 	if !wanted || m.pending[cookie] {
 		return
 	}
-	if m.snap.Kernel != nil {
-		for _, b := range m.snap.Kernel.Bindings {
-			if b.Cookie == cookie {
-				return
-			}
-		}
+	if m.boundCookies[cookie] {
+		return
 	}
 	select {
 	case m.hints <- hint{flow: f, app: app, cookie: cookie}:
@@ -704,7 +706,10 @@ func (m *Manager) run() {
 		}
 		m.mu.Unlock()
 	}()
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTimer(0)
+	var urgent, scaled bool
+	var nextCensus time.Time
+	var nextWine time.Time
 	defer tick.Stop()
 	var t transport
 	var applied uint64
@@ -759,6 +764,7 @@ func (m *Manager) run() {
 			m.snap.Kernel = nil
 			m.snap.AppliedVersion = m.snap.Version
 			m.pending = map[string]bool{}
+			m.boundCookies = nil
 			for len(m.hints) > 0 {
 				<-m.hints
 			}
@@ -808,6 +814,7 @@ func (m *Manager) run() {
 			bound = map[string]bool{}
 		}
 		if applied != version {
+			urgent = true
 			applied = version
 			m.mu.Lock()
 			m.snap.AppliedVersion = version
@@ -873,6 +880,7 @@ func (m *Manager) run() {
 			bound[b.Cookie] = true
 		}
 		m.mu.Lock()
+		m.boundCookies = bound
 		m.snap.Kernel = &ks
 		m.sampleStart = sampleStart
 		m.sampleReceived = sampleReceived
@@ -885,20 +893,55 @@ func (m *Manager) run() {
 			m.snap.Status = "Applying"
 		}
 		m.mu.Unlock()
+		scaled = ks.ProofBatch == identity.MaxShapingBatch
+		width := identity.MaxResolveBatch
+		pause := time.Second
+		if scaled {
+			width = identity.MaxShapingBatch
+			// Drain the frozen population without waiting a second per batch.
+			// Keep normal census frequency once the backlog is clear.
+			pause = min(500*time.Millisecond, time.Until(nextCensus))
+			if urgent || discovery.view.Pending > 0 || len(priority.rows) > 0 {
+				pause = 0
+			}
+		}
+		tick.Reset(pause)
 		select {
 		case <-m.wake:
 			continue
 		case h := <-m.hints:
+			group := []hint{h}
+			if scaled {
+				for len(group) < width && len(m.hints) > 0 {
+					group = append(group, <-m.hints)
+				}
+			}
 			m.mu.Lock()
-			delete(m.pending, h.cookie)
+			for _, row := range group {
+				delete(m.pending, row.cookie)
+			}
 			m.mu.Unlock()
-			if !bound[h.cookie] {
-				m.bind(t, h, version)
+			if !scaled {
+				if !bound[h.cookie] {
+					m.bind(t, h, version)
+				}
+			} else {
+				m.bindGroup(t, group, version, width)
 			}
 		case <-tick.C:
-			if err := m.renewWine(t, ks.Bindings, version); err != nil {
-				m.fail(err)
-				return
+			if time.Now().After(nextWine) {
+				if err := m.renewWine(t, ks.Bindings, version); err != nil {
+					m.fail(err)
+					return
+				}
+				nextWine = time.Now().Add(time.Second)
+			}
+			if scaled && discovery.view.Pending == 0 && !urgent && time.Now().Before(nextCensus) {
+				continue
+			}
+			urgent = false
+			if discovery.view.Pending == 0 {
+				nextCensus = time.Now().Add(time.Second)
 			}
 			if len(cfg.Caps) == 0 {
 				discovery.reset()
@@ -932,12 +975,12 @@ func (m *Manager) run() {
 			var flows []identity.Flow
 			stats := DiscoveryStats{}
 			stop := false
-			for i := 0; i < DiscoveryScanBudget && len(candidates) < identity.MaxResolveBatch; i++ {
+			for i := 0; i < DiscoveryScanBudget && len(candidates) < width; i++ {
 				var s identity.Socket
 				var ok bool
 				// At most four priority attempts; the remainder always advances
 				// background discovery, including during repeated configuration edits.
-				if i < 4 {
+				if i < width/2 {
 					s, ok = priority.next()
 				}
 				if !ok {
@@ -991,7 +1034,11 @@ func (m *Manager) run() {
 				continue
 			}
 			stats.SharedResolutions = 1
-			attributions := m.resolveBatch(flows)
+			resolve := m.resolveBatch
+			if scaled {
+				resolve = identity.ResolveShapingBatch
+			}
+			attributions := resolve(flows)
 			stats.FlowsResolved = uint64(len(attributions))
 			if len(attributions) != len(flows) {
 				// Resolver contract violation: treat as a failed pass, never index past it.
@@ -1030,7 +1077,7 @@ func (m *Manager) run() {
 				stats.EligibleCandidates++
 				batch = append(batch, hint{flow: flows[i], app: app, cookie: cookie, wine: proof})
 			}
-			stats.BindRequests += uint64(m.bindMany(t, batch, version))
+			stats.BindRequests += uint64(m.bindGroup(t, batch, version, width))
 			m.discovered(stats)
 		}
 	}
@@ -1096,12 +1143,13 @@ func (m *Manager) bind(t transport, h hint, version uint64) bool {
 	return true
 }
 
-// Discovery has already frozen at most eight candidates. Every member still
-// receives the controller's ordinary fresh native proof; only the serial
-// topology work is shared. Every route check remains per socket. Queue hints
-// retain the single-bind path.
+// Legacy controllers accept eight rows. New controllers advertise a bounded
+// proof group and still check each identity, cookie and route independently.
 func (m *Manager) bindMany(t transport, hints []hint, version uint64) int {
-	if len(hints) > identity.MaxResolveBatch {
+	return m.bindGroup(t, hints, version, identity.MaxResolveBatch)
+}
+func (m *Manager) bindGroup(t transport, hints []hint, version uint64, width int) int {
+	if len(hints) > width || width > identity.MaxShapingBatch {
 		m.gap("binding_batch_overflow")
 		return 0
 	}
@@ -1117,7 +1165,11 @@ func (m *Manager) bindMany(t transport, hints []hint, version uint64) int {
 	if _, v, closed := m.current(); closed || v != version {
 		return 0
 	}
-	raw, err := call(t, map[string]any{"op": "bind_many", "bindings": rows})
+	op := "bind_many"
+	if width == identity.MaxShapingBatch {
+		op = "bind_group"
+	}
+	raw, err := call(t, map[string]any{"op": op, "bindings": rows})
 	if err == nil {
 		var reply struct {
 			Bindings []struct {
