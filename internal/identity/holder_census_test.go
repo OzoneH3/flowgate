@@ -776,3 +776,47 @@ func TestHolderSingleTaskPrivateArrival(t *testing.T) {
 		t.Fatalf("new holder lost: %+v", d)
 	}
 }
+
+func TestHolderVisitorBoundsAndSerialRecheck(t *testing.T) {
+	now := time.Unix(1, 0)
+	leader := []int{12}
+	p := holderProc{
+		now:   func() time.Time { return now },
+		tasks: func(int, int) ([]int, error) { return leader, nil },
+		stat:  func(int, int) (string, bool, error) { return "1", false, nil },
+	}
+	g := &holderGroup{single: true, proven: true, start: "1"}
+	if n := testing.AllocsPerRun(30, func() {
+		if err := p.sameMembers(12, g); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Fatalf("serial recheck allocated %.1f objects", n)
+	}
+	for _, tc := range []struct {
+		limit, seen int
+		late        bool
+		want        string
+	}{{256, 256, false, ""}, {255, 256, false, "stop"}, {256, 256, true, "time_limit"}} {
+		now = time.Unix(1, 0)
+		p.deadline = now.Add(time.Second)
+		p.fds = func(_, _ int, visit func(string, string) bool) error {
+			for i := 1; i <= 256; i++ {
+				if i == 256 && tc.late {
+					now = now.Add(2 * time.Second)
+				}
+				if !visit("", "") {
+					break
+				}
+			}
+			return nil
+		}
+		var n, k int
+		lim := defaultHolderLimits
+		lim.FDs = tc.limit
+		_, code := p.scanGroupFrom(12, "1", false, nil, lim, &n, &k)
+		if code != tc.want || k != tc.seen {
+			t.Fatalf("%+v: %q, %d", tc, code, k)
+		}
+	}
+}

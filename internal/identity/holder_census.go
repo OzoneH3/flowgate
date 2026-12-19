@@ -125,7 +125,11 @@ type holderProc struct {
 	deadline      time.Time // fixed at census start; bounds Recheck as well
 }
 
-func (p holderProc) late() bool { return !p.deadline.IsZero() && p.now().After(p.deadline) }
+func holderLate(deadline time.Time, now func() time.Time) bool {
+	return !deadline.IsZero() && now().After(deadline)
+}
+
+func (p holderProc) late() bool { return holderLate(p.deadline, p.now) }
 
 type holderTask struct {
 	start  string
@@ -429,14 +433,17 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 			return g, "stop"
 		}
 	}
+	// The visitor can escape via the descriptor reader. Capture just its
+	// bounds so each serial scan need not retain the entire reader.
+	now, deadline, maxFDs := p.now, p.deadline, lim.FDs
 	for _, rep := range reps {
 		stopped, late := false, false
-		err := p.scanFDTable(tgid, rep, lim.FDs-*fdCount, func(path, target string) bool {
-			if *fdCount++; *fdCount > lim.FDs {
+		err := p.scanFDTable(tgid, rep, maxFDs-*fdCount, func(path, target string) bool {
+			if *fdCount++; *fdCount > maxFDs {
 				stopped = true
 				return false
 			}
-			if *fdCount%256 == 0 && p.late() {
+			if *fdCount%256 == 0 && holderLate(deadline, now) {
 				late = true
 				return false
 			}
@@ -445,7 +452,7 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 					g.paths = map[string]string{}
 				}
 				if g.single {
-					g.tasks = map[int]holderTask{tgid: {start: start, rep: tgid}}
+					g.tasks = map[int]holderTask{tgid: {start: g.start, rep: tgid}}
 					g.single = false
 				}
 				g.paths[path] = target
@@ -693,23 +700,8 @@ func (p holderProc) sameMembers(tgid int, g *holderGroup) error {
 		return errors.New("membership_changed")
 	}
 	if tgid == p.parallelTGID && len(tids) >= parallelTaskThreshold {
-		// Avoid serializing a slow reader per thread on a busy table. No
-		// slices overlap, and a hard failure outranks a concurrent exit.
-		var results [taskParts]error
-		checkTaskRanges(tids, func(i int, batch []int) {
-			results[i] = p.checkMembers(tgid, g, batch)
-		})
-		var churn error
-		for _, err := range results {
-			if err != nil {
-				if err.Error() != "membership_changed" {
-					return err
-				}
-				churn = err
-			}
-		}
-		if churn != nil {
-			return churn
+		if err := p.checkMembersParallel(tgid, g, tids); err != nil {
+			return err
 		}
 	} else if err := p.checkMembers(tgid, g, tids); err != nil {
 		return err
@@ -739,6 +731,27 @@ func (p holderProc) sameMembers(tgid int, g *holderGroup) error {
 		}
 	}
 	return nil
+}
+
+// Keep the goroutine captures on the parallel path only. The common
+// serial recheck never hands its reader to another goroutine.
+func (p holderProc) checkMembersParallel(tgid int, g *holderGroup, tids []int) error {
+	// Avoid serializing a slow reader per thread on a busy table. No
+	// slices overlap, and a hard failure outranks a concurrent exit.
+	var results [taskParts]error
+	checkTaskRanges(tids, func(i int, batch []int) {
+		results[i] = p.checkMembers(tgid, g, batch)
+	})
+	var churn error
+	for _, err := range results {
+		if err != nil {
+			if err.Error() != "membership_changed" {
+				return err
+			}
+			churn = err
+		}
+	}
+	return churn
 }
 
 func (p holderProc) checkMembers(tgid int, g *holderGroup, tids []int) error {
