@@ -1,5 +1,5 @@
 import { accountLabel } from './accounts';
-import { uploadButton, priorityButton } from "./upload-shaping-view";
+import { uploadButton, priorityButton, enforcementInspector } from "./upload-shaping-view";
 import { isWineConsentSchema, runtimeWitness } from './protocol';
 import { matchesApplicationZone } from './application-zones';
 import { acceptsPublication } from './publication';
@@ -620,7 +620,7 @@ export class ActivityPolicy {
       if (source) void openRule(source, { activity: true, networkZone: this.row?.applicationZone?.zone });
     };
     links.append(add);
-    wrap.append(links);
+    wrap.append(links, enforcementInspector(row, this.state!));
     const p = inv.processPolicy;
     const notes: string[] = [];
     if (!c.connected) notes.push('Controller disconnected');

@@ -229,5 +229,5 @@ function consume(next: PaneFrame) {
 }
 window.addEventListener('flowgate-account-name', () => { if (frame) consume(frame); });
 window.flowgate.onPaneFrame(consume);
-if(kind === "info") window.setInterval(()=>{if(frame)refreshUpload(frame.state);},1000);
+if(kind === "info") window.setInterval(()=>{if(frame)refreshUpload(frame.state);},400);
 void window.flowgate.paneSnapshot().then(consume).catch(message);

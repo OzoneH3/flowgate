@@ -3806,7 +3806,7 @@ if (!promptID) {
   window.addEventListener('flowgate-account-name', () => { if (state) buildTree(); });
 }
 window.flowgate.subscribe(consume);
-if (!promptID) window.setInterval(() => { if(state) refreshUpload(state); }, 1000);
+if (!promptID) window.setInterval(() => { if(state) refreshUpload(state); }, 400);
 window.flowgate.onClock((clock) => {
   const next = advanceClock(state, clock);
   if (next && next !== state) consume(next, 'clock');

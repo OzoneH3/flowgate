@@ -1925,3 +1925,15 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
   #forAWhileNote, #allowForAWhile, #blockForAWhile, #futureApplicationRule, #createRule) {
   display: none !important;
 }
+
+/* A glyph occupies the existing limit slot, including compact Activity. */
+.status-slot.upload-limit[data-enforcement]:not([data-enforcement=""]):not([data-enforcement="Active"]) .slot-icon svg {display:none}
+.status-slot.upload-limit[data-enforcement="Applying"] .slot-icon::after {content:"…"}
+.status-slot.upload-limit[data-enforcement="Idle"] .slot-icon::after {content:"–"}
+.status-slot.upload-limit:is([data-enforcement="Unknown"],[data-enforcement="Off"]) .slot-icon::after {content:"?"}
+.status-slot.upload-limit:is([data-enforcement="Partial"],[data-enforcement="Error"],[data-enforcement="Unavailable"]) .slot-icon::after {content:"!";font-weight:800;font-size:12px}
+#tree tbody tr .status-slot.upload-limit:is([data-enforcement="Partial"],[data-enforcement="Error"],[data-enforcement="Unavailable"]) .slot-icon,
+#infoRules .status-slot.upload-limit:is([data-enforcement="Partial"],[data-enforcement="Error"],[data-enforcement="Unavailable"]) .slot-icon {background:#ffc05b;color:#241a06}
+.enforcement-summary, #limitEnforcementNotice {white-space:pre-line;overflow-wrap:anywhere;line-height:1.35;font-size:inherit;margin-block:4px}
+.enforcement-summary.has-gap, #limitEnforcementNotice {border-inline-start:3px solid #e6a23c;padding-inline-start:6px}
+#limitEnforcementNotice {max-height:4.2em;overflow:auto}

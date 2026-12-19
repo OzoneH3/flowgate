@@ -1,10 +1,11 @@
 import { showAccountIn } from './accounts';
 import { popupPosition } from './popup-position';
 import { editorChoices, networkScopeChoices } from './network-scope-choices';
-import {DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
+import {enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
 import type {Row} from './model';
 import type {ClientState} from './protocol';
 let view:UploadView={supported:false,writable:false,message:'Unsupported: experimental upload controller is not enabled.'};
+let reportExpiry=0, expireTimer=0, adoptedAt=0;
 let flight=false, last=0, context='', leaseDeadline=0;
 // The shared limiter popup edits one kind: an upload/download rate or the
 // application's single traffic priority (both directions).
@@ -14,7 +15,14 @@ let dialogDirection:LimitKind='upload';
 let dialogTarget:UploadTarget|undefined, latestState:ClientState|undefined;
 let updateActions:(()=>void)|undefined;
 let dismissPopup: (()=>void)|undefined;
-function adopt(v:UploadView,start:number) { if(v.generation===view.generation && v.snapshot && view.snapshot && v.snapshot.version<view.snapshot.version)return; view=v; leaseDeadline=start+Math.max(0, v.snapshot?.coverage_valid_for_ms||0); }
+function adopt(v:UploadView,start:number) { if(v.generation===view.generation && v.snapshot && view.snapshot && v.snapshot.version<view.snapshot.version)return;
+  if (v.generation===view.generation && start<adoptedAt) return;
+  adoptedAt=start;
+  view=v;
+  clearTimeout(expireTimer);
+  reportExpiry=start+Math.min(1000,Math.max(0,v.snapshot?.enforcement?.valid_for_ms||0));
+  if (reportExpiry>performance.now()) expireTimer=window.setTimeout(paint, Math.ceil(reportExpiry-performance.now())+1);
+  leaseDeadline=start+Math.max(0, v.snapshot?.coverage_valid_for_ms||0); }
 function coverageExpired() { return view.snapshot?.coverage_snapshot_expired || performance.now()>=leaseDeadline; }
 const targets=new WeakMap<HTMLElement,UploadTarget>();
 const buttonRows=new WeakMap<HTMLElement,{row:Row,state:ClientState,kind:LimitKind}>();
@@ -41,6 +49,10 @@ function coverageStatus(t: UploadTarget, kind: LimitKind) {
   if (t.stored_only || view.snapshot?.configured_caps.some(c => c.stored_only && sameTarget(c,t)))
     return 'Saved only · the limiter cannot bind sockets for this identity.';
   const snapshot = view.snapshot;
+  if (kind!=='priority') {
+    const lines=enforcementLines(view,t,kind,performance.now()>=reportExpiry,true);
+    if(lines.length)return lines[0].detail;
+  }
   const priority = kind === 'priority';
   const status = priority ? prioritySummary(view, t) : uploadSummary(view, t, kind);
   if (status === 'Pending') return 'Applying configuration…';
@@ -66,13 +78,44 @@ function paintButton(b:HTMLButtonElement,t:UploadTarget) {
   const configured=view.snapshot?.configured_caps.some(c=>c.uid===t.uid&&c.application===t.application && (scopeOf(t)==='all'||scopeOf(c)===scopeOf(t)) && capRate(c,direction)>0)===true;
   b.classList.toggle('upload-configured',configured);
   b.dataset.uploadState=uploadSummary(view,t,direction);
-  b.title=`${label} limit · ${b.dataset.uploadState}`;
+  const lines=enforcementLines(view,t,direction,performance.now()>=reportExpiry);
+  const state=['Partial','Error','Unavailable','Applying','Unknown','Idle','Off','Active'].find(
+    value=>lines.some(l=>l.state===value));
+  b.dataset.enforcement=state || '';
+  b.title=`${label} limit · ${lines.map(l=>l.detail).join('\n') || b.dataset.uploadState}`;
+  b.setAttribute('aria-description',b.title);
+}
+const inspectors=new WeakMap<HTMLElement,UploadTarget>();
+function describe(el:HTMLElement,t:UploadTarget) {
+  const lines=(['upload','download'] as const).flatMap(dir=>
+    enforcementLines(view,t,dir,performance.now()>=reportExpiry).map(l=>({...l,detail:(dir==='upload'?'UL':'DL')+' · '+l.detail})));
+  el.hidden=!lines.length;
+  const content=lines.map(l=>l.detail).join('\n');
+  if(el.textContent!==content)el.textContent=content;
+  el.classList.toggle('has-gap',lines.some(l=>l.state==='Partial'||l.state==='Error'));
+}
+export function enforcementInspector(row:Row,state:ClientState) {
+  const el=text('div','');
+  el.className='enforcement-summary';el.hidden=true;
+  const target=uploadTarget(row,state);
+  if(target){inspectors.set(el,target);describe(el,target);}
+  return el;
 }
 function paint() {
+  for(const el of document.querySelectorAll<HTMLElement>('.enforcement-summary')){
+    const target=inspectors.get(el);if(target)describe(el,target);
+  }
   updateActions?.();
   const live=document.getElementById('uploadCoverageLive');
   if (live && dialogTarget) {
     live.textContent = coverageStatus(dialogTarget, dialogDirection);
+    const warning=document.getElementById('limitEnforcementNotice');
+    if(warning){
+      const info=dialogDirection==='priority'?undefined:enforcementLines(view,dialogTarget,dialogDirection,performance.now()>=reportExpiry,true)[0];
+      warning.hidden=!info || !['Partial','Applying','Error','Unknown','Unavailable'].includes(info.state);
+      const note=warning.hidden?'':live.textContent;
+      if(warning.textContent!==note)warning.textContent=note;
+    }
     const meta = document.getElementById('uploadCoverageContext')!;
     const device = view.snapshot?.interface ? 'Interface ' + view.snapshot.interface : '';
     meta.textContent = [device, dialogDirection === 'priority' ? budgetText() : ''].filter(Boolean).join(' · ');
@@ -98,7 +141,7 @@ export function refreshUpload(state:ClientState) {
   paint();
   const key=JSON.stringify([state.control.generation,state.control.connected,state.control.permissions?.role,state.control.capabilities?.includes(UPLOAD_CAPABILITY),state.control.capabilities?.includes(DOWNLOAD_CAPABILITY),state.control.capabilities?.includes(PRIORITY_CAPABILITY),state.control.capabilities?.includes(ZONE_CAPABILITY)]);
   if(key!==context){context=key;view={supported:false,writable:false,message:'Unsupported or awaiting current daemon status.'};paint();last=0;}
-  if(!state.control.connected || !state.control.capabilities?.includes(UPLOAD_CAPABILITY) || state.control.permissions?.role!=='administrator' || flight || Date.now()-last<1500)return;
+  if(!state.control.connected || !state.control.capabilities?.includes(UPLOAD_CAPABILITY) || state.control.permissions?.role!=='administrator' || flight || Date.now()-last<(view.snapshot?.enforcement && view.snapshot.enabled ? 320 : 1500))return;
   flight=true;last=Date.now();const start=context, sent=performance.now();
   void window.flowgate.uploadStatus().then(v=>{if(start===context){adopt(v,sent);paint();}}).catch(()=>{if(start===context){view={supported:true,writable:false,message:"Upload status unavailable"};paint();}}).finally(()=>{flight=false;});
 }
@@ -141,7 +184,7 @@ function configuredTarget(cap: UploadTarget): UploadTarget {
 export async function openUploadLimits() {
   const sent=performance.now(), start=context; const v=await window.flowgate.uploadStatus(); if(start!==context) throw Error("Connection changed; reopen limits"); adopt(v,sent);
   const d=document.createElement("dialog");d.id="uploadLimitList";d.className="upload-limit-dialog";
-  d.append(text("h3","Experimental bandwidth limits"),text("p",view.message||"The daemon saves these settings. After restart it checks socket ownership again. Coverage remains partial."));
+  d.append(text("h3","Experimental bandwidth limits"),text("p",view.message||"The daemon saves these settings. After restart it checks socket ownership again. Only verified sockets are covered."));
   for(const c of view.snapshot?.configured_caps||[])for(const direction of ['upload','download'] as const){
     if(!capRate(c,direction))continue;
     const rate = limitRateLabel(view, capRate(c,direction), direction);
@@ -235,7 +278,7 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
     text('p',isPriority
       ? 'Priority can favor verified native sockets under contention. Per-app download priority covers established TCP. Eligible connected UDP uses the shared class. Delete a zone override to restore inheritance.'
       : 'Initial traffic and unsupported sockets can escape shaping. UDP GSO is unsupported. Socket assignments last until close or fresh rebinding. Zone limits also respect the All networks cap. Bytes use binary prefixes and bits use decimal prefixes.'),
-    text('p','Coverage is partial. Unknown classifications use All networks. After restart, saved settings require fresh socket ownership. Firewall permissions are separate.'),
+    text('p','Socket coverage does not measure byte coverage. Bypass throughput is unavailable. Unknown classifications use All networks. After restart, saved settings require fresh socket ownership. Firewall permissions are separate.'),
   );
   const refresh=text('button','Reload configuration');refresh.id='uploadRefresh';
   details.append(live,contextNote,summary,controllerError,detail,technical,refresh);
@@ -245,7 +288,8 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
     note.className='shaping-detail-note';
     d.append(note);
   }
-  d.append(actions,details);document.body.append(d);anchor?.setAttribute('aria-expanded','true');
+  const notice=text('div','');notice.id='limitEnforcementNotice';notice.hidden=true;notice.setAttribute('role','status');
+  d.append(actions,notice,details);document.body.append(d);anchor?.setAttribute('aria-expanded','true');
   const bounds=anchor?.getBoundingClientRect() || {left:8,top:8,bottom:8};
   const place=()=>{const current=anchor?.isConnected?anchor.getBoundingClientRect():bounds;const pos=popupPosition(current,d.offsetWidth,d.offsetHeight,{width:innerWidth,height:innerHeight});d.style.left=pos.left+'px';d.style.top=pos.top+'px';};
   technical.ontoggle = place;

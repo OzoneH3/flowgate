@@ -278,3 +278,20 @@ test('direction coverage requires the actual class, not another direction or an 
  assert.deepEqual(limitCoverage(s,cap,'download',false),{requested:1,confirmed:1});
  assert.deepEqual(limitCoverage({...s,kernel:{bindings:[]}},cap,'upload',false),{requested:0,confirmed:0});
 });
+
+test('per-direction coverage expires independently from a saved limit',()=>{
+ const {enforcementLines}=require('../dist/test/upload-shaping.cjs');
+ const row={...cap,direction:'upload',configured_bps:cap.bits_per_second,class_ceiling_bps:cap.bits_per_second,state:'Active',covered:164,known_eligible:164,uncovered:0,pending:0,unsupported:0};
+ const view={supported:true,snapshot:snap({enforcement:{version:1,valid_for_ms:500,limits:[row]}})};
+ const read=(expired=false)=>enforcementLines(view,cap,'upload',expired)[0];
+ assert.equal(read().state,'Active');
+ assert.equal(read(true).state,'Unknown');
+ assert.equal(enforcementLines(view,cap,'download',false).length,0);
+ assert.equal(enforcementLines(view,{...cap,uid:1},'upload',false).length,0);
+ row.covered=128;row.uncovered=36;
+ assert.equal(read().state,'Partial');
+ assert.match(read().detail,/36 of 164 outside/);
+ view.snapshot.version++;
+ assert.equal(read().state,'Applying');
+ assert.deepEqual(enforcementLines({snapshot:snap()},cap,'upload',false),[]);
+});

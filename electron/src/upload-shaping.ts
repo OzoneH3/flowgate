@@ -20,6 +20,8 @@ export const MIN_BUDGET = 16000000, MAX_BUDGET = 10000000000;
 export interface UploadTarget { scope?: '' | LimitScope; uid: number; application: string; label?: string; revision?: string; stored_only?: boolean }
 export interface UploadCap extends UploadTarget { bits_per_second: number; download_bits_per_second?: number; traffic_priority?: TrafficPriority }
 export interface UploadSnapshot {
+  enforcement?: {version:number; valid_for_ms:number; limits:EnforcementLimit[]; used:number; available:number};
+
   version: number; applied_version: number; enabled: boolean; interface: string; status: string; interface_pending?: boolean;
   configured_caps: UploadCap[]; upload_budget_bits_per_second?: number; download_budget_bits_per_second?: number; last_error?: string; coverage_snapshot_expired?: boolean; coverage_valid_for_ms?: number;
   kernel?: { valid_for_ms?: number; covered_bindings?: number; bindings?: {app: string; zone?: string; covered?: boolean; download?: boolean; upload_class?: boolean; download_class?: boolean}[]; limitations?: string[]; fault?: string };
@@ -228,4 +230,59 @@ export function validateShapingDefaults(value: unknown): ShapingDefaults {
   uploadRateValue(d.uploadBits,d.uploadUnit);
   uploadRateValue(d.downloadBits,d.downloadUnit);
   return {...d};
+}
+
+export interface EnforcementLimit extends UploadTarget {
+  direction: LimitDirection;
+  state: 'Active' | 'Applying' | 'Partial' | 'Unknown' | 'Error' | 'Unavailable' | 'Idle' | 'Off';
+  configured_bps: number;
+  class_ceiling_bps?: number;
+  known_eligible: number;
+  covered: number;
+  pending: number;
+  uncovered: number;
+  unsupported: number;
+  reason?: string;
+}
+
+// Limits are per observed connection set. Byte totals from Activity and
+// classifier counters cannot be subtracted to estimate escaped traffic.
+export function enforcementLines(view: UploadView, target: UploadTarget, direction: LimitDirection,
+  expired: boolean, exact = false) {
+  const s = view.snapshot;
+  const report = s?.enforcement;
+  if (!s || report?.version !== 1 || !Array.isArray(report.limits)) return [];
+  return report.limits.flatMap(e => {
+    if (e.application !== target.application || e.uid !== target.uid || e.direction !== direction ||
+        ((exact || scopeOf(target) !== 'all') && !sameTarget(e, target))) return [];
+    const cap = s.configured_caps.find(c => sameTarget(c, e));
+    const rate = capRate(cap, direction);
+    if (!cap || !rate) return [];
+    let state = e.state;
+    const valid = [e.known_eligible, e.covered, e.pending, e.uncovered, e.unsupported].every(
+      n => Number.isSafeInteger(n) && n >= 0) && e.covered + e.uncovered === e.known_eligible;
+    if (cap.stored_only || s.interface_pending) state = 'Unavailable';
+    else if (s.status === 'Unsupported') state = 'Error';
+    else if (s.status === 'Applying' || s.applied_version !== s.version) state = 'Applying';
+    else if (!s.enabled || s.status === 'Disabled') state = 'Off';
+    else if (!valid || rate !== e.configured_bps || s.coverage_snapshot_expired) state = 'Unknown';
+    else if (e.state === 'Active') {
+      if (e.uncovered || e.unsupported || e.pending) state = 'Partial';
+      else if (expired || !report.valid_for_ms || !e.covered ||
+          !Number.isSafeInteger(e.class_ceiling_bps) || !(e.class_ceiling_bps! > 0 && e.class_ceiling_bps! <= rate))
+        state = 'Unknown';
+    }
+    const parts = [scopeLabel(scopeOf(e)), limitRateLabel(view, rate, direction), state];
+    if (valid && ['Active','Partial','Applying'].includes(state) && e.known_eligible) {
+      parts.push(`${e.covered}/${e.known_eligible} sockets (${(100*e.covered/e.known_eligible).toFixed(1)}%)`);
+      if (e.uncovered && state === 'Partial') parts.push(`${e.uncovered} of ${e.known_eligible} outside the ${direction} limit`);
+      if (e.pending) parts.push(`${e.pending} pending`);
+    }
+    if (e.unsupported) parts.push(`${e.unsupported} unsupported`);
+    if (e.class_ceiling_bps && !expired && (state === 'Active' || state === 'Partial'))
+      parts.push('Ceiling ' + limitRateLabel(view,e.class_ceiling_bps,direction));
+    if (e.reason) parts.push(e.reason);
+    if (expired && state === 'Unknown') parts.push('Waiting for fresh verification');
+    return [{ state, detail: parts.join(' · ') }];
+  });
 }
