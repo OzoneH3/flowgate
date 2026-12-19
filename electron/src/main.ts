@@ -1,6 +1,6 @@
 import { CONNECTION_ANALYSIS_CAPABILITY, parseConnectionAnalysis } from './connection-analysis';
 import { accountName } from './account-lookup';
-import { DEFAULT_SHAPING, validateShapingDefaults } from './upload-shaping';
+import { DEFAULT_SHAPING, validateShapingDefaults, type UploadView } from './upload-shaping';
 import { UploadShapingClient } from "./upload-shaping-client";
 import { ConnectionChecksClient } from './connection-checks';
 import { decisionTimeout } from './decision-timeout';
@@ -1030,8 +1030,13 @@ app.whenReady().then(async () => {
     throw Error('Unsupported pane rule operation');
   });
   const upload = new UploadShapingClient(backend);
-  ipcMain.handle("upload:status", (e) => { presentationSender(e); return upload.read(); });
-  ipcMain.handle("upload:configure", (e, v) => { presentationSender(e); return upload.configure(v); });
+  // Both Activity and detached Info display the same units. The controller only sees bit/s.
+  const withLimitUnits = (view: UploadView): UploadView => {
+    const { uploadUnit, downloadUnit } = saved.ui?.shapingDefaults ?? DEFAULT_SHAPING;
+    return { ...view, limitUnits: { upload: uploadUnit, download: downloadUnit } };
+  };
+  ipcMain.handle("upload:status", (e) => { presentationSender(e); return upload.read().then(withLimitUnits); });
+  ipcMain.handle("upload:configure", (e, v) => { presentationSender(e); return upload.configure(v).then(withLimitUnits); });
   ipcMain.handle('activity:analyze-connections', async (e, mode: unknown) => {
     trusted(e);
     if (e.sender !== main.webContents || (mode !== 'recheck' && mode !== 'watch'))

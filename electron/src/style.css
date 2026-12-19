@@ -1642,9 +1642,12 @@ body.preset-status #tree th.col-filler, body.preset-status #tree td.filler { dis
 :is(.shaping-defaults, #decisionTimeoutSettings) { margin: 10px; padding: 8px; border: 1px solid var(--fg-border); }
 :is(.shaping-defaults, #decisionTimeoutSettings) label { display: flex; align-items: center; gap: 6px; margin: 5px 0; }
 .shaping-defaults label > :first-child { margin-left: auto; }
-:is(.shaping-defaults, #decisionTimeoutSettings) input { width: 90px; }
+#decisionTimeoutSettings input { width: 90px; }
 #decisionTimeoutSettings label { justify-content: space-between; flex-wrap: wrap; }
 .shaping-defaults select { min-width: 85px; }
+.shaping-defaults .default-limit { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, 200px) 85px; align-items: center; gap: 6px; margin: 5px 0; }
+.shaping-defaults .default-limit input { width: 100%; min-width: 0; }
+.shaping-defaults .default-limit span { padding-left: 6px; }
 :is(.shaping-defaults, #decisionTimeoutSettings) p { color: var(--fg-muted); margin: 8px 0; }
 #decisionTimeoutStatus:empty { display: none; }
 #shapingDefaultsStatus { margin-left: 8px; }

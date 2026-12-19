@@ -21,7 +21,7 @@ test('candidate targets require native verified identity, never runtime/shared d
  assert.equal(uploadTarget({...r,displayApplication:{}},{observation:{connected:true}}),undefined);
  assert.equal(uploadTarget({...r,process:{...r.process,application:{...r.process.application,kind:'wine'}}},{observation:{connected:true}}),undefined);
  assert.equal(uploadTarget({...r,kind:'socket'},{observation:{connected:true}}),undefined);
- assert.equal(uploadSummary({supported:true,snapshot:snap({status:'Active'})},cap),'8 Mbit/s · Partial');
+ assert.equal(uploadSummary({supported:true,snapshot:snap({status:'Active'})},cap),'0.95367431640625 MB/s · Partial');
  assert.equal(uploadSummary({supported:true,snapshot:snap({applied_version:0})},cap),'Pending');
 });
 async function harness(t){
@@ -109,7 +109,10 @@ test('directional edits preserve the other limit and remove the app only after b
  assert.throws(()=>parseUpload(snap({configured_caps:[{...cap,bits_per_second:0}]})),/rate/);
  assert.throws(()=>parseUpload(snap({configured_caps:[{...cap,download_bits_per_second:1}]})),/rate/);
  assert.throws(()=>replaceCap(s,{expected_version:1,target:cap,direction:'sideways',bits_per_second:null}),/Invalid/);
- assert.equal(uploadSummary({supported:true,downloadSupported:true,snapshot:s},cap,'download'),'16 Mbit/s · Partial');
+ const view={supported:true,downloadSupported:true,snapshot:s,limitUnits:{upload:'KB/s',download:'Mbit/s'}};
+ assert.equal(uploadSummary(view,cap,'download'),'16 Mbit/s · Partial');
+ assert.equal(uploadSummary(view,cap,'upload'),'976.5625 KB/s · Partial');
+ assert.equal(uploadSummary(view,{...cap,stored_only:true},'download'),'16 Mbit/s · Saved only');
  assert.equal(uploadSummary({supported:true,snapshot:s},cap,'download'),'Unsupported');
  assert.equal(uploadSummary({supported:true,downloadSupported:true,snapshot:snap({configured_caps:[downOnly]})},cap),'Off');
 });
@@ -235,7 +238,9 @@ test('shaping defaults validate independent exact rates and units without rule w
  const d={priority:'high',uploadBits:8388608,downloadBits:16000000,uploadUnit:'MB/s',downloadUnit:'Mbit/s'};
  assert.deepEqual(validateShapingDefaults(d),d);
  for(const bad of [null,{}, {...d,priority:'critical'}, {...d,uploadBits:999999}, {...d,downloadBits:1000000001}, {...d,uploadUnit:'Mbps'}, {...d,enabled:true}])assert.throws(()=>validateShapingDefaults(bad));
- assert.deepEqual(DEFAULT_SHAPING,{priority:'normal',uploadBits:8000000,downloadBits:8000000,uploadUnit:'Mbit/s',downloadUnit:'Mbit/s'});
+ assert.deepEqual(DEFAULT_SHAPING,{priority:'normal',uploadBits:8388608,downloadBits:8388608,uploadUnit:'MB/s',downloadUnit:'MB/s'});
+ const previous={priority:'normal',uploadBits:8000000,downloadBits:8000000,uploadUnit:'Mbit/s',downloadUnit:'Mbit/s'};
+ assert.deepEqual(validateShapingDefaults(previous),previous);
 });
 
 

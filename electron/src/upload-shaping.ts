@@ -24,7 +24,11 @@ export interface UploadSnapshot {
   configured_caps: UploadCap[]; upload_budget_bits_per_second?: number; download_budget_bits_per_second?: number; last_error?: string; coverage_snapshot_expired?: boolean; coverage_valid_for_ms?: number;
   kernel?: { valid_for_ms?: number; covered_bindings?: number; bindings?: {app: string; zone?: string; covered?: boolean; download?: boolean; upload_class?: boolean; download_class?: boolean}[]; limitations?: string[]; fault?: string };
 }
-export interface UploadView { supported: boolean; downloadSupported?: boolean; prioritySupported?: boolean; zoneSupported?: boolean; writable: boolean; generation?: string; snapshot?: UploadSnapshot; message: string }
+export interface UploadView {
+  supported: boolean; downloadSupported?: boolean; prioritySupported?: boolean; zoneSupported?: boolean;
+  writable: boolean; generation?: string; snapshot?: UploadSnapshot; message: string;
+  limitUnits?: Record<LimitDirection, UploadRateUnit>;
+}
 export interface UploadCleanup { generation: string; expected_version: number; cleanup_only: true }
 export interface UploadEdit { generation: string; expected_version: number; target: UploadTarget; direction?: LimitDirection; bits_per_second: number | null; priority?: TrafficPriority | null }
 export interface BudgetEdit { generation: string; expected_version: number; budgets: { upload: number; download: number } }
@@ -163,14 +167,19 @@ export function limitCoverage(s:UploadSnapshot | undefined, t:UploadTarget, dire
   const rows=s?.kernel?.bindings?.filter(b=>b.app===`${t.uid}:${t.application}` && (scopeOf(t)==='all' || b.zone===scopeOf(t)))||[];
   return {requested:rows.length,confirmed:expired?0:rows.filter(b=>b.covered===true && (direction==='upload'?b.upload_class===true:b.download_class===true && b.download===true)).length};
 }
+export function limitRateLabel(v: UploadView, bits: number, direction: LimitDirection): string {
+  const unit = v.limitUnits?.[direction] ?? DEFAULT_LIMIT_UNIT;
+  return `${uploadRateValue(bits, unit)} ${unit}`;
+}
 export function uploadSummary(v: UploadView, t?: UploadTarget, direction: LimitDirection = 'upload'): string {
   if (!v.supported || !v.snapshot || (direction==='download' && !v.downloadSupported)) return 'Unsupported';
   const s=v.snapshot, c=t && s.configured_caps.find(c=>sameTarget(c,t));
-  if (t?.stored_only || c?.stored_only) return capRate(c,direction) ? `${capRate(c,direction)/1000000} Mbit/s · Saved only` : 'Off · Saved only';
+  const bits = capRate(c, direction);
+  if (t?.stored_only || c?.stored_only) return bits ? `${limitRateLabel(v,bits,direction)} · Saved only` : 'Off · Saved only';
   if (s.status==='Unsupported') return 'Unsupported';
   if (s.status==='Applying' || s.applied_version!==s.version) return 'Pending';
-  if (!capRate(c,direction)) return 'Off';
-  return `${capRate(c,direction)/1000000} Mbit/s · Partial`;
+  if (!bits) return 'Off';
+  return `${limitRateLabel(v,bits,direction)} · Partial`;
 }
 
 // Reference UI units: byte prefixes are binary, bit prefixes decimal.
@@ -206,9 +215,12 @@ export interface ShapingDefaults {
   uploadUnit: UploadRateUnit;
   downloadUnit: UploadRateUnit;
 }
+const DEFAULT_LIMIT_UNIT: UploadRateUnit = 'MB/s';
+const DEFAULT_LIMIT_BITS = uploadRateBits('1', DEFAULT_LIMIT_UNIT);
 export const DEFAULT_SHAPING: Readonly<ShapingDefaults> = {
-  priority: 'normal', uploadBits: 8000000, downloadBits: 8000000,
-  uploadUnit: 'Mbit/s', downloadUnit: 'Mbit/s',
+  priority: 'normal',
+  uploadBits: DEFAULT_LIMIT_BITS, downloadBits: DEFAULT_LIMIT_BITS,
+  uploadUnit: DEFAULT_LIMIT_UNIT, downloadUnit: DEFAULT_LIMIT_UNIT,
 };
 export function validateShapingDefaults(value: unknown): ShapingDefaults {
   const d=value as ShapingDefaults;

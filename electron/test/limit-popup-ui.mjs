@@ -244,6 +244,8 @@ try {
   }, 'native candidate');
   const popup = page.locator('#uploadLimitDialog');
   const tooltip = page.locator('#flowgateTooltip:popover-open');
+  // Saved rules can arrive after the first live Activity row.
+  await page.locator('#rows tr').filter({hasText: 'Not running'}).first().waitFor();
   await page.locator('#expand').click();
   const unverified = page.locator('#rows tr[data-id^="app:runtime-hover"]');
   await unverified.waitFor();
@@ -278,6 +280,11 @@ try {
   await wait(() => page.locator('#uploadSave').isEnabled(), 'saved AppImage editor');
   await page.keyboard.press('Escape');
   await popup.waitFor({ state: 'detached' });
+  // Existing profiles keep their Mbit/s units, even if the status reply is slow.
+  await page.evaluate(() => window.flowgate.preferences({ shapingDefaults: {
+    priority: 'normal', uploadBits: 8000000, downloadBits: 8000000,
+    uploadUnit: 'Mbit/s', downloadUnit: 'Mbit/s',
+  }}));
   const stopped = page.locator('#rows tr[data-id^="app:stopped-hover"]');
   for (const direction of ['priority', 'upload', 'download']) {
     await stopped.locator(`[data-limit-direction="${direction}"]`).click();
@@ -410,6 +417,7 @@ try {
   await popup.waitFor();
   await wait(() => pendingStatus.length > 0);
   await page.locator('#uploadEnabled').check();
+  assert.equal(await page.locator('#uploadUnits').inputValue(), 'Mbit/s');
   await page.locator('#uploadRate').fill('12');
   await page.locator('#uploadUnits').selectOption('KB/s');
   await page.locator('#uploadUnits').focus();

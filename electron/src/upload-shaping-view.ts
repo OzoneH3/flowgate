@@ -1,7 +1,7 @@
 import { showAccountIn } from './accounts';
 import { popupPosition } from './popup-position';
 import { editorChoices, networkScopeChoices } from './network-scope-choices';
-import {DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
+import {DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
 import type {Row} from './model';
 import type {ClientState} from './protocol';
 let view:UploadView={supported:false,writable:false,message:'Unsupported: experimental upload controller is not enabled.'};
@@ -66,7 +66,7 @@ function paintButton(b:HTMLButtonElement,t:UploadTarget) {
   const configured=view.snapshot?.configured_caps.some(c=>c.uid===t.uid&&c.application===t.application && (scopeOf(t)==='all'||scopeOf(c)===scopeOf(t)) && capRate(c,direction)>0)===true;
   b.classList.toggle('upload-configured',configured);
   b.dataset.uploadState=uploadSummary(view,t,direction);
-  b.title=`${label} limit · ${uploadSummary(view,t,direction)}`;
+  b.title=`${label} limit · ${b.dataset.uploadState}`;
 }
 function paint() {
   updateActions?.();
@@ -144,7 +144,8 @@ export async function openUploadLimits() {
   d.append(text("h3","Experimental bandwidth limits"),text("p",view.message||"The daemon saves these settings. After restart it checks socket ownership again. Coverage remains partial."));
   for(const c of view.snapshot?.configured_caps||[])for(const direction of ['upload','download'] as const){
     if(!capRate(c,direction))continue;
-    const b=text('button','');b.dataset.configuredLimit=direction;showAccountIn(b,c.uid,user=>`${c.application} · ${user} · ${scopeLabel(scopeOf(c))} · ${direction} ${capRate(c,direction)/1000000} Mbit/s`);
+    const rate = limitRateLabel(view, capRate(c,direction), direction);
+    const b=text('button','');b.dataset.configuredLimit=direction;showAccountIn(b,c.uid,user=>`${c.application} · ${user} · ${scopeLabel(scopeOf(c))} · ${direction} ${rate}`);
     b.onclick=()=>{d.remove();void open(configuredTarget(c),document.getElementById('uploadLimits')||undefined,direction);};d.append(b);
   }
   for(const c of view.snapshot?.configured_caps||[])if(c.traffic_priority){
@@ -187,10 +188,12 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
   const row=text('div','');row.className='upload-setter-row';
   const enabled=document.createElement('input');enabled.type='checkbox';enabled.id='uploadEnabled';enabled.setAttribute('aria-label',`Enable ${direction} limit`);enabled.title='Uncheck and press OK to remove the limit.';
   const enabledLabel=text('label','');enabledLabel.className='quick-editor-enabled';enabledLabel.append(enabled,text('span','Limit enabled'));
-  const input=document.createElement('input');input.id='uploadRate';input.type='text';input.inputMode='decimal';input.value='8';input.setAttribute('aria-label',`${label} rate`);input.autocomplete='off';input.spellcheck=false;
+  const input=document.createElement('input');input.id='uploadRate';input.type='text';input.inputMode='decimal';input.setAttribute('aria-label',`${label} rate`);input.autocomplete='off';input.spellcheck=false;
   const units=document.createElement('select');units.id='uploadUnits';units.setAttribute('aria-label',`${label} rate units`);
-  for(const unit of UPLOAD_RATE_UNITS)units.add(new Option(unit,unit));units.value='Mbit/s';
-  let unit:UploadRateUnit='Mbit/s';
+  for(const unit of UPLOAD_RATE_UNITS)units.add(new Option(unit,unit));
+  units.selectedIndex = -1;
+  input.disabled = units.disabled = enabled.disabled = true;
+  let unit: UploadRateUnit;
   const save=text('button','OK');save.id='uploadSave';
   let priority: PriorityChoice = 'normal';
   const priorityChoices = editorChoices<PriorityChoice>('priorityLevel', 'Priority', [
@@ -260,12 +263,24 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
   input.oninput=()=>{edited=true;};enabled.onchange=()=>{edited=true;buttons();};
   units.onchange=()=>{if(!input.value.trim()){unit=units.value as UploadRateUnit;edited=true;return;}try{const bits=uploadRateBits(input.value,unit);unit=units.value as UploadRateUnit;input.value=uploadRateValue(bits,unit);edited=true;}catch(e){units.value=unit;summary.textContent=String(e instanceof Error?e.message:e);reveal();}};
   const drafts=new Map<LimitScope,{value:string;unit:UploadRateUnit;enabled:boolean;priority:PriorityChoice;edited:boolean}>();
+  const showRate = (bits?: number) => {
+    unit = direction === 'download' ? defaults.downloadUnit : defaults.uploadUnit;
+    units.value = unit;
+    input.value = uploadRateValue(bits || (direction === 'download' ? defaults.downloadBits : defaults.uploadBits), unit);
+  };
+  const readDefaults = async () => {
+    const prefs = await window.flowgate.preferences().catch(() => undefined);
+    defaults = prefs?.shapingDefaults || DEFAULT_SHAPING;
+    // Let the user type while status loads, but only in the selected unit.
+    if (!draft && !edited) showRate();
+    input.disabled = units.disabled = enabled.disabled = false;
+  };
   const loadZone=()=>{
     const c=draft?.snapshot?.configured_caps.find(c=>sameTarget(c,t));
     const inheritedPriority=draft?.snapshot?.configured_caps.find(x=>sameTarget(x,{...t,scope:'all'}))?.traffic_priority ?? 'normal';
     const saved=drafts.get(scopeOf(t));
     if(saved){input.value=saved.value;unit=saved.unit;units.value=unit;enabled.checked=saved.enabled;priority=saved.priority;edited=saved.edited;}
-    else {edited=false;priority=c?.traffic_priority ?? (scopeOf(t)!=='all'?'inherit':defaults.priority);enabled.checked=true;unit=direction==='download'?defaults.downloadUnit:defaults.uploadUnit;units.value=unit;input.value=uploadRateValue(capRate(c,direction==='priority'?'upload':direction)||(direction==='download'?defaults.downloadBits:defaults.uploadBits),unit);}
+    else {edited=false;priority=c?.traffic_priority ?? (scopeOf(t)!=='all'?'inherit':defaults.priority);enabled.checked=true;showRate(capRate(c,direction==='priority'?'upload':direction));}
     if (isPriority) {
       inheritedLabel.hidden = inheritedChoice.disabled = scopeOf(t) === 'all';
       inheritedLabel.querySelector('span')!.textContent = `Inherited (${inheritedPriority[0].toUpperCase()+inheritedPriority.slice(1)})`;
@@ -278,7 +293,7 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
     zone.title=view.zoneSupported?'Unknown networks use All networks.':'This daemon supports All networks only.';
     buttons();
   };
-  const read=async()=>{blocked=true;buttons();try{const sent=performance.now(),start=context;const [v,prefs]=await Promise.all([window.flowgate.uploadStatus(),window.flowgate.preferences().catch(()=>undefined)]);defaults={...(prefs?.shapingDefaults || DEFAULT_SHAPING)};if(start!==context)throw Error('Connection changed; refresh again');adopt(v,sent);paint();if(!d.isConnected)return;draft=view;if(!edited)loadZone();summary.textContent='';blocked=false;paint();if(!view.writable||view.snapshot?.last_error)reveal();}catch(e){summary.textContent=String(e);reveal();}buttons();};
+  const read=async()=>{blocked=true;buttons();try{const sent=performance.now(),start=context;const [v]=await Promise.all([window.flowgate.uploadStatus(),readDefaults()]);if(start!==context)throw Error('Connection changed; refresh again');adopt(v,sent);paint();if(!d.isConnected)return;draft=view;if(!edited)loadZone();summary.textContent='';blocked=false;paint();if(!view.writable||view.snapshot?.last_error)reveal();}catch(e){summary.textContent=String(e);reveal();}buttons();};
   const apply=async(rate:number|null,prio?:TrafficPriority|null)=>{if(!draft?.generation||!draft.snapshot)return;blocked=true;buttons();try{const sent=performance.now(),start=context;const result=await window.flowgate.uploadConfigure(isPriority?{generation:draft.generation,expected_version:draft.snapshot.version,target:t,bits_per_second:null,priority:prio===undefined?null:prio}:{generation:draft.generation,expected_version:draft.snapshot.version,target:t,direction:direction as LimitDirection,bits_per_second:rate});if(start!==context)throw Error('Connection changed; refresh again');adopt(result,sent);paint();if(d.isConnected)dismiss();}catch(e){if(!d.isConnected)return;summary.textContent=String(e);reveal();}};
   save.onclick=()=>{try{if(isPriority&&scopeOf(t)!=='all'&&!hasCap()&&!edited){dismiss();return;}if(isPriority){if(priority==='inherit'){if(hasCap())void apply(null,null);else dismiss();}else void apply(null,priority);return;}void apply(enabled.checked?uploadRateBits(input.value,unit):null);}catch(e){summary.textContent=String(e instanceof Error?e.message:e);reveal();}};
   input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();if(!save.disabled)save.click();}};

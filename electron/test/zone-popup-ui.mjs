@@ -176,7 +176,7 @@ const evidence = {
   pass: false,
 };
 let app, page;
-try {
+async function launch() {
   app = await _electron.launch({
     executablePath: root + '/electron/node_modules/electron/dist/electron',
     chromiumSandbox: true,
@@ -212,6 +212,9 @@ try {
     w.focus();
   });
   await page.setViewportSize({ width: 1280, height: 720 });
+}
+try {
+  await launch();
   const slot = (direction) =>
     page
       .getByRole('button', {
@@ -272,21 +275,58 @@ try {
   }
   // Persist defaults through the actual main-process preference IPC, never the backend.
   await page.locator('#settingsMenu > summary').click();
+  const defaultUnit = page.getByRole('combobox', { name: 'Default UL/DL unit', exact: true });
+  const defaultUL = page.locator('#defaultUploadLimit'), defaultDL = page.locator('#defaultDownloadLimit');
+  const saveDefaults = async () => {
+    await page.locator('#saveShapingDefaults').click();
+    await wait(async () => await page.locator('#shapingDefaultsStatus').textContent() === 'Defaults saved.');
+    return page.evaluate(() => window.flowgate.preferences());
+  };
+  assert.equal(await defaultUnit.inputValue(), 'MB/s');
+  assert.equal(await defaultUL.inputValue(), '1');
+  assert.equal(await defaultDL.inputValue(), '1');
+  await defaultUnit.selectOption('Mbit/s');
+  assert.equal(await defaultUL.inputValue(), '8.388608');
+  assert.equal(await defaultDL.inputValue(), '8.388608');
   await page.locator('#defaultPriority').selectOption('high');
-  await page.locator('#defaultUploadLimit').fill('32');
-  await page.locator('#defaultDownloadLimit').fill('16');
-  await page.locator('#saveShapingDefaults').click();
-  await wait(async()=>await page.locator('#shapingDefaultsStatus').textContent()==='Defaults saved.');
+  await defaultUL.fill('32');
+  await defaultDL.fill('invalid');
+  await defaultUnit.selectOption('MB/s');
+  assert.equal(await defaultUnit.inputValue(), 'Mbit/s');
+  assert.equal(await defaultUL.inputValue(), '32');
+  assert.equal(await defaultDL.inputValue(), 'invalid');
+  assert(await defaultDL.evaluate(e => e === document.activeElement));
+  assert.match(await page.locator('#shapingDefaultsStatus').textContent(), /decimal rate/);
+  await defaultDL.fill('16');
+  await defaultUnit.selectOption('separate');
+  const ulUnit = page.getByLabel('Default UL limit units');
+  await ulUnit.selectOption('KB/s');
+  assert.equal(await defaultUL.inputValue(), '3906.25');
+  const mixed = await saveDefaults();
+  assert.equal(mixed.shapingDefaults.uploadUnit, 'KB/s');
+  assert.equal(mixed.shapingDefaults.downloadUnit, 'Mbit/s');
+  await defaultUnit.selectOption('MB/s');
+  assert(await ulUnit.isHidden());
+  assert.equal(await defaultUL.inputValue(), '3.814697265625');
+  assert.equal(await defaultDL.inputValue(), '1.9073486328125');
+  const storedDefaults = await saveDefaults();
+  for (const field of [defaultUL, defaultDL])
+    assert(await field.evaluate(e => e.scrollWidth <= e.clientWidth), 'converted limit fits in the input');
   await page.locator('#shapingDefaults').screenshot({path:dir+'/options-defaults.png'});
-  const storedDefaults=await page.evaluate(()=>window.flowgate.preferences());
+  assert.equal(storedDefaults.shapingDefaults.uploadUnit,'MB/s');
+  assert.equal(storedDefaults.shapingDefaults.downloadUnit,'MB/s');
   assert.equal(storedDefaults.shapingDefaults.uploadBits,32000000);
   assert.equal(storedDefaults.shapingDefaults.downloadBits,16000000);
   assert.equal(storedDefaults.shapingDefaults.priority,'high');
   assert.deepEqual(JSON.parse(fs.readFileSync(client+'/build/desktop-session/electron-preferences.json','utf8')).ui.shapingDefaults,storedDefaults.shapingDefaults);
   assert.equal(await page.evaluate(async()=>{try{await window.flowgate.preferences({shapingDefaults:{priority:'critical'}});return false;}catch{return true;}}),true);
   await page.locator('#settingsMenu summary').click();
-  await open('upload');assert.equal(await page.locator('#uploadRate').inputValue(),'32');await close();
-  await open('download');assert.equal(await page.locator('#uploadRate').inputValue(),'16');await close();
+  for (const [direction, value] of [['upload', '3.814697265625'], ['download', '1.9073486328125']]) {
+    await open(direction);
+    assert.equal(await page.locator('#uploadUnits').inputValue(), 'MB/s');
+    assert.equal(await page.locator('#uploadRate').inputValue(), value);
+    await close();
+  }
   await open('priority');assert.equal(await page.locator('#priorityLevel input:checked').inputValue(),'high');
   const priorityOptions = popup.locator('#priorityLevel');
   assert.deepEqual(await priorityOptions.locator('label:visible').allTextContents(), ['High', 'Normal', 'Low']);
@@ -323,6 +363,25 @@ try {
   assert.equal(own('all').bits_per_second,12000000);assert.equal(own('all').download_bits_per_second,20000000);
   assert.equal(own('internet').bits_per_second,4000000);assert.equal(own('internet').download_bits_per_second,6000000);
   assert.equal(own('local').bits_per_second,8000000);assert.equal(own('local').download_bits_per_second,9000000);
+  const countBefore = writes().length;
+  await page.evaluate(shapingDefaults => window.flowgate.preferences({shapingDefaults}), storedDefaults.shapingDefaults);
+  for (const [direction, value] of [['upload', '0.476837158203125'], ['download', '0.7152557373046875']]) {
+    await open(direction);
+    await zone('internet');
+    assert.equal(await page.locator('#uploadUnits').inputValue(), 'MB/s');
+    assert.equal(await page.locator('#uploadRate').inputValue(), value);
+    await close();
+  }
+  assert.equal(writes().length, countBefore);
+  assert.match(await slot('upload').getAttribute('data-upload-state'), /^1\.430511474609375 MB\/s/);
+  assert.match(await slot('download').getAttribute('data-upload-state'), /^2\.384185791015625 MB\/s/);
+  await page.locator('#uploadLimits').click();
+  const list = page.locator('#uploadLimitList');
+  await list.waitFor();
+  assert.match(await list.innerText(), /upload 1\.430511474609375 MB\/s/);
+  assert.match(await list.innerText(), /download 2\.384185791015625 MB\/s/);
+  await list.getByRole('button', {name:'Close', exact:true}).click();
+  evidence.steps.push({label:'Existing UL/DL zone limits open in saved MB/s without cap writes'});
   await page.evaluate(()=>window.flowgate.preferences({shapingDefaults:{priority:'high',uploadBits:32000000,downloadBits:16000000,uploadUnit:'Mbit/s',downloadUnit:'Mbit/s'}}));
   await open('upload'); await zone('internet');
   assert.equal(await page.locator('#uploadRate').inputValue(),'4');
@@ -348,13 +407,21 @@ try {
   assert.equal(await page.locator('#uploadRate').inputValue(),'9');await popup.screenshot({path:dir+'/info-local-popup.png'});await close();
   await page.locator('#infoPaneControls summary').click();await page.locator('[data-undock="info"]').click();
   const detached=await wait(()=>app.windows().find(w=>w.url().includes('pane.html')&&w.url().includes('info')),'detached Info');
+  async function dockInfo(pane) {
+    // Dock can destroy its own window before Playwright gets the click acknowledgement.
+    await pane.locator('#dockPane').click().catch(error => {
+      if (!pane.isClosed()) throw error;
+    });
+    await wait(() => pane.isClosed(), 'detached Info closed');
+    await page.locator('#infoPaneControls summary').waitFor();
+  }
   await detached.getByRole('button',{name:'Download limit for Synthetic alpha',exact:true}).click();
   const detachedPopup=detached.locator('#uploadLimitDialog');await detachedPopup.waitFor();await wait(()=>detached.locator('#uploadZone input:checked').isEnabled());
   await detached.locator('#uploadZone input[value=local]').check();assert.equal(await detached.locator('#uploadRate').inputValue(),'9');
   await detachedPopup.screenshot({path:dir+'/detached-info-local-popup.png'});await detached.screenshot({path:dir+'/detached-info-native.png'});
   await detached.locator('#uploadRate').fill('10');await detached.locator('#uploadSave').click();await detachedPopup.waitFor({state:'detached'});
   assert.equal(own('local').download_bits_per_second,10000000);assert.equal(own('internet').download_bits_per_second,6000000);assert.equal(own('all').download_bits_per_second,20000000);
-  await detached.locator('#dockPane').click();evidence.steps.push({label:'detached Info own Local DL edit preserves Internet and All'});
+  await dockInfo(detached);evidence.steps.push({label:'detached Info own Local DL edit preserves Internet and All'});
   await page.locator('#expand').click();
   // Direct zone-row setters share the verified application's identity and scope.
   const zoneSlot=(direction,scope)=>page.getByRole('button',{name:`${direction==='priority'?'Traffic priority':direction==='upload'?'Upload limit':'Download limit'} for Synthetic alpha, ${scope==='local'?'Local Network':'Internet'}`,exact:true}).first();
@@ -376,14 +443,34 @@ try {
   const zoneInfo=page.locator('#infoRules').getByRole('button',{name:'Download limit for Synthetic alpha, Local Network',exact:true});await zoneInfo.click();await popup.waitFor();await wait(()=>page.locator('#uploadZone input:checked').isEnabled());assert.equal(await page.locator('#uploadZone input:checked').inputValue(),'local');assert.equal(await page.locator('#uploadRate').inputValue(),'10');await close();
   await page.locator('#infoPaneControls summary').click();await page.locator('[data-undock="info"]').click();
   const zoneDetached=await wait(()=>app.windows().find(w=>w.url().includes('pane.html')&&w.url().includes('info')),'zone detached Info');
-  await zoneDetached.getByRole('button',{name:'Download limit for Synthetic alpha, Local Network',exact:true}).click();await zoneDetached.locator('#uploadLimitDialog').waitFor();await wait(()=>zoneDetached.locator('#uploadZone input:checked').isEnabled());assert.equal(await zoneDetached.locator('#uploadZone input:checked').inputValue(),'local');await zoneDetached.screenshot({path:dir+'/zone-row-detached-native.png'});await zoneDetached.keyboard.press('Escape');await zoneDetached.locator('#dockPane').click();
+  const detachedDL = zoneDetached.getByRole('button',{name:'Download limit for Synthetic alpha, Local Network',exact:true});
+  await detachedDL.click();await zoneDetached.locator('#uploadLimitDialog').waitFor();await wait(()=>zoneDetached.locator('#uploadZone input:checked').isEnabled());
+  assert.equal(await zoneDetached.locator('#uploadZone input:checked').inputValue(),'local');
+  assert.match(await detachedDL.getAttribute('data-upload-state'), /^10 Mbit\/s/);
+  await zoneDetached.screenshot({path:dir+'/zone-row-detached-native.png'});await zoneDetached.keyboard.press('Escape');await dockInfo(zoneDetached);
   await openZone('upload','local');await page.locator('#uploadRemove').click();await popup.waitFor({state:'detached'});assert.equal(own('local').bits_per_second,0);assert.equal(own('local').download_bits_per_second,10000000);assert.equal(own('local').traffic_priority,'low');assert.equal(own('all').bits_per_second,12000000);
   evidence.steps.push({label:'zone-row UL/DL/priority direct scope, own indicators, cancellation scope isolation, Local-only delete, inline and detached Info',caps:structuredClone(caps)});
   const count=writes().length;
   await open('upload');await zone('local');await page.locator('#uploadRate').fill('7');version++;
   await wait(()=>page.locator('#uploadSave').isDisabled(),'stale scope edit');assert.equal(await page.locator('#uploadRate').inputValue(),'7');await close();assert.equal(writes().length,count);
   assert(writes().every(r=>r.q.upload_config.schema===3));
-  assert.equal(evidence.errors.length,0);evidence.steps.push({label:'Info consistency and stale scope draft; schema3 writes only'});evidence.pass=true;
+  evidence.steps.push({label:'Info consistency and stale scope draft; schema3 writes only'});
+  await page.evaluate(shapingDefaults => window.flowgate.preferences({shapingDefaults}), mixed.shapingDefaults);
+  await app.close();
+  page = undefined;
+  await launch();
+  await page.setViewportSize({width:800, height:480});
+  await page.locator('#settingsMenu > summary').click();
+  assert.equal(await page.locator('#defaultLimitUnit').inputValue(), 'separate');
+  assert.equal(await page.getByLabel('Default UL limit units').inputValue(), 'KB/s');
+  assert.equal(await page.getByLabel('Default DL limit units').inputValue(), 'Mbit/s');
+  await page.locator('#shapingDefaults').screenshot({path:dir+'/separate-restarted.png'});
+  await page.locator('#settingsMenu > summary').click();
+  await wait(async () => (await slot('upload').count()) && (await slot('upload').getAttribute('data-upload-state'))?.startsWith('1464.84375 KB/s'), 'restored UL label');
+  assert.match(await slot('download').getAttribute('data-upload-state'), /^20 Mbit\/s/);
+  assert.equal(writes().length, count);
+  evidence.steps.push({label:'Separate UL and DL units restored on restart at 800×480 with matching Activity labels'});
+  assert.equal(evidence.errors.length,0);evidence.pass=true;
 } catch (e) {
   evidence.error = String(e);
   if (page) {

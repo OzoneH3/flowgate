@@ -92,6 +92,14 @@ Opening, switching scope, Escape and cancellation do not write. Delete removes o
 the selected kind in that scope. Main Activity and docked/detached Info share the code.
 Unsupported zone capability disables the selector. Advanced retains detailed limits.
 
+In Settings, open Limit and priority defaults and choose Default UL/DL unit.
+Choose Separate to set different units for upload and download, then click
+Save defaults. The selected units apply when you open new or existing limits
+in any zone. Changing units converts both rate fields exactly. Saving defaults
+never changes an active limit, a priority budget or the Activity display units.
+Fresh profiles start at 1 MB/s in each direction. Existing preferences are kept.
+As in the limit editor, 1 MB/s is 1,048,576 bytes/s and 1 Mbit/s is 1,000,000 bits/s.
+
 Verification and physical trial
 -------------------------------
 See the final task report and .workspace/zone-receiver for exact receiver measurements,

@@ -10,6 +10,11 @@ try{
  const ready=await call({operation:'ready'});evidence.ready=ready;
  app=await _electron.launch({executablePath:root+'/electron/node_modules/electron/dist/electron',chromiumSandbox:true,args:['--ozone-platform=wayland',dir+'/ui/electron','--observer',dir+'/monitor.sock','--control',dir+'/api.sock'],env:{...process.env,TMPDIR:root+'/.workspace/tmp',XDG_CACHE_HOME:dir+'/cache'}});
  const p=await wait(()=>app.windows().find(w=>w.url()==='flowgate://app/index.html'));page=p;
+ // This receiver fixture measures 8 and 16 Mbit/s regardless of the fresh profile defaults.
+ await p.evaluate(async () => {
+   const {shapingDefaults} = await window.flowgate.preferences();
+   await window.flowgate.preferences({shapingDefaults:{...shapingDefaults,uploadUnit:'Mbit/s',downloadUnit:'Mbit/s'}});
+ });
  await app.evaluate(({BrowserWindow})=>{const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL()==='flowgate://app/index.html');assertWindow(w);function assertWindow(w){if(!w)throw Error('main window missing');w.show();w.restore();w.focus();if(!w.isVisible()||w.isMinimized())throw Error('main window not visible')}});
  evidence.window=await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().map(w=>({url:w.webContents.getURL(),visible:w.isVisible()}))); p.on('pageerror',e=>evidence.errors.push(String(e)));await p.setViewportSize({width:1280,height:800});
  const identity=ready.application;
