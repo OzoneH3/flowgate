@@ -360,7 +360,7 @@ func (m *Manager) Resume() {
 	}
 }
 func newManager(o Options) *Manager {
-	m := &Manager{opts: o, wake: make(chan struct{}, 1), hints: make(chan hint, 128), pending: map[string]bool{}, sockets: func() ([]identity.Socket, error) { return identity.SocketsLimited(DiscoveryCapacity) }, resolve: identity.Resolve, resolveBatch: identity.ResolveBatch, priorityHints: nativePriorityHints}
+	m := &Manager{opts: o, wake: make(chan struct{}, 1), hints: make(chan hint, 128), pending: map[string]bool{}, sockets: func() ([]identity.Socket, error) { return identity.ShapingCandidates(DiscoveryCapacity, nil) }, resolve: identity.Resolve, resolveBatch: identity.ResolveBatch, priorityHints: nativePriorityHints}
 	mode := "isolated"
 	if o.HostTrial {
 		mode = "host-trial"
@@ -1019,17 +1019,31 @@ func (m *Manager) run() {
 				start := time.Now()
 				rows, er := m.sockets()
 				er = discovery.load(rows, er, start)
-				m.publishDiscovery(&discovery)
 				if er != nil {
 					m.discovered(DiscoveryStats{CensusErrors: 1})
 					m.gap("discovery_failed")
 					if discovery.view.Overloaded {
 						m.gap("discovery_overloaded")
 					}
-					continue
+					if scaled {
+						// Leave at least one second between failed dumps, including
+						// when settings or hints arrive during the previous attempt.
+						discovery.view.NextRetry = time.Now().Add(time.Second)
+						nextCensus = discovery.view.NextRetry
+					}
+					m.publishDiscovery(&discovery)
+					if !scaled || !discovery.view.Overloaded {
+						continue
+					}
+					h := nativeHints(cfg.Caps, DiscoveryCapacity)
+					if len(h.inodes) == 0 || !discovery.target(identity.ShapingCandidates(DiscoveryCapacity, h.inodes)) {
+						continue
+					}
+				} else {
+					m.discovered(DiscoveryStats{CensusPasses: 1})
+					m.beginSweep(rows, version)
 				}
-				m.discovered(DiscoveryStats{CensusPasses: 1})
-				m.beginSweep(rows, version)
+				m.publishDiscovery(&discovery)
 			}
 			// Retained rows are hints only. Advance even across cap edits;
 			// fresh resolution and the version guard still precede binding.
@@ -1094,7 +1108,7 @@ func (m *Manager) run() {
 			m.publishPriority(&priority)
 			stats.CandidateRows = uint64(len(candidates))
 			if stop || len(candidates) == 0 {
-				if !stop && discovery.view.Pending == 0 {
+				if !stop && discovery.view.Pending == 0 && !discovery.view.Incomplete {
 					m.completeSweep(version)
 				}
 				m.discovered(stats)
@@ -1151,7 +1165,7 @@ func (m *Manager) run() {
 				batch = append(batch, hint{flow: flows[i], app: app, cookie: cookie, wine: proof})
 			}
 			stats.BindRequests += uint64(m.bindGroup(t, batch, version, width))
-			if discovery.view.Pending == 0 {
+			if discovery.view.Pending == 0 && !discovery.view.Incomplete {
 				m.completeSweep(version)
 			}
 			m.discovered(stats)

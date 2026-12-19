@@ -33,6 +33,10 @@ type priorityHints struct {
 // exe paths do not prove native identity, UID continuity or descriptor ownership.
 // Every chosen socket still goes through ResolveBatch and the controller proof.
 func nativePriorityHints(caps []Cap) priorityHints {
+	return nativeHints(caps, priorityLimit)
+}
+
+func nativeHints(caps []Cap, capacity int) priorityHints {
 	start := time.Now()
 	h := priorityHints{inodes: map[uint32]bool{}}
 	wanted := map[string]bool{}
@@ -113,7 +117,7 @@ func nativePriorityHints(caps []Cap) priorityHints {
 					if strings.HasPrefix(link, "socket:[") && strings.HasSuffix(link, "]") {
 						n, er := strconv.ParseUint(link[8:len(link)-1], 10, 32)
 						if er == nil && n != 0 {
-							if len(h.inodes) >= priorityLimit && !h.inodes[uint32(n)] {
+							if len(h.inodes) >= capacity && !h.inodes[uint32(n)] {
 								fd.Close()
 								return finish("inode_hint_capacity")
 							}

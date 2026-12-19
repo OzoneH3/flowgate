@@ -12,6 +12,7 @@ const DiscoveryScanBudget = 512
 // DiscoveryProgress describes examination of a historical hint set, never
 // application-wide coverage. Cap edits deliberately do not reset its cursor.
 type DiscoveryProgress struct {
+	Targeted      bool      `json:"targeted,omitempty"`
 	NextRetry     time.Time `json:"next_retry"`
 	Generation    uint64    `json:"generation"`
 	Capacity      int       `json:"capacity"`
@@ -45,6 +46,7 @@ func (d *discoverySnapshot) load(rows []identity.Socket, err error, start time.T
 	d.rows = nil
 	d.view.Capacity = DiscoveryCapacity
 	d.view.Cursor, d.view.Retained, d.view.Pending = 0, 0, 0
+	d.view.Targeted = false
 	d.view.LastDump = time.Now()
 	d.view.DumpMillis = time.Since(start).Milliseconds()
 	if len(rows) > DiscoveryCapacity {
@@ -84,7 +86,7 @@ func (d *discoverySnapshot) next() (identity.Socket, bool) {
 	d.view.Cursor++
 	d.view.Pending = len(d.rows) - d.view.Cursor
 	d.view.LastProgress = time.Now()
-	if d.view.Pending == 0 {
+	if d.view.Pending == 0 && !d.view.Incomplete {
 		d.view.LastCompleted = d.view.LastProgress
 	}
 	return s, true
@@ -97,3 +99,16 @@ func (m *Manager) publishDiscovery(d *discoverySnapshot) {
 }
 
 func (d *discoverySnapshot) clearRetry() { d.retryDelay = 0; d.view.NextRetry = time.Time{} }
+
+// A fresh filtered dump can make progress under namespace pressure. It
+// cannot retire observations, complete a sweep or clear the overload.
+func (d *discoverySnapshot) target(rows []identity.Socket, err error) bool {
+	if !d.view.Overloaded || err != nil || len(rows) == 0 || len(rows) > DiscoveryCapacity {
+		return false
+	}
+	d.rows = rows
+	d.view.Targeted = true
+	d.view.Cursor = 0
+	d.view.Retained, d.view.Pending = len(rows), len(rows)
+	return true
+}

@@ -126,6 +126,22 @@ func diagRequest(family, proto byte, limit int, port uint16) []byte {
 }
 
 func socketsForPort(protos []byte, limit int, port uint16) ([]Socket, error) {
+	return socketRows(protos, limit, port, nil)
+}
+
+// ShapingCandidates streams discovery hints only. Never use this subset for
+// attribution: listeners, wildcard sockets and competing owners still matter
+// to the independent full resolver. An inode filter is an incomplete view.
+func ShapingCandidates(limit int, inodes map[uint32]bool) ([]Socket, error) {
+	if limit <= 0 {
+		return nil, ErrSocketCensusCapacity
+	}
+	return socketRows([]byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP}, limit, 0, func(b []byte) bool {
+		inode := binary.NativeEndian.Uint32(b[68:72])
+		return inode != 0 && binary.BigEndian.Uint16(b[6:8]) != 0 && (inodes == nil || inodes[inode])
+	})
+}
+func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) ([]Socket, error) {
 	defer diagnostics.Begin(diagnostics.SocketCensus).End()
 	c, e := netlink.Dial(unix.NETLINK_SOCK_DIAG, nil)
 	if e != nil {
@@ -146,7 +162,15 @@ func socketsForPort(protos []byte, limit int, port uint16) ([]Socket, error) {
 				if remaining == 0 {
 					remaining = 1
 				}
-				msgs, e = boundedDiag(req, remaining)
+				if keep != nil {
+					// No tcp_info counters in discovery. TIME_WAIT and LISTEN are
+					// never connected descriptors eligible for a new binding.
+					req[2] = 0
+					if proto == unix.IPPROTO_TCP {
+						binary.NativeEndian.PutUint32(req[4:8], ^uint32(1<<6|1<<10))
+					}
+				}
+				msgs, e = filteredDiag(req, remaining, keep)
 			} else {
 				msgs, e = c.Execute(netlink.Message{Header: netlink.Header{Type: 20, Flags: netlink.Request | netlink.Dump}, Data: req})
 			}

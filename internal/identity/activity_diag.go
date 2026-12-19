@@ -16,6 +16,10 @@ var ErrSocketCensusCapacity = errors.New("socket diagnostic capacity exceeded")
 // The ordinary netlink library assembles an entire multipart dump before return.
 // Monitoring needs a bounded accumulator; enforcement retains its original path.
 func boundedDiag(req []byte, limit int) ([]netlink.Message, error) {
+	return filteredDiag(req, limit, nil)
+}
+
+func filteredDiag(req []byte, limit int, keep func([]byte) bool) ([]netlink.Message, error) {
 	if limit <= 0 {
 		return nil, ErrSocketCensusCapacity
 	}
@@ -73,6 +77,14 @@ func boundedDiag(req []byte, limit int) ([]netlink.Message, error) {
 					return result, fmt.Errorf("socket diagnostic dump error")
 				}
 				return result, nil
+			}
+			if keep != nil {
+				if m.Header.Type != 20 || len(m.Data) < 72 || m.Data[0] != req[0] {
+					return nil, fmt.Errorf("invalid shaping diagnostic row")
+				}
+				if !keep(m.Data) {
+					continue
+				}
 			}
 			if len(result) >= limit || total+len(m.Data) > 3*1024*1024 {
 				return result, ErrSocketCensusCapacity

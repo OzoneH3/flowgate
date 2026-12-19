@@ -137,3 +137,22 @@ func TestDiscoveryTailReplacementCookieRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestTargetedRowsNeverCompleteAnOverloadedSnapshot(t *testing.T) {
+	var d discoverySnapshot
+	d.reset()
+	if d.load(censusRows(4097), nil, time.Now()) == nil {
+		t.Fatal("overflow accepted")
+	}
+	if d.target(censusRows(2), fmt.Errorf("interrupted")) || !d.target(censusRows(2), nil) {
+		t.Fatal(d.view)
+	}
+	d.next()
+	d.next()
+	if !d.view.Overloaded || !d.view.Incomplete || !d.view.Targeted || !d.view.LastCompleted.IsZero() || d.view.Generation != 0 {
+		t.Fatal(d.view)
+	}
+	if d.load(censusRows(1), nil, time.Now()) != nil || d.view.Targeted || d.view.Incomplete {
+		t.Fatal(d.view)
+	}
+}
