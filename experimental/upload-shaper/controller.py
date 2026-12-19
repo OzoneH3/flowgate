@@ -805,17 +805,26 @@ class Controller:
                     if fs:
                         out['class_filters'].append({'parent': parent, 'filters': fs})
         if getattr(self, 'ifb', None) and self.ifb_link() is not None:
-            out['ifb'] = self.ifb_topology()
+            out['ifb'] = self.ifb_topology((expected or {}).get('ifb'))
         return out
 
-    def ifb_topology(self):
+    def ifb_topology(self, expected=None):
+        # Query the previous parents in the same tc process. The actual
+        # parent list must match exactly, otherwise no results are usable.
+        planned = parents_for(expected['classes'], expected['qdiscs']) if expected else []
+        extra = [('filter', 'show', 'dev', self.ifb, 'parent', p) for p in planned]
         rows = self.query_tc([('qdisc', 'show', 'dev', self.ifb), ('class', 'show', 'dev', self.ifb),
                               ('filter', 'show', 'dev', self.ifb, 'root'),
                               ('filter', 'show', 'dev', self.ifb, 'ingress'),
-                              ('filter', 'show', 'dev', self.ifb, 'egress')])
+                              ('filter', 'show', 'dev', self.ifb, 'egress')] + extra)
         rows[1] = [x for x in rows[1] if x.get('class') != 'fq_codel']
         parents = parents_for(rows[1], rows[0])
-        filters = self.query_tc([('filter', 'show', 'dev', self.ifb, 'parent', p) for p in parents]) if parents else []
+        if expected:
+            if planned != parents or len(rows) != len(planned) + 5:
+                raise RuntimeError('Unsupported: IFB filter parents changed')
+            filters = rows[5:]
+        else:
+            filters = self.query_tc([('filter', 'show', 'dev', self.ifb, 'parent', p) for p in parents]) if parents else []
         return {'qdiscs': rows[0], 'classes': [x for x in rows[1] if x.get('class') != 'fq_codel'],
                       'root_filters': rows[2], 'ingress': rows[3], 'egress': rows[4],
                       'class_filters': [{'parent': p, 'filters': f} for p, f in zip(parents, filters) if f]}

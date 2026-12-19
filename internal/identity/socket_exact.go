@@ -18,18 +18,41 @@ import (
 // here is an error, never evidence that a foreign socket disappeared.
 // The network namespace is selected by the query socket, not returned by DIAG.
 func SocketExists(s Socket) (bool, error) {
-	if s.NetNS == "" || s.NetNS != NetNS() {
+	var queries SocketQueries
+	defer queries.Close()
+	return queries.Exists(s)
+}
+
+// SocketQueries owns only a serial diagnostic transport. No observations
+// survive a call. The worker exits on any malformed or interrupted reply.
+type SocketQueries struct {
+	conn *netlink.Conn
+	ns   string
+}
+
+func (q *SocketQueries) Close() {
+	if q.conn != nil {
+		q.conn.Close()
+		q.conn = nil
+	}
+}
+
+func (q *SocketQueries) Exists(s Socket) (bool, error) {
+	if s.NetNS == "" || s.NetNS != NetNS() || (q.conn != nil && q.ns != s.NetNS) {
 		return false, fmt.Errorf("exact socket namespace mismatch")
 	}
 	req, err := exactSocketRequest(s)
 	if err != nil {
 		return false, err
 	}
-	c, err := netlink.Dial(unix.NETLINK_SOCK_DIAG, nil)
-	if err != nil {
-		return false, err
+	if q.conn == nil {
+		q.conn, err = netlink.Dial(unix.NETLINK_SOCK_DIAG, nil)
+		if err != nil {
+			return false, err
+		}
+		q.ns = s.NetNS
 	}
-	defer c.Close()
+	c := q.conn
 	if err = c.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		return false, err
 	}

@@ -1433,3 +1433,14 @@ class WineGroupTests(unittest.TestCase):
         self.assertEqual(calls.count('verify'),1)
         with self.assertRaises(ValueError):
             c.renew_wine_group([rows[5]]*2)
+
+class CombinedIFBTests(unittest.TestCase):
+    def test_extra_parent_and_foreign_filters(self):
+        c = object.__new__(m1.Controller)
+        c.ifb = 'test'
+        old = dict(classes=[{'handle':'aaa:1'}], qdiscs=[])
+        c.query_tc = lambda commands: [[], old['classes'], [], [], [], [{'kind':'bpf'}]]
+        self.assertEqual(c.ifb_topology(old)['class_filters'][0]['parent'], 'aaa:1')
+        c.query_tc = lambda commands: [[], [{'handle':'aaa:2'}], [], [], [], []]
+        with self.assertRaises(RuntimeError):
+            c.ifb_topology(old)

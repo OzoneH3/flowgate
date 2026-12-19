@@ -20,9 +20,11 @@ func main() {
 		return
 	}
 	if len(os.Args) == 2 && os.Args[1] == "serve-sockets" {
+		var queries identity.SocketQueries
+		defer queries.Close()
 		if err := serveSockets(os.Stdin, os.Stdout, func() ([]identity.Socket, error) {
 			return identity.SocketsLimited(1024)
-		}, identity.SocketExists); err != nil {
+		}, queries.Exists); err != nil {
 			fail(err)
 		}
 		return
@@ -57,7 +59,7 @@ func main() {
 	}
 }
 
-// Private, serial pipe protocol. Each request makes a new kernel census; there
+// Private, serial pipe protocol. Each request makes a new kernel observation; there
 // is no retained socket evidence, permission decision or bind operation here.
 // The controller enforces the same deadline and output bound as finite helpers.
 func serveSockets(in io.Reader, out io.Writer, census func() ([]identity.Socket, error), exact ...func(identity.Socket) (bool, error)) error {
