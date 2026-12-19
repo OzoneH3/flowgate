@@ -121,7 +121,11 @@ func sampleHolderStat(fd int) (string, bool, error) {
 
 func parseHolderStat(b []byte) (string, bool, error) {
 	// comm can contain spaces, closing parentheses and newlines.
-	i := bytes.LastIndex(b, []byte(") "))
+	// Scan backwards to the delimiter. A command may itself contain ") ".
+	i := bytes.LastIndexByte(b, ')')
+	for i >= 0 && (i+1 == len(b) || b[i+1] != ' ') {
+		i = bytes.LastIndexByte(b[:i], ')')
+	}
 	if i < 0 {
 		return "", false, errors.New("task stat unavailable")
 	}
@@ -133,13 +137,20 @@ func parseHolderStat(b []byte) (string, bool, error) {
 		return "", false, errors.New("invalid task state")
 	}
 	zombie := tail[0] == 'Z'
+	// Most fields here are one or two digits. Walk the short spans in
+	// place and continue to reject empty or missing fields.
+	pos := 0
 	for field := 3; field < 22; field++ {
-		pos := bytes.IndexByte(tail, ' ')
-		if pos <= 0 {
+		begin := pos
+		for pos < len(tail) && tail[pos] != ' ' {
+			pos++
+		}
+		if pos == begin || pos == len(tail) {
 			return "", false, errors.New("short task stat")
 		}
-		tail = tail[pos+1:]
+		pos++
 	}
+	tail = tail[pos:]
 	field, _, complete := bytes.Cut(tail, []byte(" "))
 	if !complete {
 		return "", false, errors.New("incomplete task start")

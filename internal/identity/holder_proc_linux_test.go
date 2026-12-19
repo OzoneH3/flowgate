@@ -259,3 +259,35 @@ func TestHolderGroupsNumericOrderAndErrors(t *testing.T) {
 		t.Fatalf("unreadable list: %v, %v", got, err)
 	}
 }
+
+func TestHolderStatDelimiterAndFieldBoundaries(t *testing.T) {
+	fields := strings.Repeat(" 7", 18)
+	head := "13 ( ) R 1 ) ))) \n) Z"
+	for _, tail := range []string{" 4 5\n", " 4 5)", " 4 5))\n"} {
+		s, z, err := parseHolderStat([]byte(head + fields + " 42" + tail))
+		if err != nil || !z || s != "42" {
+			t.Fatalf("delimiter: %q, zombie=%t, err=%v", s, z, err)
+		}
+	}
+	for i := range 19 {
+		prefix := head + fields[:i*2]
+		for _, data := range []string{prefix, prefix + " ", prefix + " " + fields[i*2:] + " 42 4\n"} {
+			if s, z, err := parseHolderStat([]byte(data)); err == nil || z || s != "" {
+				t.Fatalf("accepted malformed field %d in %q", i, data)
+			}
+		}
+	}
+}
+
+func BenchmarkHolderParseGeneration(b *testing.B) {
+	raw, err := os.ReadFile("/proc/self/stat")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, _, err := parseHolderStat(raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
