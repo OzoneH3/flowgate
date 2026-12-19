@@ -1293,3 +1293,13 @@ class BulkAdmissionTests(unittest.TestCase):
         result = c.bind_many({'op': 'bind_group', 'bindings': rows})
         self.assertIn('capacity', result['bindings'][0]['error'])
         self.assertEqual(seen, [('a','a'), ('wine',None), ('b','b')])
+
+    def test_short_native_group_never_publishes(self):
+        c = object.__new__(m1.Controller)
+        c.bindings = {}
+        c.verify = lambda: None
+        c.native_proofs = lambda rows: [{}]
+        c.bind = lambda *a, **k: self.fail('unexpected publication')
+        rows = [dict(expected_app='a', expected_cookie=str(i)) for i in range(2)]
+        with self.assertRaisesRegex(RuntimeError, 'invalid native proof count'):
+            c.bind_many({'op': 'bind_group', 'bindings': rows})

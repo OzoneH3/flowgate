@@ -1711,7 +1711,10 @@ class Controller:
                 if native:
                     answers = self.native_proofs(list(native.values()))
                     if answers is not None:
-                        proofs = dict(zip(native, answers, strict=True))
+                        # Keep exact correspondence on Python 3.9 as well.
+                        if len(answers) != len(native):
+                            raise RuntimeError('invalid native proof count')
+                        proofs = dict(zip(native, answers))
             for index, row in enumerate(rows):
                 if time.monotonic() - self.last_tick >= 1:
                     self.tick(retire_idle=False)
