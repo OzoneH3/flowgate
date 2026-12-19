@@ -29,6 +29,20 @@ const MaxResolveBatch = 8
 // Output is positional: out[i] belongs to flows[i]. An empty input performs no
 // dump and no census; more than MaxResolveBatch inputs are refused as a whole.
 func ResolveBatch(flows []Flow) []Attribution {
+	return resolveGroup(flows, MaxResolveBatch)
+}
+
+// MaxShapingBatch limits one immutable set of connected socket observations.
+// The firewall and generic discovery batch bounds are independent.
+const MaxShapingBatch = 128
+
+// ResolveShapingBatch uses the full discovery proof. A binding requires a
+// separate bookending proof in the controller helper, even after success here.
+func ResolveShapingBatch(flows []Flow) []Attribution {
+	return resolveGroup(flows, MaxShapingBatch)
+}
+
+func resolveGroup(flows []Flow, limit int) []Attribution {
 	out := make([]Attribution, len(flows))
 	for i := range out {
 		out[i] = Attribution{Status: "unidentified", Reason: "no visible matching socket", ReasonCode: ReasonNoSocketObserved}
@@ -36,11 +50,11 @@ func ResolveBatch(flows []Flow) []Attribution {
 	if len(flows) == 0 {
 		return out
 	}
-	if len(flows) > MaxResolveBatch {
+	if len(flows) > limit {
 		// Refused as a whole, positionally, before any dump or census. The reply
 		// mirrors the caller's own input length; no other memory is bounded here.
 		for i := range out {
-			out[i].setReason(ReasonSocketCensusUnavailable, fmt.Sprintf("discovery batch exceeds %d flows", MaxResolveBatch))
+			out[i].setReason(ReasonSocketCensusUnavailable, fmt.Sprintf("discovery batch exceeds %d flows", limit))
 		}
 		return out
 	}

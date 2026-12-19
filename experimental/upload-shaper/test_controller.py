@@ -707,15 +707,37 @@ class BindingCapacityTests(unittest.TestCase):
         self.assertEqual(len(c.bindings), 256)
         self.assertEqual(len(published), 256)
         self.assertTrue(all(row[2:] == ('0', '1') for row in published))
+        for i in range(257, 1025):
+            c.bind(request(i))
+        self.assertEqual(len(c.bindings), 1024)
         c.bind(request(256))
         with self.assertRaisesRegex(ValueError, 'generation changed'):
             c.bind(dict(request(256), expected_cookie='0000000000000001'))
         with self.assertRaisesRegex(ValueError, 'binding capacity reached'):
-            c.bind(request(257))
-        self.assertEqual(len(published), 257)
+            c.bind(request(1025))
+        self.assertEqual(len(published), 1025)
         del c.bindings[request(1)['expected_cookie']]
-        c.bind(request(257))
-        self.assertEqual(len(c.bindings), 256)
+        c.bind(request(1025))
+        self.assertEqual(len(c.bindings), 1024)
+
+    def test_reserve_survives_heavy_applications(self):
+        c = object.__new__(m1.Controller)
+        counts = {'a': 1024, 'b': 128}
+        c.bindings = dict.fromkeys(range(sum(counts.values())))
+        with self.assertRaisesRegex(ValueError, 'reserved'):
+            c.admit('b', counts)
+        for i in range(14):
+            counts[i] = 0
+            for _ in range(64):
+                c.admit(i, counts)
+                counts[i] += 1
+                c.bindings[len(c.bindings)] = None
+        self.assertEqual(len(c.bindings), m1.MAX_BINDINGS)
+        with self.assertRaisesRegex(ValueError, 'capacity'):
+            c.admit(0, counts)
+        del c.bindings[0]
+        counts['a'] -= 1
+        c.admit('b', counts)
 
 class BindingBatchTests(unittest.TestCase):
     def fixture(self):

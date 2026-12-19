@@ -18,9 +18,12 @@ import struct
 import subprocess
 import sys
 import time
+from collections import Counter
 
 MAX_APPS = 16
-MAX_BINDINGS = 256  # Must match FG_MAX_BINDINGS in binding_limits.h.
+PER_APP = 1024
+RESERVED = 64
+MAX_BINDINGS = 2048  # Must match FG_MAX_BINDINGS in binding_limits.h.
 MIN_RATE = 1_000_000
 MAX_RATE = 1_000_000_000
 # Reserved class minors in both trees (application ids are 1..MAX_APP_MINOR).
@@ -336,7 +339,7 @@ class KernelWorker:
         if any(not re.fullmatch(r'[A-Za-z0-9_./:-]+', w) for w in words):
             raise RuntimeError('invalid kernel worker argument')
         wire = (' '.join(words) + '\n').encode()
-        if len(wire) >= 1024:
+        if len(wire) >= (65536 if op == 'prove' else 1024):
             raise RuntimeError('kernel worker input bound')
         deadline = time.monotonic() + self.timeout
         try:
@@ -344,7 +347,17 @@ class KernelWorker:
                 self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
             p = self.process
-            if p.poll() is not None or p.stdin.write(wire) != len(wire):
+            if op == 'prove':
+                # Larger than PIPE_BUF. Bound writing by the same RPC deadline.
+                os.set_blocking(p.stdin.fileno(), False)
+                with selectors.DefaultSelector() as sel:
+                    sel.register(p.stdin, selectors.EVENT_WRITE)
+                    while wire:
+                        left = deadline - time.monotonic()
+                        if left <= 0 or not sel.select(left):
+                            raise RuntimeError('proof worker input deadline')
+                        wire = wire[os.write(p.stdin.fileno(), wire):]
+            elif p.poll() is not None or p.stdin.write(wire) != len(wire):
                 raise RuntimeError('kernel worker exited or short write')
             data = b''
             with selectors.DefaultSelector() as sel:
@@ -1552,7 +1565,49 @@ class Controller:
         return {'reclassified': True}
 
 
-    def bind(self, req, *, verified=False):
+    def native_proofs(self, rows):
+        # Each route gets its own lookup, including duplicate address pairs.
+        # Canonical numeric addresses only, no command text from the request.
+        queries = []
+        commands = []
+        for r in rows:
+            q = {key: r[key] for key in ('protocol', 'local', 'remote')}
+            local, remote = [ipaddress.ip_address(q[k].rsplit(':', 1)[0].strip('[]'))
+                             for k in ('local', 'remote')]
+            if '%' in str(local) + str(remote):
+                raise ValueError('unsupported scoped address')
+            commands.append(f'route get {remote} from {local}\n')
+            queries.append(q)
+        proc = subprocess.run(['ip', '-j', '-batch', '-'], input=''.join(commands),
+                              text=True, capture_output=True, timeout=3)
+        if proc.returncode:
+            return None  # isolate failed route via ordinary per-row path
+        routes = decode_tc_batch(proc.stdout, len(rows))
+        if getattr(self, 'proof_worker', None) is None:
+            self.proof_worker = KernelWorker([str(self.base / 'probe'), 'serve-proof'])
+        data = json.dumps(queries, separators=(',', ':')).encode().hex()
+        answers = json.loads(self.proof_worker.call('prove', data))
+        if not isinstance(answers, list) or len(answers) != len(rows):
+            raise RuntimeError('invalid native proof count')
+        for q, route, result in zip(queries, routes, answers):
+            if not isinstance(result, dict):
+                raise RuntimeError('invalid proof response')
+            if 'error' not in result and any(result['socket'][k] != v for k, v in q.items()):
+                raise RuntimeError('native proof endpoint mismatch')
+            if len(route) != 1 or route[0].get('dev') != self.dev:
+                result['error'] = 'Unsupported: flow does not use selected interface'
+        return answers
+
+    def admit(self, app, counts):
+        # Reserve a slice even for applications configured later. Never evict
+        # a live binding. Retired sockets free both shared and reserved slots.
+        if len(self.bindings) >= MAX_BINDINGS or counts.get(app, 0) >= PER_APP:
+            raise ValueError('binding capacity reached')
+        shared = sum(max(0, n - RESERVED) for n in counts.values())
+        if counts.get(app, 0) >= RESERVED and shared >= MAX_BINDINGS - MAX_APPS * RESERVED:
+            raise ValueError('binding capacity reserved for other applications')
+
+    def bind(self, req, *, verified=False, proof=None, counts=None):
         zone = req.get('zone', '')
         if zone not in ('', 'local', 'internet'): raise ValueError('invalid zone')
         entry = self.policy_apps.get(req.get('expected_app'), {})
@@ -1565,9 +1620,10 @@ class Controller:
         remote_ip = remote.rsplit(':', 1)[0].strip('[]')
         local_ip = local.rsplit(':', 1)[0].strip('[]')
         ipaddress.ip_address(remote_ip); ipaddress.ip_address(local_ip)
-        routes = json.loads(self.call('ip', '-j', 'route', 'get', remote_ip, 'from', local_ip))
-        if len(routes) != 1 or routes[0].get('dev') != self.dev:
-            raise ValueError('Unsupported: flow does not use selected interface')
+        if proof is None:
+            routes = json.loads(self.call('ip', '-j', 'route', 'get', remote_ip, 'from', local_ip))
+            if len(routes) != 1 or routes[0].get('dev') != self.dev:
+                raise ValueError('Unsupported: flow does not use selected interface')
         wine = req.get('wine_proof')
         if wine is not None:
             if (proto != 'tcp' or not entry or not self.wine_proof(wine) or wine['app'] != req['expected_app'] or
@@ -1576,6 +1632,10 @@ class Controller:
             s, app = wine['socket'], req['expected_app']
             if not app.startswith(str(s['uid']) + ':'):
                 raise ValueError('Wine socket user differs from configured application')
+        elif proof is not None:
+            if 'error' in proof:
+                raise ValueError('binding refused: ' + proof['error'])
+            s, app = proof['socket'], proof['app']
         else:
             try:
                 attribution = json.loads(self.call(self.base / 'probe', 'bind', proto, local, remote))
@@ -1590,8 +1650,8 @@ class Controller:
             raise ValueError('fresh application differs from configured cap')
         if req.get('expected_cookie', cookie) != cookie:
             raise ValueError('socket generation changed before binding')
-        if cookie not in self.bindings and len(self.bindings) >= MAX_BINDINGS:
-            raise ValueError('binding capacity reached')
+        if cookie not in self.bindings:
+            self.admit(app, counts if counts is not None else Counter(b['app'] for b in self.bindings.values()))
         descriptor = self.descriptor(s)
         if not self.exists(descriptor):
             raise ValueError('socket generation absent before binding')
@@ -1611,14 +1671,17 @@ class Controller:
                 raise ValueError('Wine ownership expired before publication')
             binding.update(wine=True, wine_until_ns=wine['until_ns'], wine_fingerprint=wine['fingerprint'])
         self.publish_binding(cookie, binding, self.class_ids(app, zone))
+        if counts is not None and cookie not in self.bindings:
+            counts[app] += 1
         self.bindings[cookie] = binding
         self.apps[app]['idle_since'] = time.monotonic()
         return {'app': app, 'cookie': cookie, 'scope': 'socket-binding', 'status': 'Active'}
 
     def bind_many(self, req):
         rows = req.get('bindings')
-        if not isinstance(rows, list) or not 1 <= len(rows) <= 8:
-            raise ValueError('binding batch must contain 1..8 flows')
+        bulk = req.get('op') == 'bind_group'
+        if not isinstance(rows, list) or not 1 <= len(rows) <= (128 if bulk else 8):
+            raise ValueError('invalid binding batch size')
         if any(not isinstance(r, dict) or not r.get('expected_cookie') or not r.get('expected_app') for r in rows):
             raise ValueError('binding batch requires exact expected identities')
         if len({r['expected_cookie'] for r in rows}) != len(rows):
@@ -1628,11 +1691,19 @@ class Controller:
         self.verify()
         results = []; published = []
         try:
-            for row in rows:
+            proofs = None
+            if bulk and not any(r.get('wine_proof') is not None for r in rows):
+                proofs = self.native_proofs(rows)
+            counts = Counter(b['app'] for b in self.bindings.values())
+            for index, row in enumerate(rows):
                 if time.monotonic() - self.last_tick >= 1:
                     self.tick(retire_idle=False)
+                    counts = Counter(b['app'] for b in self.bindings.values())
                 try:
-                    result = self.bind(row, verified=True)
+                    if proofs is None:
+                        result = self.bind(row, verified=True)
+                    else:
+                        result = self.bind(row, verified=True, proof=proofs[index], counts=counts)
                     published.append(row['expected_cookie'])
                 except (ValueError, KeyError) as exc:
                     result = {'cookie': row['expected_cookie'], 'error': str(exc)}
@@ -1777,6 +1848,8 @@ class Controller:
                                  'per_app_leaf_memory_limit': {a: v.get('leaf_memory_limit') for a, v in self.apps.items()}},
                 # Per-binding coverage is an observation from the SAME health read,
                 # never an authority token or an application-wide guarantee.
+                'binding_capacity': MAX_BINDINGS, 'per_app_capacity': PER_APP,
+                'reserved_per_app': RESERVED, 'proof_batch': 128,
                 'bindings': [dict({k: v for k, v in b.items() if k not in ('wine_fingerprint', 'wine_until_ns')},
                                   covered=bool(covered and c in covered_cookies),
                                   download=bool(b.get('protocol') == 'tcp' and int(self.class_ids(b['app'], b.get('zone', ''))[1])),
@@ -1835,6 +1908,8 @@ class Controller:
             finally:
                 if getattr(self, 'kernel_worker', None):
                     self.kernel_worker.close()
+                if getattr(self, 'proof_worker', None):
+                    self.proof_worker.close()
                 if getattr(self, 'socket_worker', None):
                     self.socket_worker.close()
 
@@ -1883,7 +1958,7 @@ def main():
                 if not chunk:
                     return
                 buf += chunk
-                if len(buf) > 65536:  # one full 16-application policy fits
+                if len(buf) > 256 * 1024:  # bounded rezone for the whole map
                     raise ValueError('bounded command buffer exceeded')
                 while b'\n' in buf:
                     line, buf = buf.split(b'\n', 1)
@@ -1891,7 +1966,7 @@ def main():
                         req = json.loads(line); op = req['op']
                         if op == 'bind':
                             result = c.bind(req)
-                        elif op == 'bind_many':
+                        elif op in ('bind_many', 'bind_group'):
                             result = c.bind_many(req)
                         elif op == 'renew_wine':
                             result = c.renew_wine(req)

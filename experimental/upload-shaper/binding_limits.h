@@ -3,6 +3,6 @@
 
 // Shared by the kernel map and its bounded health walk. The controller
 // enforces this same admission limit before publishing a new cookie.
-#define FG_MAX_BINDINGS 256
+#define FG_MAX_BINDINGS 2048
 
 #endif
