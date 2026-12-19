@@ -1,0 +1,71 @@
+# Checking a bandwidth limit
+
+Select an application in Activity. Check the user, direction, network
+scope and units, then save. An administrator can also edit limits in
+the terminal. The daemon accepts existing connected sockets without
+requiring an application restart. Saving starts reconciliation. A saved
+value alone doesn't tell you whether packets have reached the queue.
+
+| State | What to check |
+| --- | --- |
+| Off | The direction has no limit or shaping has stopped. |
+| Applying … | The controller is reconciling the edit or verifying sockets. Traffic may still exceed the limit. |
+| Active | All known eligible sockets in this direction and scope were covered at the last fresh check. |
+| Idle · | The setting is configured. No eligible connection is currently known. |
+| Partial ! | Check the uncovered or unsupported count, then the reason. |
+| Unavailable ! | Check the selected adapter, runtime support and whether the setting is saved only. |
+| Error ! | Check the controller failure before trying again. |
+| Unknown ? | Wait for a fresh observation. Check discovery gaps and unidentified connections if it persists. |
+
+Inspect the direction in the terminal panel, or hover over its Activity
+control and open the limit editor in Electron. The **socket** percentage
+counts connections. One uncovered connection might carry most of a
+download. The Activity traffic measurement and kernel counters do not
+provide aligned byte coverage. Bypass throughput is unavailable.
+Older daemons can expose saved values without per-direction verification.
+
+## Scope and units
+
+An application key and user share one aggregate budget across verified
+sockets and processes on the selected interface. Upload and download are
+independent. Local and Internet ceilings subdivide the all-network
+budget. Unclassified traffic uses the all-network setting. A parent
+budget can constrain the class further. Priority affects competition
+under that budget. Other adapters are outside this scheduler.
+
+One MiB/s is 8,388,608 bit/s or 8.388608 Mbit/s. A class ceiling describes
+network traffic. Protocol overhead, scheduler bursts, TCP buffers and
+already queued bytes can change application readings. Compare sustained
+rates as well as startup. Download shaping requires supported TCP traffic.
+Native ownership must be unambiguous. The special Wine path needs its own
+fresh outgoing TCP proof and allows at most eight Wine bindings overall.
+An unidentified shared descriptor cannot borrow someone else's limit.
+
+## Timing, capacity and recovery
+
+Editing a rate wakes the worker to update an existing class. Enabling
+shaping from Off first creates the verified queue hierarchy and download
+adapter with durable recovery checkpoints. This can take seconds.
+Attribution events can prompt new binding work. Connected socket discovery
+also runs about once a second when enabled. Bounded groups of up to 128
+drain without a fixed pause between groups. Each binding still needs a
+fresh identity, route, generation and socket check. Early bytes can escape.
+
+The controller can maintain 2,048 bindings across up to 16 class nodes.
+Each potential application has 64 protected places and there are 1,024
+additional shared places. No application may exceed 1,024 sockets.
+A zoned application can require four class nodes. Free global slots
+may be reserved for another application. A live idle socket keeps its
+place so a resumed transfer retains its binding. Closing sockets frees
+places during successful maintenance. The next census retries eligible
+connections automatically. Never rely on this as a firewall or quota.
+
+The census retains up to 4,096 socket rows across the namespace. A failed
+dump discards incomplete evidence and retries with backoff up to 30 seconds.
+If a warning persists, inspect the connection count, competing limits,
+interface and discovery diagnostics. Reducing the number of open sockets
+may help. Do not remove foreign queues or recovery files. After a fault,
+use the supported disable operation for verified cleanup. Resolve any
+reported ownership conflict before re-enabling. Existing five-second
+kernel leases expire when renewal stops. This returns traffic to default
+shaping and leaves firewall authorization separate.

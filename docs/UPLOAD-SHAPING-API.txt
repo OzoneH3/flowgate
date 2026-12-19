@@ -99,8 +99,8 @@ orphan journal at startup is Unsupported, not silently called Disabled.
 Attribution publishes bounded nonblocking hints; a private helper repeats the
 full M1 socket/holder/process proof before binding, matching expected app/cookie.
 Queued hints never become permission evidence. Existing connected sockets are
-discovered independently of the GUI/UDP collector: max4096 retained socket rows, at most8
-candidate inspections and512 cheap row examinations per scheduling turn. Progress
+discovered independently of the GUI/UDP collector: 4,096 retained socket rows, up to 128
+candidate inspections (eight on legacy controllers) and 512 cursor steps per turn. Progress
 is retained across cap edits; errors back off to30s. See discovery_snapshot for
 pending rows and overload, not an application-wide completion flag. Kernel creator UID is
 a discovery filter; a socket whose current owner UID differs may need an actual
@@ -122,9 +122,10 @@ returned coverage state rather than make authority decisions from local clocks. 
 status is observed; the cached observation is never advertised indefinitely.
 
 Bounds and failure handling
-256 socket bindings across all applications, 128 pending hints, 16 concurrent
+2,048 bindings total, 1,024 per application, 64 reserved per application,
+128 pending hints, 16 concurrent
 classes, at most 4096 retained discovery rows and finite helper
-command deadlines. IDs1..65533 are monotonically allocated and never reused in
+command deadlines. IDs 1..65519 are monotonically allocated and never reused in
 one generation, even after retirement, so an old queued priority cannot name a
 new application's class. The former16-generation lifetime restriction is gone.
 At ID-space exhaustion the manager verifies owned cleanup, rotates the whole
@@ -244,3 +245,31 @@ Traffic priority extension (experimental-traffic-priority-v1)
  Snapshot adds upload/download_budget_bits_per_second; kernel.traffic_priority reports budgets,
  applied tuples, default class and evidence counters; bindings add upload_class/download_class
  (direction eligibility; AND with covered and snapshot expiry). See docs/TRAFFIC-PRIORITY.txt.
+
+shaping-enforcement-v1 (additive, same upload-status and upload-configure ACL)
+----------------------------------------------------------------------------
+An administrator can read upload_shaping.enforcement. Absence indicates
+an older daemon or no report. Never infer completeness from a configured
+limit, the applied revision, matching counters or the legacy global status.
+
+version=1. used and available are global occupied and free slots. The
+per_app_capacity and reserved_per_app fields describe separate constraints.
+reconcile_ms covers the latest completed discovery sweep after enumeration,
+excluding setup, policy mutation and waiting for the next sweep. See also
+discovery_snapshot.dump_duration_ms and priority_discovery.hint_duration_ms.
+unidentified_candidates counts observations. No application is assigned.
+
+limits[] uses uid, application, scope (empty for all), direction (upload or
+download), configured_bps and, where available, class_ceiling_bps in bit/s.
+known_eligible = covered + uncovered. pending is part of uncovered.
+unsupported is separate. connection_percent is optional. The state and
+reason describe this direction at this snapshot. See BANDWIDTH.md.
+
+Anchor valid_for_ms to the local monotonic time at request start. Reject
+older generations, expired observations and changed versions. Do not retain
+Active after this interval. A zero interval supplies no live positive proof.
+The clock budget for a positive observation is bounded by the lease, one
+second from controller verification and 2.5 seconds from a complete sweep.
+Applying and known gaps do not imply any currently valid binding. The
+kernel counters, Activity rates and connection counts use different samples.
+No aligned bypass rate or byte-coverage percentage is available.

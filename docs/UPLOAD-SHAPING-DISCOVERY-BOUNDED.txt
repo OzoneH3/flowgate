@@ -10,22 +10,23 @@ Installed 25dbb1a and approved-update restrictions are unchanged. No host activa
 
 Discovery progress
 Each complete dump is copied into one immutable retained generation. A scheduling
-turn examines at most512 rows and submits at most8 candidate flows to the existing
-fresh ResolveBatch. Cheap skips count as cursor progress. The next dump starts only
+turn examines up to 512 rows and submits up to 128 candidates to
+ResolveShapingBatch. Legacy controllers use ResolveBatch with eight. Cheap skips count as cursor progress. The next dump starts only
 after the retained generation ends. Cap edits retain snapshot+cursor and evaluate
 current configuration at consumption; the version guard discards an in-flight
 result if configuration changes. Disable or empty caps drops the retained set.
 No per-packet process scan is added.
 
 For a stable supported population, every retained row receives an examination
-opportunity. Worst case4096 candidate rows require512 turns (roughly8.5 minutes
-at one turn/second BEFORE service time). All-cheap-skipped rows require8 turns.
+opportunity. 4,096 candidates alone fill 32 groups of 128, plus any repeated priority
+work. The worker drains a pending generation without the legacy one-second
+delay per group. Eight turns suffice when all rows are cheap skips.
 New rows that arrive during consumption wait for a later generation or an existing
 attribution hint. There is no wall-clock discovery SLA, no guaranteed discovery
 of transient sockets under churn, and no continuous-current-owner claim.
 Dump reordering cannot restart a retained cursor. Four family/protocol dumps are
 not an atomic socket-table snapshot. Closed/reused rows remain hints only: fresh
-ResolveBatch, cookie comparison, current config, and the unchanged controller
+resolution, cookie comparison, current config, and the unchanged controller
 bind proof must all succeed before a binding can authorize SHAPING, never Allow.
 
 Bounds, interruption and overload
@@ -34,7 +35,7 @@ receive timeout2s and loop time budget2s per request (a blocked receive can exte
 the loop budget by its receive timeout). There are four requests in a full dump.
 The existing fresh ownership-resolution path is unchanged and is not subject to
 this retained-hint limit; this increment does not claim population-independent
-cost for authority checks. Current limits are 16 class nodes and 256 socket bindings.
+cost for authority checks. Current limits are 16 class nodes and 2,048 socket bindings.
 
 Any failed/interrupted dump discards its entire partial prefix. Capacity errors
 use an errors.Is sentinel, not string inference. Retry delay grows1,2,4,8,16,30s,
@@ -60,7 +61,7 @@ unconnected/unobserved-peer sockets and first-packet races remain explicit gaps.
 Independent lease maintenance
 The controller no longer dumps the unrelated socket population. It asks its
 private persistent probe for fresh exact generation existence, one descriptor per
-binding, at most 256 bindings. Descriptor: namespace, family, protocol, local/remote,
+binding, at most 2,048 bindings. Descriptor: namespace, family, protocol, local/remote,
 interface, cookie, inode, UID. SOCK_DIAG without DUMP queries in the worker's netns;
 TCP uses ordinary tuple order, UDP the kernel's historical reversed lookup order.
 The reply is validated against the original descriptor. ENOENT/ESTALE or a valid

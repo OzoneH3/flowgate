@@ -42,8 +42,10 @@ Check the selected application, user, scope and units before saving.
 
 - A limit for all networks is shared across the application’s eligible
   sockets. A Local or Internet limit adds a ceiling within that zone.
-  FlowGate can track up to 256 sockets across all shaped applications.
-  Open but idle connections also count.
+  FlowGate tracks up to 2,048 sockets on the selected interface, with
+  a ceiling of 1,024 for one application and 64 reserved slots per potential
+  application. Idle connections count. Wine has a separate eight-socket
+  proof limit. See [coverage and timing](BANDWIDTH.md).
   Traffic on sockets still awaiting discovery or beyond that limit can
   exceed the cap. Check for **Partial** coverage and the specific reason
   `binding capacity reached` if a parallel download runs faster than expected.

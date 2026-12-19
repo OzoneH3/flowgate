@@ -59,12 +59,14 @@ object identity or operational failure. No further renewal/mutation is attempted
 except verified cleanup. Active never substitutes for a firewall permission.
 
 Bounds / failure behavior
-256 socket bindings across all applications, 16 concurrent classes, monotonically allocated IDs1..65533 with
+2,048 socket bindings, up to 1,024 per app and 64 reserved per app. See docs/BANDWIDTH.md.
+16 concurrent class nodes, monotonically allocated IDs 1..65519 with
 no class-ID recycling until a clean instance restart. The daemon adapter rotates
 a fully exhausted generation through verified cleanup and fresh discovery. A configured cap applies across its bindings.
 Every kernel binding and the controller heartbeat have a five-second monotonic
-lease. A bounded socket census (max1024 rows) checks cookie/inode/protocol/netns
-existence approximately once per second; it does not rescan process ownership
+lease. A dedicated worker checks the exact descriptors of bound
+sockets approximately once per second (cookie, inode, protocol, namespace).
+The controller keeps established ownership. It does not rescan process ownership
 per packet or silently change binding ownership. Census/ownership failure stops
 renewal. Expiry sends subsequent packets to default: shaping fails open, firewall
 Deny does not. Already queued packets may drain under the former cap.

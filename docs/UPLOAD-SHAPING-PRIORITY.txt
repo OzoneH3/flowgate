@@ -28,7 +28,7 @@ waits for one. Sockets absent from that generation produce snapshot_not_present
 and use ordinary discovery or existing attribution offers; no extra full census
 is added. A snapshot is historical and may become stale immediately.
 
-Each discovery batch still has at most8 fresh ResolveBatch candidates. At most4
+Each discovery batch has up to 128 candidates (eight for legacy controllers). Up to four
 priority rows are attempted, reserving space for at least4 background candidates
 when available within the bounded scan. Repeated cap changes supersede priority
 work but do not reset background snapshot/cursor progress. Cookie deduplication
@@ -49,7 +49,7 @@ acknowledgement <2s, first verified binding and receiver-observed cap within15s 
 acknowledgement for one stable target among<=16 priority sockets, within the above
 observation limits and PRESENT in the retained snapshot. Missing/private-table/
 new-generation sockets, overload and scan limits have no such deadline. The
-background worst case remains512 turns for4096 candidate-heavy rows. This
+legacy background path can take 512 turns for 4,096 candidate-heavy rows. This
 increment must not disguise that fallback delay as a fully applied app-wide cap.
 
 Maintenance measurements
@@ -98,7 +98,7 @@ span565ms; gap+span4417ms gives a conservative583ms inter-renewal headroom for
 continuously present bindings in those successful cycles. Maintenance progressed
 50->62 and77->89 cycles. These are bounded-run observations, not a continuous
 kernel trace or a guarantee under arbitrary load. This test used the former 128-binding limit.
-At the current 256-binding limit, latency and general CPU suitability are NOT qualified.
+These results do not qualify the later 256 or 2,048 binding configurations.
 No smaller production-safe capacity has been established by this test.
 
 Closing8 bindings reduced coverage to120. An uncapped UDP socket reused a closed
