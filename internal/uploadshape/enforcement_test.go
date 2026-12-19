@@ -25,6 +25,11 @@ func TestCoverageNeedsLiveClassAndCompleteDiscovery(t *testing.T) {
 	}
 	check("Applying")
 	m.tracking.completed = now
+	m.snap.DiscoverySnapshot.Overloaded = true
+	if check("Unknown").Reason == "" {
+		t.Fatal("overload not explained")
+	}
+	m.snap.DiscoverySnapshot.Overloaded = false
 	check("Active")
 	m.remember("bb", observation{app: "1:a", protocol: "tcp"})
 	check("Applying")

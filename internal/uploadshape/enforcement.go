@@ -2,6 +2,7 @@ package uploadshape
 
 import (
 	"flowgate/internal/identity"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -39,6 +40,7 @@ type observation struct {
 	app, protocol, zone, refusal string
 }
 type tracking struct {
+	wineUnknown        bool
 	known              map[string]observation
 	started, completed time.Time
 	duration           int64
@@ -61,6 +63,7 @@ func (m *Manager) beginSweep(rows []identity.Socket, version uint64) {
 	tr.sweeping = true
 	tr.started = time.Now()
 	tr.unidentified = 0
+	tr.wineUnknown = false
 	tr.lost = false
 	kept := map[string]observation{}
 	for _, s := range rows {
@@ -193,11 +196,21 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			case c.StoredOnly || s.InterfacePending:
 				e.State = "Unavailable"
 				e.Reason = "No supported active binding path"
+				if s.InterfacePending && s.LastError != "" {
+					e.Reason = s.LastError
+				}
 			case s.Status == "Unsupported":
 				e.State = "Error"
 				e.Reason = s.LastError
+				if strings.Contains(s.LastError, "cleanup refused") {
+					e.Reason = "Cleanup needs operator review. " + s.LastError
+				}
 			case s.Status == "Applying" || s.Version != s.AppliedVersion:
 				e.State = "Applying"
+				e.Reason = "Preparing traffic classes and verifying the adapter."
+				if s.Recovering {
+					e.Reason = "Checking ownership of the previous adapter and queues."
+				}
 			case !s.Enabled || s.Status == "Disabled":
 				e.State = "Off"
 			case k == nil || k.ProofBatch == 0:
@@ -214,17 +227,27 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			case unknownZone:
 				e.State = "Unknown"
 				e.Reason = "Connection zone not established"
+			case s.DiscoverySnapshot.Overloaded:
+				e.State = "Unknown"
+				e.Reason = "Socket discovery overloaded. Some traffic may exceed the limit. Retrying automatically."
 			case tr.previousGap || tr.lost || s.DiscoverySnapshot.Incomplete:
 				e.State = "Unknown"
-				e.Reason = "Incomplete socket discovery"
+				e.Reason = "Incomplete socket discovery. Some traffic may exceed the limit."
 			case tr.completed.IsZero() || e.Pending > 0:
 				e.State = "Applying"
+				e.Reason = "Checking connection ownership."
+				if e.Pending > 0 {
+					e.Reason = fmt.Sprintf("Waiting for verified binding publication (%d pending).", e.Pending)
+				}
 			case s.Verification != "fresh" || now.Sub(tr.completed) > 2500*time.Millisecond:
 				e.State = "Unknown"
 				e.Reason = "Verification or discovery stale"
 			case tr.unidentified > 0:
 				e.State = "Unknown"
 				e.Reason = "Unidentified socket candidates"
+				if tr.wineUnknown {
+					e.Reason = "Wine socket ownership is unconfirmed. Check the runtime, prefix and verified application rule."
+				}
 			case e.Eligible == 0:
 				e.State = "Idle"
 				e.Reason = "No known eligible connections"

@@ -222,12 +222,15 @@ func (k *KernelStatus) clone() *KernelStatus {
 }
 
 type Snapshot struct {
-	Enforcement         *CoverageReport `json:"enforcement,omitempty"`
-	DeploymentMode      string          `json:"deployment_mode"`
-	InterfacePending    bool            `json:"interface_pending,omitempty"`
-	VerifiedUntil       time.Time       `json:"verified_until"`
-	CoverageValidMillis int64           `json:"coverage_valid_for_ms"`
-	CoverageExpired     bool            `json:"coverage_snapshot_expired"`
+	// Optional aggregate counters for administrator status requests only.
+	Runtime             map[string]uint64 `json:"daemon_runtime,omitempty"`
+	Recovering          bool              `json:"recovering,omitempty"`
+	Enforcement         *CoverageReport   `json:"enforcement,omitempty"`
+	DeploymentMode      string            `json:"deployment_mode"`
+	InterfacePending    bool              `json:"interface_pending,omitempty"`
+	VerifiedUntil       time.Time         `json:"verified_until"`
+	CoverageValidMillis int64             `json:"coverage_valid_for_ms"`
+	CoverageExpired     bool              `json:"coverage_snapshot_expired"`
 	// Reader-side view of the controller's last successful verification: the
 	// controller-observed age plus the time this snapshot has been held, derived
 	// at read time; "unknown" is a sentinel, never upgraded.
@@ -822,9 +825,13 @@ func (m *Manager) run() {
 		if t == nil {
 			var err error
 			m.mu.Lock()
+			m.snap.Recovering = m.dirty
 			m.dirty = true
 			m.mu.Unlock()
 			t, err = m.start()
+			m.mu.Lock()
+			m.snap.Recovering = false
+			m.mu.Unlock()
 			if err != nil {
 				m.fail(err)
 				return
@@ -1165,6 +1172,9 @@ func (m *Manager) run() {
 				}
 				if app == "" {
 					m.mu.Lock()
+					if flows[i].Protocol == "tcp" && maybeWine(attributions[i]) {
+						m.tracking.wineUnknown = true
+					}
 					m.tracking.unidentified++
 					m.mu.Unlock()
 					m.gap("unsupported_or_shared_discovery")

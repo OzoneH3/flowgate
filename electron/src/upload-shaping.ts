@@ -75,7 +75,7 @@ export function shapingUnavailableReason(row: Row, state: ClientState, view: Upl
   const target = uploadTarget(row,state);
   if (row.inactive && !target) reasons.push('No matching saved application identity is available for shaping.');
   else if (!row.inactive && !state.observation?.connected) reasons.push('Current socket observation is disconnected.');
-  else if (!target && (row.runtimeApplication || row.displayApplication || row.process?.application.kind==='wine')) reasons.push('Wine/runtime or shared-owner application shaping is not supported; only verified native application sockets are eligible.');
+  else if (!target && (row.runtimeApplication || row.displayApplication || row.process?.application.kind==='wine')) reasons.push('Wine/runtime or shared-owner socket verification is unavailable for this row. Wine TCP needs a supported runtime and an exact saved application and prefix.');
   else if (!target) reasons.push('No current eligible native application target is available for this row.');
   if (!state.control?.connected) reasons.push('The control connection is disconnected.');
   else if (!state.control.capabilities?.includes(UPLOAD_CAPABILITY) || (kind==='download'&&!state.control.capabilities?.includes(DOWNLOAD_CAPABILITY)) || (kind==='priority'&&!state.control.capabilities?.includes(PRIORITY_CAPABILITY))) reasons.push('This backend does not provide the requested shaping capability.');
@@ -282,6 +282,7 @@ export function enforcementLines(view: UploadView, target: UploadTarget, directi
     if (e.class_ceiling_bps && !expired && (state === 'Active' || state === 'Partial'))
       parts.push('Ceiling ' + limitRateLabel(view,e.class_ceiling_bps,direction));
     if (e.reason) parts.push(e.reason);
+    else if (state === 'Applying') parts.push(e.pending ? 'Waiting for socket verification and publication' : 'Preparing traffic classes');
     if (expired && state === 'Unknown') parts.push('Waiting for fresh verification');
     return [{ state, detail: parts.join(' · ') }];
   });

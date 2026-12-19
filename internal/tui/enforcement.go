@@ -114,7 +114,9 @@ func (p *infoPanel) enforcement(a *appLimits, scope, dir string) {
 		if e.Eligible > 0 && !a.expired {
 			p.field("Sockets", fmt.Sprintf("%d/%d · %.1f%%", e.Covered, e.Eligible, 100*float64(e.Covered)/float64(e.Eligible)), ink)
 		}
-		if e.Outside > 0 {
+		if e.Pending > 0 && state == "Applying" {
+			p.line(fmt.Sprintf("%d pending", e.Pending), ink)
+		} else if e.Outside > 0 {
 			p.line(fmt.Sprintf("%d outside %s limit", e.Outside, dir), ink)
 		}
 		if e.Reason != "" {
