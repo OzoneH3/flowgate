@@ -39,12 +39,20 @@ func walkHolderDir(base string, visit func(int, string) (bool, error)) error {
 		if err != nil || n == 0 {
 			return err
 		}
-		_, _, names = unix.ParseDirent(buf[:n], -1, names[:0])
-		for _, name := range names {
-			more, err := visit(fd, name)
-			if err != nil || !more {
-				return err
+		// Cap the name batch at the inline capacity. Parse every remaining
+		// entry in this read before fetching another chunk.
+		for chunk := buf[:n]; len(chunk) > 0; {
+			consumed, _, batch := unix.ParseDirent(chunk, cap(names), names[:0])
+			if consumed == 0 {
+				return errors.New("incomplete directory record")
 			}
+			for _, name := range batch {
+				more, err := visit(fd, name)
+				if err != nil || !more {
+					return err
+				}
+			}
+			chunk = chunk[consumed:]
 		}
 	}
 }
@@ -199,7 +207,8 @@ func (p *holderProc) bindLeader(tgid int) (int, error) {
 // Keep the lexicographic scan order of os.ReadDir. A group listing needs
 // only numeric directory names and never consumes metadata for other entries.
 func holderGroups(dir string) ([]int, error) {
-	var names []string
+	var first [128]string
+	names := first[:0]
 	err := walkHolderDir(dir, func(_ int, name string) (bool, error) {
 		if len(name) > 0 && name[0] >= '0' && name[0] <= '9' {
 			names = append(names, name)

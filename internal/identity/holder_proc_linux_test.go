@@ -291,3 +291,40 @@ func BenchmarkHolderParseGeneration(b *testing.B) {
 		}
 	}
 }
+
+func TestHolderDirectoryBatches(t *testing.T) {
+	dir := t.TempDir()
+	var want []string
+	for i := 1; i <= 513; i++ {
+		name := strconv.Itoa(i)
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, name)
+	}
+	slices.Sort(want)
+	got, err := holderGroups(dir)
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("groups: %d %v", len(got), err)
+	}
+	for i, v := range got {
+		if strconv.Itoa(v) != want[i] {
+			t.Fatalf("out of order or lost entry at %d: %d, want %s", i, v, want[i])
+		}
+	}
+	for _, at := range []int{31, 32, 33, 64, 129, 513} {
+		for _, failure := range []error{nil, syscall.EACCES} {
+			n := 0
+			err = walkHolderDir(dir, func(_ int, _ string) (bool, error) {
+				n++
+				if n == at {
+					return false, failure
+				}
+				return true, nil
+			})
+			if n != at || err != failure {
+				t.Fatalf("stop %d: %d visits, error %v, want %v", at, n, err, failure)
+			}
+		}
+	}
+}
