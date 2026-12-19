@@ -74,11 +74,13 @@ func (m *Manager) proveWine(f identity.Flow) (string, *wineProof) {
 
 // Controller maintenance never extends these deadlines. A slow or unavailable
 // resolver can leave the socket uncovered, but cannot lengthen a stale lease.
-func (m *Manager) renewWine(t transport, bindings []Binding, version uint64) error {
+// A frozen list only nominates cookies. Yield to edits and new connections
+// between groups. Each proof starts from a fresh observation, including
+// the process generation and Windows handle table for its own prefix.
+func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, group int) (int, error) {
+	start := time.Now()
+	rows := make([]map[string]any, 0, 8)
 	for _, b := range bindings {
-		if !b.Wine {
-			continue
-		}
 		f, ok := bindingFlow(b)
 		var proof *wineProof
 		if ok {
@@ -89,14 +91,27 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64) err
 			}
 		}
 		if _, v, closed := m.current(); closed || v != version {
-			break
+			return len(bindings), nil
 		}
 		if proof == nil {
 			m.gap("wine_ownership_lost")
 		}
-		if _, err := call(t, map[string]any{"op": "renew_wine", "cookie": b.Cookie, "proof": proof}); err != nil {
-			return err
+		row := map[string]any{"cookie": b.Cookie, "proof": proof}
+		if group != 8 {
+			row["op"] = "renew_wine"
+			if _, err := call(t, row); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		rows = append(rows, row)
+		if len(rows) == group || time.Since(start) >= 100*time.Millisecond {
+			break
 		}
 	}
-	return nil
+	if len(rows) == 0 {
+		return len(bindings), nil
+	}
+	_, err := call(t, map[string]any{"op": "renew_wine_group", "rows": rows})
+	return len(rows), err
 }

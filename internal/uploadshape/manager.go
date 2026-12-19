@@ -149,6 +149,7 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
+	WineGroup       int                            `json:"wine_group,omitempty"`
 	Ceilings        map[string]map[string][]uint64 `json:"ceilings,omitempty"`
 	BindingCapacity int                            `json:"binding_capacity,omitempty"`
 	PerAppCapacity  int                            `json:"per_app_capacity,omitempty"`
@@ -755,6 +756,7 @@ func (m *Manager) run() {
 	var urgent, scaled bool
 	var nextCensus time.Time
 	var nextWine time.Time
+	var renewals []Binding
 	defer tick.Stop()
 	var t transport
 	var applied uint64
@@ -860,6 +862,8 @@ func (m *Manager) run() {
 		}
 		if applied != version {
 			urgent = true
+			renewals = nil
+			nextWine = time.Time{}
 			applied = version
 			m.mu.Lock()
 			m.snap.AppliedVersion = version
@@ -968,6 +972,9 @@ func (m *Manager) run() {
 				pause = 0
 			}
 		}
+		if len(renewals) > 0 {
+			pause = 0
+		}
 		tick.Reset(pause)
 		select {
 		case <-m.wake:
@@ -992,12 +999,21 @@ func (m *Manager) run() {
 				m.bindGroup(t, group, version, width)
 			}
 		case <-tick.C:
-			if time.Now().After(nextWine) {
-				if err := m.renewWine(t, ks.Bindings, version); err != nil {
+			if len(renewals) == 0 && time.Now().After(nextWine) {
+				for _, b := range ks.Bindings {
+					if b.Wine {
+						renewals = append(renewals, b)
+					}
+				}
+				nextWine = time.Now().Add(time.Second)
+			}
+			if len(renewals) > 0 {
+				n, err := m.renewWine(t, renewals, version, ks.WineGroup)
+				if err != nil {
 					m.fail(err)
 					return
 				}
-				nextWine = time.Now().Add(time.Second)
+				renewals = renewals[n:]
 			}
 			if scaled && discovery.view.Pending == 0 && !urgent && time.Now().Before(nextCensus) {
 				continue
@@ -1140,7 +1156,7 @@ func (m *Manager) run() {
 				app, cookie := eligible(attributions[i])
 				var proof *wineProof
 				if app == "" && flows[i].Protocol == "tcp" && m.opts.WineResolve != nil &&
-					wineAttempts < 4 && maybeWine(attributions[i]) {
+					wineAttempts < max(4, min(8, ks.WineGroup)) && maybeWine(attributions[i]) {
 					wineAttempts++
 					app, proof = m.proveWine(flows[i])
 					if proof != nil {

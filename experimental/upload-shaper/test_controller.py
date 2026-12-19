@@ -1393,3 +1393,43 @@ class LostAdapterTests(unittest.TestCase):
         with patch.object(Path, 'exists', return_value=True):
             c.withdraw_download()
         c.k.assert_called_once_with('ids')
+
+class WineGroupTests(unittest.TestCase):
+    def test_separate_proof_budgets_and_deadlines(self):
+        c = object.__new__(m1.Controller)
+        c.bindings = {}
+        for app in ('1000:a-prefix1','1000:b-prefix2'):
+            for i in range(64):
+                c.admit_wine(app)
+                c.bindings[(app,i)] = dict(app=app, wine=True)
+            with self.assertRaisesRegex(ValueError, 'Wine binding capacity'):
+                c.admit_wine(app)
+        with self.assertRaises(ValueError):
+            c.admit_wine('1000:a-prefix2')
+        c.admit('1000:native', m1.Counter(b['app'] for b in c.bindings.values()))
+
+    def test_group_independent_proof_and_replacement(self):
+        c = object.__new__(m1.Controller)
+        c.bindings, rows, calls = {}, [], []
+        c.verify = lambda: calls.append('verify')
+        c.exists = lambda d: d['inode'] != 5
+        c.k = lambda *a: calls.append(a)
+        c.class_ids = lambda app, zone: ('16','17')
+        for i in range(8):
+            app = ['alpha:p1','beta:p1','alpha:p2','beta:p2'][i%4]
+            sock = dict(protocol='tcp', local='10.1.0.1:99', remote='10.1.0.2:40000',
+                        family=2, inode=i+1, cookie=str(i), netns='net:[1]', uid=1000)
+            until = time.monotonic_ns()+2_000_000_000
+            c.bindings[i] = dict(app=app, wine=True, wine_until_ns=until,
+                descriptor=c.descriptor(sock), wine_fingerprint='a'*64)
+            proof = dict(app=app, socket=sock, fingerprint='a'*64, until_ns=until+1)
+            rows.append(dict(cookie=i, proof=proof))
+        rows[0]['proof']['app']='alpha:p2'
+        rows[1]['proof']['app']='alpha:p1'
+        rows[2]['proof']['fingerprint']='f'*64
+        rows[3]['proof']['until_ns']=0
+        self.assertEqual([x['renewed'] for x in c.renew_wine_group(rows)], [False]*5+[True]*3)
+        self.assertEqual(set(c.bindings), {5,6,7})
+        self.assertEqual(calls.count('verify'),1)
+        with self.assertRaises(ValueError):
+            c.renew_wine_group([rows[5]]*2)

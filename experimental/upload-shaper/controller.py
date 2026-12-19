@@ -23,6 +23,9 @@ from collections import Counter
 
 MAX_APPS = 16
 PER_APP = 1024
+WINE_PER_APP = 64
+WINE_TOTAL = 128
+WINE_GROUP = 8
 RESERVED = 64
 MAX_BINDINGS = 2048  # Must match FG_MAX_BINDINGS in binding_limits.h.
 MIN_RATE = 1_000_000
@@ -1679,11 +1682,24 @@ class Controller:
                 isinstance(fingerprint, str) and re.fullmatch('[0-9a-f]{64}', fingerprint) and
                 isinstance(proof.get('socket'), dict))
 
+    def renew_wine_group(self, rows):
+        if (not isinstance(rows, list) or not 1 <= len(rows) <= WINE_GROUP or
+                len({row['cookie'] for row in rows}) != len(rows)):
+            raise ValueError('invalid Wine renewal group')
+        # Preserve existence-before-topology ordering for every member.
+        checked = [self.check_wine(row) for row in rows]
+        if any(checked):
+            self.verify()
+        return [self.finish_wine(row, b) for row, b in zip(rows, checked)]
+
     def renew_wine(self, req):
+        return self.renew_wine_group([req])[0]
+
+    def check_wine(self, req):
         cookie = req['cookie']
         binding = self.bindings.get(cookie)
         if binding is None or not binding.get('wine'):
-            return {'renewed': False}
+            return None
         proof = req.get('proof')
         now = time.monotonic_ns()
         if (now >= binding['wine_until_ns'] or not self.wine_proof(proof)
@@ -1693,10 +1709,15 @@ class Controller:
                 or not self.exists(binding['descriptor'])):
             self.k('del', cookie)
             del self.bindings[cookie]
+            return None
+        return binding
+
+    def finish_wine(self, req, binding):
+        if binding is None:
             return {'renewed': False}
-        self.verify()
+        cookie, proof = req['cookie'], req['proof']
         # A slow topology read cannot resurrect a binding past its old deadline.
-        if time.monotonic_ns() >= binding['wine_until_ns']:
+        if time.monotonic_ns() >= min(binding['wine_until_ns'], proof['until_ns']):
             self.k('del', cookie)
             del self.bindings[cookie]
             return {'renewed': False}
@@ -1760,6 +1781,12 @@ class Controller:
                 result['error'] = 'Unsupported: flow does not use selected interface'
         return answers
 
+    def admit_wine(self, app):
+        # A smaller, independent proof-work budget inside native fairness.
+        counts = Counter(b['app'] for b in self.bindings.values() if b.get('wine'))
+        if counts[app] >= WINE_PER_APP or sum(counts.values()) >= WINE_TOTAL:
+            raise ValueError('Wine binding capacity reached. Waiting for verified sockets to retire.')
+
     def admit(self, app, counts):
         # Reserve a slice even for applications configured later. Never evict
         # a live binding. Retired sockets free both shared and reserved slots.
@@ -1821,8 +1848,8 @@ class Controller:
         if cookie in self.bindings and not req.get('rebind', False):
             if self.bindings[cookie]['app'] != app or bool(self.bindings[cookie].get('wine')) != bool(wine):
                 raise ValueError('existing binding ownership differs; explicit rebind required')
-        if wine and cookie not in self.bindings and sum(bool(b.get('wine')) for b in self.bindings.values()) >= 8:
-            raise ValueError('Wine binding capacity reached')
+        if wine and cookie not in self.bindings:
+            self.admit_wine(app)
         a = self.apps.get(app)
         if a is None or (a.get('rate'), a.get('download_rate', 0), a.get('priority', 'normal')) != (bits, download_bits, prio):
             self.set_cap(app, bits, download_bits, prio)
@@ -2060,7 +2087,7 @@ class Controller:
                     (0, 0))[1] for d in ('ul', 'dl')] for scope in ('', 'local', 'internet')}
                     for app, a in self.apps.items()},
                 'binding_capacity': MAX_BINDINGS, 'per_app_capacity': PER_APP,
-                'reserved_per_app': RESERVED, 'proof_batch': 128,
+                'reserved_per_app': RESERVED, 'proof_batch': 128, 'wine_group': WINE_GROUP,
                 'bindings': [dict({k: v for k, v in b.items() if k not in ('wine_fingerprint', 'wine_until_ns')},
                                   covered=bool(covered and c in covered_cookies),
                                   download=bool(b.get('protocol') == 'tcp' and int(self.class_ids(b['app'], b.get('zone', ''))[1])),
@@ -2184,6 +2211,8 @@ def main():
                             result = c.bind(req)
                         elif op in ('bind_many', 'bind_group'):
                             result = c.bind_many(req)
+                        elif op == 'renew_wine_group':
+                            result = {'results': c.renew_wine_group(req['rows'])}
                         elif op == 'renew_wine':
                             result = c.renew_wine(req)
                         elif op == 'rezone':
