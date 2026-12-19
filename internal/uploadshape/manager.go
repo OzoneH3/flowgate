@@ -987,23 +987,33 @@ func (m *Manager) run() {
 		case <-m.wake:
 			continue
 		case h := <-m.hints:
-			group := []hint{h}
-			if scaled {
-				for len(group) < width && len(m.hints) > 0 {
-					group = append(group, <-m.hints)
+			// A second group may have arrived during controller proof.
+			// Publish it ahead of the expensive full status read. Keep
+			// membership frozen per proof and yield after two groups.
+			for pass := 0; pass < 2; pass++ {
+				group := []hint{h}
+				if scaled {
+					for len(group) < width && len(m.hints) > 0 {
+						group = append(group, <-m.hints)
+					}
 				}
-			}
-			m.mu.Lock()
-			for _, row := range group {
-				delete(m.pending, row.cookie)
-			}
-			m.mu.Unlock()
-			if !scaled {
-				if !bound[h.cookie] {
+				if scaled {
+					m.bindGroup(t, group, version, width)
+				} else if !bound[h.cookie] {
 					m.bind(t, h, version)
 				}
-			} else {
-				m.bindGroup(t, group, version, width)
+				m.mu.Lock()
+				for _, row := range group {
+					delete(m.pending, row.cookie)
+				}
+				m.mu.Unlock()
+				if !scaled || pass > 0 || len(m.hints) == 0 {
+					break
+				}
+				if _, v, closed := m.current(); closed || v != version {
+					break
+				}
+				h = <-m.hints
 			}
 		case <-tick.C:
 			if len(renewals) == 0 && time.Now().After(nextWine) {

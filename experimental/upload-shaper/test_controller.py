@@ -997,6 +997,7 @@ class DownloadOwnershipTests(unittest.TestCase):
         self.assertEqual(got['ifb']['class_filters'],[{'parent':'234:','filters':[{'kind':'matchall','pref':12}]}])
         self.assertIn(('filter','show','dev','nic','root'),queries)
         self.assertIn(('filter','show','dev','owned','root'),queries)
+        self.assertEqual(c.topology(got), got)
 
     def test_pending_ifb_add_accepts_nested_program_id_only(self):
         import json

@@ -785,7 +785,13 @@ class Controller:
         combined = nic and expected is not None
         parents = parents_for(expected['classes'], expected['qdiscs']) if combined else []
         queries = [('filter', 'show', 'dev', self.dev, 'parent', p) for p in parents]
-        rows = self.query_tc(commands + queries)
+        previous_ifb = (expected or {}).get('ifb')
+        download = self.ifb_queries(previous_ifb) if previous_ifb else []
+        rows = self.query_tc(commands + queries + download)
+        if len(rows) != len(commands) + len(queries) + len(download):
+            raise RuntimeError('incomplete traffic-control observation')
+        split = len(commands) + len(queries)
+        rows, download_rows = rows[:split], rows[split:]
         out = dict(zip(fields, rows[:5]))
         # tc hides qdisc size tables unless details are requested. A size
         # table on the original or on our replacement is foreign state.
@@ -805,18 +811,23 @@ class Controller:
                     if fs:
                         out['class_filters'].append({'parent': parent, 'filters': fs})
         if getattr(self, 'ifb', None) and self.ifb_link() is not None:
-            out['ifb'] = self.ifb_topology((expected or {}).get('ifb'))
+            out['ifb'] = self.ifb_topology(previous_ifb, download_rows)
         return out
 
-    def ifb_topology(self, expected=None):
+    def ifb_queries(self, expected):
         # Query the previous parents in the same tc process. The actual
         # parent list must match exactly, otherwise no results are usable.
         planned = parents_for(expected['classes'], expected['qdiscs']) if expected else []
         extra = [('filter', 'show', 'dev', self.ifb, 'parent', p) for p in planned]
-        rows = self.query_tc([('qdisc', 'show', 'dev', self.ifb), ('class', 'show', 'dev', self.ifb),
+        return [('qdisc', 'show', 'dev', self.ifb), ('class', 'show', 'dev', self.ifb),
                               ('filter', 'show', 'dev', self.ifb, 'root'),
                               ('filter', 'show', 'dev', self.ifb, 'ingress'),
-                              ('filter', 'show', 'dev', self.ifb, 'egress')] + extra)
+                              ('filter', 'show', 'dev', self.ifb, 'egress')] + extra
+
+    def ifb_topology(self, expected=None, rows=None):
+        planned = parents_for(expected['classes'], expected['qdiscs']) if expected else []
+        if not rows:
+            rows = self.query_tc(self.ifb_queries(expected))
         rows[1] = [x for x in rows[1] if x.get('class') != 'fq_codel']
         parents = parents_for(rows[1], rows[0])
         if expected:
@@ -1893,6 +1904,14 @@ class Controller:
             proofs = {}
             refused = {}
             if bulk:
+                # At a full application or global limit, distinguish closed
+                # generations from live reservations before refusing new ones.
+                # Throttle forced passes, never evict a valid idle socket.
+                if (self.bindings and time.monotonic() - self.last_tick >= .25 and
+                        (len(self.bindings) >= MAX_BINDINGS or
+                         any(counts[r['expected_app']] >= PER_APP for r in rows))):
+                    self.tick(retire_idle=False)
+                    counts = Counter(b['app'] for b in self.bindings.values())
                 # A full pool can reject a request before the second proof.
                 # This fast rejection can never admit a socket. Recheck
                 # capacity in bind after the full proof for every admission.
