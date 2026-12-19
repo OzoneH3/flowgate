@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime/pprof"
@@ -184,6 +185,41 @@ type KernelStatus struct {
 		Bytes   uint64 `json:"bytes"`
 	} `json:"counters"`
 }
+
+// Clone the published tables without a JSON round trip under the manager
+// lock. API callers can redact or expire the result independently.
+func (k *KernelStatus) clone() *KernelStatus {
+	if k == nil {
+		return nil
+	}
+	out := *k
+	out.Bindings = slices.Clone(k.Bindings)
+	out.Limitations = slices.Clone(k.Limitations)
+	out.Counters = slices.Clone(k.Counters)
+	out.Compatibility = slices.Clone(k.Compatibility)
+	out.Download = slices.Clone(k.Download)
+	out.Segmentation = slices.Clone(k.Segmentation)
+	out.TrafficPriority = slices.Clone(k.TrafficPriority)
+	out.Apps = maps.Clone(k.Apps)
+	for app, b := range out.Apps {
+		out.Apps[app] = slices.Clone(b)
+	}
+	out.Ceilings = maps.Clone(k.Ceilings)
+	for key, rates := range k.Ceilings {
+		out.Ceilings[key] = maps.Clone(rates)
+		for zone, pair := range rates {
+			out.Ceilings[key][zone] = slices.Clone(pair)
+		}
+	}
+	for _, p := range []**int64{&out.VerifiedAgeMillis, &out.ExistencePassMillis, &out.MaintenancePassMillis} {
+		if *p != nil {
+			value := **p
+			*p = &value
+		}
+	}
+	return &out
+}
+
 type Snapshot struct {
 	Enforcement         *CoverageReport `json:"enforcement,omitempty"`
 	DeploymentMode      string          `json:"deployment_mode"`
@@ -342,9 +378,10 @@ func (m *Manager) HasWineResolver() bool { return m.opts.WineResolve != nil }
 func (m *Manager) snapshotLocked() Snapshot {
 	now := time.Now()
 	// Deep copy keeps API serialization independent from worker publication.
-	b, _ := json.Marshal(m.snap)
-	var s Snapshot
-	_ = json.Unmarshal(b, &s)
+	s := m.snap
+	s.Gaps = maps.Clone(s.Gaps)
+	s.Caps = slices.Clone(s.Caps)
+	s.Kernel = s.Kernel.clone()
 	if s.Kernel != nil && now.After(m.snap.VerifiedUntil) {
 		s.Kernel.Covered = 0
 		if s.Status == "Active" {

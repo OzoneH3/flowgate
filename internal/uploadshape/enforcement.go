@@ -110,6 +110,11 @@ func (m *Manager) remember(cookie string, o observation) {
 		tr.lost = true
 		return
 	}
+	// A retry is not recovery. Keep the known gap until a new
+	// result arrives, or a full census retires the socket.
+	if prev, ok := tr.known[cookie]; ok && prev.app == o.app && o.refusal == "" {
+		o.refusal = prev.refusal
+	}
 	tr.known[cookie] = o
 }
 
@@ -198,7 +203,7 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			case tr.lost || s.DiscoverySnapshot.Incomplete:
 				e.State = "Unknown"
 				e.Reason = "Incomplete socket discovery"
-			case tr.completed.IsZero() || e.Pending > 0 || tr.sweeping && tr.duration == 0:
+			case tr.completed.IsZero() || e.Pending > 0:
 				e.State = "Applying"
 			case s.Verification != "fresh" || now.Sub(tr.completed) > 2500*time.Millisecond:
 				e.State = "Unknown"

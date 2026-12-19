@@ -72,3 +72,29 @@ func TestRetirementDoesNotResurrectPendingRequests(t *testing.T) {
 		t.Fatal(m.tracking.known)
 	}
 }
+
+func TestRetryPreservesKnownCapacityGap(t *testing.T) {
+	m := newManager(Options{})
+	m.remember("1", observation{app: "0:a", refusal: "binding capacity reached"})
+	m.remember("1", observation{app: "0:a"})
+	if !isCapacity(m.tracking.known["1"].refusal) {
+		t.Fatal("retry cleared refusal before publication")
+	}
+	m.settleBindings([]Binding{{Cookie: "1", Covered: true}})
+	if len(m.tracking.known) > 0 {
+		t.Fatal("successful publication did not clear gap")
+	}
+}
+
+func TestIndependentStatusTables(t *testing.T) {
+	age := int64(10)
+	k := &KernelStatus{Bindings: []Binding{{Covered: true}}, VerifiedAgeMillis: &age,
+		Ceilings: map[string]map[string][]uint64{"a": {"": {1, 2}}}}
+	x := k.clone()
+	x.Ceilings["a"][""][0] = 9
+	*x.VerifiedAgeMillis = 11
+	x.Bindings[0].Covered = false
+	if !k.Bindings[0].Covered || age != 10 || k.Ceilings["a"][""][0] != 1 {
+		t.Fatal("snapshot aliases published status")
+	}
+}
