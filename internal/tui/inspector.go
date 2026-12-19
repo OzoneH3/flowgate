@@ -136,11 +136,13 @@ func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
 		}
 		if i == 0 || c.BitsPerSecond != 0 {
 			p.limit("Upload limit", c.BitsPerSecond, lime)
+			p.enforcement(l, c.Scope, "upload")
 		}
 		if !v.support.download && i == 0 {
 			p.field("Download limit", "Unavailable", muted)
 		} else if v.support.download && (i == 0 || c.DownloadBitsPerSecond != 0) {
 			p.limit("Download limit", c.DownloadBitsPerSecond, cyan)
+			p.enforcement(l, c.Scope, "download")
 		}
 	}
 }

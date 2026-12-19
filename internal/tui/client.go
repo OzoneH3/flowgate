@@ -170,7 +170,11 @@ func (c *client) apply(m *model, v result, now time.Time) {
 			// must not trigger a burst of shaping requests.
 			if !c.readingLimits && m.limits.support.available && !now.Before(m.limits.next) {
 				c.readingLimits = true
-				m.limits.next = now.Add(1500 * time.Millisecond)
+				interval := 1500 * time.Millisecond
+				if len(m.limits.config.Caps) > 0 {
+					interval = 400 * time.Millisecond
+				}
+				m.limits.next = now.Add(interval)
 				c.send(daemon.Request{Version: 1, Operation: "upload-status", Generation: r.Generation})
 			}
 			c.revision = ""

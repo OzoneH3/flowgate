@@ -3,6 +3,7 @@ package tui
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"flowgate/internal/daemon"
@@ -21,6 +22,7 @@ type limitKey struct {
 }
 
 type limitView struct {
+	validFor             time.Duration
 	config               uploadshape.Config
 	support              limitSupport
 	since, next, sampled time.Time
@@ -30,6 +32,8 @@ type limitView struct {
 }
 
 type appLimits struct {
+	reporting, expired   bool
+	enforcement          []uploadshape.Enforcement
 	all, internet, local uploadshape.Cap
 }
 
@@ -106,6 +110,7 @@ func (v *limitView) project(s *uploadshape.Snapshot) bool {
 		*dest = c
 	}
 	v.byApp = apps
+	v.attachCoverage(s)
 	v.config = uploadshape.Config{Schema: 4, Enabled: s.Enabled, UploadBudget: s.UploadBudget, DownloadBudget: s.DownloadBudget, Caps: slices.Clone(s.Caps)}
 	switch {
 	case s.InterfacePending:
@@ -147,7 +152,9 @@ func (v *limitView) lookup(row *appRow, now time.Time) (*appLimits, string) {
 		return nil, "Status expired"
 	}
 	if l := v.byApp[limitKey{row.uid, row.app.Key}]; l != nil {
-		return l, v.status
+		rowLimits := *l
+		rowLimits.expired = now.Sub(v.sampled) >= v.validFor
+		return &rowLimits, v.status
 	}
 	if row.app.Kind != "native" || row.app.Hosted != nil || v.status == "Unsupported" || v.status == "Waiting for interface" {
 		return nil, "Unavailable"
@@ -206,14 +213,17 @@ func (a *appLimits) labels(s limitSupport, w int) (priority, up, down string, in
 			priority += "+"
 		}
 	}
-	up = limitLabel(a.all.BitsPerSecond, a.internet.BitsPerSecond != 0 || a.local.BitsPerSecond != 0, w)
+	up = a.label("upload", a.all.BitsPerSecond, a.internet.BitsPerSecond != 0 || a.local.BitsPerSecond != 0, w)
 	if s.download {
-		down = limitLabel(a.all.DownloadBitsPerSecond, a.internet.DownloadBitsPerSecond != 0 || a.local.DownloadBitsPerSecond != 0, w)
+		down = a.label("download", a.all.DownloadBitsPerSecond, a.internet.DownloadBitsPerSecond != 0 || a.local.DownloadBitsPerSecond != 0, w)
 	}
 	return
 }
 
 func limitInk(value string, ink color) color {
+	if strings.HasSuffix(value, "!") || strings.HasSuffix(value, "…") {
+		return amber
+	}
 	if value == "Off" || value == "?" {
 		return muted
 	}
