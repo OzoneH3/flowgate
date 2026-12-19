@@ -54,3 +54,33 @@ func TestDirectionalIndicatorsAndExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestCoverageRefreshIndependentOfList(t *testing.T) {
+	now := time.Now()
+	m := limitExample(now, "Active")
+	c := newClient("")
+	c.call = func(q daemon.Request) (daemon.Response, error) { return daemon.Response{}, nil }
+	c.syncLimits(&m, now)
+	c.syncLimits(&m, now.Add(time.Second))
+	if !c.readingLimits || !m.limits.next.Equal(now.Add(400*time.Millisecond)) {
+		t.Fatal("missing or duplicate read")
+	}
+	select {
+	case res := <-c.results:
+		if res.query.Generation != m.generation || res.query.Operation != "upload-status" {
+			t.Fatal(res.query)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no read")
+	}
+	c.readingLimits = false
+	c.syncLimits(&m, now.Add(300*time.Millisecond))
+	if c.readingLimits {
+		t.Fatal("early read")
+	}
+	m.live = false
+	c.syncLimits(&m, now.Add(time.Second))
+	if c.readingLimits {
+		t.Fatal("disconnected read")
+	}
+}

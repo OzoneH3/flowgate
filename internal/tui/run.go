@@ -117,7 +117,7 @@ func run(m *model, c *client, colors bool) error {
 	}
 	var previous *screen
 	var input [512]byte
-	var next, countdown time.Time
+	var next, countdown, limitsExpired time.Time
 	if m.demo {
 		// resetDemo has already drawn the first sample.
 		next = m.updated.Add(time.Second)
@@ -142,6 +142,14 @@ func run(m *model, c *client, colors bool) error {
 		}
 		if c != nil {
 			c.syncPage(m, now)
+			if m.limits.support.coverage {
+				c.syncLimits(m, now)
+				v := &m.limits
+				if v.validFor > 0 && v.sampled != limitsExpired && !now.Before(v.sampled.Add(v.validFor)) {
+					limitsExpired = v.sampled
+					dirty = true
+				}
+			}
 			m.temporary.sync(c, now)
 			select {
 			case v := <-c.results:

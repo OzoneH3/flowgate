@@ -13,7 +13,7 @@ import (
 // These are the controller's configured settings, not measured throughput
 // or a claim that a particular socket has a verified binding.
 type limitSupport struct {
-	available, download, priority bool
+	available, download, priority, coverage bool
 }
 
 type limitKey struct {
@@ -43,6 +43,7 @@ func (v *limitView) configure(r daemon.Response, now time.Time) {
 		available: admin && slices.Contains(r.Capabilities, "experimental-native-upload-v1"),
 		download:  slices.Contains(r.Capabilities, "experimental-native-download-v1"),
 		priority:  slices.Contains(r.Capabilities, "experimental-traffic-priority-v1"),
+		coverage:  slices.Contains(r.Capabilities, "shaping-enforcement-v1"),
 	}
 	if v.support != s || v.since.IsZero() {
 		*v = limitView{support: s, since: now, status: "Loading"}

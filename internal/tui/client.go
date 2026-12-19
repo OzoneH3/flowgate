@@ -166,17 +166,7 @@ func (c *client) apply(m *model, v result, now time.Time) {
 				c.sampling = true
 				c.send(daemon.Request{Version: 1, Operation: "observed-usage", Generation: r.Generation})
 			}
-			// One read covers every application. Bursts of queue wakeups
-			// must not trigger a burst of shaping requests.
-			if !c.readingLimits && m.limits.support.available && !now.Before(m.limits.next) {
-				c.readingLimits = true
-				interval := 1500 * time.Millisecond
-				if len(m.limits.config.Caps) > 0 {
-					interval = 400 * time.Millisecond
-				}
-				m.limits.next = now.Add(interval)
-				c.send(daemon.Request{Version: 1, Operation: "upload-status", Generation: r.Generation})
-			}
+			c.syncLimits(m, now)
 			c.revision = ""
 			if !r.ReadOnly && slices.Contains(r.Capabilities, daemon.PendingWakeCapability) {
 				if n, err := strconv.ParseUint(r.SnapshotRevision, 10, 64); err == nil && n > 0 {
@@ -190,4 +180,23 @@ func (c *client) apply(m *model, v result, now time.Time) {
 			c.refresh()
 		}
 	}
+}
+
+// One status request covers all rows. Refresh live evidence separately
+// from the one-second application list without polling the whole dashboard.
+func (c *client) syncLimits(m *model, now time.Time) {
+	v := &m.limits
+	if !m.live || m.generation == "" || c.readingLimits || !v.support.available || now.Before(v.next) {
+		return
+	}
+	interval := 1500 * time.Millisecond
+	if v.support.coverage {
+		interval = 750 * time.Millisecond
+		if len(v.config.Caps) > 0 {
+			interval = 400 * time.Millisecond
+		}
+	}
+	v.next = now.Add(interval)
+	c.readingLimits = true
+	c.send(daemon.Request{Version: 1, Operation: "upload-status", Generation: m.generation})
 }
