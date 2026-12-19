@@ -3,6 +3,7 @@
 // one binding per socket cookie carries both class ids. NEVER a firewall source.
 #ifndef FLOWGATE_SHAPING_BPF_H
 #define FLOWGATE_SHAPING_BPF_H
+#include "binding_limits.h"
 #include <linux/if_ether.h>
 #include <linux/in.h>
 #include <linux/ip.h>
@@ -52,7 +53,7 @@ struct counter {
 //  8-14 are counted only while the respective budget is active (11 always).
 struct {
   __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, 128);
+  __uint(max_entries, FG_MAX_BINDINGS);
   __type(key, __u64);
   __type(value, struct binding);
 } bindings SEC(".maps");

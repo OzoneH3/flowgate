@@ -1,5 +1,6 @@
 // Private helper for the isolated controller: bounded map operations, no
 // payloads.
+#include "binding_limits.h"
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
@@ -171,7 +172,7 @@ static int dispatch(int argc, char **argv) {
     uint64_t key, next;
     int have = 0, count = 0;
     while (bpf_map_get_next_key(fd, have ? &key : NULL, &next) == 0) {
-      if (++count > 128)
+      if (++count > FG_MAX_BINDINGS)
         return 2;
       key = next;
       struct value b;

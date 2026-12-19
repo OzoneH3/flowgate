@@ -64,7 +64,7 @@ unshaped while Applying; the opposite queue and configuration are retained. Dele
 one scope preserves other scopes. Ordinary scalar edits keep the existing hierarchy.
 
 Admission is conservative: at most 16 class nodes (four fully zoned applications,
-or mixed zoned/legacy apps) and the existing 128 socket bindings. Configured population
+or mixed zoned/legacy apps) and 256 socket bindings across all apps. Configured population
 is validated before TC mutation, including unobserved apps. Each budget floor and child
 floor must be at least 256 kbit/s; a low all-network cap can therefore make a proposed
 priority split unrepresentable and is refused. This threshold is not delivered service.

@@ -670,6 +670,53 @@ class StatusObservationTests(unittest.TestCase):
         r = m1.Controller.status(c)
         self.assertGreaterEqual(r['verified_age_ms'], 300, r)
 
+class BindingCapacityTests(unittest.TestCase):
+    def test_controller_matches_kernel_binding_limit(self):
+        header = Path(__file__).with_name('binding_limits.h').read_text()
+        self.assertIn(f'#define FG_MAX_BINDINGS {m1.MAX_BINDINGS}', header.splitlines())
+
+    def test_parallel_downloads_share_one_class_and_never_evict_live_sockets(self):
+        c = init_policy(object.__new__(m1.Controller))
+        app = '1000:example'
+        c.dev, c.ns, c.base = 'eth0', 'net:[1]', Path('.')
+        c.bindings = {}
+        c.apps = {app: dict(minor=1, rate=0, download_rate=33554432, priority='normal')}
+        c.class_state['dl'][1] = {}
+        c.verify = lambda: None
+        c.exists = lambda descriptor: True
+        published = []
+        c.k = lambda *args: published.append(args)
+
+        def probe(tool, *args):
+            if tool == 'ip':
+                return json.dumps([{'dev': c.dev}])
+            op, proto, local, remote = args
+            self.assertEqual(op, 'bind')
+            index = int(local.split(':')[1]) - 10000
+            sock = dict(family=4, protocol=proto, local=local, remote=remote, inode=index,
+                        cookie=f'{index:016x}', uid=1000, netns=c.ns)
+            return json.dumps(dict(sockets=[sock], owners=[{'uid': 1000}], application={'key': 'example'}))
+        c.call = probe
+
+        def request(index):
+            return dict(protocol='tcp', local=f'192.0.2.1:{10000+index}', remote='192.0.2.2:443',
+                        download_rate=33554432, expected_app=app, expected_cookie=f'{index:016x}')
+
+        for i in range(1, 257):
+            c.bind(request(i))
+        self.assertEqual(len(c.bindings), 256)
+        self.assertEqual(len(published), 256)
+        self.assertTrue(all(row[2:] == ('0', '1') for row in published))
+        c.bind(request(256))
+        with self.assertRaisesRegex(ValueError, 'generation changed'):
+            c.bind(dict(request(256), expected_cookie='0000000000000001'))
+        with self.assertRaisesRegex(ValueError, 'binding capacity reached'):
+            c.bind(request(257))
+        self.assertEqual(len(published), 257)
+        del c.bindings[request(1)['expected_cookie']]
+        c.bind(request(257))
+        self.assertEqual(len(c.bindings), 256)
+
 class BindingBatchTests(unittest.TestCase):
     def fixture(self):
         c=object.__new__(m1.Controller);c.bindings={};events=[];c.last_tick=time.monotonic();c.tick=lambda retire_idle=False:None

@@ -34,7 +34,7 @@ receive timeout2s and loop time budget2s per request (a blocked receive can exte
 the loop budget by its receive timeout). There are four requests in a full dump.
 The existing fresh ownership-resolution path is unchanged and is not subject to
 this retained-hint limit; this increment does not claim population-independent
-cost for authority checks.16 configured caps and128 bindings remain resource caps.
+cost for authority checks. Current limits are 16 class nodes and 256 socket bindings.
 
 Any failed/interrupted dump discards its entire partial prefix. Capacity errors
 use an errors.Is sentinel, not string inference. Retry delay grows1,2,4,8,16,30s,
@@ -60,7 +60,7 @@ unconnected/unobserved-peer sockets and first-packet races remain explicit gaps.
 Independent lease maintenance
 The controller no longer dumps the unrelated socket population. It asks its
 private persistent probe for fresh exact generation existence, one descriptor per
-binding, at most128 bindings. Descriptor: namespace, family, protocol, local/remote,
+binding, at most 256 bindings. Descriptor: namespace, family, protocol, local/remote,
 interface, cookie, inode, UID. SOCK_DIAG without DUMP queries in the worker's netns;
 TCP uses ordinary tuple order, UDP the kernel's historical reversed lookup order.
 The reply is validated against the original descriptor. ENOENT/ESTALE or a valid

@@ -42,7 +42,11 @@ Check the selected application, user, scope and units before saving.
 
 - A limit for all networks is shared across the application’s eligible
   sockets. A Local or Internet limit adds a ceiling within that zone.
-  Opening more sockets does not multiply the cap.
+  FlowGate can track up to 256 sockets across all shaped applications.
+  Open but idle connections also count.
+  Traffic on sockets still awaiting discovery or beyond that limit can
+  exceed the cap. Check for **Partial** coverage and the specific reason
+  `binding capacity reached` if a parallel download runs faster than expected.
 - Unclassified traffic uses the all-network setting. Clearing a zone override
   restores inheritance. Explicit Normal and inherited priority can differ.
 - Priority affects competition under a configured budget for that direction.

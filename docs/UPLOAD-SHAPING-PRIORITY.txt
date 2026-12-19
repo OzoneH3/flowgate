@@ -97,8 +97,8 @@ maximum full maintenance pass2811ms, successful completion gap3852ms and renewal
 span565ms; gap+span4417ms gives a conservative583ms inter-renewal headroom for
 continuously present bindings in those successful cycles. Maintenance progressed
 50->62 and77->89 cycles. These are bounded-run observations, not a continuous
-kernel trace or a guarantee under arbitrary load. The128 resource ceiling is
-retained as experimental; latency and general CPU suitability are NOT qualified.
+kernel trace or a guarantee under arbitrary load. This test used the former 128-binding limit.
+At the current 256-binding limit, latency and general CPU suitability are NOT qualified.
 No smaller production-safe capacity has been established by this test.
 
 Closing8 bindings reduced coverage to120. An uncapped UDP socket reused a closed

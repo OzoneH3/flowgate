@@ -59,7 +59,7 @@ object identity or operational failure. No further renewal/mutation is attempted
 except verified cleanup. Active never substitutes for a firewall permission.
 
 Bounds / failure behavior
-128 bindings;16 concurrent classes, monotonically allocated IDs1..65533 with
+256 socket bindings across all applications, 16 concurrent classes, monotonically allocated IDs1..65533 with
 no class-ID recycling until a clean instance restart. The daemon adapter rotates
 a fully exhausted generation through verified cleanup and fresh discovery. A configured cap applies across its bindings.
 Every kernel binding and the controller heartbeat have a five-second monotonic

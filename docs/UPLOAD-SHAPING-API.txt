@@ -122,7 +122,8 @@ returned coverage state rather than make authority decisions from local clocks. 
 status is observed; the cached observation is never advertised indefinitely.
 
 Bounds and failure handling
-128 bindings/hints;16 concurrent classes; max4096 retained discovery rows; finite helper
+256 socket bindings across all applications, 128 pending hints, 16 concurrent
+classes, at most 4096 retained discovery rows and finite helper
 command deadlines. IDs1..65533 are monotonically allocated and never reused in
 one generation, even after retirement, so an old queued priority cannot name a
 new application's class. The former16-generation lifetime restriction is gone.

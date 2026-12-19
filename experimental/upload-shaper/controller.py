@@ -20,7 +20,7 @@ import sys
 import time
 
 MAX_APPS = 16
-MAX_BINDINGS = 128
+MAX_BINDINGS = 256  # Must match FG_MAX_BINDINGS in binding_limits.h.
 MIN_RATE = 1_000_000
 MAX_RATE = 1_000_000_000
 # Reserved class minors in both trees (application ids are 1..MAX_APP_MINOR).
