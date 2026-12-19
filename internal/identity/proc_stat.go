@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"unicode"
 
 	"golang.org/x/sys/unix"
 )
@@ -64,10 +65,21 @@ func parseProcStat(data []byte) (procStatRecord, error) {
 	if end < 0 {
 		return procStatRecord{}, errors.New("process stat unavailable")
 	}
-	fields := bytes.FieldsSeq(data[end+2:])
+	// FieldsSeq can make the read buffer escape through its yield callback.
+	// Keep its Unicode whitespace semantics and copy only returned fields.
+	data = data[end+2:]
 	record := procStatRecord{}
-	column := 0
-	for field := range fields {
+	for column := 0; len(data) > 0; column++ {
+		data = bytes.TrimLeftFunc(data, unicode.IsSpace)
+		if len(data) == 0 {
+			break
+		}
+		n := bytes.IndexFunc(data, unicode.IsSpace)
+		if n < 0 {
+			n = len(data)
+		}
+		field := data[:n]
+		data = data[n:]
 		switch column {
 		case 0:
 			record.zombie = len(field) == 1 && field[0] == 'Z'
@@ -77,7 +89,6 @@ func parseProcStat(data []byte) (procStatRecord, error) {
 			record.start = string(field)
 			return record, nil
 		}
-		column++
 	}
 	return procStatRecord{}, errors.New("short process stat")
 }

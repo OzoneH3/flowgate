@@ -120,3 +120,21 @@ func BenchmarkFreshProcessStat(b *testing.B) {
 		})
 	}
 }
+
+func TestProcStatFieldBoundaries(t *testing.T) {
+	for _, sep := range []string{" ", "  ", "\t", "\u00a0", "\u3000\n", "\u2007 \v", "\r\f"} {
+		for _, suffix := range []string{"", " " + strings.Repeat("x", 1300), "\xff"} {
+			s := "9 (name ) with\n) " + sep + "Z" + sep + "31" + strings.Repeat(sep+"0", 17) + sep + "9876" + suffix
+			for i := range len(s) + 1 {
+				if i > 100 && i < len(s)-2 {
+					continue
+				}
+				got, err := parseProcStat([]byte(s[:i]))
+				want, oldErr := legacyStat([]byte(s[:i]))
+				if got != want || (err != nil) != (oldErr != nil) {
+					t.Fatalf("prefix %d, separator %q: %+v %v, want %+v %v", i, sep, got, err, want, oldErr)
+				}
+			}
+		}
+	}
+}
