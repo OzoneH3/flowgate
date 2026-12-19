@@ -56,6 +56,7 @@ let version = 1,
   refuse = false,
   drop = false,
   holdStatus = false;
+let enforcement;
 const pendingStatus = [];
 function status() {
   return {
@@ -65,6 +66,7 @@ function status() {
     interface: 'synthetic0',
     status: caps.some(c => !c.stored_only) ? 'Partial' : 'Disabled',
     configured_caps: caps,
+    enforcement,
     coverage_valid_for_ms: 10000,
     kernel: {
       bindings: caps.filter(c => c.application === appIdentity.key).map((c) => ({
@@ -564,6 +566,25 @@ try {
   assert(await page.locator('#uploadRemove').isDisabled());
   assert.equal(writes().length, 6);
   await close();
+  readOnly = false;
+  caps = [{uid:1000, application:appIdentity.key, bits_per_second:0, download_bits_per_second:33554432}];
+  const limit = { ...caps[0], direction:'download', configured_bps:33554432, class_ceiling_bps:33554432,
+    known_eligible:164, covered:164, pending:0, uncovered:0, unsupported:0, state:'Active' };
+  enforcement = {version:1, valid_for_ms:995, limits:[limit], used:164, available:1884};
+  version++;
+  await wait(async () => await slot('download').getAttribute('data-enforcement') === 'Active', 'coverage');
+  await open('download');
+  Object.assign(limit,{state:'Partial',covered:128,uncovered:36,reason:'Binding capacity reached'});
+  const notice = page.locator('#limitEnforcementNotice');
+  await wait(async () => (await notice.innerText()).includes('36 of 164'), 'gap notice');
+  await wait(async () => {
+    const rect = await popup.boundingBox();
+    return rect && rect.y >= 0 && rect.y + rect.height <= 720;
+  }, 'late coverage notice fits the viewport');
+  Object.assign(limit,{state:'Active',covered:164,uncovered:0,reason:''});
+  await wait(async () => await notice.isHidden(), 'coverage recovers');
+  await close();
+  assert.equal(writes().length, 6);
   assert.equal(evidence.errors.length, 0);
   evidence.pass = true;
 } catch (e) {

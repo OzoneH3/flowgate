@@ -292,9 +292,13 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
   d.append(actions,notice,details);document.body.append(d);anchor?.setAttribute('aria-expanded','true');
   const bounds=anchor?.getBoundingClientRect() || {left:8,top:8,bottom:8};
   const place=()=>{const current=anchor?.isConnected?anchor.getBoundingClientRect():bounds;const pos=popupPosition(current,d.offsetWidth,d.offsetHeight,{width:innerWidth,height:innerHeight});d.style.left=pos.left+'px';d.style.top=pos.top+'px';};
+  // The initial read and later coverage changes can add or remove a
+  // warning after the popup has already been anchored near a window edge.
+  const layout = new ResizeObserver(place);
+  layout.observe(d);
   technical.ontoggle = place;
   const reveal=()=>{details.hidden=false;detailsButton.setAttribute('aria-expanded','true');place();};
-  const dismiss=()=>{d.remove();anchor?.setAttribute('aria-expanded','false');document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',escape,true);window.removeEventListener('resize',place);if(dismissPopup===dismiss)dismissPopup=undefined;if(anchor?.isConnected)anchor.focus({preventScroll:true});};
+  const dismiss=()=>{layout.disconnect();d.remove();anchor?.setAttribute('aria-expanded','false');document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',escape,true);window.removeEventListener('resize',place);if(dismissPopup===dismiss)dismissPopup=undefined;if(anchor?.isConnected)anchor.focus({preventScroll:true});};
   const outside=(e:PointerEvent)=>{if(!d.contains(e.target as Node)&&!anchor?.contains(e.target as Node))dismiss();};
   const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){if(units.matches(':open'))return;e.preventDefault();e.stopPropagation();dismiss();}};
   dismissPopup=dismiss;document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',escape,true);window.addEventListener('resize',place);close.onclick=dismiss;
