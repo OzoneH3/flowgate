@@ -4,6 +4,7 @@ Socket binding is shaping accounting, NEVER permission authority.
 """
 import argparse
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -521,6 +522,42 @@ def validate_activation_topology(result, host_trial):
     if host_trial and result['topology'] not in NIC_TOPOLOGIES:
         raise ValueError('Unsupported: host trial requires a direct single-queue NIC with a restorable default root')
 
+MAX_RECORD = 65536
+MAX_SETUP_LOG = 64 * (MAX_RECORD + 66)
+
+
+def setup_frame(payload):
+    # A complete, independently verifiable snapshot, never a relative delta.
+    return hashlib.sha256(payload).hexdigest().encode() + b' ' + payload + b'\n'
+
+
+def owner_record(raw):
+    # Stable and legacy journals are single JSON objects. During initial
+    # installation only, fsync each checkpoint on the same durable inode.
+    if raw.startswith(b'{'):
+        if len(raw) > MAX_RECORD:
+            raise ValueError('oversized ownership record')
+        return json.loads(raw)
+    if len(raw) > MAX_SETUP_LOG:
+        raise ValueError('oversized setup journal')
+    previous = None
+    # A torn final append has no newline. No operation depending on that
+    # intent could have started before its successful sync.
+    for frame in raw.split(b'\n')[:-1]:
+        digest, sep, payload = frame.partition(b' ')
+        if (not sep or len(payload) > MAX_RECORD or
+                hashlib.sha256(payload).hexdigest().encode() != digest):
+            raise ValueError('damaged ownership checkpoint')
+        current = json.loads(payload)
+        if current.get('pending_setup') is not True or (previous and
+                current['token'] != previous['token']):
+            raise ValueError('mixed setup generation')
+        previous = current
+    if not previous:
+        raise ValueError('missing setup checkpoint')
+    return previous
+
+
 class Controller:
     def __init__(self, args):
         self.args = args
@@ -578,6 +615,7 @@ class Controller:
         self.restore_txqlen = self.link['txqlen'] if self.compatibility['topology'] == 'single-queue-default-pfifo_fast' else None
         self.class_source = getattr(self, 'class_source', 'tc')
         self.token = secrets.token_hex(16)
+        self._setup_file = None
         self.major = 0x100 + secrets.randbelow(0xfe00)
         # Download adapter: one owned IFB per generation with its own HTB major.
         self.dl_major = ((self.major - 0x100 + 1 + secrets.randbelow(0xfdff)) % 0xfe00) + 0x100
@@ -833,13 +871,40 @@ class Controller:
                 'restore_txqlen': getattr(self, 'restore_txqlen', None),
                 'class_source': getattr(self, 'class_source', 'tc'),
                 'link_identity': {k: self.link.get(k) for k in ('ifindex','address','parentbus','parentdev','link_type')}}
+        payload = json.dumps(data, separators=(',', ':')).encode()
+        if len(payload) > MAX_RECORD:
+            raise RuntimeError('ownership record exceeds recovery bound')
+        pending = data['pending_setup'] and not getattr(self, 'cleaning', False)
+        if pending:
+            payload = setup_frame(payload)
+            checkpoint = getattr(self, '_setup_file', None)
+            if checkpoint:
+                fd = os.open(self.manifest, os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW)
+                with os.fdopen(fd, 'ab', buffering=0) as f:
+                    st = os.fstat(fd)
+                    if ((st.st_dev, st.st_ino, st.st_size) != checkpoint or
+                            st.st_size + len(payload) > MAX_SETUP_LOG):
+                        raise RuntimeError('setup journal changed or exhausted')
+                    if f.write(payload) != len(payload):
+                        raise RuntimeError('short setup checkpoint')
+                    os.fsync(fd)
+                    self._setup_file = (st.st_dev, st.st_ino, st.st_size + len(payload))
+                return
         p = self.state / 'owner.new'
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
-            with os.fdopen(fd, 'w') as f:
-                json.dump(data, f); f.flush(); os.fsync(f.fileno())
+            with os.fdopen(fd, 'wb') as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(fd)
+                st = os.fstat(fd)
             os.replace(p, self.manifest)
-            fd = os.open(self.state, os.O_DIRECTORY); os.fsync(fd); os.close(fd)
+            fd = os.open(self.state, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            self._setup_file = (st.st_dev, st.st_ino, st.st_size) if pending else None
         finally:
             p.unlink(missing_ok=True)
 
@@ -1041,9 +1106,9 @@ class Controller:
 
     def reconcile(self):
         st = self.manifest.lstat()
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o077 or st.st_size > 65536:
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o077 or st.st_size > MAX_SETUP_LOG or st.st_nlink != 1:
             raise ValueError('invalid owner journal')
-        d = json.loads(self.manifest.read_text())
+        d = owner_record(self.manifest.read_bytes())
         self.class_source = d.get('class_source', 'tc')
         if self.class_source not in ('tc', 'rtnetlink'):
             raise ValueError('invalid traffic-control class journal format')

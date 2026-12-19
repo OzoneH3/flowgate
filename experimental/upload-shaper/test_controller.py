@@ -444,7 +444,7 @@ class ModelTests(unittest.TestCase):
             for step in (['class', 'add', 'dev', 'eth0', 'classid', '123:fff0'], None):
                 doc['setup_step'] = step
                 c.manifest.write_text(json.dumps(doc)); (c.state / 'owner.new').write_text('uncommitted')
-                fake_stat = types.SimpleNamespace(st_mode=0o100600, st_uid=0, st_size=1024)
+                fake_stat = types.SimpleNamespace(st_mode=0o100600, st_uid=0, st_size=1024, st_nlink=1)
                 with patch.object(Path, 'lstat', return_value=fake_stat):
                     with self.assertRaisesRegex(RuntimeError, 'preserving resources'):
                         c.reconcile()
@@ -1329,3 +1329,43 @@ class PipelinedRenewalTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'incomplete socket'):
             c.tick()
         c.k.assert_not_called()
+
+class DurableSetupTests(unittest.TestCase):
+    def test_interruption_before_and_after_every_write(self):
+        raw = b''
+        previous = None
+        for step in range(40):
+            state = dict(token='a', pending_setup=True, setup_step=step)
+            frame = m1.setup_frame(json.dumps(state).encode())
+            if previous:
+                for cut in (0, 1, 64, len(frame)-1):
+                    self.assertEqual(m1.owner_record(raw+frame[:cut]), previous)
+            raw += frame
+            self.assertEqual(m1.owner_record(raw), state)
+            previous = state
+        with self.assertRaises(ValueError):
+            m1.owner_record(raw.replace(b'step', b'Step'))
+        with self.assertRaises(ValueError):
+            m1.owner_record(raw + m1.setup_frame(b'{"token":"x","pending_setup":true}'))
+        self.assertEqual(m1.owner_record(b'{"schema":1}'), {'schema':1})
+
+    def test_sync_and_compact(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        with TemporaryDirectory() as d:
+            c = object.__new__(m1.Controller)
+            c.state = Path(d)
+            c.manifest = c.state/'owner.json'
+            c.token, c.major, c.pin, c.ns, c.dev, c.index = 'test', 123, 'pin', 'ns', 'dev', 99
+            c.link, c.original, c.expected, c.ids = {}, {}, {}, {}
+            c.pending_setup = True
+            with patch.object(m1.os, 'fsync', wraps=m1.os.fsync) as sync:
+                for i in range(40):
+                    c.setup_step = i
+                    c.save()
+                    self.assertEqual(m1.owner_record(c.manifest.read_bytes())['setup_step'], i)
+                self.assertEqual(sync.call_count, 41)
+                c.pending_setup = False
+                c.save()
+                self.assertEqual(sync.call_count, 43)
+                self.assertFalse(json.loads(c.manifest.read_bytes())['pending_setup'])
