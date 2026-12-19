@@ -141,7 +141,7 @@ export function refreshUpload(state:ClientState) {
   paint();
   const key=JSON.stringify([state.control.generation,state.control.connected,state.control.permissions?.role,state.control.capabilities?.includes(UPLOAD_CAPABILITY),state.control.capabilities?.includes(DOWNLOAD_CAPABILITY),state.control.capabilities?.includes(PRIORITY_CAPABILITY),state.control.capabilities?.includes(ZONE_CAPABILITY)]);
   if(key!==context){context=key;view={supported:false,writable:false,message:'Unsupported or awaiting current daemon status.'};paint();last=0;}
-  if(!state.control.connected || !state.control.capabilities?.includes(UPLOAD_CAPABILITY) || state.control.permissions?.role!=='administrator' || flight || Date.now()-last<(view.snapshot?.enforcement && view.snapshot.enabled ? 320 : 1500))return;
+  if(!state.control.connected || !state.control.capabilities?.includes(UPLOAD_CAPABILITY) || state.control.permissions?.role!=='administrator' || flight || Date.now()-last<(view.snapshot?.enforcement ? (view.snapshot.enabled ? 320 : 650) : 1500))return;
   flight=true;last=Date.now();const start=context, sent=performance.now();
   void window.flowgate.uploadStatus().then(v=>{if(start===context){adopt(v,sent);paint();}}).catch(()=>{if(start===context){view={supported:true,writable:false,message:"Upload status unavailable"};paint();}}).finally(()=>{flight=false;});
 }
