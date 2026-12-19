@@ -1691,19 +1691,35 @@ class Controller:
         self.verify()
         results = []; published = []
         try:
-            proofs = None
-            if bulk and not any(r.get('wine_proof') is not None for r in rows):
-                proofs = self.native_proofs(rows)
             counts = Counter(b['app'] for b in self.bindings.values())
+            proofs = {}
+            refused = {}
+            if bulk:
+                # A full pool can reject a request before the second proof.
+                # This fast rejection can never admit a socket. Recheck
+                # capacity in bind after the full proof for every admission.
+                native = {}
+                for i, row in enumerate(rows):
+                    if row['expected_cookie'] not in self.bindings:
+                        try:
+                            self.admit(row['expected_app'], counts)
+                        except ValueError as exc:
+                            refused[i] = str(exc)
+                            continue
+                    if row.get('wine_proof') is None:
+                        native[i] = row
+                if native:
+                    answers = self.native_proofs(list(native.values()))
+                    if answers is not None:
+                        proofs = dict(zip(native, answers, strict=True))
             for index, row in enumerate(rows):
                 if time.monotonic() - self.last_tick >= 1:
                     self.tick(retire_idle=False)
                     counts = Counter(b['app'] for b in self.bindings.values())
                 try:
-                    if proofs is None:
-                        result = self.bind(row, verified=True)
-                    else:
-                        result = self.bind(row, verified=True, proof=proofs[index], counts=counts)
+                    if index in refused:
+                        raise ValueError(refused[index])
+                    result = self.bind(row, verified=True, proof=proofs.get(index), counts=counts)
                     published.append(row['expected_cookie'])
                 except (ValueError, KeyError) as exc:
                     result = {'cookie': row['expected_cookie'], 'error': str(exc)}

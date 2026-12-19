@@ -1275,3 +1275,21 @@ class BindingRouteFreshnessTests(unittest.TestCase):
         self.assertEqual(len(routes),2);self.assertEqual(len(proofs),1)
         self.assertEqual(reply['bindings'][0]['cookie'],'0000000000000001')
         self.assertIn('selected interface',reply['bindings'][1]['error'])
+
+class BulkAdmissionTests(unittest.TestCase):
+    def test_reserved_apps_and_mixed_proof_alignment(self):
+        c = object.__new__(m1.Controller)
+        c.bindings = {str(n): {'app': 'big'} for n in range(m1.PER_APP)}
+        c.last_tick = time.monotonic()
+        c.verify = lambda: None
+        seen = []
+        c.native_proofs = lambda rows: [r['expected_cookie'] for r in rows]
+        def bind(row, **kw):
+            seen.append((row['expected_cookie'], kw['proof']))
+            return {'cookie': row['expected_cookie']}
+        c.bind = bind
+        rows = [dict(expected_app=app, expected_cookie=app) for app in ('big','a','wine','b')]
+        rows[2]['wine_proof'] = {'fixture': True}
+        result = c.bind_many({'op': 'bind_group', 'bindings': rows})
+        self.assertIn('capacity', result['bindings'][0]['error'])
+        self.assertEqual(seen, [('a','a'), ('wine',None), ('b','b')])
