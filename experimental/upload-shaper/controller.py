@@ -335,19 +335,32 @@ class KernelWorker:
         p.stdout.close()
 
     def call(self, op, pin, *args):
-        words = list(map(str, (op, pin, *args)))
-        if any(not re.fullmatch(r'[A-Za-z0-9_./:-]+', w) for w in words):
-            raise RuntimeError('invalid kernel worker argument')
-        wire = (' '.join(words) + '\n').encode()
-        if len(wire) >= (65536 if op == 'prove' else 1024):
-            raise RuntimeError('kernel worker input bound')
+        return self.exchange([(op, pin, *args)])[0]
+
+    def exchange(self, requests):
+        # Private serial workers still validate every line and emit one
+        # completion marker per operation. Bound both pipe directions.
+        if not 1 <= len(requests) <= 64:
+            raise RuntimeError('invalid worker group')
+        frames = []
+        for request in requests:
+            words = list(map(str, request))
+            if any(not re.fullmatch(r'[A-Za-z0-9_./:-]+', w) for w in words):
+                raise RuntimeError('invalid kernel worker argument')
+            if len(requests) > 1 and words[0] not in ('exists', 'bind'):
+                raise RuntimeError('unsupported worker group')
+            frame = (' '.join(words) + '\n').encode()
+            if len(frame) >= (65536 if words[0] == 'prove' else 1024):
+                raise RuntimeError('kernel worker input bound')
+            frames.append(frame)
+        wire = b''.join(frames)
         deadline = time.monotonic() + self.timeout
         try:
             if self.process is None:
                 self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
             p = self.process
-            if op == 'prove':
+            if len(wire) > 4096 or len(frames) > 1:
                 # Larger than PIPE_BUF. Bound writing by the same RPC deadline.
                 os.set_blocking(p.stdin.fileno(), False)
                 with selectors.DefaultSelector() as sel:
@@ -360,6 +373,7 @@ class KernelWorker:
             elif p.poll() is not None or p.stdin.write(wire) != len(wire):
                 raise RuntimeError('kernel worker exited or short write')
             data = b''
+            results = []
             with selectors.DefaultSelector() as sel:
                 sel.register(p.stdout, selectors.EVENT_READ)
                 while True:
@@ -372,12 +386,18 @@ class KernelWorker:
                     data += part
                     if len(data) > 2 * 1024 * 1024:
                         raise RuntimeError('kernel worker output bound')
-                    if b'\x1e' in data:
+                    while b'\x1e' in data:
                         payload, ack = data.split(b'\x1e', 1)
-                        if ack == b'OK\n':
-                            return payload.decode()
-                        if not b'OK\n'.startswith(ack):
+                        if len(ack) < 3 and b'OK\n'.startswith(ack):
+                            break
+                        if not ack.startswith(b'OK\n'):
                             raise RuntimeError('invalid kernel worker completion')
+                        results.append(payload.decode())
+                        data = ack[3:]
+                        if len(results) == len(frames):
+                            if data:
+                                raise RuntimeError('trailing worker output')
+                            return results
         except BaseException:
             self.close()
             raise
@@ -848,7 +868,7 @@ class Controller:
             raise RuntimeError('Unsupported: traffic-control objects changed; refusing mutation')
         if self.ids is not None and json.loads(self.k('ids')) != self.ids:
             raise RuntimeError('Unsupported: kernel object identity changed')
-        if getattr(self, 'ifb_index', None) is not None and not getattr(self, 'cleaning', False) and self.ifb_link() is None:
+        if getattr(self, 'ifb_index', None) is not None and not getattr(self, 'cleaning', False) and 'ifb' not in actual:
             raise RuntimeError('Unsupported: owned IFB disappeared')
         if getattr(self, 'pending_setup', False):
             self.verify_ul_checkpoint(actual)
@@ -1780,20 +1800,46 @@ class Controller:
         live = {}
         # Complete all reads before renewing anything: a failed pass must not
         # silently extend only a prefix of the bindings.
-        for c, b in list(self.bindings.items()):
+        items = list(self.bindings.items())
+        for i in range(0, len(items), 64):
+            group = items[i:i+64]
+            if len(group) < 8:
+                for c, b in group:
+                    live[c] = (not b.get('wine') or time.monotonic_ns() < b['wine_until_ns']) and self.exists(b['descriptor'])
+            else:
+                if getattr(self, 'socket_worker', None) is None:
+                    self.socket_worker = KernelWorker([str(self.base / 'probe'), 'serve-sockets'])
+                replies = self.socket_worker.exchange([
+                    ('exists', json.dumps(b['descriptor'], separators=(',', ':')).encode().hex())
+                    for _, b in group])
+                if len(replies) != len(group) or any(v not in ('true\n', 'false\n') for v in replies):
+                    raise RuntimeError('incomplete socket verification group')
+                for (c, b), v in zip(group, replies):
+                    live[c] = v == 'true\n' and (not b.get('wine') or time.monotonic_ns() < b['wine_until_ns'])
             if time.monotonic() - start > 2:
                 raise RuntimeError('socket existence pass time budget exceeded')
-            live[c] = (not b.get('wine') or time.monotonic_ns() < b['wine_until_ns']) and self.exists(b['descriptor'])
         self.existence_pass_ms = int((time.monotonic() - start) * 1000)
         self.existence_queries = len(live)
         renewal_start = time.monotonic()
-        for c, b in list(self.bindings.items()):
-            if not live[c]:
-                self.k('del', c); del self.bindings[c]
-            else:
-                if not b.get('wine'):
-                    self.publish_binding(c, b, self.class_ids(b['app'], b.get('zone', '')))
-                self.apps[b['app']]['idle_since'] = time.monotonic()
+        for i in range(0, len(items), 64):
+            updates = []
+            for c, b in items[i:i+64]:
+                if not live[c]:
+                    self.k('del', c)
+                    del self.bindings[c]
+                else:
+                    if not b.get('wine'):
+                        ids = self.class_ids(b['app'], b.get('zone', ''))
+                        if len(items) < 8:
+                            self.publish_binding(c, b, ids)
+                        else:
+                            updates.append(('bind', self.pin, c, *ids))
+                    self.apps[b['app']]['idle_since'] = time.monotonic()
+            if updates:
+                if getattr(self, 'kernel_worker', None) is None:
+                    self.kernel_worker = KernelWorker([str(self.base / 'kernel'), 'serve'])
+                if self.kernel_worker.exchange(updates) != [''] * len(updates):
+                    raise RuntimeError('incomplete binding renewal group')
         if retire_idle:
             for app, a in list(self.apps.items()):
                 if time.monotonic() - a['idle_since'] > 10:

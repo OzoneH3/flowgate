@@ -1303,3 +1303,29 @@ class BulkAdmissionTests(unittest.TestCase):
         rows = [dict(expected_app='a', expected_cookie=str(i)) for i in range(2)]
         with self.assertRaisesRegex(RuntimeError, 'invalid native proof count'):
             c.bind_many({'op': 'bind_group', 'bindings': rows})
+
+class PipelinedRenewalTests(unittest.TestCase):
+    def test_strict_worker_completion(self):
+        import sys
+        for count in (0, 7, 8):
+            w = m1.KernelWorker([sys.executable, '-c', f'import sys;sys.stdout.buffer.write(b"true\\n\\x1eOK\\n"*{count})'])
+            try:
+                calls = [('exists', '00')] * 8
+                if count == 8:
+                    self.assertEqual(w.exchange(calls), ['true\n'] * 8)
+                else:
+                    with self.assertRaises(RuntimeError):
+                        w.exchange(calls)
+            finally:
+                w.close()
+
+    def test_partial_group_does_not_renew_even_first_group(self):
+        from unittest.mock import Mock
+        c = object.__new__(m1.Controller)
+        c.bindings = {i: {'descriptor': {}} for i in range(72)}
+        c.compatibility = {'topology': 'veth-noqueue'}
+        c.verify, c.k, c.socket_worker = Mock(), Mock(), Mock()
+        c.socket_worker.exchange.side_effect = [['true\n'] * 64, ['true\n'] * 7]
+        with self.assertRaisesRegex(RuntimeError, 'incomplete socket'):
+            c.tick()
+        c.k.assert_not_called()
