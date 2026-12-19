@@ -60,12 +60,25 @@ func (m *Manager) beginSweep(rows []identity.Socket, version uint64) {
 	tr.lost = false
 	kept := map[string]observation{}
 	for _, s := range rows {
-		if o, ok := tr.known[s.Cookie]; ok {
+		// TIME_WAIT may retain a cookie after the file and all holders are gone.
+		if o, ok := tr.known[s.Cookie]; ok && s.Inode != 0 {
 			kept[s.Cookie] = o
 		}
 	}
 	tr.known = kept
 }
+
+// An acknowledged publication becomes kernel evidence. Do not retain it
+// as a pending request if the socket later closes. A new hint or census
+// can only re-admit the generation through another complete proof.
+func (m *Manager) settleBindings(bindings []Binding) {
+	for _, b := range bindings {
+		if b.Covered {
+			delete(m.tracking.known, b.Cookie)
+		}
+	}
+}
+
 func (m *Manager) completeSweep(version uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -174,6 +187,9 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			case k == nil || k.ProofBatch == 0:
 				e.State = "Unknown"
 				e.Reason = "No coverage evidence"
+			case s.CoverageExpired:
+				e.State = "Unknown"
+				e.Reason = "Binding observation expired"
 			case e.Outside > e.Pending || e.Unsupported > 0:
 				e.State = "Partial"
 				if e.Reason == "" {
@@ -184,7 +200,7 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 				e.Reason = "Incomplete socket discovery"
 			case tr.completed.IsZero() || e.Pending > 0 || tr.sweeping && tr.duration == 0:
 				e.State = "Applying"
-			case s.CoverageExpired || s.Verification != "fresh" || now.Sub(tr.completed) > 2500*time.Millisecond:
+			case s.Verification != "fresh" || now.Sub(tr.completed) > 2500*time.Millisecond:
 				e.State = "Unknown"
 				e.Reason = "Verification or discovery stale"
 			case tr.unidentified > 0:

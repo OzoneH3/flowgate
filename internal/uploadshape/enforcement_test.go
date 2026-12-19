@@ -58,3 +58,17 @@ func TestCoverageNeedsLiveClassAndCompleteDiscovery(t *testing.T) {
 	m.snap.InterfacePending = true
 	check("Unavailable")
 }
+
+func TestRetirementDoesNotResurrectPendingRequests(t *testing.T) {
+	m := newManager(Options{})
+	rows := censusRows(3)
+	for _, s := range rows {
+		m.remember(s.Cookie, observation{app: "0:a", protocol: "tcp"})
+	}
+	m.settleBindings([]Binding{{Cookie: rows[0].Cookie, Covered: true}})
+	rows[1].Inode = 0
+	m.beginSweep(rows, 1)
+	if len(m.tracking.known) != 1 || m.tracking.known[rows[2].Cookie].app != "0:a" {
+		t.Fatal(m.tracking.known)
+	}
+}

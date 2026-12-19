@@ -894,6 +894,7 @@ func (m *Manager) run() {
 		}
 		m.mu.Lock()
 		m.boundCookies = bound
+		m.settleBindings(ks.Bindings)
 		m.snap.Kernel = &ks
 		m.sampleStart = sampleStart
 		m.sampleReceived = sampleReceived
