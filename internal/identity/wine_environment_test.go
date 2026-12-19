@@ -138,14 +138,7 @@ func TestWineLiteralPrefixRequiresIndependentInspection(t *testing.T) {
 	prefix := t.TempDir()
 	child := exec.Command("cat")
 	child.Env = []string{"WINEPREFIX=" + prefix}
-	input, err := child.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := child.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { input.Close(); child.Wait() }()
+	readyCat(t, child)
 	p, err := Inspect(child.Process.Pid)
 	if err != nil || p.Application.Prefix != "" {
 		t.Fatal(p.Application, err)
