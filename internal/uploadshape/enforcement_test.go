@@ -98,3 +98,16 @@ func TestIndependentStatusTables(t *testing.T) {
 		t.Fatal("snapshot aliases published status")
 	}
 }
+
+func TestNewSweepCannotClearPriorGapUntilCompletion(t *testing.T) {
+	m := newManager(Options{})
+	m.tracking.unidentified = 1
+	m.beginSweep(nil, 1)
+	if !m.tracking.previousGap {
+		t.Fatal("gap cleared on start")
+	}
+	m.completeSweep(1)
+	if m.tracking.previousGap {
+		t.Fatal("gap persisted after successful census")
+	}
+}

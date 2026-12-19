@@ -31,6 +31,8 @@ type CoverageReport struct {
 	Unidentified int           `json:"unidentified_candidates"`
 	Used         int           `json:"used"`
 	Available    int           `json:"available"`
+	PerApp       int           `json:"per_app_capacity,omitempty"`
+	Reserved     int           `json:"reserved_per_app,omitempty"`
 	Rows         []Enforcement `json:"limits"`
 }
 type observation struct {
@@ -43,6 +45,7 @@ type tracking struct {
 	unidentified       int
 	lost               bool
 	sweeping           bool
+	previousGap        bool
 }
 
 // Keep evidence through a retry. Drop retired cookies only after an entire
@@ -54,6 +57,7 @@ func (m *Manager) beginSweep(rows []identity.Socket, version uint64) {
 		return
 	}
 	tr := &m.tracking
+	tr.previousGap = tr.lost || tr.unidentified > 0
 	tr.sweeping = true
 	tr.started = time.Now()
 	tr.unidentified = 0
@@ -90,6 +94,7 @@ func (m *Manager) completeSweep(version uint64) {
 		tr.completed = time.Now()
 		tr.duration = tr.completed.Sub(tr.started).Milliseconds()
 		tr.sweeping = false
+		tr.previousGap = false
 	}
 }
 func (m *Manager) note(q map[string]any, version uint64, reason string) {
@@ -123,6 +128,7 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 	tr := &m.tracking
 	r := &CoverageReport{Version: 1, ReconcileMS: tr.duration, Unidentified: tr.unidentified, Rows: []Enforcement{}}
 	if k != nil {
+		r.PerApp, r.Reserved = k.PerAppCapacity, k.ReservedPerApp
 		r.Used = len(k.Bindings)
 		r.Available = max(0, k.BindingCapacity-r.Used)
 		if s.VerificationAgeMillis != nil && !s.CoverageExpired && s.Verification == "fresh" && !tr.completed.IsZero() {
@@ -141,6 +147,7 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			}
 			e := Enforcement{UID: c.UID, Application: c.Application, Scope: c.Scope, Direction: dir, Configured: rate}
 			app := c.key()
+			unknownZone := false
 			if k != nil && !c.StoredOnly {
 				for _, b := range k.Bindings {
 					if b.App != app || c.Scope != "" && c.Scope != b.Zone {
@@ -157,6 +164,10 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 				}
 				for cookie, o := range tr.known {
 					if o.app != app || m.boundCookies[cookie] || c.Scope != "" && o.zone != "" && c.Scope != o.zone {
+						continue
+					}
+					if o.zone == "" && c.Scope != "" {
+						unknownZone = true
 						continue
 					}
 					if down && o.protocol != "tcp" {
@@ -200,7 +211,10 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 				if e.Reason == "" {
 					e.Reason = "Socket outside verified class or unsupported direction"
 				}
-			case tr.lost || s.DiscoverySnapshot.Incomplete:
+			case unknownZone:
+				e.State = "Unknown"
+				e.Reason = "Connection zone not established"
+			case tr.previousGap || tr.lost || s.DiscoverySnapshot.Incomplete:
 				e.State = "Unknown"
 				e.Reason = "Incomplete socket discovery"
 			case tr.completed.IsZero() || e.Pending > 0:
