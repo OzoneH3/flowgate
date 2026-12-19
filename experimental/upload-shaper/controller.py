@@ -558,6 +558,25 @@ def owner_record(raw):
     return previous
 
 
+def parents_for(classes, qdiscs):
+    if len(classes) > MAX_APPS + 3:
+        raise RuntimeError('Unsupported: class inspection bound exceeded')
+    parents = [c.get('handle', '') for c in classes]
+    roots = [q.get('handle', '') for q in qdiscs if q.get('root') and q.get('kind') == 'htb']
+    if len(roots) > 1:
+        raise RuntimeError('Unsupported: multiple classful roots')
+    # TC_H_ROOT and an HTB major parent are distinct filter hooks.
+    # Inspect both; a filter at major: is not reported by `show root`.
+    parents += [p for p in roots if p not in parents]
+    if (any(not re.fullmatch(r'[0-9a-fA-F]+:[0-9a-fA-F]*', p) for p in parents)
+            or len(set(parents)) != len(parents)):
+        raise RuntimeError('Unsupported: unrecognized class identity')
+    return parents
+
+class AdapterUnavailable(RuntimeError):
+    pass
+
+
 class Controller:
     def __init__(self, args):
         self.args = args
@@ -577,7 +596,21 @@ class Controller:
             raise ValueError('private state directory mode0700 required')
         self.lock = os.open(self.state / 'lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.link = self.get_link()
+        self.manifest = self.state / 'owner.json'
+        try:
+            self.link = self.get_link()
+        except RuntimeError:
+            if not self.manifest.exists():
+                raise
+            try:
+                self.retire_missing_adapter()
+            finally:
+                if getattr(self, 'kernel_worker', None):
+                    self.kernel_worker.close()
+            if getattr(args, 'cleanup_only', False):
+                self.closed = True
+                return
+            raise RuntimeError('Adapter removed. Owned resources retired. Select a verified adapter before restarting shaping.')
         self.index = self.link['ifindex']
         self.mtu = self.link['mtu']
         self.apps = {}
@@ -689,7 +722,10 @@ class Controller:
         return self.kernel_worker.call(op, self.pin, *args)
 
     def get_link(self):
-        return json.loads(self.call('ip', '-d', '-j', 'link', 'show', 'dev', self.dev))[0]
+        try:
+            return json.loads(self.call('ip', '-d', '-j', 'link', 'show', 'dev', self.dev))[0]
+        except RuntimeError as err:
+            raise AdapterUnavailable(f'Adapter {self.dev} unavailable: {err}') from err
 
     def exists(self, descriptor):
         # Fresh generation existence, never ownership/permission authority.
@@ -740,20 +776,6 @@ class Controller:
                     ('filter', 'show', 'dev', self.dev, 'ingress'),
                     ('filter', 'show', 'dev', self.dev, 'root')]
         nic = self.link.get('linkinfo', {}).get('info_kind') != 'veth'
-        def parents_for(classes, qdiscs):
-            if len(classes) > MAX_APPS + 3:
-                raise RuntimeError('Unsupported: class inspection bound exceeded')
-            parents = [c.get('handle', '') for c in classes]
-            roots = [q.get('handle', '') for q in qdiscs if q.get('root') and q.get('kind') == 'htb']
-            if len(roots) > 1:
-                raise RuntimeError('Unsupported: multiple classful roots')
-            # TC_H_ROOT and an HTB major parent are distinct filter hooks.
-            # Inspect both; a filter at major: is not reported by `show root`.
-            parents += [p for p in roots if p not in parents]
-            if (any(not re.fullmatch(r'[0-9a-fA-F]+:[0-9a-fA-F]*', p) for p in parents)
-                    or len(set(parents)) != len(parents)):
-                raise RuntimeError('Unsupported: unrecognized class identity')
-            return parents
         # Expected classes select query targets, never supply observed evidence.
         # A successful finite process is required; fresh class equality below
         # proves that every actual parent was queried. Dumps are not atomic.
@@ -780,17 +802,21 @@ class Controller:
                     if fs:
                         out['class_filters'].append({'parent': parent, 'filters': fs})
         if getattr(self, 'ifb', None) and self.ifb_link() is not None:
-            rows = self.query_tc([('qdisc', 'show', 'dev', self.ifb), ('class', 'show', 'dev', self.ifb),
-                                  ('filter', 'show', 'dev', self.ifb, 'root'),
-                                  ('filter', 'show', 'dev', self.ifb, 'ingress'),
-                                  ('filter', 'show', 'dev', self.ifb, 'egress')])
-            rows[1] = [x for x in rows[1] if x.get('class') != 'fq_codel']
-            parents = parents_for(rows[1], rows[0])
-            filters = self.query_tc([('filter', 'show', 'dev', self.ifb, 'parent', p) for p in parents]) if parents else []
-            out['ifb'] = {'qdiscs': rows[0], 'classes': [x for x in rows[1] if x.get('class') != 'fq_codel'],
-                          'root_filters': rows[2], 'ingress': rows[3], 'egress': rows[4],
-                          'class_filters': [{'parent': p, 'filters': f} for p, f in zip(parents, filters) if f]}
+            out['ifb'] = self.ifb_topology()
         return out
+
+    def ifb_topology(self):
+        rows = self.query_tc([('qdisc', 'show', 'dev', self.ifb), ('class', 'show', 'dev', self.ifb),
+                              ('filter', 'show', 'dev', self.ifb, 'root'),
+                              ('filter', 'show', 'dev', self.ifb, 'ingress'),
+                              ('filter', 'show', 'dev', self.ifb, 'egress')])
+        rows[1] = [x for x in rows[1] if x.get('class') != 'fq_codel']
+        parents = parents_for(rows[1], rows[0])
+        filters = self.query_tc([('filter', 'show', 'dev', self.ifb, 'parent', p) for p in parents]) if parents else []
+        return {'qdiscs': rows[0], 'classes': [x for x in rows[1] if x.get('class') != 'fq_codel'],
+                      'root_filters': rows[2], 'ingress': rows[3], 'egress': rows[4],
+                      'class_filters': [{'parent': p, 'filters': f} for p, f in zip(parents, filters) if f]}
+
 
     def preflight(self, topology=None):
         link = self.get_link()
@@ -1104,11 +1130,14 @@ class Controller:
             except Exception as exc:
                 raise RuntimeError('maintenance during configuration failed: ' + str(exc)) from exc
 
-    def reconcile(self):
+    def read_owner(self):
         st = self.manifest.lstat()
         if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o077 or st.st_size > MAX_SETUP_LOG or st.st_nlink != 1:
             raise ValueError('invalid owner journal')
-        d = owner_record(self.manifest.read_bytes())
+        return owner_record(self.manifest.read_bytes())
+
+    def reconcile(self):
+        d = self.read_owner()
         self.class_source = d.get('class_source', 'tc')
         if self.class_source not in ('tc', 'rtnetlink'):
             raise ValueError('invalid traffic-control class journal format')
@@ -1272,6 +1301,54 @@ class Controller:
         # TC-add recovery requires the durable detailed intent, never this
         # legacy link-creation identity check.
         return False
+
+    def require_absent(self, index, name):
+        if (os.readlink('/proc/self/ns/net') != self.ns or not index or
+                any(i == index or n == name for i, n in socket.if_nameindex())):
+            raise RuntimeError(f'Adapter {name} or index {index} still exists or was reused. Inspect ownership journal.')
+
+    def retire_missing_adapter(self):
+        # Never touch the original interface or any replacement. A failed
+        # ip command alone is not evidence that a device has gone away.
+        d = self.read_owner()
+        token = d.get('token')
+        if (d.get('schema') != 1 or d.get('pending_setup') is not False or
+                d.get('netns') != self.ns or d.get('interface') != self.dev or
+                d.get('boot_id') != Path('/proc/sys/kernel/random/boot_id').read_text().strip() or
+                not isinstance(token, str) or not re.fullmatch('[0-9a-f]{32}', token) or
+                d.get('pin') != '/sys/fs/bpf/fg-m1-' + token or d.get('ifb') != 'fgdl' + token[:8] or
+                not d.get('ifb_index') or not d.get('expected', {}).get('ifb') or
+                d.get('class_source') not in ('tc', 'rtnetlink') or
+                getattr(self, 'token', token) != token):
+            raise RuntimeError('Adapter missing. Incomplete or foreign generation. Inspect ownership journal.')
+        self.require_absent(d['ifindex'], self.dev)
+        self.token, self.pin = token, Path(d['pin'])
+        self.cleaning, self.pending_setup = True, False
+        self.class_source = d['class_source']
+        self.ifb, self.ifb_index = d['ifb'], d['ifb_index']
+        names = {'program', 'ingress', 'config', 'bindings', 'counters', 'download'}
+
+        def verify_pins():
+            if (not self.pin.is_dir() or self.pin.is_symlink() or
+                    set(os.listdir(self.pin)) != names or
+                    json.loads(self.k('ids')) != d['ids']):
+                raise RuntimeError(f'Adapter missing. Inspect BPF ownership at {self.pin}.')
+
+        verify_pins()
+        if self.ifb_link() is not None:
+            if self.ifb_topology() != d['expected']['ifb']:
+                raise RuntimeError(f'Adapter missing. Foreign topology on {self.ifb}. Inspect ownership journal.')
+            self.require_absent(d['ifindex'], self.dev)
+            if self.ifb_link() is None:
+                raise RuntimeError('IFB changed during recovery')
+            self.call('ip', 'link', 'del', 'dev', self.ifb)
+        self.require_absent(self.ifb_index, self.ifb)
+        self.require_absent(d['ifindex'], self.dev)
+        verify_pins()
+        for name in sorted(names):
+            (self.pin / name).unlink()
+        self.pin.rmdir()
+        self.manifest.unlink()
 
     def cleanup_objects(self):
         self.cleaning = True
@@ -2030,7 +2107,8 @@ class Controller:
         # Best effort on fault: stop redirecting so a vanished/foreign IFB cannot
         # drop bound traffic while leases run out. Never touches firewall state.
         try:
-            if getattr(self, 'pin', None) and (self.pin / 'download').exists():
+            if (getattr(self, 'pin', None) and (self.pin / 'download').exists() and
+                    self.ids and json.loads(self.k('ids')) == self.ids):
                 self.k('download', '0', '0', '0')
         except Exception:
             pass
@@ -2038,7 +2116,11 @@ class Controller:
     def close(self):
         if not self.closed:
             try:
-                self.cleanup_objects(); self.closed = True
+                try:
+                    self.cleanup_objects()
+                except AdapterUnavailable:
+                    self.retire_missing_adapter()
+                self.closed = True
             finally:
                 if getattr(self, 'kernel_worker', None):
                     self.kernel_worker.close()

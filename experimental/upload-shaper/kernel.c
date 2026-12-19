@@ -106,6 +106,15 @@ static int dispatch(int argc, char **argv) {
     printf("{");
     for (int i = 0; i < 6; i++) {
       int fd = map(pin, names[i]), isprog = i >= 4;
+      // Map IDs and program IDs use different number spaces.
+      char info[64], line[256];
+      snprintf(info, sizeof(info), "/proc/self/fdinfo/%d", fd);
+      FILE *file = fopen(info, "r");
+      if (!file) die("pinned fdinfo");
+      int typed = 0;
+      while (fgets(line, sizeof(line), file))
+        if (!strncmp(line, isprog ? "prog_id:" : "map_id:", isprog ? 8 : 7)) typed = 1;
+      if (ferror(file) || fclose(file) || !typed) return 2;
       struct bpf_map_info m = {0};
       struct bpf_prog_info p = {0};
       uint32_t n = isprog ? sizeof(p) : sizeof(m);

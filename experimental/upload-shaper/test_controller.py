@@ -1244,7 +1244,8 @@ class TrafficPriorityTests(unittest.TestCase):
         self.assertEqual(leaf[0][leaf[0].index('memory_limit') + 1], str(m1.queue_bytes(4_000_000, 1500, 0)))
         calls = []
         c.pin = Path('/nonexistent'); c.withdraw_download()
-        w = object.__new__(m1.Controller); w.pin = Path('/'); w.k = lambda *a: calls.append(a)
+        w = object.__new__(m1.Controller); w.pin = Path('/'); w.ids = {'download': 1}
+        w.k = lambda *a: json.dumps(w.ids) if a == ('ids',) else calls.append(a)
         import unittest.mock as um
         with um.patch.object(m1.Path, 'exists', return_value=True):
             w.withdraw_download()
@@ -1369,3 +1370,26 @@ class DurableSetupTests(unittest.TestCase):
                 c.save()
                 self.assertEqual(sync.call_count, 43)
                 self.assertFalse(json.loads(c.manifest.read_bytes())['pending_setup'])
+
+class LostAdapterTests(unittest.TestCase):
+    def test_namespace_rename_and_reuse(self):
+        from unittest.mock import patch
+        c = object.__new__(m1.Controller)
+        c.ns = m1.os.readlink('/proc/self/ns/net')
+        for inventory in [[(3,'renamed')], [(4,'eth0')], [(3,'eth0')]]:
+            with patch.object(m1.socket, 'if_nameindex', return_value=inventory):
+                with self.assertRaises(RuntimeError):
+                    c.require_absent(3, 'eth0')
+        c.ns = 'other'
+        with self.assertRaises(RuntimeError):
+            c.require_absent(53, 'absent')
+
+    def test_foreign_pins_never_withdraw(self):
+        from unittest.mock import patch, Mock
+        c = object.__new__(m1.Controller)
+        c.pin = Path('/unused')
+        c.ids = {'download':1}
+        c.k = Mock(return_value='{"download":2}')
+        with patch.object(Path, 'exists', return_value=True):
+            c.withdraw_download()
+        c.k.assert_called_once_with('ids')
