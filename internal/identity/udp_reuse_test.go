@@ -473,6 +473,9 @@ func TestUDPReuseUsesFreshPortCensusAndRefusesItsErrors(t *testing.T) {
 		return append([]Socket(nil), x.sockets...), nil
 	}
 	f := udpFlow("outgoing", "192.0.2.1:41001", "198.51.100.1:443")
+	if appOf(r.Resolve(f)) != "alpha" || x.calls != 1 || queries != 0 {
+		t.Fatal("initial request needs the full resolver", x.calls, queries)
+	}
 	r.Resolve(f)
 	r.Resolve(f)
 	if queries != 2 || x.calls != 1 {
@@ -522,5 +525,30 @@ func TestUDPReuseRuntimeClassificationChangesAtFullRefresh(t *testing.T) {
 				t.Fatalf("stale runtime classification survived full re-resolution: %+v", a)
 			}
 		})
+	}
+}
+
+func TestUDPReuseEmptyStillRequiresResolution(t *testing.T) {
+	x, r := newReuseFixture()
+	x.nativeAlpha()
+	f := udpFlow("outgoing", "172.30.42.123:34429", "198.51.100.1:7770")
+	x.fail = true
+	queries := 0
+	r.Sockets = func() ([]Socket, error) {
+		queries++
+		return append([]Socket(nil), x.sockets...), nil
+	}
+	for i := 1; i <= 5; i++ {
+		if a := r.Resolve(f); a.Application != nil || x.calls != i || len(r.entries) != 0 || queries != 0 {
+			t.Fatalf("unidentified observation %d reached reuse", i)
+		}
+	}
+	x.fail = false
+	if appOf(r.Resolve(f)) != "alpha" || queries != 0 || x.calls != 6 {
+		t.Fatal("full resolution required", queries, x.calls)
+	}
+	x.sockets = nil
+	if a := r.Resolve(f); a.Application != nil || queries != 1 || x.calls != 7 {
+		t.Fatal("missing socket did not force new resolution", queries, x.calls)
 	}
 }

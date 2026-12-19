@@ -112,6 +112,26 @@ func (r *UDPAttributionReuse) resolveWith(f Flow, resolve func(Flow) (Attributio
 	if !reuseEligible(f) {
 		return resolve(f)
 	}
+	if a, ok := r.lookup(f); ok {
+		return a, true
+	}
+	a, ok := resolve(f)
+	if ok {
+		r.store(f, a)
+	}
+	return a, ok
+}
+
+// lookup probes for an existing verified native owner. An empty index
+// cannot supply one. A concurrent store can only send this request to a
+// full independent resolution. Its initial and final dumps are unchanged.
+func (r *UDPAttributionReuse) lookup(f Flow) (Attribution, bool) {
+	r.mu.Lock()
+	empty := len(r.entries) == 0
+	r.mu.Unlock()
+	if empty {
+		return Attribution{}, false
+	}
 	var sockets []Socket
 	var err error
 	if r.Sockets != nil { // explicit injected full-census provider
@@ -121,16 +141,10 @@ func (r *UDPAttributionReuse) resolveWith(f Flow, resolve func(Flow) (Attributio
 	}
 	if err == nil {
 		if current := receivers(sockets, f); len(current) == 1 {
-			if a, ok := r.reuse(f, reuseKey(f, current[0])); ok {
-				return a, true
-			}
+			return r.reuse(f, reuseKey(f, current[0]))
 		}
 	}
-	a, ok := resolve(f)
-	if ok {
-		r.store(f, a)
-	}
-	return a, ok
+	return Attribution{}, false
 }
 
 func (r *UDPAttributionReuse) reuse(f Flow, key string) (Attribution, bool) {
