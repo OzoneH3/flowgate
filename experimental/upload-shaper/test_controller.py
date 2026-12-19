@@ -1252,6 +1252,21 @@ class TrafficPriorityTests(unittest.TestCase):
             w.withdraw_download()
         self.assertEqual(calls, [('download', '0', '0', '0')])
 
+    def test_duplex_ack_headroom_only_changes_leaf(self):
+        c = self.fake()
+        rate = 8388608
+        c.set_cap('0:a', rate)
+        original = c.class_state['ul'].copy()
+        for down in (33554432, 0):
+            c.ops.clear()
+            c.set_cap('0:a', rate, down)
+            self.assertEqual(original, c.class_state['ul'])
+            edits = [o for o in c.ops if o[:3] == ('tc','qdisc','change') and o[4] == c.dev]
+            self.assertEqual(len(edits), 1)
+            want = 65536 if down else m1.queue_bytes(rate, 1500)
+            self.assertEqual(edits[0][edits[0].index('memory_limit')+1], str(want))
+            self.assertEqual(c.apps['0:a']['leaf_memory_limit'], want)
+
     def test_reserved_minors_and_bounds(self):
         self.assertEqual((m1.MAX_APP_MINOR, m1.BUDGET_MINOR, m1.BYPASS_MINOR, m1.DEFAULT_MINOR), (0xffef, 0xfff0, 0xfff1, 0xfffe))
         c = self.fake(); c.next_minor = 0xfff0

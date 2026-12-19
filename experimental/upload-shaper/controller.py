@@ -1470,6 +1470,15 @@ class Controller:
     def leaf_memory(self, ceil):
         return queue_bytes(ceil, self.mtu, self.gso())
 
+    def application_memory(self, direction, entry, ceiling):
+        memory = self.leaf_memory(ceiling)
+        if direction == 'ul' and entry and entry.get('download_rate'):
+            # FQ-CoDel charges skb truesize, including reverse TCP ACKs.
+            # Leave bounded metadata headroom on a duplex upload leaf.
+            # This does not change any HTB rates, tokens or packet limits.
+            memory = max(memory, min(65536, ceiling // 8 // 16))
+        return memory
+
     def apply_direction(self, d):
         """Ordered per-class batch for one direction: delete retired classes,
         shrink (min of old/new rate and ceil), parent budget, grow to final
@@ -1517,17 +1526,23 @@ class Controller:
             self.applied_budget[d] = b
         for minor, new in want.items():
             old = state.get(minor)
+            app = next((a for a in self.apps.values() if a['minor'] == minor), None)
+            memory = self.application_memory(d, app, new[1])
+            resize = False
+            if app and not self.interior(minor, d) and (d == 'ul' or not app.get('rate')):
+                resize = app.get('leaf_memory_limit', memory) != memory
+                app['leaf_memory_limit'] = memory
             if old is None and minor != DEFAULT_MINOR:
                 self.mutate('class', 'add', 'dev', dev, 'parent', root(self.class_parent(minor)), 'classid', root(minor), *self.tuple_params(new))
-                if not self.interior(minor, d): self.mutate('qdisc', 'add', 'dev', dev, 'parent', root(minor), 'handle', f'{minor:x}:', 'fq_codel', 'limit', '128', 'memory_limit', str(self.leaf_memory(new[1])), 'flows', '128', 'target', '5ms', 'interval', '100ms')
+                if not self.interior(minor, d): self.mutate('qdisc', 'add', 'dev', dev, 'parent', root(minor), 'handle', f'{minor:x}:', 'fq_codel', 'limit', '128', 'memory_limit', str(memory), 'flows', '128', 'target', '5ms', 'interval', '100ms')
                 state[minor] = new
                 continue
             if old != new:
                 self.mutate('class', 'change', 'dev', dev, 'parent', root(self.class_parent(minor)), 'classid', root(minor), *self.tuple_params(new))
             # Leaf sizing follows the ceiling as it was BEFORE this batch, so a
             # pure decrease (already final after the shrink step) is resized too.
-            if minor != DEFAULT_MINOR and not self.interior(minor, d) and (before.get(minor) is None or before[minor][1] != new[1]):
-                self.mutate('qdisc', 'change', 'dev', dev, 'parent', root(minor), 'handle', f'{minor:x}:', 'fq_codel', 'limit', '128', 'memory_limit', str(self.leaf_memory(new[1])), 'target', '5ms', 'interval', '100ms')
+            if minor != DEFAULT_MINOR and not self.interior(minor, d) and (resize or before.get(minor) is None or before[minor][1] != new[1]):
+                self.mutate('qdisc', 'change', 'dev', dev, 'parent', root(minor), 'handle', f'{minor:x}:', 'fq_codel', 'limit', '128', 'memory_limit', str(memory), 'target', '5ms', 'interval', '100ms')
             elif minor == DEFAULT_MINOR and b and was_budget and self.applied_budget_before != b:
                 self.mutate('qdisc', 'change', 'dev', dev, 'parent', root(minor), 'handle', 'fffe:', 'fq_codel', 'limit', '128', 'memory_limit', str(self.leaf_memory(b)))
             state[minor] = new
@@ -1667,7 +1682,7 @@ class Controller:
                 self.policy_apps[app] = previous
             raise
         a = self.apps[app]
-        a['burst_bytes'] = burst_bytes(bits or download_bits or MIN_RATE, self.mtu, self.gso()); a['leaf_memory_limit'] = queue_bytes(bits or download_bits or MIN_RATE, self.mtu, self.gso())
+        a['burst_bytes'] = burst_bytes(bits or download_bits or MIN_RATE, self.mtu, self.gso())
 
     def class_ids(self, app, zone=''):
         a = self.apps[app]
