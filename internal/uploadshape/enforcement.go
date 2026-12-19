@@ -1,0 +1,215 @@
+package uploadshape
+
+import (
+	"flowgate/internal/identity"
+	"strings"
+	"time"
+)
+
+// Enforcement is a point-in-time join of discovered sockets and a single
+// controller health observation. No row or counter authorizes a packet.
+type Enforcement struct {
+	UID         uint32   `json:"uid"`
+	Application string   `json:"application"`
+	Scope       string   `json:"scope"`
+	Direction   string   `json:"direction"`
+	State       string   `json:"state"`
+	Reason      string   `json:"reason,omitempty"`
+	Configured  uint64   `json:"configured_bps"`
+	Effective   uint64   `json:"class_ceiling_bps,omitempty"`
+	Eligible    int      `json:"known_eligible"`
+	Covered     int      `json:"covered"`
+	Pending     int      `json:"pending"`
+	Outside     int      `json:"uncovered"`
+	Unsupported int      `json:"unsupported"`
+	Percent     *float64 `json:"connection_percent,omitempty"`
+}
+type CoverageReport struct {
+	Version      int           `json:"version"`
+	ValidMS      int64         `json:"valid_for_ms"`
+	ReconcileMS  int64         `json:"reconcile_ms"`
+	Unidentified int           `json:"unidentified_candidates"`
+	Used         int           `json:"used"`
+	Available    int           `json:"available"`
+	Rows         []Enforcement `json:"limits"`
+}
+type observation struct {
+	app, protocol, zone, refusal string
+}
+type tracking struct {
+	known              map[string]observation
+	started, completed time.Time
+	duration           int64
+	unidentified       int
+	lost               bool
+	sweeping           bool
+}
+
+// Keep evidence through a retry. Drop retired cookies only after an entire
+// successful dump, never when identification or the dump itself failed.
+func (m *Manager) beginSweep(rows []identity.Socket, version uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snap.Version != version {
+		return
+	}
+	tr := &m.tracking
+	tr.sweeping = true
+	tr.started = time.Now()
+	tr.unidentified = 0
+	tr.lost = false
+	kept := map[string]observation{}
+	for _, s := range rows {
+		if o, ok := tr.known[s.Cookie]; ok {
+			kept[s.Cookie] = o
+		}
+	}
+	tr.known = kept
+}
+func (m *Manager) completeSweep(version uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.snap.Version != version {
+		return
+	}
+	tr := &m.tracking
+	if tr.sweeping {
+		tr.completed = time.Now()
+		tr.duration = tr.completed.Sub(tr.started).Milliseconds()
+		tr.sweeping = false
+	}
+}
+func (m *Manager) note(q map[string]any, version uint64, reason string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if version != m.snap.Version {
+		return
+	}
+	zone, _ := q["zone"].(string)
+	m.remember(q["expected_cookie"].(string), observation{q["expected_app"].(string), q["protocol"].(string), zone, reason})
+}
+func (m *Manager) remember(cookie string, o observation) {
+	tr := &m.tracking
+	if tr.known == nil {
+		tr.known = map[string]observation{}
+	}
+	if _, ok := tr.known[cookie]; !ok && len(tr.known) >= DiscoveryCapacity {
+		tr.lost = true
+		return
+	}
+	tr.known[cookie] = o
+}
+
+func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
+	k := s.Kernel
+	tr := &m.tracking
+	r := &CoverageReport{Version: 1, ReconcileMS: tr.duration, Unidentified: tr.unidentified, Rows: []Enforcement{}}
+	if k != nil {
+		r.Used = len(k.Bindings)
+		r.Available = max(0, k.BindingCapacity-r.Used)
+		if s.VerificationAgeMillis != nil && !s.CoverageExpired && s.Verification == "fresh" && !tr.completed.IsZero() {
+			r.ValidMS = max(0, min(s.CoverageValidMillis, 1000-*s.VerificationAgeMillis, 2500-now.Sub(tr.completed).Milliseconds()))
+		}
+	}
+	for _, c := range s.Caps {
+		for _, dir := range []string{"upload", "download"} {
+			down := dir == "download"
+			rate := c.BitsPerSecond
+			if down {
+				rate = c.DownloadBitsPerSecond
+			}
+			if rate == 0 {
+				continue
+			}
+			e := Enforcement{UID: c.UID, Application: c.Application, Scope: c.Scope, Direction: dir, Configured: rate}
+			app := c.key()
+			if k != nil && !c.StoredOnly {
+				for _, b := range k.Bindings {
+					if b.App != app || c.Scope != "" && c.Scope != b.Zone {
+						continue
+					}
+					if down && b.Protocol != "tcp" {
+						e.Unsupported++
+						continue
+					}
+					e.Eligible++
+					if b.Covered && (down && b.Download && b.DownloadClass || !down && b.UploadClass) {
+						e.Covered++
+					}
+				}
+				for cookie, o := range tr.known {
+					if o.app != app || m.boundCookies[cookie] || c.Scope != "" && o.zone != "" && c.Scope != o.zone {
+						continue
+					}
+					if down && o.protocol != "tcp" {
+						e.Unsupported++
+						continue
+					}
+					e.Eligible++
+					if o.refusal != "" {
+						e.Reason = o.refusal
+					} else {
+						e.Pending++
+					}
+				}
+				if rates := k.Ceilings[app][c.Scope]; len(rates) == 2 {
+					e.Effective = rates[0]
+					if down {
+						e.Effective = rates[1]
+					}
+				}
+			}
+			e.Outside = e.Eligible - e.Covered
+			switch {
+			case c.StoredOnly || s.InterfacePending:
+				e.State = "Unavailable"
+				e.Reason = "No supported active binding path"
+			case s.Status == "Unsupported":
+				e.State = "Error"
+				e.Reason = s.LastError
+			case s.Status == "Applying" || s.Version != s.AppliedVersion:
+				e.State = "Applying"
+			case !s.Enabled || s.Status == "Disabled":
+				e.State = "Off"
+			case k == nil || k.ProofBatch == 0:
+				e.State = "Unknown"
+				e.Reason = "No coverage evidence"
+			case e.Outside > e.Pending || e.Unsupported > 0:
+				e.State = "Partial"
+				if e.Reason == "" {
+					e.Reason = "Socket outside verified class or unsupported direction"
+				}
+			case tr.lost || s.DiscoverySnapshot.Incomplete:
+				e.State = "Unknown"
+				e.Reason = "Incomplete socket discovery"
+			case tr.completed.IsZero() || e.Pending > 0 || tr.sweeping && tr.duration == 0:
+				e.State = "Applying"
+			case s.CoverageExpired || s.Verification != "fresh" || now.Sub(tr.completed) > 2500*time.Millisecond:
+				e.State = "Unknown"
+				e.Reason = "Verification or discovery stale"
+			case tr.unidentified > 0:
+				e.State = "Unknown"
+				e.Reason = "Unidentified socket candidates"
+			case e.Eligible == 0:
+				e.State = "Idle"
+				e.Reason = "No known eligible connections"
+			case e.Effective == 0 || e.Effective > rate || r.ValidMS == 0:
+				e.State = "Unknown"
+				e.Reason = "Class ceiling unverified"
+			default:
+				e.State = "Active"
+			}
+			if e.State == "Unknown" || e.State == "Applying" || e.State == "Error" || e.State == "Off" || e.State == "Unavailable" {
+				e.Effective = 0
+			}
+			if e.Eligible > 0 && (e.State == "Active" || e.State == "Partial") && !s.CoverageExpired {
+				p := 100 * float64(e.Covered) / float64(e.Eligible)
+				e.Percent = &p
+			}
+			r.Rows = append(r.Rows, e)
+		}
+	}
+	return r
+}
+
+func isCapacity(err string) bool { return strings.Contains(err, "binding capacity") }

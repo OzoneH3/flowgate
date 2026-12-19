@@ -114,7 +114,9 @@ func (d *Discovered) Snapshot() Snapshot {
 		s.DeploymentMode = "automatic"
 		return s
 	}
-	return *d.pending.Load()
+	s := *d.pending.Load()
+	s.Enforcement = (&Manager{}).report(&s, time.Now())
+	return s
 }
 
 func (d *Discovered) HasWineResolver() bool { return d.opts.WineResolve != nil }

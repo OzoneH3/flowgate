@@ -1848,6 +1848,10 @@ class Controller:
                                  'per_app_leaf_memory_limit': {a: v.get('leaf_memory_limit') for a, v in self.apps.items()}},
                 # Per-binding coverage is an observation from the SAME health read,
                 # never an authority token or an application-wide guarantee.
+                'ceilings': {app: {scope: [self.class_state[d].get(
+                    a.get('zone_minors', {}).get(scope, a['minor']) if d in a.get('zone_dirs', ()) else a['minor'],
+                    (0, 0))[1] for d in ('ul', 'dl')] for scope in ('', 'local', 'internet')}
+                    for app, a in self.apps.items()},
                 'binding_capacity': MAX_BINDINGS, 'per_app_capacity': PER_APP,
                 'reserved_per_app': RESERVED, 'proof_batch': 128,
                 'bindings': [dict({k: v for k, v in b.items() if k not in ('wine_fingerprint', 'wine_until_ns')},
@@ -1979,6 +1983,10 @@ def main():
                             c.set_policy(req); result = c.status()
                         elif op == 'remove':
                             c.remove(req['app']); result = c.status()
+                        elif op == 'observe':
+                            if c.verified_at is None or time.monotonic() - c.verified_at >= .35:
+                                c.verify()
+                            result = c.status()
                         elif op == 'status':
                             result = c.status()
                         elif op == 'stop':

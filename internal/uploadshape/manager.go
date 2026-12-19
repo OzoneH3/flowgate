@@ -129,6 +129,7 @@ func allocationAdmitted(budget uint64, caps []Cap, download bool) bool {
 }
 
 type Binding struct {
+	Protocol   string `json:"protocol,omitempty"`
 	Wine       bool   `json:"wine,omitempty"`
 	Zone       string `json:"zone"`
 	Descriptor struct {
@@ -147,10 +148,11 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
-	BindingCapacity int `json:"binding_capacity,omitempty"`
-	PerAppCapacity  int `json:"per_app_capacity,omitempty"`
-	ReservedPerApp  int `json:"reserved_per_app,omitempty"`
-	ProofBatch      int `json:"proof_batch,omitempty"`
+	Ceilings        map[string]map[string][]uint64 `json:"ceilings,omitempty"`
+	BindingCapacity int                            `json:"binding_capacity,omitempty"`
+	PerAppCapacity  int                            `json:"per_app_capacity,omitempty"`
+	ReservedPerApp  int                            `json:"reserved_per_app,omitempty"`
+	ProofBatch      int                            `json:"proof_batch,omitempty"`
 
 	Compatibility json.RawMessage `json:"compatibility,omitempty"`
 	Download      json.RawMessage `json:"download,omitempty"`
@@ -183,11 +185,12 @@ type KernelStatus struct {
 	} `json:"counters"`
 }
 type Snapshot struct {
-	DeploymentMode      string    `json:"deployment_mode"`
-	InterfacePending    bool      `json:"interface_pending,omitempty"`
-	VerifiedUntil       time.Time `json:"verified_until"`
-	CoverageValidMillis int64     `json:"coverage_valid_for_ms"`
-	CoverageExpired     bool      `json:"coverage_snapshot_expired"`
+	Enforcement         *CoverageReport `json:"enforcement,omitempty"`
+	DeploymentMode      string          `json:"deployment_mode"`
+	InterfacePending    bool            `json:"interface_pending,omitempty"`
+	VerifiedUntil       time.Time       `json:"verified_until"`
+	CoverageValidMillis int64           `json:"coverage_valid_for_ms"`
+	CoverageExpired     bool            `json:"coverage_snapshot_expired"`
 	// Reader-side view of the controller's last successful verification: the
 	// controller-observed age plus the time this snapshot has been held, derived
 	// at read time; "unknown" is a sentinel, never upgraded.
@@ -251,6 +254,7 @@ type hint struct {
 	wine        *wineProof
 }
 type Manager struct {
+	tracking        tracking
 	mu              sync.Mutex
 	opts            Options
 	cfg             Config
@@ -377,6 +381,7 @@ func (m *Manager) snapshotLocked() Snapshot {
 			s.CoverageValidMillis = 5000
 		}
 	}
+	s.Enforcement = m.report(&s, now)
 	return s
 }
 
@@ -557,6 +562,7 @@ func (m *Manager) Configure(expected uint64, c Config) (Snapshot, error) {
 		}
 	}
 	m.cfg = active
+	m.tracking = tracking{}
 	m.snap.Version++
 	m.snap.Enabled = c.Enabled
 	m.snap.Caps = append([]Cap{}, c.Caps...)
@@ -668,8 +674,10 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 	select {
 	case m.hints <- hint{flow: f, app: app, cookie: cookie}:
 		m.pending[cookie] = true
+		m.remember(cookie, observation{app: app, protocol: f.Protocol})
 	default:
 		m.snap.Gaps["hint_capacity"]++
+		m.tracking.lost = true
 	}
 }
 func (m *Manager) current() (Config, uint64, bool) {
@@ -823,7 +831,11 @@ func (m *Manager) run() {
 		// Refresh the published kernel truth before accepting more hints. An expired
 		// lease or missing map entry is never presented as Active by userspace alone.
 		sampleStart := time.Now()
-		raw, err := call(t, map[string]any{"op": "status"})
+		readOp := "status"
+		if scaled {
+			readOp = "observe"
+		}
+		raw, err := call(t, map[string]any{"op": readOp})
 		sampleReceived := time.Now()
 		if err != nil {
 			m.fail(err)
@@ -844,6 +856,7 @@ func (m *Manager) run() {
 				return
 			}
 			t = nil
+			scaled = false
 			applied = 0
 			bound = map[string]bool{}
 			m.gap("class_generation_rotation")
@@ -887,6 +900,18 @@ func (m *Manager) run() {
 		m.snap.VerifiedUntil = sampleStart.Add(time.Duration(ks.ValidForMillis) * time.Millisecond)
 		m.snap.Status = "Partial"
 		m.snap.Updated = time.Now()
+		if isCapacity(m.snap.LastError) && !m.tracking.sweeping {
+			resolved := true
+			for cookie, o := range m.tracking.known {
+				if isCapacity(o.refusal) && !bound[cookie] {
+					resolved = false
+					break
+				}
+			}
+			if resolved {
+				m.snap.LastError = ""
+			}
+		}
 		// Automatic discovery cannot enumerate every new/unconnected socket before
 		// first traffic; retain Partial even if the requested subset is fully bound.
 		if m.snap.Version != applied {
@@ -966,6 +991,7 @@ func (m *Manager) run() {
 					continue
 				}
 				m.discovered(DiscoveryStats{CensusPasses: 1})
+				m.beginSweep(rows, version)
 			}
 			// Retained rows are hints only. Advance even across cap edits;
 			// fresh resolution and the version guard still precede binding.
@@ -1030,6 +1056,9 @@ func (m *Manager) run() {
 			m.publishPriority(&priority)
 			stats.CandidateRows = uint64(len(candidates))
 			if stop || len(candidates) == 0 {
+				if !stop && discovery.view.Pending == 0 {
+					m.completeSweep(version)
+				}
 				m.discovered(stats)
 				continue
 			}
@@ -1067,10 +1096,16 @@ func (m *Manager) run() {
 					}
 				}
 				if app == "" {
+					m.mu.Lock()
+					m.tracking.unidentified++
+					m.mu.Unlock()
 					m.gap("unsupported_or_shared_discovery")
 					continue
 				}
 				if cookie != s.Cookie {
+					m.mu.Lock()
+					m.tracking.lost = true
+					m.mu.Unlock()
 					m.gap("discovery_generation_changed")
 					continue
 				}
@@ -1078,6 +1113,9 @@ func (m *Manager) run() {
 				batch = append(batch, hint{flow: flows[i], app: app, cookie: cookie, wine: proof})
 			}
 			stats.BindRequests += uint64(m.bindGroup(t, batch, version, width))
+			if discovery.view.Pending == 0 {
+				m.completeSweep(version)
+			}
 			m.discovered(stats)
 		}
 	}
@@ -1156,6 +1194,7 @@ func (m *Manager) bindGroup(t transport, hints []hint, version uint64, width int
 	rows := []map[string]any{}
 	for _, h := range hints {
 		if q := m.bindingRequest(h, version); q != nil {
+			m.note(q, version, "")
 			rows = append(rows, q)
 		}
 	}
@@ -1187,10 +1226,16 @@ func (m *Manager) bindGroup(t transport, hints []hint, version uint64, width int
 						break
 					}
 					if r.Error != "" {
+						m.note(rows[i], version, r.Error)
 						m.bindingError(fmt.Errorf("%s", r.Error))
 					}
 				}
 			}
+		}
+	}
+	if err != nil {
+		for _, q := range rows {
+			m.note(q, version, err.Error())
 		}
 	}
 	m.bindingError(err)

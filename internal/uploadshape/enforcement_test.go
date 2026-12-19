@@ -1,0 +1,60 @@
+package uploadshape
+
+import (
+	"testing"
+	"time"
+)
+
+func TestCoverageNeedsLiveClassAndCompleteDiscovery(t *testing.T) {
+	m := newManager(Options{})
+	now := time.Now()
+	zero := int64(0)
+	k := &KernelStatus{Verification: "fresh", VerifiedAgeMillis: &zero, ProofBatch: 128, BindingCapacity: 2048, Covered: 1,
+		Bindings: []Binding{{App: "1:a", Cookie: "aa", Protocol: "tcp", Covered: true, Download: true, DownloadClass: true}},
+		Ceilings: map[string]map[string][]uint64{"1:a": {"": {0, 8000000}}}}
+	m.snap = Snapshot{Kernel: k, Version: 2, AppliedVersion: 2, Enabled: true, VerifiedUntil: now.Add(4 * time.Second), Status: "Partial", Caps: []Cap{{UID: 1, Application: "a", DownloadBitsPerSecond: 8000000}}}
+	m.sampleStart = now
+	m.sampleReceived = now
+	check := func(state string) Enforcement {
+		t.Helper()
+		e := m.Snapshot().Enforcement.Rows[0]
+		if e.State != state {
+			t.Fatalf("want %s, got %+v", state, e)
+		}
+		return e
+	}
+	check("Applying")
+	m.tracking.completed = now
+	check("Active")
+	m.remember("bb", observation{app: "1:a", protocol: "tcp"})
+	check("Applying")
+	m.remember("bb", observation{app: "1:a", protocol: "tcp", refusal: "binding capacity reached"})
+	e := check("Partial")
+	if e.Covered != 1 || e.Outside != 1 || e.Eligible != 2 || *e.Percent != 50 || e.Reason != "binding capacity reached" {
+		t.Fatal(e)
+	}
+	delete(m.tracking.known, "bb")
+	check("Active")
+	m.tracking.lost = true
+	check("Unknown")
+	m.tracking.lost = false
+	k.Verification = "stale"
+	check("Unknown")
+	k.Verification = "fresh"
+	k.Bindings[0].Protocol = "udp"
+	if check("Partial").Unsupported != 1 {
+		t.Fatal("UDP download")
+	}
+	k.Bindings[0].Protocol = "tcp"
+	k.Bindings[0].Download = false
+	check("Partial")
+	k.Bindings = nil
+	k.Covered = 0
+	check("Idle")
+	m.snap.Version++
+	check("Applying")
+	m.snap.Status = "Unsupported"
+	check("Error")
+	m.snap.InterfacePending = true
+	check("Unavailable")
+}
