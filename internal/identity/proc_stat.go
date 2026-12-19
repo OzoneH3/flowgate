@@ -19,30 +19,41 @@ type procStatRecord struct {
 // and read through EOF, including short reads. No descriptor or record crosses
 // a generation or topology check. A normal Linux record fits on the stack.
 func readProcStat(path string) (procStatRecord, error) {
-	fd, err := openHolderFile(path, 0)
+	var scratch [1024]byte
+	data, err := readProcRecord(path, scratch[:0], 8192)
 	if err != nil {
 		return procStatRecord{}, err
 	}
+	return parseProcStat(data)
+}
+
+// readProcRecord reads one freshly opened proc file through EOF. The caller
+// supplies storage for typical records. Read at most one extra byte to detect
+// overflow even if the kernel returned several short reads.
+func readProcRecord(path string, data []byte, limit int) ([]byte, error) {
+	fd, err := openHolderFile(path, 0)
+	if err != nil {
+		return nil, err
+	}
 	defer unix.Close(fd)
-	var scratch [1024]byte
-	data := scratch[:0]
+	data = data[:0]
 	for {
 		if len(data) == cap(data) {
 			data = slices.Grow(data, 1)
 		}
-		n, err := unix.Read(fd, data[len(data):min(cap(data), 8193)])
+		n, err := unix.Read(fd, data[len(data):min(cap(data), limit+1)])
 		if err == unix.EINTR {
 			continue
 		}
 		if err != nil {
-			return procStatRecord{}, err
+			return nil, err
 		}
 		if n == 0 {
-			return parseProcStat(data)
+			return data, nil
 		}
 		data = data[:len(data)+n]
-		if len(data) > 8192 {
-			return procStatRecord{}, errors.New("process stat exceeds inspection limit")
+		if len(data) > limit {
+			return nil, errors.New("process record exceeds inspection limit")
 		}
 	}
 }

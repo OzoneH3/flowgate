@@ -4,6 +4,7 @@ package identity
 // class is not an identity class: every member's actual credentials, namespaces,
 // executable and generation must agree before selecting a representative.
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	diagnostics "flowgate/internal/serveprofile"
@@ -47,19 +48,22 @@ func readHolderFacts(h Holder, m HolderMember) (holderTaskFacts, error) {
 }
 
 func holderCredentials(base string, tgid int, f holderTaskFacts) (holderTaskFacts, error) {
-	status := string(readBound(base+"/status", 65537))
-	if len(status) == 0 || len(status) > 65536 || strings.Contains(status, "State:\tZ") {
+	var scratch [4096]byte
+	status, err := readProcRecord(base+"/status", scratch[:0], 65536)
+	if err != nil || len(status) == 0 || bytes.Contains(status, []byte("State:\tZ")) {
 		return f, fmt.Errorf("holder status unavailable")
 	}
 	var uid, gid, groups string
 	// Do not split unrelated memory, capability and signal fields for
 	// every task. Still scan the entire bounded record for credentials.
-	for line := range strings.SplitSeq(status, "\n") {
-		line = strings.TrimSpace(line)
+	for len(status) > 0 {
+		var line []byte
+		line, status, _ = bytes.Cut(status, []byte{'\n'})
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 || (line[0] != 'T' && line[0] != 'U' && line[0] != 'G') {
 			continue
 		}
-		fields := strings.Fields(line)
+		fields := strings.Fields(string(line))
 		if len(fields) == 0 {
 			continue
 		}
