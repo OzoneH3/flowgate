@@ -38,7 +38,12 @@ network traffic. Protocol overhead, scheduler bursts, TCP buffers and
 already queued bytes can change application readings. Compare sustained
 rates as well as startup. Download shaping requires supported TCP traffic.
 Native ownership must be unambiguous. The special Wine path needs its own
-fresh outgoing TCP proof and allows at most eight Wine bindings overall.
+fresh outgoing TCP proof. The controller admits up to 64 per application
+and 128 total inside the normal pool. These are admission bounds. Slow,
+unavailable or ambiguous runtime evidence can reduce actual coverage.
+Each renewal still needs a matching process, executable, account, prefix,
+socket and Windows owner before the five-second deadline. Check the
+directional state on the actual Wine or Proton runtime before relying on it.
 Ambiguous initial ownership does not qualify a socket. Once verified, a
 native socket keeps its class across fork, exec or descriptor transfer.
 The class follows that socket until close or removal. It does not grant
@@ -64,8 +69,19 @@ place so a resumed transfer retains its binding. Closing sockets frees
 places during successful maintenance. The next census retries eligible
 connections automatically. Never rely on this as a firewall or quota.
 
-The census retains up to 4,096 socket rows across the namespace. A failed
-dump discards incomplete evidence and retries with backoff up to 30 seconds.
+The census retains up to 4,096 connected candidates. Listeners and TCP
+TIME_WAIT entries no longer use this budget. The current controller checks
+again about a second after an incomplete dump. If capacity is exhausted,
+a fresh targeted search can still discover native sockets. Its process
+and descriptor hints cannot authorize shaping or prove complete coverage.
+Unknown remains appropriate until a complete sweep succeeds.
+
+When upload and download run together, reverse TCP acknowledgements,
+headers and retransmissions also consume the upload ceiling. The duplex
+upload queue allows extra space for packet metadata, bounded to a 64 KiB
+floor at most, without increasing the rate or burst budget. Traffic already
+in flight or received before a binding can still cause short overshoot.
+Changing sockets does not entitle an application to an additional class.
 If a warning persists, inspect the connection count, competing limits,
 interface and discovery diagnostics. Reducing the number of open sockets
 may help. Do not remove foreign queues or recovery files. After a fault,
@@ -73,6 +89,14 @@ use the supported disable operation for verified cleanup. Resolve any
 reported ownership conflict before re-enabling. Existing five-second
 kernel leases expire when renewal stops. This returns traffic to default
 shaping and leaves firewall authorization separate.
+
+If the selected adapter disappears, the controller can retire its own
+download adapter and pins after checking the boot, namespace, original
+name and index absence, journal, kernel object identities and surviving
+queue topology. A renamed or reused adapter, changed topology or missing
+proof can prevent recovery. Preserve the journal and diagnostic messages
+for operator review. Never delete the journal or pinned files by hand.
+Verify the selected adapter before enabling again.
 
 ## Interpreting startup measurements
 

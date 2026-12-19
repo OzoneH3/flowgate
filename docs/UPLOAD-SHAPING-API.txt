@@ -86,6 +86,10 @@ owner, application, prefix and UID. The controller checks the exact socket
 descriptor again before publication. Wine leases last at most five seconds
 from the start of the most recent matching proof. Missing or changed evidence
 withdraws the binding, and kernel expiry applies even if the daemon stalls.
+The current controller supports up to 64 Wine bindings per application and
+128 total, including them in the ordinary capacity and reservation checks.
+An optional kernel.wine_group of 8 negotiates grouped renewals with separate
+fresh proofs and deadlines. Older helpers keep individual renewal requests.
 Shared Windows ownership, Wine UDP and hosted Electron stay uncovered.
 
 Configured caps, kernel app classes, requested bindings and covered_bindings
@@ -99,13 +103,20 @@ orphan journal at startup is Unsupported, not silently called Disabled.
 Attribution publishes bounded nonblocking hints; a private helper repeats the
 full M1 socket/holder/process proof before binding, matching expected app/cookie.
 Queued hints never become permission evidence. Existing connected sockets are
-discovered independently of the GUI/UDP collector: 4,096 retained socket rows, up to 128
+discovered independently of the GUI/UDP collector: 4,096 retained connected candidates, up to 128
 candidate inspections (eight on legacy controllers) and 512 cursor steps per turn. Progress
-is retained across cap edits; errors back off to30s. See discovery_snapshot for
+is retained across cap edits. The current grouped controller retries incomplete
+dumps after about one second, legacy controllers back off up to 30 seconds.
+discovery_snapshot.targeted indicates a separate native hint scan under
+overload. It cannot certify coverage or retire earlier observations.
+An optional recovering flag describes previous-state reconciliation.
+Administrator upload-status may include daemon_runtime with process-wide
+Go runtime counter names, units and cumulative heap allocations and cycles.
+These are aggregate diagnostics. Do not attribute them to shaping alone.
+See discovery_snapshot for
 pending rows and overload, not an application-wide completion flag. Kernel creator UID is
 a discovery filter; a socket whose current owner UID differs may need an actual
-attribution hint. Unconnected/listening/wildcard rows without a usable peer are
-reported as gaps and need an outgoing attribution observation. TCP endpoint-rule
+attribution hint. Sockets without a peer need an outgoing attribution observation. TCP endpoint-rule
 shortcuts may be covered only after connection discovery. First packets and
 traffic before discovery/verification use default/unclassified handling and are
 NOT retroactively capped. Route changes to another interface escape this cap.
@@ -273,3 +284,12 @@ second from controller verification and 2.5 seconds from a complete sweep.
 Applying and known gaps do not imply any currently valid binding. The
 kernel counters, Activity rates and connection counts use different samples.
 No aligned bypass rate or byte-coverage percentage is available.
+
+Setup recovery
+During initial setup owner.json can contain an append-only sequence of
+bounded, individually synced full checkpoints. Each consists of SHA-256
+hex, a space, JSON and LF. The digest detects damage. Directory permissions,
+the exclusive controller lock and independent kernel checks establish trust.
+Only the final incomplete line may be ignored. Completed setup is atomically
+compacted to the ordinary JSON journal. Finish recovery with a matching
+controller before downgrading. Keep unresolved state for operator review.
