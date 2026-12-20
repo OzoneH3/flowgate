@@ -219,10 +219,9 @@ static __always_inline int sparse_room(__u32 dir, __u64 now, __u32 bytes) {
   return ok;
 }
 
-static __always_inline __u32 default_queue(__u32 flags, const struct fg_pkt *p,
-                                          __u64 now, __u32 bytes) {
-  if (!(flags & FG_SPARSE))
-    return FG_DEFAULT_MINOR;
+static __always_inline __u32 observe_spacing(const struct fg_pkt *p,
+                                             __u64 now, __u32 bytes,
+                                             int admitting) {
   struct activity next = {.last = now, .ready = now + 100000000};
   struct activity *prev = bpf_map_lookup_elem(&flow_spacing, p);
   if (prev) {
@@ -239,11 +238,18 @@ static __always_inline __u32 default_queue(__u32 flags, const struct fg_pkt *p,
     next.ready = now + 100000000;
     next.debt = 16384000;
   }
-  if (now >= next.ready && !sparse_room(p->egress, now, bytes))
+  if (admitting && now >= next.ready && !sparse_room(p->egress, now, bytes))
     next.ready = now + 100000000;
   if (bpf_map_update_elem(&flow_spacing, p, &next, BPF_ANY))
     return FG_DEFAULT_MINOR;
-  return now >= next.ready ? FG_SPARSE_MINOR : FG_DEFAULT_MINOR;
+  return admitting && now >= next.ready ? FG_SPARSE_MINOR : FG_DEFAULT_MINOR;
+}
+
+static __always_inline __u32 default_queue(__u32 flags, const struct fg_pkt *p,
+                                          __u64 now, __u32 bytes) {
+  if (!(flags & FG_SPARSE))
+    return FG_DEFAULT_MINOR;
+  return observe_spacing(p, now, bytes, 1);
 }
 
 

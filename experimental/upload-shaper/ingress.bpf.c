@@ -49,8 +49,17 @@ SEC("classifier") int classify_ingress(struct __sk_buff *skb) {
   __u32 z = 0;
   struct config *c = bpf_map_lookup_elem(&config, &z);
   struct download_config *d = bpf_map_lookup_elem(&download, &z);
-  if (!c || !d || !d->ifindex || !d->major)
+  if (!c || !d)
     return TC_ACT_UNSPEC;
+  if (!d->ifindex || !d->major) {
+    // TCX attaches before the owned IFB is built. Learn spacing only.
+    // No redirection, credit, socket attribution or permission is possible
+    // here. Admission below still needs a fresh exact connected lookup.
+    struct fg_pkt hint = {};
+    if (!c->until && fg_parse(skb, &hint, 0) == 1 && hint.unicast)
+      observe_spacing(&hint, bpf_ktime_get_ns(), skb->len, 0);
+    return TC_ACT_UNSPEC;
+  }
   __u64 now = bpf_ktime_get_ns();
   if (c->until <= now)
     return TC_ACT_UNSPEC; // lease expired: every new packet bypasses the IFB

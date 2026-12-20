@@ -39,6 +39,19 @@ static int bpf_map_update_elem(int *map, const struct fg_pkt *key,
 int main(void) {
     __u64 t = 1000000000;
     struct fg_pkt p = {};
+    // Learning during TCX setup must neither admit nor charge a packet.
+    assert(observe_spacing(&p,t-150000000,128,0)==FG_DEFAULT_MINOR);
+    assert(observe_spacing(&p,t-10000000,128,0)==FG_DEFAULT_MINOR);
+    assert(clocks[0].finish==0);
+    assert(default_queue(2,&p,t,128)==FG_SPARSE_MINOR);
+    assert(clocks[0].finish==t+128*4000);
+    clocks[0].finish=0;
+    rows[0]=(struct activity){0};
+    assert(observe_spacing(&p,t-150000000,128,0)==FG_DEFAULT_MINOR);
+    assert(observe_spacing(&p,t-10000000,5000,0)==FG_DEFAULT_MINOR);
+    assert(default_queue(2,&p,t,128)==FG_DEFAULT_MINOR);
+    assert(clocks[0].finish==0);
+    rows[0]=(struct activity){0};
     assert(default_queue(2, &p, t, 128) == FG_DEFAULT_MINOR);
     for (int i=0; i<128; ++i) {
         rows[0] = (struct activity){.last=t-1, .ready=t};
