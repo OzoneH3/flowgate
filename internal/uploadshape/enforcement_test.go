@@ -116,3 +116,33 @@ func TestNewSweepCannotClearPriorGapUntilCompletion(t *testing.T) {
 		t.Fatal("gap persisted after successful census")
 	}
 }
+
+func TestPriorityEvidenceRequiresMatchingDirectionalScheduler(t *testing.T) {
+	m := newManager(Options{})
+	now := time.Now()
+	zero := int64(0)
+	k := &KernelStatus{Verification: "fresh", VerifiedAgeMillis: &zero, ProofBatch: 128, BindingCapacity: 2048, Covered: 1,
+		Bindings: []Binding{{App: "1:a", Cookie: "aa", Protocol: "tcp", Wine: true, Covered: true, Download: true, DownloadClass: true}},
+		Ceilings: map[string]map[string][]uint64{"1:a": {"": {0, 8000000}}}}
+	m.snap = Snapshot{Kernel: k, Version: 2, AppliedVersion: 2, Enabled: true, VerifiedUntil: now.Add(4 * time.Second), Status: "Partial", Caps: []Cap{{UID: 1, Application: "a", TrafficPriority: "high"}}}
+	m.sampleStart, m.sampleReceived, m.tracking.completed = now, now, now
+	if len(m.Snapshot().Enforcement.Priorities) != 0 {
+		t.Fatal("no budget")
+	}
+	m.snap.DownloadBudget = 32000000
+	check := func(want string) {
+		t.Helper()
+		r := m.Snapshot().Enforcement
+		if len(r.Rows) != 0 || len(r.Priorities) != 1 || r.Priorities[0].Direction != "download" || r.Priorities[0].State != want {
+			t.Fatalf("want %s, got %+v", want, r)
+		}
+	}
+	check("Unknown")
+	k.TrafficPriority = []byte(`{"applied_budgets":{"download":32000000}}`)
+	check("Active")
+	k.Bindings[0].DownloadClass = false
+	check("Partial")
+	k.Bindings[0].DownloadClass = true
+	m.tracking.unidentified = 1
+	check("Unknown")
+}

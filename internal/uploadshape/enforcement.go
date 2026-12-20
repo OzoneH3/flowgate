@@ -1,6 +1,7 @@
 package uploadshape
 
 import (
+	"encoding/json"
 	"flowgate/internal/identity"
 	"fmt"
 	"strings"
@@ -34,6 +35,7 @@ type CoverageReport struct {
 	Available    int           `json:"available"`
 	PerApp       int           `json:"per_app_capacity,omitempty"`
 	Reserved     int           `json:"reserved_per_app,omitempty"`
+	Priorities   []Enforcement `json:"priorities,omitempty"`
 	Rows         []Enforcement `json:"limits"`
 }
 type observation struct {
@@ -138,12 +140,28 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			r.ValidMS = max(0, min(s.CoverageValidMillis, 1000-*s.VerificationAgeMillis, 2500-now.Sub(tr.completed).Milliseconds()))
 		}
 	}
+	var scheduler struct {
+		Applied map[string]uint64 `json:"applied_budgets"`
+	}
+	if k != nil {
+		if err := json.Unmarshal(k.TrafficPriority, &scheduler); err != nil {
+			scheduler.Applied = nil
+		}
+	}
 	for _, c := range s.Caps {
 		for _, dir := range []string{"upload", "download"} {
 			down := dir == "download"
 			rate := c.BitsPerSecond
 			if down {
 				rate = c.DownloadBitsPerSecond
+			}
+			limit := rate
+			budget := s.UploadBudget
+			if down {
+				budget = s.DownloadBudget
+			}
+			if rate == 0 && c.TrafficPriority != "" {
+				rate = budget
 			}
 			if rate == 0 {
 				continue
@@ -246,7 +264,7 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 				e.State = "Unknown"
 				e.Reason = "Unidentified socket candidates"
 				if tr.wineUnknown {
-					e.Reason = "Wine socket ownership is unconfirmed. Check the runtime, prefix and verified application rule."
+					e.Reason = "Wine socket ownership is unconfirmed. Check the runtime, prefix and Windows handle owner."
 				}
 			case e.Eligible == 0:
 				e.State = "Idle"
@@ -264,7 +282,18 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 				p := 100 * float64(e.Covered) / float64(e.Eligible)
 				e.Percent = &p
 			}
-			r.Rows = append(r.Rows, e)
+			if limit != 0 {
+				r.Rows = append(r.Rows, e)
+			}
+			// Report only an explicit priority under a directional budget. Applied
+			// configuration, scheduler budget and class membership must agree.
+			if c.TrafficPriority != "" && budget != 0 {
+				e.Configured = budget
+				if e.State == "Active" && (scheduler.Applied[dir] != budget || e.Effective > budget) {
+					e.State, e.Reason, e.Percent, e.Effective = "Unknown", "Scheduler budget unverified", nil, 0
+				}
+				r.Priorities = append(r.Priorities, e)
+			}
 		}
 	}
 	return r
