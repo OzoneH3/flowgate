@@ -8,17 +8,40 @@ import (
 
 var bulkPasses, bulkFailures, bulkNegatives, bulkChecks atomic.Uint64
 
+const initialPIDNamespace = "pid:[4026531836]"
+
+// The fresh inventory only eliminates negative singleton tables. Never
+// narrow a different target set or opt another protocol into a new path.
+func rosterTarget(f Flow, wanted map[string]bool, sockets []Socket) uint64 {
+	if len(sockets) != 1 || len(wanted) != 1 {
+		return 0
+	}
+	if f.Protocol == "udp" && fditer.UDPBatchEnabled {
+		return uint64(sockets[0].Inode)
+	}
+	if f.Protocol != "tcp" || f.Direction != "outgoing" || sockets[0].Protocol != "tcp" {
+		return 0
+	}
+	inode, _ := singleIteratorTarget(wanted)
+	if inode != uint64(sockets[0].Inode) {
+		return 0
+	}
+	return inode
+}
+
 // Preserve Resolve's one budget and existing full retry rules. No material
 // crosses observations, even between admission and publication of one packet.
 func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (HolderCensus, holderIdentities) {
-	if f.Protocol != "udp" || len(sockets) != 1 || len(wanted) != 1 || holderIterator.Load() == nil {
+	inode := rosterTarget(f, wanted, sockets)
+	if inode == 0 || holderIterator.Load() == nil {
 		return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
 	}
 	p := holderSource()
 	// The file program tags rows with initial namespace task IDs. Nested
 	// namespaces can still use per-TID iteration, never this correlation.
-	if p.iterator != nil && p.iterator.HasRoster() && link("/proc/self/ns/pid") == "pid:[4026531836]" {
-		p.bulkInode = uint64(sockets[0].Inode)
+	if p.iterator != nil && p.iterator.HasRoster() && link("/proc/self/ns/pid") == initialPIDNamespace {
+		p.bulkInode = inode
+		p.bulkTCP = f.Protocol == "tcp"
 	}
 	lim := defaultHolderLimits
 	return retryHolderIdentities(p.now, lim, nil, func(b *holderBudget) (HolderCensus, holderIdentities) {
@@ -27,7 +50,11 @@ func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (Holde
 	})
 }
 
-func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget) map[int]fditer.Singleton {
+func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int) map[int]fditer.Singleton {
+	// Small namespaces are cheaper to enumerate directly.
+	if p.bulkTCP && groups < 64 {
+		return nil
+	}
 	if p.bulkInode == 0 || p.iterator == nil || p.late() {
 		return nil
 	}
@@ -65,7 +92,15 @@ func (c HolderCensus) recheckRoster() map[int]fditer.Singleton {
 	if c.src.bulkInode == 0 || c.src.iterator == nil {
 		return nil
 	}
-	m, err := c.src.iterator.Roster(c.lim.Tasks, c.deadline)
+	var m map[int]fditer.Singleton
+	var err error
+	if c.src.bulkTCP {
+		// A leader can acquire a descriptor without changing generation.
+		// Demand a second complete negative, or re-scan the group normally.
+		m, err = c.src.iterator.Exclude(c.src.bulkInode, c.lim.Tasks, c.lim.FDs, c.deadline)
+	} else {
+		m, err = c.src.iterator.Roster(c.lim.Tasks, c.deadline)
+	}
 	if err != nil {
 		bulkFailures.Add(1)
 		return nil

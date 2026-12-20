@@ -22,7 +22,19 @@ import (
 // through its already-open file descriptor. It receives unattached programs.
 // The helper exits immediately. No executable path is reopened after check.
 func Load(path, expectedSHA256 string) (*Reader, error) {
-	if enableRoster {
+	return loadReader(path, expectedSHA256, enableRoster)
+}
+
+// LoadWithRoster requests the optional fresh task inventory, without
+// changing the experimental UDP gate or requiring extra kernel support.
+func LoadWithRoster(path, expectedSHA256 string) (*Reader, error) {
+	return loadReader(path, expectedSHA256, true)
+}
+
+const UDPBatchEnabled = enableRoster
+
+func loadReader(path, expectedSHA256 string, roster bool) (*Reader, error) {
+	if roster {
 		if r, err := load(path, expectedSHA256, true); err == nil {
 			return r, nil
 		}

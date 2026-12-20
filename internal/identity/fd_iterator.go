@@ -57,7 +57,11 @@ func EnableHolderIterator(helper, expectedSHA256 string) (cleanup func(), result
 	if selfNS == "" || link("/proc/1/ns/pid") != selfNS {
 		return nil, fmt.Errorf("iterator requires /proc for the current PID namespace")
 	}
-	r, err := fditer.Load(helper, expectedSHA256)
+	load := fditer.Load
+	if selfNS == initialPIDNamespace {
+		load = fditer.LoadWithRoster
+	}
+	r, err := load(helper, expectedSHA256)
 	if err != nil {
 		return nil, err
 	}

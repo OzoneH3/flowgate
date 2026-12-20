@@ -113,7 +113,8 @@ type holderProc struct {
 	readFailures  map[string]*DescriptorReadFailure
 	refusedTables map[string]refusedTable
 	iterator      *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
-	bulkInode     uint64         // only for a single UDP receiver, within Resolve
+	bulkInode     uint64         // one socket within one Resolve
+	bulkTCP       bool
 	groups        func() ([]int, error)
 	tasks         func(tgid, max int) ([]int, error)
 	stat          func(tgid, tid int) (start string, zombie bool, err error)
@@ -208,7 +209,7 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 		return c
 	}
 	perSocket := map[string]int{}
-	excluded := p.bulkExclusions(lim, budget)
+	excluded := p.bulkExclusions(lim, budget, len(groups))
 	if len(excluded) == 0 {
 		c.src.bulkInode = 0
 	}
