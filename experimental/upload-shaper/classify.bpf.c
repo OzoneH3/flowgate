@@ -9,9 +9,9 @@
 SEC("classifier") int classify(struct __sk_buff *skb) {
   __u32 z = 0, idx = 0;
   struct config *c = bpf_map_lookup_elem(&config, &z);
-  // An ARRAY map always returns its element; this guard only satisfies the
-  // verifier. Before `init` the major is 0 and no FlowGate qdisc exists yet.
-  if (!c)
+  // Download-only attachment leaves the physical root and user priority
+  // untouched until the upload scheduler is requested.
+  if (!c || !c->major)
     return TC_ACT_UNSPEC;
   __u64 now = bpf_ktime_get_ns(), cookie = bpf_get_socket_cookie(skb);
   struct binding *b = bpf_map_lookup_elem(&bindings, &cookie);

@@ -736,19 +736,15 @@ class Controller:
             features = self.k('load', str(self.base / 'classify.bpf.o'))
             self.sparse_upload = (features or '').strip() == 'sparse-upload-v1'
             self.ids = json.loads(self.k('ids'))
-            self.k('init', str(self.major))
             self.save()
             # Check for foreign hooks before changing the root. No application
             # bindings or budget flags are set at this point.
             self.verify()
             self.tcx = self.attach_links()
-            # Common tree in both modes: root (default = bypass) -> budget ->
-            # {aggregate default, applications}; bypass beside the budget.
-            self.mutate('qdisc', 'replace' if self.compatibility['topology'] != 'veth-noqueue' else 'add', 'dev', self.dev, 'root', 'handle', self.handle(), 'htb', 'default', f'{BYPASS_MINOR:x}')
-            for minor, parent in ((BUDGET_MINOR, self.handle()), (BYPASS_MINOR, self.handle()), (DEFAULT_MINOR, self.handle(BUDGET_MINOR))):
-                self.mutate('class', 'add', 'dev', self.dev, 'parent', parent, 'classid', self.handle(minor), 'htb', 'rate', '100gbit', 'ceil', '100gbit', 'quantum', str(self.mtu))
             default_options = ['limit', '128', 'memory_limit', '65536', 'flows', '128'] if self.compatibility['topology'] == 'veth-noqueue' else []
-            self.mutate('qdisc', 'add', 'dev', self.dev, 'parent', self.handle(0xfffe), 'handle', 'fffe:', 'fq_codel', *default_options)
+            self.defer_upload = self.prepare_download_only(default_options)
+            if not self.defer_upload:
+                self.install_upload(default_options)
             if not self.tcx:
                 self.mutate('qdisc', 'add', 'dev', self.dev, 'clsact')
                 self.mutate('filter', 'add', 'dev', self.dev, 'egress', 'pref', '10000', 'handle', '1', 'bpf', 'da', 'pinned', str(self.pin / 'program'))
@@ -789,6 +785,72 @@ class Controller:
         if len(p.stdout) > 2 * 1024 * 1024:
             raise RuntimeError('bounded helper output exceeded')
         return p.stdout
+
+    def upload_setup(self, options):
+        yield ('qdisc', 'replace' if self.compatibility['topology'] != 'veth-noqueue' else 'add',
+               'dev', self.dev, 'root', 'handle', self.handle(), 'htb', 'default', f'{BYPASS_MINOR:x}')
+        for minor, parent in ((BUDGET_MINOR, self.handle()), (BYPASS_MINOR, self.handle()), (DEFAULT_MINOR, self.handle(BUDGET_MINOR))):
+            yield ('class', 'add', 'dev', self.dev, 'parent', parent, 'classid', self.handle(minor),
+                   'htb', 'rate', '100gbit', 'ceil', '100gbit', 'quantum', str(self.mtu))
+        yield ('qdisc', 'add', 'dev', self.dev, 'parent', self.handle(DEFAULT_MINOR),
+               'handle', 'fffe:', 'fq_codel', *options)
+
+    @classmethod
+    def isolated_templates(cls, parent, dev, mtu, source, commands):
+        # Called in a throwaway network namespace. No aliases, pins or
+        # persistent resources. Never mutate a device in the parent.
+        if os.readlink('/proc/self/ns/net') == parent or socket.if_nameindex() != [(1, 'lo')]:
+            raise RuntimeError('missing isolated setup namespace')
+        model = object.__new__(cls)
+        model.class_source = source
+        model.call('ip', 'link', 'add', dev, 'mtu', mtu, 'type', 'ifb')
+        templates = {}
+        for command in commands:
+            actual = command.copy()
+            if actual[1] == 'replace':
+                actual[1] = 'add'
+            model.call('tc', *actual)
+            templates[model.setup_queue_key(tuple(actual))] = {
+                'command': command, 'after': model.detailed_queues(dev)}
+        return templates
+
+    def prepare_download_only(self, options):
+        if not self.tcx:
+            return False
+        commands = list(self.upload_setup(options))
+        args = [self.ns, self.dev, self.mtu, self.class_source, commands]
+        # An independent device supplies the same detailed kernel templates as
+        # the physical upload tree. Each real IFB mutation still requires an
+        # exact journalled before/after pair and fresh readback.
+        program = ("import json,runpy,sys; "
+                   "c=runpy.run_path(sys.argv[1])['Controller']; "
+                   "print(json.dumps(c.isolated_templates(*json.loads(sys.argv[2]))))")
+        try:
+            templates = json.loads(self.call('unshare', '--net', sys.executable, '-I', '-B', '-c',
+                                             program, __file__, json.dumps(args)))
+            if not isinstance(templates, dict) or set(templates) != {self.setup_queue_key(c) for c in commands}:
+                return False
+        except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError):
+            return False
+        self.setup_templates = templates
+        return True
+
+    def install_upload(self, options):
+        self.k('init', str(self.major))
+        for command in self.upload_setup(options):
+            self.mutate(*command)
+        self.defer_upload = False
+
+    def require_upload(self):
+        # Re-enter the normal setup journal for the first upload policy. Keep
+        # the existing IFB, download classes, cookies and rate state intact.
+        self.verify()
+        self.ifb_detail_expected = self.detailed_queues(self.ifb)
+        self.pending_setup = True
+        self.save()
+        self.install_upload(self.default_leaf_options['ul'])
+        self.pending_setup = False
+        self.save()
 
     def attach_links(self):
         # The worker acquires both links or exits, dropping even a partial pair.
@@ -1603,6 +1665,10 @@ class Controller:
         dev, root = self.direction_device(d)
         state = self.class_state[d]
         want, b = self.targets(d)
+        if d == 'ul' and getattr(self, 'defer_upload', False):
+            if not b and not (set(want) - {DEFAULT_MINOR}):
+                return
+            self.require_upload()
         b = b or 0
         was_budget = bool(self.applied_budget.get(d))
         self.applied_budget_before = self.applied_budget.get(d, 0)
@@ -2248,7 +2314,7 @@ class Controller:
             state = 'Active'
         return {'status': state, 'coverage': 'observed socket bindings on selected interface only',
                 'verified_age_ms': verified_age_ms, 'verification': verification,
-                'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'direct_link_queries': getattr(self, 'direct_links', False),
+                'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'upload_deferred': getattr(self, 'defer_upload', False), 'direct_link_queries': getattr(self, 'direct_links', False),
                 'existence_pass_ms': getattr(self, 'existence_pass_ms', None),
                 'maintenance_pass_ms': getattr(self, 'maintenance_pass_ms', None),
                 'maintenance_cycles': getattr(self, 'maintenance_cycles', 0),

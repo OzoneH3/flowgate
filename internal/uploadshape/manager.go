@@ -149,6 +149,7 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
+	UploadDeferred  bool                           `json:"upload_deferred,omitempty"`
 	TCX             bool                           `json:"tcx,omitempty"`
 	DirectLinks     bool                           `json:"direct_link_queries,omitempty"`
 	Quiesce         bool                           `json:"quiesce,omitempty"`

@@ -16,6 +16,42 @@ def init_policy(c, ul=None):
     return c
 
 class ModelTests(unittest.TestCase):
+    def test_isolated_templates_cannot_touch_current_namespace(self):
+        from unittest.mock import patch
+        with patch.object(m1.Controller, 'call') as call:
+            with self.assertRaises(RuntimeError):
+                m1.Controller.isolated_templates(m1.os.readlink('/proc/self/ns/net'), 'test', 1500, 'tc', [])
+            call.assert_not_called()
+
+    def test_download_only_keeps_physical_root_until_upload_requested(self):
+        c = init_policy(object.__new__(m1.Controller))
+        c.dev, c.ifb, c.apps, c.defer_upload = 'test', 'ifb', {}, True
+        c.policy_apps = {'1:a': {'download_rate': 12000000}}
+        c.targets = lambda d: ({}, c.budgets[d])
+        def requested():
+            raise RuntimeError('attach upload')
+        c.require_upload = requested
+        c.apply_direction('ul')
+        c.budgets['ul'] = 8000000
+        with self.assertRaisesRegex(RuntimeError, 'attach upload'):
+            c.apply_direction('ul')
+        c.targets = lambda d: ({1: (1, 1, 1)}, None)
+        with self.assertRaisesRegex(RuntimeError, 'attach upload'):
+            c.apply_direction('ul')
+
+    def test_deferred_upload_requires_checkpoint_and_retains_download(self):
+        c = init_policy(object.__new__(m1.Controller))
+        c.ifb, c.default_leaf_options = 'ifb', {'ul': []}
+        c.class_state['dl'][1] = (2, 4, 0)
+        events = []
+        c.verify = lambda: events.append('verify')
+        c.detailed_queues = lambda dev: {'observed': dev}
+        c.save = lambda: events.append((c.pending_setup, c.ifb_detail_expected['observed']))
+        c.install_upload = lambda options: events.append('upload')
+        c.require_upload()
+        self.assertEqual(events, ['verify', (True, 'ifb'), 'upload', (False, 'ifb')])
+        self.assertEqual(c.class_state['dl'], {1: (2, 4, 0)})
+
     def test_link_pair_is_guarded_and_only_explicit_legacy_falls_back(self):
         c = object.__new__(m1.Controller)
         c.ids, c.index = {'program': 7, 'ingress': 8}, 19
