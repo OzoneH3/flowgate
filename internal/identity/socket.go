@@ -164,9 +164,8 @@ func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) (
 					remaining = 1
 				}
 				if keep != nil {
-					// No tcp_info counters in discovery. TIME_WAIT and LISTEN are
+					// TCP_INFO orders nominations only. TIME_WAIT and LISTEN are
 					// never connected descriptors eligible for a new binding.
-					req[2] = 0
 					if proto == unix.IPPROTO_TCP {
 						binary.NativeEndian.PutUint32(req[4:8], ^uint32(1<<6|1<<10))
 					}

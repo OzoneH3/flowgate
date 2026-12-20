@@ -3,6 +3,7 @@ package uploadshape
 import (
 	"errors"
 	"flowgate/internal/identity"
+	"sort"
 	"time"
 )
 
@@ -29,6 +30,7 @@ type DiscoveryProgress struct {
 }
 
 type discoverySnapshot struct {
+	bytes      map[string]identity.TCPBytes
 	rows       []identity.Socket
 	retryDelay time.Duration
 	view       DiscoveryProgress
@@ -36,6 +38,7 @@ type discoverySnapshot struct {
 
 func (d *discoverySnapshot) reset() {
 	d.rows = nil
+	d.bytes = nil
 	d.retryDelay = 0
 	d.view = DiscoveryProgress{Capacity: DiscoveryCapacity}
 }
@@ -70,6 +73,7 @@ func (d *discoverySnapshot) load(rows []identity.Socket, err error, start time.T
 	}
 	d.clearRetry()
 	d.rows = append([]identity.Socket(nil), rows...)
+	d.preferTransfers()
 	d.view.Generation++
 	d.view.Retained, d.view.Pending = len(rows), len(rows)
 	if len(rows) == 0 {
@@ -106,9 +110,37 @@ func (d *discoverySnapshot) target(rows []identity.Socket, err error) bool {
 	if !d.view.Overloaded || err != nil || len(rows) == 0 || len(rows) > DiscoveryCapacity {
 		return false
 	}
-	d.rows = rows
+	d.rows = append([]identity.Socket(nil), rows...)
+	d.preferTransfers()
 	d.view.Targeted = true
 	d.view.Cursor = 0
 	d.view.Retained, d.view.Pending = len(rows), len(rows)
 	return true
+}
+
+// An idle connection can outlive thousands of active ones. Nominate transfers
+// first, before partitioning a sweep into ownership batches. Finish every row
+// before reordering again. Counters only affect order, never admission or
+// accounting. Retain at most one bounded set of byte samples, no owners.
+func (d *discoverySnapshot) preferTransfers() {
+	if len(d.rows) <= identity.MaxRuntimeObservationFlows {
+		d.bytes = nil
+		return
+	}
+	next := make(map[string]identity.TCPBytes, len(d.rows))
+	for _, r := range d.rows {
+		if r.Protocol == "tcp" && r.Counters != nil && r.Cookie != "" {
+			next[r.Cookie] = *r.Counters
+		}
+	}
+	score := func(r identity.Socket) uint64 {
+		v := next[r.Cookie]
+		prev := d.bytes[r.Cookie]
+		if v.Downloaded < prev.Downloaded || v.Uploaded < prev.Uploaded {
+			return 0
+		}
+		return max(v.Downloaded-prev.Downloaded, v.Uploaded-prev.Uploaded)
+	}
+	sort.SliceStable(d.rows, func(i, j int) bool { return score(d.rows[i]) > score(d.rows[j]) })
+	d.bytes = next
 }

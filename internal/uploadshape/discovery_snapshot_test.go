@@ -156,3 +156,38 @@ func TestTargetedRowsNeverCompleteAnOverloadedSnapshot(t *testing.T) {
 		t.Fatal(d.view)
 	}
 }
+
+func TestShapingNominationUsesTrafficWithoutDiscardingIdleRows(t *testing.T) {
+	var d discoverySnapshot
+	rows := make([]identity.Socket, 260)
+	for i := range rows {
+		rows[i] = identity.Socket{Protocol: "tcp", Cookie: fmt.Sprint(i), Counters: &identity.TCPBytes{}}
+	}
+	rows[257].Counters.Downloaded = 1000000
+	rows[259].Counters.Uploaded = 90
+	if err := d.load(rows, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if d.rows[0].Cookie != "257" || d.rows[1].Cookie != "259" || rows[0].Cookie != "0" {
+		t.Fatal("busy sockets behind idle population or input modified")
+	}
+	seen := map[string]bool{}
+	for d.view.Pending > 0 {
+		r, _ := d.next()
+		seen[r.Cookie] = true
+	}
+	if len(seen) != len(rows) {
+		t.Fatal("starved idle socket")
+	}
+	rows[259].Counters.Uploaded++
+	if err := d.load(rows, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if d.rows[0].Cookie != "259" {
+		t.Fatal("historical bytes hid new upload")
+	}
+	d.reset()
+	if len(d.bytes) != 0 {
+		t.Fatal("held samples after reset")
+	}
+}
