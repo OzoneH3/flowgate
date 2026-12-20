@@ -76,6 +76,7 @@ const (
 )
 
 type packetWorkers struct {
+	openingProgress                     time.Time // first worker start or actual completion, never probe dispatch
 	coldWorkers                         int
 	synWorkers                          int
 	synWidth                            int
@@ -141,6 +142,44 @@ func newPacketBatchLanes(general, census int, process func(packetJob, bool, bool
 		}
 	}
 	return w
+}
+
+const openingWatermark = MaxAttributionPackets - SharedAttributionReserve
+
+// Abandon early pacing after one admission turn per general worker
+// without a completion. This is a progress watchdog across callbacks,
+// never an extension of the grace available to an individual packet.
+const openingStall = AttributionWorkers * synTurnWait
+
+// Use the very same cold SYN callback turn before a homogeneous burst
+// consumes the shared headroom. Waiting for one completion at the hard
+// cap leaves no room if a later inventory stalls. Instead, while workers
+// make progress, drain toward the watermark. The absolute grace cutoff
+// always restores normal borrowing and displacement. There is no separate
+// holding queue and a wakeup never renews the turn.
+//
+// Only distinct, non-recent openings yield. Never withhold free capacity
+// indefinitely when a worker stalls. A probe dispatch is not progress.
+func (w *packetWorkers) paceOpeningAdmissionLocked(key string, now time.Time) bool {
+	if w.count < openingWatermark || w.count >= MaxAttributionPackets ||
+		w.synWorkers == 0 || len(w.jobs[key]) != 0 || w.recentlyCompletedLocked(key, now) {
+		return false
+	}
+	if w.openingProgress.IsZero() || now.Sub(w.openingProgress) >= openingStall {
+		return false
+	}
+	// Jobs sharing an ordering key must have the same protocol and
+	// direction. Only scan under pressure, over at most 48 endpoints.
+	n := 0
+	for _, q := range w.jobs {
+		if len(q) > 0 && q[0].flow.Protocol == "tcp" && q[0].flow.Direction == "outgoing" {
+			n += len(q)
+			if n >= openingWatermark {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // submitWait is used only by the single NFQUEUE receive callback. On a short
@@ -215,6 +254,9 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		burst := (firstPressure || endpointFull && !w.census[key] && (w.active[key] || w.recentlyCompletedLocked(key, now))) && remaining > 0
 		eligible := !w.stopped && (!firstPressure || burst) && (!endpointFull || burst) &&
 			(!w.census[key] || w.censusRoomLocked(p))
+		// Recheck under the lock. A completion between the first
+		// attempt and here may have removed the reason to wait.
+		pace := spare && w.paceOpeningAdmissionLocked(key, now)
 		full := endpointFull || w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes
 		mask = 0
 		if endpointFull {
@@ -275,7 +317,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 				until = limit
 			}
 		}
-		if !full {
+		if !full && !pace {
 			continue // capacity opened between submit and this inspection
 		}
 		// Most callbacks submit immediately. Only create a timer when admission
@@ -384,7 +426,8 @@ func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
 	key := p.key()
 	q := w.jobs[key]
 	p.firstProof = w.firstEligibleLocked(p)
-	if w.stopped || p.size < 0 || p.size > MaxAttributionBytes || w.endpointFullForLocked(p) {
+	if w.stopped || p.size < 0 || p.size > MaxAttributionBytes || w.endpointFullForLocked(p) ||
+		spare && w.count >= openingWatermark && w.paceOpeningAdmissionLocked(key, time.Now()) {
 		w.mu.Unlock()
 		return false
 	}
@@ -675,6 +718,9 @@ func (w *packetWorkers) generalTurnLocked(now time.Time) int {
 // not pin the lane, but releasing every waiter simultaneously compounds
 // contention. Re-arm the escape interval after each extra dispatch.
 func (w *packetWorkers) openSYNLocked(now time.Time) {
+	if w.synWorkers == 0 {
+		w.openingProgress = now
+	}
 	if w.synWorkers >= w.openingTargetLocked() {
 		w.synProgress = now
 	} else if w.synWorkers == 0 {
@@ -839,7 +885,8 @@ func (w *packetWorkers) run(lane int) {
 		}
 		if opening {
 			w.synWorkers--
-			w.synProgress = time.Now()
+			w.openingProgress = time.Now()
+			w.synProgress = w.openingProgress
 			w.wake[0].Signal()
 		}
 		delete(w.diagnosticActive, key)
