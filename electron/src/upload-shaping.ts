@@ -117,7 +117,7 @@ export function shapingUnavailableReason(row: Row, state: ClientState, view: Upl
   if (row.inactive && !target) reasons.push('No matching saved application identity is available for shaping.');
   else if (!row.inactive && !state.observation?.connected) reasons.push('Current socket observation is disconnected.');
   else if (!target && (row.runtimeApplication || row.displayApplication || row.process?.application.kind?.startsWith('wine'))) reasons.push(wineReason(row,state));
-  else if (!target) reasons.push('No current eligible native application target is available for this row.');
+  else if (!target) reasons.push('No verified application identity is available for this row.');
   if (!state.control?.connected) reasons.push('The control connection is disconnected.');
   else if (!state.control.capabilities?.includes(UPLOAD_CAPABILITY) || (kind==='download'&&!state.control.capabilities?.includes(DOWNLOAD_CAPABILITY)) || (kind==='priority'&&!state.control.capabilities?.includes(PRIORITY_CAPABILITY))) reasons.push('This backend does not provide the requested shaping capability.');
   else if (state.control.permissions?.role!=='administrator' || state.control.readOnly) reasons.push('Shaping changes require an administrator with write access.');

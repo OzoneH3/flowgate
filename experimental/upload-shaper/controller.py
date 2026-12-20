@@ -2153,7 +2153,7 @@ class Controller:
                     'scope': 'best-effort connected host-local socket priority on the selected interface; no delivery minimum, bounded progress or latency guarantee'},
                 # Ingress adapter telemetry: local delivery of bound established TCP
                 # only; it cannot reclaim bandwidth already consumed on the link.
-                'download': {'interface': getattr(self, 'ifb', None), 'redirected': counters[5], 'unbound_tcp': counters[6], 'bound_without_class': counters[7], 'scope': 'established native TCP sockets on the selected interface; UDP, listeners, fragments and IPv6 extension headers are uncovered'}}
+                'download': {'interface': getattr(self, 'ifb', None), 'redirected': counters[5], 'unbound_tcp': counters[6], 'bound_without_class': counters[7], 'scope': 'verified established TCP sockets on the selected interface, including leased Wine owners. UDP, listeners, fragments and IPv6 extension headers are uncovered'}}
 
     def budget_activity(self):
         # Measured parent-class counters (local shaping activity), NOT proof

@@ -44,7 +44,7 @@ export class UploadShapingClient {
           target = { ...saved, stored_only: saved.stored_only === true };
         } else {
           const observation=state.observation;
-          if (!observation.connected) throw Error("Activity disconnected and no saved native application identity is available.");
+          if (!observation.connected) throw Error("Activity disconnected and no saved native or verified Windows identity is available.");
           const processes=Object.values(observation.activity?.processes || {});
           if(!processes.some(p=>p.uid===e.target.uid && p.application.key===e.target.application && p.application.kind==='native' && !!p.application.revision && p.application.revision===e.target.revision && !p.application.hosted)) throw Error('No current native or verified Wine application or saved identity matches this target.');
         }
