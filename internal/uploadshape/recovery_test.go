@@ -3,6 +3,7 @@ package uploadshape
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -70,5 +71,24 @@ func TestRecoveryBoundAndUnknownFailure(t *testing.T) {
 			t.Fatalf("unbounded retry or false success: %+v", s)
 		}
 		m.Close()
+	}
+}
+
+// Wait can close StdinPipe before the next write sees a broken pipe.
+func TestWorkerReapedBeforeNextIPC(t *testing.T) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err = w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := process{in: w}
+	if _, err = p.Call(map[string]any{"op": "status"}); !errors.Is(err, os.ErrClosed) || !p.disconnected {
+		t.Fatalf("reaped worker not recognized: %v", err)
+	}
+	if p.lostGeneration(errors.New("signal: killed")) != "" {
+		t.Fatal("untrusted error text caused retry")
 	}
 }

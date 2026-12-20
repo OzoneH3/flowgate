@@ -209,7 +209,7 @@ func (p *process) Call(q map[string]any) (json.RawMessage, error) {
 		return nil, fmt.Errorf("controller stopped")
 	}
 	if err := json.NewEncoder(p.in).Encode(q); err != nil {
-		p.disconnected = errors.Is(err, syscall.EPIPE)
+		p.disconnected = errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed)
 		return nil, err
 	}
 	// A full policy may update both trees for all configured applications.
