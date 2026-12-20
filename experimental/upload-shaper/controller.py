@@ -738,6 +738,10 @@ class Controller:
             self.ids = json.loads(self.k('ids'))
             self.k('init', str(self.major))
             self.save()
+            # Check for foreign hooks before changing the root. No application
+            # bindings or budget flags are set at this point.
+            self.verify()
+            self.tcx = self.attach_links()
             # Common tree in both modes: root (default = bypass) -> budget ->
             # {aggregate default, applications}; bypass beside the budget.
             self.mutate('qdisc', 'replace' if self.compatibility['topology'] != 'veth-noqueue' else 'add', 'dev', self.dev, 'root', 'handle', self.handle(), 'htb', 'default', f'{BYPASS_MINOR:x}')
@@ -745,8 +749,9 @@ class Controller:
                 self.mutate('class', 'add', 'dev', self.dev, 'parent', parent, 'classid', self.handle(minor), 'htb', 'rate', '100gbit', 'ceil', '100gbit', 'quantum', str(self.mtu))
             default_options = ['limit', '128', 'memory_limit', '65536', 'flows', '128'] if self.compatibility['topology'] == 'veth-noqueue' else []
             self.mutate('qdisc', 'add', 'dev', self.dev, 'parent', self.handle(0xfffe), 'handle', 'fffe:', 'fq_codel', *default_options)
-            self.mutate('qdisc', 'add', 'dev', self.dev, 'clsact')
-            self.mutate('filter', 'add', 'dev', self.dev, 'egress', 'pref', '10000', 'handle', '1', 'bpf', 'da', 'pinned', str(self.pin / 'program'))
+            if not self.tcx:
+                self.mutate('qdisc', 'add', 'dev', self.dev, 'clsact')
+                self.mutate('filter', 'add', 'dev', self.dev, 'egress', 'pref', '10000', 'handle', '1', 'bpf', 'da', 'pinned', str(self.pin / 'program'))
             # Ingress adapter: owned IFB (journalled name before creation), its own
             # HTB tree, then the ingress redirect program. Only bound packets are
             # redirected; everything else never touches the IFB.
@@ -759,7 +764,8 @@ class Controller:
                 self.mutate('class', 'add', 'dev', self.ifb, 'parent', parent, 'classid', self.dl_handle(minor), 'htb', 'rate', '100gbit', 'ceil', '100gbit', 'quantum', str(self.mtu))
             self.mutate('qdisc', 'add', 'dev', self.ifb, 'parent', self.dl_handle(0xfffe), 'handle', 'fffe:', 'fq_codel', *default_options)
             self.k('download', str(self.dl_major), str(self.ifb_index), '0')
-            self.mutate('filter', 'add', 'dev', self.dev, 'ingress', 'pref', '10000', 'handle', '2', 'bpf', 'da', 'pinned', str(self.pin / 'ingress'))
+            if not self.tcx:
+                self.mutate('filter', 'add', 'dev', self.dev, 'ingress', 'pref', '10000', 'handle', '2', 'bpf', 'da', 'pinned', str(self.pin / 'ingress'))
             self.pending_setup = False
             self.save()
             self.default_leaf_options = {'ul': default_options, 'dl': default_options}
@@ -784,8 +790,23 @@ class Controller:
             raise RuntimeError('bounded helper output exceeded')
         return p.stdout
 
+    def attach_links(self):
+        # The worker acquires both links or exits, dropping even a partial pair.
+        # Only explicit pre-attach lack of kernel support allows legacy setup.
+        mode = self.k('tcx-start', self.index, self.ids['program'], self.ids['ingress']).strip()
+        if mode not in ('tcx', 'legacy'):
+            raise RuntimeError('invalid classifier attachment result')
+        return mode == 'tcx'
+
+    def check_links(self, release=False):
+        if getattr(self, 'tcx', False):
+            if self.k('tcx-stop' if release else 'tcx-check').strip() != 'tcx':
+                raise RuntimeError('classifier links changed')
+            if release:
+                self.tcx = False
+
     def k(self, op, *args):
-        if op not in ('ids', 'beat', 'health', 'stats', 'bind', 'bind-until', 'del'):
+        if op not in ('tcx-start', 'tcx-check', 'tcx-stop', 'ids', 'beat', 'health', 'stats', 'bind', 'bind-until', 'del'):
             return self.call(self.base / 'kernel', op, self.pin, *args)
         if getattr(self, 'kernel_worker', None) is None:
             self.kernel_worker = KernelWorker([str(self.base / 'kernel'), 'serve'])
@@ -1061,6 +1082,7 @@ class Controller:
         if actual != self.expected:
             (self.state / 'ownership-mismatch.json').write_text(json.dumps({'expected': self.expected, 'actual': actual}))
             raise RuntimeError('Unsupported: traffic-control objects changed; refusing mutation')
+        self.check_links()
         if self.ids is not None and json.loads(self.k('ids')) != self.ids:
             raise RuntimeError('Unsupported: kernel object identity changed')
         if getattr(self, 'ifb_index', None) is not None and not getattr(self, 'cleaning', False) and 'ifb' not in actual:
@@ -1457,6 +1479,7 @@ class Controller:
     def cleanup_objects(self):
         self.cleaning = True
         self.verify()
+        self.check_links(release=True)
         q = self.expected['qdiscs']
         if any(x['kind'] == 'clsact' for x in q):
             self.mutate('qdisc', 'del', 'dev', self.dev, 'clsact')
@@ -2196,6 +2219,7 @@ class Controller:
         # Observation only: fresh kernel health/counters, plus the latest successful verification
         # with its age. No verification, no renewal, no beat, no mutation happens here.
         self.status_reports = getattr(self, 'status_reports', 0) + 1
+        self.check_links()
         counters = json.loads(self.k('stats'))
         health = json.loads(self.k('health'))
         now = time.monotonic_ns()
@@ -2224,7 +2248,7 @@ class Controller:
             state = 'Active'
         return {'status': state, 'coverage': 'observed socket bindings on selected interface only',
                 'verified_age_ms': verified_age_ms, 'verification': verification,
-                'verifications': self.verifications, 'status_reports': self.status_reports, 'direct_link_queries': getattr(self, 'direct_links', False),
+                'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'direct_link_queries': getattr(self, 'direct_links', False),
                 'existence_pass_ms': getattr(self, 'existence_pass_ms', None),
                 'maintenance_pass_ms': getattr(self, 'maintenance_pass_ms', None),
                 'maintenance_cycles': getattr(self, 'maintenance_cycles', 0),

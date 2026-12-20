@@ -4,6 +4,7 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
+#include <linux/version.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -275,9 +276,93 @@ static int dispatch(int argc, char **argv) {
 }
 
 
+// The serial worker alone owns these two unpinned links. Closing the pipe
+// (including controller death) releases both. Never detach by device or ID.
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 6, 0) && \
+    (LIBBPF_MAJOR_VERSION > 1 || (LIBBPF_MAJOR_VERSION == 1 && LIBBPF_MINOR_VERSION >= 3))
+struct hook {
+  int fd;
+  enum bpf_attach_type type;
+  uint32_t program, link;
+  uint64_t revision;
+};
+static struct hook hooks[] = {
+    {.fd = -1, .type = BPF_TCX_EGRESS},
+    {.fd = -1, .type = BPF_TCX_INGRESS},
+};
+static int device;
+
+static int query_hook(struct hook *h) {
+  uint32_t prog = 0, link = 0;
+  struct bpf_prog_query_opts q = {
+      .sz = sizeof(q), .prog_ids = &prog, .link_ids = &link, .count = 1};
+  int rc = bpf_prog_query_opts(device, h->type, &q);
+  if (rc) return rc;
+  if (!q.revision || q.count != (h->fd >= 0 ? 1u : 0u) ||
+      prog != h->program || link != h->link ||
+      (h->revision && q.revision != h->revision))
+    return -EBUSY;
+  h->revision = q.revision;
+  return 0;
+}
+
+static int links(const char *op, char **args) {
+  if (!strcmp(op, "tcx-start")) {
+    if (device || (device = atoi(args[3])) <= 0) return 2;
+    for (int i = 0; i < 2; i++) {
+      int rc = query_hook(&hooks[i]);
+      if (!i && (rc == -EINVAL || rc == -EOPNOTSUPP)) {
+        device = 0;
+        puts("legacy");
+        return 0;
+      }
+      if (rc) return 2; // unsupported after a successful query or foreign hook
+    }
+    for (int i = 0; i < 2; i++) {
+      struct hook *h = &hooks[i];
+      int fd = map(args[2], i ? "ingress" : "program");
+      struct bpf_prog_info p = {0};
+      uint32_t len = sizeof(p);
+      if (bpf_obj_get_info_by_fd(fd, &p, &len) || p.type != BPF_PROG_TYPE_SCHED_CLS ||
+          !p.id || p.id != strtoul(args[4 + i], NULL, 10)) return 2;
+      struct bpf_link_create_opts opts = {
+          .sz = sizeof(opts), .tcx.expected_revision = h->revision};
+      h->fd = bpf_link_create(fd, device, h->type, &opts);
+      close(fd);
+      struct bpf_link_info info = {0};
+      len = sizeof(info);
+      if (h->fd < 0 || bpf_obj_get_info_by_fd(h->fd, &info, &len) ||
+          !info.id || info.prog_id != p.id || info.type != BPF_LINK_TYPE_TCX ||
+          info.tcx.ifindex != (uint32_t)device || info.tcx.attach_type != h->type)
+        return 2;
+      h->program = p.id;
+      h->link = info.id;
+      h->revision++;
+    }
+  }
+  if (!device || query_hook(&hooks[0]) || query_hook(&hooks[1])) return 2;
+  if (!strcmp(op, "tcx-stop")) {
+    for (int i = 1; i >= 0; i--) {
+      if (close(hooks[i].fd)) return 2;
+      hooks[i] = (struct hook){.fd = -1, .type = hooks[i].type};
+    }
+    device = 0;
+  }
+  puts("tcx");
+  return 0;
+}
+#else
+static int links(const char *op, char **args) {
+  (void)args;
+  if (strcmp(op, "tcx-start")) return 2;
+  puts("legacy");
+  return 0;
+}
+#endif
+
 // Private serial protocol. The completion marker is emitted ONLY after a
-// successful operation, including all map reads/writes. No descriptors or
-// observations survive a request. Failure terminates the worker without ACK.
+// successful operation, including all map reads/writes. Only the two unpinned TCX
+// link descriptors persist. Failure terminates the worker without ACK.
 int main(int argc, char **argv) {
   if (argc != 2 || strcmp(argv[1], "serve"))
     return dispatch(argc, argv);
@@ -294,12 +379,17 @@ int main(int argc, char **argv) {
     }
     if (count < 3) return 2;
     const char *op = args[1];
-    if (strcmp(op,"ids") && strcmp(op,"beat") && strcmp(op,"health") &&
-        strcmp(op,"stats") && strcmp(op,"bind") && strcmp(op,"bind-until") &&
-        strcmp(op,"del")) return 2;
-    if (count != (!strcmp(op,"bind-until") ? 7 : !strcmp(op,"bind") ? 6 : !strcmp(op,"del") ? 4 : 3))
-      return 2;
-    if (dispatch(count,args)) return 2;
+    if (!strcmp(op, "tcx-start") || !strcmp(op, "tcx-check") || !strcmp(op, "tcx-stop")) {
+      if (count != (!strcmp(op, "tcx-start") ? 6 : 3) || links(op, args))
+        return 2;
+    } else {
+      if (strcmp(op,"ids") && strcmp(op,"beat") && strcmp(op,"health") &&
+          strcmp(op,"stats") && strcmp(op,"bind") && strcmp(op,"bind-until") &&
+          strcmp(op,"del")) return 2;
+      if (count != (!strcmp(op,"bind-until") ? 7 : !strcmp(op,"bind") ? 6 : !strcmp(op,"del") ? 4 : 3))
+        return 2;
+      if (dispatch(count,args)) return 2;
+    }
     if (fputs("\036OK\n",stdout) == EOF || fflush(stdout)) return 1;
   }
   return ferror(stdin) ? 1 : 0;

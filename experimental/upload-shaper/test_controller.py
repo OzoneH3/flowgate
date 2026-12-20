@@ -16,6 +16,33 @@ def init_policy(c, ul=None):
     return c
 
 class ModelTests(unittest.TestCase):
+    def test_link_pair_is_guarded_and_only_explicit_legacy_falls_back(self):
+        c = object.__new__(m1.Controller)
+        c.ids, c.index = {'program': 7, 'ingress': 8}, 19
+        calls = []
+        def kernel(*args):
+            calls.append(args)
+            return reply
+        c.k = kernel
+        reply = 'legacy'
+        self.assertFalse(c.attach_links())
+        self.assertEqual(calls, [('tcx-start', 19, 7, 8)])
+        reply = ''
+        with self.assertRaises(RuntimeError):
+            c.attach_links()
+        reply = 'tcx'
+        c.tcx = c.attach_links()
+        c.check_links()
+        self.assertEqual(calls[-1], ('tcx-check',))
+        reply = 'legacy'
+        with self.assertRaises(RuntimeError):
+            c.check_links(release=True)
+        self.assertTrue(c.tcx)
+        reply = 'tcx'
+        c.check_links(release=True)
+        self.assertEqual(calls[-1], ('tcx-stop',))
+        self.assertFalse(c.tcx)
+
     def test_explicit_trial_never_weakens_default_namespace_or_topology_guards(self):
         for parent, host, uid, allowed in (('', False, 0, False), ('net:[1]', False, 0, False), ('net:[2]', False, 0, True), ('', True, 0, True), ('net:[2]', True, 0, False), ('', True, 1000, False)):
             if allowed: m1.validate_deployment_mode(parent, host, 'net:[1]', uid)

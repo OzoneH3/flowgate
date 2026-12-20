@@ -149,6 +149,8 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
+	TCX             bool                           `json:"tcx,omitempty"`
+	DirectLinks     bool                           `json:"direct_link_queries,omitempty"`
 	Quiesce         bool                           `json:"quiesce,omitempty"`
 	WineGroup       int                            `json:"wine_group,omitempty"`
 	Ceilings        map[string]map[string][]uint64 `json:"ceilings,omitempty"`
