@@ -105,3 +105,68 @@ func TestRosterAndTrailerGuest(t *testing.T) {
 		}
 	}
 }
+
+// Exercise socketfs, anonymous inodes and a filesystem socket node in the
+// same fresh task stream. A mode check alone cannot distinguish the latter.
+func TestIteratorFileKindsGuest(t *testing.T) {
+	if os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
+		t.Skip("guest-only")
+	}
+	r, err := Load(os.Getenv("FLOWGATE_ITERATOR_TEST_HELPER"), os.Getenv("IT_SHA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	fd, err := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	path := t.TempDir() + "/test.sock"
+	if err := unix.Bind(fd, &unix.SockaddrUnix{Name: path}); err != nil {
+		t.Fatal(err)
+	}
+	dup, err := unix.Dup(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(dup)
+	node, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(node)
+	ep, err := unix.EpollCreate1(unix.EPOLL_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(ep)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		t.Fatal(err)
+	}
+	until := time.Now().Add(time.Second)
+	rows, err := r.Read(unix.Gettid(), MaxFDs, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]uint64{fd: st.Ino, dup: st.Ino, node: 0, ep: 0}
+	for _, row := range rows {
+		id := int(row.FD)
+		if inode, ok := want[id]; ok {
+			if row.Inode != inode {
+				t.Fatalf("fd %d: inode %d, want %d", id, row.Inode, inode)
+			}
+			delete(want, id)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatal("missing rows", want)
+	}
+	_, hits, err := r.Match(unix.Gettid(), MaxFDs, until, st.Ino)
+	if err != nil || len(hits) != 2 || int(hits[0].FD) != fd || int(hits[1].FD) != dup {
+		t.Fatal(hits, err)
+	}
+}

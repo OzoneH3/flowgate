@@ -14,23 +14,28 @@ int fds(struct bpf_iter__task_file *ctx) {
     return 0;
   }
   r.fd = ctx->fd;
-  struct inode *i = 0;
-  struct super_block *sb = 0;
-  unsigned short mode = 0;
-  unsigned long magic = 0;
-  if (bpf_core_read(&i, sizeof(i), &file->f_inode) ||
-      bpf_core_read(&mode, sizeof(mode), &i->i_mode) ||
-      bpf_core_read(&sb, sizeof(sb), &i->i_sb) ||
-      bpf_core_read(&magic, sizeof(magic), &sb->s_magic)) r.end=2;
-  // Filesystem socket nodes opened O_PATH are not socket descriptors.
-  if (!r.end && (mode & 0170000) == 0140000 && magic == 0x534f434b)
-    if (bpf_core_read(&r.inode, sizeof(r.inode), &i->i_ino)) r.end=2;
+  // The iterator holds a live file reference. Direct CO-RE loads on
+  // referenced objects may return zero on fault. Explicitly re-read zero
+  // fields with an error-reporting helper (anonymous files can have no type).
+  struct inode *i = file->f_inode;
+  struct super_block *sb = i ? i->i_sb : 0;
+  if (!i || !sb) r.end = 2;
+  else {
+    unsigned short mode = i->i_mode;
+    unsigned long magic = sb->s_magic;
+    if ((!mode && bpf_core_read(&mode, sizeof(mode), &i->i_mode)) ||
+        (!magic && bpf_core_read(&magic, sizeof(magic), &sb->s_magic))) r.end = 2;
+    if (!r.end && (mode & 0170000) == 0140000 && magic == 0x534f434b) {
+      r.inode = i->i_ino;
+      if (!r.inode) r.end = 2;
+    }
+  }
   // PID-selected iteration may visit several distinct tables with overlapping
   // FD numbers. Tag valid rows with the task that supplied the table.
   if (!r.end) {
-    int tid = 0;
     struct task_struct *task = ctx->task;
-    if (!task || bpf_core_read(&tid, sizeof(tid), &task->pid) || tid <= 0 ||
+    int tid = task ? task->pid : 0;
+    if (tid <= 0 ||
         (__u32)tid > 0x3fffffff) r.end = 2;
     else r.end = (__u32)tid << 2;
   }
