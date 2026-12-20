@@ -1485,3 +1485,31 @@ class CombinedIFBTests(unittest.TestCase):
         c.query_tc = lambda commands: [[], [{'handle':'aaa:2'}], [], [], [], []]
         with self.assertRaises(RuntimeError):
             c.ifb_topology(old)
+
+class WithdrawalTests(unittest.TestCase):
+    def test_quiesce_order_and_residual_refusal(self):
+        for residual in (False, True):
+            c = object.__new__(m1.Controller)
+            c.dev, c.ifb = 'nic', 'ifb'
+            c.apps, c.bindings, c.applied_budget = {}, {'1': {}}, {}
+            calls = []
+            c.verify = lambda: calls.append('verify')
+            c.k = calls.append
+            c.call = lambda *args: calls.append(args[-1]) or '[]'
+            def remove(req):
+                self.assertEqual(req, {})
+                self.assertTrue(c.paused)
+                if not residual:
+                    c.bindings.clear()
+                calls.append('clear')
+            c.set_policy = remove
+            c.tick = lambda: calls.append('tick')
+            if residual:
+                with self.assertRaisesRegex(RuntimeError, 'incomplete shaping withdrawal'):
+                    c.quiesce()
+                self.assertTrue(c.paused)
+            else:
+                c.quiesce()
+                self.assertFalse(c.paused)
+            self.assertEqual(calls, ['verify', 'pause', 'nic', 'ifb', 'clear'] +
+                             ([] if residual else ['tick']))

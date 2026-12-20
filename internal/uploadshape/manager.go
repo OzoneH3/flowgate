@@ -149,6 +149,7 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
+	Quiesce         bool                           `json:"quiesce,omitempty"`
 	WineGroup       int                            `json:"wine_group,omitempty"`
 	Ceilings        map[string]map[string][]uint64 `json:"ceilings,omitempty"`
 	BindingCapacity int                            `json:"binding_capacity,omitempty"`
@@ -760,6 +761,38 @@ func (m *Manager) fail(err error) {
 	m.mu.Unlock()
 }
 func call(t transport, q map[string]any) (json.RawMessage, error) { return t.Call(q) }
+func quiesce(t transport) error {
+	raw, err := call(t, map[string]any{"op": "quiesce"})
+	if err != nil {
+		return err
+	}
+	var reply struct{ Quiesced bool }
+	if json.Unmarshal(raw, &reply) != nil || !reply.Quiesced {
+		return errors.New("shaping controller did not confirm withdrawal")
+	}
+	return nil
+}
+
+// Grafting or detaching root and clsact can temporarily deactivate the
+// transmit queue. Keep only the neutral, owned topology across a quick
+// reversal. Remain Applying until Close has confirmed full cleanup. Neither
+// stale wakeups nor repeated disable requests extend this deadline.
+func (m *Manager) reenableDuringDrain() bool {
+	deadline := time.NewTimer(650 * time.Millisecond)
+	defer deadline.Stop()
+	for {
+		cfg, _, closed := m.current()
+		if closed || cfg.Enabled {
+			return !closed && cfg.Enabled
+		}
+		select {
+		case <-m.wake:
+		case <-deadline.C:
+			return false
+		}
+	}
+}
+
 func (m *Manager) run() {
 	ctx := pprof.WithLabels(context.Background(), pprof.Labels("flowgate_work", "shaping"))
 	pprof.SetGoroutineLabels(ctx)
@@ -777,7 +810,7 @@ func (m *Manager) run() {
 		m.mu.Unlock()
 	}()
 	tick := time.NewTimer(0)
-	var urgent, scaled bool
+	var urgent, scaled, canPause bool
 	var nextCensus time.Time
 	var nextWine time.Time
 	var renewals []Binding
@@ -815,6 +848,27 @@ func (m *Manager) run() {
 				if err := m.cleanup(); err != nil {
 					m.fail(err)
 					return
+				}
+			}
+			if t != nil && !closed && canPause {
+				if err := quiesce(t); err != nil {
+					m.fail(err)
+					return
+				}
+				m.mu.Lock()
+				m.snap.Kernel = nil
+				m.pending = map[string]bool{}
+				m.boundCookies = nil
+				for len(m.hints) > 0 {
+					<-m.hints
+				}
+				m.mu.Unlock()
+				if m.reenableDuringDrain() {
+					applied, previousConfig, previousCaps = 0, Config{}, nil
+					bound = map[string]bool{}
+					priority, windows, renewals = priorityQueue{}, nil, nil
+					nextCensus = time.Time{}
+					continue
 				}
 			}
 			if t != nil {
@@ -926,6 +980,7 @@ func (m *Manager) run() {
 				return
 			}
 			t = nil
+			canPause = false
 			scaled = false
 			applied = 0
 			bound = map[string]bool{}
@@ -989,6 +1044,7 @@ func (m *Manager) run() {
 			m.snap.Status = "Applying"
 		}
 		m.mu.Unlock()
+		canPause = ks.Quiesce
 		scaled = ks.ProofBatch == identity.MaxShapingBatch
 		width := identity.MaxResolveBatch
 		pause := time.Second

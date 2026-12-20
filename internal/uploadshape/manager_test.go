@@ -372,3 +372,68 @@ func TestConcurrentDesiredWriterCannotReplaceAcceptedReceipt(t *testing.T) {
 		m.Close()
 	}
 }
+
+type drainModel struct {
+	model
+	withdrawn chan struct{}
+	refuse    bool
+}
+
+func (f *drainModel) Call(q map[string]any) (json.RawMessage, error) {
+	if q["op"] == "quiesce" {
+		f.withdrawn <- struct{}{}
+		if f.refuse {
+			return json.RawMessage(`{}`), nil
+		}
+		return json.RawMessage(`{"quiesced":true}`), nil
+	}
+	f.model.Call(q)
+	return json.RawMessage(`{"status":"Partial","quiesce":true,"next_minor":1}`), nil
+}
+
+func TestQuiescenceRequiresWithdrawalAndReplaysPolicy(t *testing.T) {
+	for _, refuse := range []bool{false, true} {
+		m := newManager(Options{Interface: "test"})
+		f := &drainModel{withdrawn: make(chan struct{}, 2), refuse: refuse}
+		var starts atomic.Int32
+		m.start = func() (transport, error) { starts.Add(1); return f, nil }
+		cfg := Config{Enabled: true, Caps: []Cap{{Application: "a", BitsPerSecond: 4_000_000}}}
+		edit := func(v uint64, c Config) {
+			if _, err := m.Configure(v, c); err != nil {
+				t.Fatal(err)
+			}
+		}
+		edit(1, cfg)
+		until(t, func() bool { return m.Snapshot().Kernel != nil })
+		edit(2, Config{})
+		select {
+		case <-f.withdrawn:
+		case <-time.After(4 * time.Second):
+			t.Fatal("no withdrawal")
+		}
+		if refuse {
+			until(t, func() bool { return m.Snapshot().Status == "Unsupported" })
+		} else {
+			until(t, func() bool { return m.Snapshot().Kernel == nil })
+			if m.Snapshot().Status != "Applying" {
+				t.Fatal("disabled before cleanup")
+			}
+			edit(3, cfg)
+			until(t, func() bool { return m.Snapshot().AppliedVersion == 4 })
+			edit(4, Config{})
+			until(t, func() bool { return m.Snapshot().Status == "Disabled" })
+		}
+		m.Close()
+		f.mu.Lock()
+		n := 0
+		for _, op := range f.calls {
+			if op == "policy" {
+				n++
+			}
+		}
+		if starts.Load() != 1 || !f.closed || (!refuse && n != 2) {
+			t.Fatal(starts.Load(), f.closed, f.calls)
+		}
+		f.mu.Unlock()
+	}
+}

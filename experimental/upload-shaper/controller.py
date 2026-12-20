@@ -1625,6 +1625,28 @@ class Controller:
         finally:
             self.applying = False
 
+    def quiesce(self):
+        # The shared heartbeat gates both directions, including budgets.
+        # Withdraw in one map update before touching any individual leaf.
+        self.verify()
+        self.paused = True
+        self.k('pause')
+        deadline = time.monotonic() + .080
+        while time.monotonic() < deadline:
+            queued = False
+            for dev in (self.dev, self.ifb):
+                rows = json.loads(self.call('tc', '-s', '-j', 'qdisc', 'show', 'dev', dev))
+                queued |= any(row.get('qlen', 0) for row in rows if row.get('kind') == 'fq_codel')
+            if not queued:
+                break
+            time.sleep(.005)
+        self.set_policy({})
+        if self.bindings or self.apps or any(self.applied_budget.values()):
+            raise RuntimeError('incomplete shaping withdrawal')
+        # No prior binding may reappear, even during a slow policy removal.
+        self.paused = False
+        self.tick()
+
     def set_policy(self, req):
         budgets = {'ul': budget(req.get('upload_budget')), 'dl': budget(req.get('download_budget'))}
         apps = req.get('apps') or {}
@@ -2070,7 +2092,8 @@ class Controller:
             for app, a in list(self.apps.items()):
                 if time.monotonic() - a['idle_since'] > 10:
                     self.remove(app)
-        self.k('beat')
+        if not getattr(self, 'paused', False):
+            self.k('beat')
         completed = time.monotonic()
         previous = getattr(self, 'maintenance_completed', None)
         self.maintenance_completed = completed
@@ -2144,7 +2167,7 @@ class Controller:
                     (0, 0))[1] for d in ('ul', 'dl')] for scope in ('', 'local', 'internet')}
                     for app, a in self.apps.items()},
                 'binding_capacity': MAX_BINDINGS, 'per_app_capacity': PER_APP,
-                'reserved_per_app': RESERVED, 'proof_batch': 128, 'wine_group': WINE_GROUP,
+                'reserved_per_app': RESERVED, 'quiesce': True, 'proof_batch': 128, 'wine_group': WINE_GROUP,
                 'bindings': [dict({k: v for k, v in b.items() if k not in ('wine_fingerprint', 'wine_until_ns')},
                                   covered=bool(covered and c in covered_cookies),
                                   download=bool(b.get('protocol') == 'tcp' and int(self.class_ids(b['app'], b.get('zone', ''))[1])),
@@ -2278,6 +2301,9 @@ def main():
                         elif op == 'cap':
                             if req['app'] not in c.apps: raise ValueError('unknown application')
                             c.set_cap(req['app'], req.get('rate') or 0, req.get('download_rate') or 0, req.get('priority')); result = c.status()
+                        elif op == 'quiesce':
+                            c.quiesce()
+                            result = {'quiesced': True}
                         elif op == 'policy':
                             c.set_policy(req); result = c.status()
                         elif op == 'remove':

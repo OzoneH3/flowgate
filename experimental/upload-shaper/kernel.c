@@ -135,7 +135,7 @@ static int dispatch(int argc, char **argv) {
     puts("}");
     return 0;
   }
-  if (!strcmp(op, "init") || !strcmp(op, "beat")) {
+  if (!strcmp(op, "init") || !strcmp(op, "beat") || !strcmp(op, "pause")) {
     int fd = map(pin, "config");
     struct value v = {0};
     if (!strcmp(op, "init")) {
@@ -146,7 +146,7 @@ static int dispatch(int argc, char **argv) {
         return 2;
     } else if (bpf_map_lookup_elem(fd, &z, &v))
       die("config");
-    v.until = now() + 5000000000ULL;
+    v.until = !strcmp(op, "pause") ? 0 : now() + 5000000000ULL;
     if (bpf_map_update_elem(fd, &z, &v, BPF_ANY))
       die("heartbeat");
     close(fd);
