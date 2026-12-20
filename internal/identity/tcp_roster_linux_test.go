@@ -41,6 +41,14 @@ func TestTCPRosterTarget(t *testing.T) {
 // Use a guest with an initial PID namespace and a private network. The
 // recipient takes the descriptor without forking or changing any task IDs.
 func TestTCPRosterTransferGuest(t *testing.T) {
+	testRosterTransfer(t, "socket.SOCK_STREAM")
+}
+
+func TestUDPRosterTransferGuest(t *testing.T) {
+	testRosterTransfer(t, "socket.SOCK_DGRAM")
+}
+
+func testRosterTransfer(t *testing.T, kind string) {
 	if os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
 		t.Skip("guest-only")
 	}
@@ -91,7 +99,7 @@ channel=socket.socket(fileno=3)
 			return s
 		}
 	}
-	pid, owner := child(pair[0], `s=socket.socket()
+	pid, owner := child(pair[0], `s=socket.socket(type=`+kind+`)
 print(os.fstat(s.fileno()).st_ino,flush=True)
 input()
 socket.send_fds(channel,[b'x'],[s.fileno()])
@@ -113,7 +121,7 @@ input()`)
 		p := procHolders()
 		if bulk {
 			p.bulkInode = inode
-			p.bulkTCP = true
+			p.doubleInventory = true
 		}
 		c := p.census(want, defaultHolderLimits)
 		if !c.Complete {
@@ -146,7 +154,7 @@ func TestTCPRosterScreen(t *testing.T) {
 		ids[i] = 100 + i
 		m[100+i] = fditer.Singleton{Born: 60000000000, Descriptors: 2}
 	}
-	p := holderProc{bulkTCP: true,
+	p := holderProc{doubleInventory: true,
 		tasks: func(id, max int) ([]int, error) {
 			if id%11 == 0 {
 				return nil, unix.EACCES
@@ -165,7 +173,7 @@ func TestTCPRosterScreen(t *testing.T) {
 	}
 	b := holderBudget{}
 	lim := defaultHolderLimits
-	got := p.screenTCPGroups(ids, m, lim, &b)
+	got := p.screenInventoryGroups(ids, m, lim, &b)
 	if len(got) != len(ids) || b.tasks != 0 || b.fds != 0 {
 		t.Fatal("precheck affected budget")
 	}
@@ -174,18 +182,18 @@ func TestTCPRosterScreen(t *testing.T) {
 			t.Fatalf("id %d changed result", id)
 		}
 	}
-	tcpRosterLane <- struct{}{}
-	busy := p.screenTCPGroups(ids, m, lim, &b)
-	<-tcpRosterLane
+	rosterLane <- struct{}{}
+	busy := p.screenInventoryGroups(ids, m, lim, &b)
+	<-rosterLane
 	if busy != nil {
 		t.Fatal("busy worker")
 	}
 	lim.Tasks = len(ids) - 1
-	if p.screenTCPGroups(ids, m, lim, &holderBudget{}) != nil {
+	if p.screenInventoryGroups(ids, m, lim, &holderBudget{}) != nil {
 		t.Fatal("task budget")
 	}
-	p.bulkTCP = false
-	if p.screenTCPGroups(ids, m, defaultHolderLimits, &holderBudget{}) != nil {
+	p.doubleInventory = false
+	if p.screenInventoryGroups(ids, m, defaultHolderLimits, &holderBudget{}) != nil {
 		t.Fatal("cross-protocol scheduling")
 	}
 }

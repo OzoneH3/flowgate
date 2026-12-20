@@ -108,22 +108,22 @@ var defaultHolderLimits = holderLimits{Groups: 8192, TasksPerGroup: 4096, Tasks:
 
 // holderProc is the /proc surface; tests substitute a model of it.
 type holderProc struct {
-	openLeader    func(tgid int) (int, error)
-	parallelTGID  int // only concurrent-safe live readers opt in, for one selected group
-	readFailures  map[string]*DescriptorReadFailure
-	refusedTables map[string]refusedTable
-	iterator      *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
-	bulkInode     uint64         // one socket within one Resolve
-	bulkTCP       bool
-	groups        func() ([]int, error)
-	tasks         func(tgid, max int) ([]int, error)
-	stat          func(tgid, tid int) (start string, zombie bool, err error)
-	fds           func(tgid, tid int, visit func(path, target string) bool) error
-	readlink      func(path string) (string, error)
-	sameFiles     func(a, b int) (bool, error)
-	sharesLeader  func(tid int, deadline time.Time) (bool, error)
-	now           func() time.Time
-	deadline      time.Time // fixed at census start; bounds Recheck as well
+	openLeader      func(tgid int) (int, error)
+	parallelTGID    int // only concurrent-safe live readers opt in, for one selected group
+	readFailures    map[string]*DescriptorReadFailure
+	refusedTables   map[string]refusedTable
+	iterator        *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
+	bulkInode       uint64         // one socket within one Resolve
+	doubleInventory bool
+	groups          func() ([]int, error)
+	tasks           func(tgid, max int) ([]int, error)
+	stat            func(tgid, tid int) (start string, zombie bool, err error)
+	fds             func(tgid, tid int, visit func(path, target string) bool) error
+	readlink        func(path string) (string, error)
+	sameFiles       func(a, b int) (bool, error)
+	sharesLeader    func(tid int, deadline time.Time) (bool, error)
+	now             func() time.Time
+	deadline        time.Time // fixed at census start; bounds Recheck as well
 }
 
 func holderLate(deadline time.Time, now func() time.Time) bool {
@@ -213,7 +213,7 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 	if len(excluded) == 0 {
 		c.src.bulkInode = 0
 	}
-	screened := p.screenTCPGroups(groups, excluded, lim, budget)
+	screened := p.screenInventoryGroups(groups, excluded, lim, budget)
 	for i, tgid := range groups {
 		if p.late() {
 			issue("time_limit")
