@@ -229,24 +229,9 @@ func appendSocketRows(result []Socket, msgs []netlink.Message, requestedFamily, 
 		if proto == unix.IPPROTO_UDP {
 			name = "udp"
 		}
-		var v6only *bool
-		var counters *TCPBytes
-		var full bool
-		attrs, err := netlink.UnmarshalAttributes(b[72:])
+		v6only, counters, full, err := diagAttributes(b[72:], limit > 0 && proto == unix.IPPROTO_TCP)
 		if err != nil {
 			return nil, err
-		}
-		for _, attr := range attrs {
-			if attr.Type == 2 || attr.Type == 8 || attr.Type == 22 {
-				full = true
-			}
-			if limit > 0 && proto == unix.IPPROTO_TCP && attr.Type == 2 /* INET_DIAG_INFO */ {
-				counters = parseTCPBytes(attr.Data)
-			}
-			if attr.Type == 11 && len(attr.Data) == 1 {
-				value := attr.Data[0] != 0
-				v6only = &value
-			}
 		}
 		// Filtered observations still validate the complete dump,
 		// but avoid per-socket namespace reads and materialization for
@@ -514,4 +499,40 @@ func unresolvedOwnership(a *Attribution, incomplete bool) bool {
 		return true
 	}
 	return false
+}
+
+// diagAttributes consumes the same native-endian, four-byte-aligned
+// netlink attributes as UnmarshalAttributes. Validate even unneeded rows.
+// Copy only scalar evidence. No returned value references the datagram.
+func diagAttributes(b []byte, traffic bool) (v6only *bool, counters *TCPBytes, full bool, err error) {
+	for len(b) > 0 {
+		if len(b) < 4 {
+			return nil, nil, false, fmt.Errorf("short inet_diag attribute header")
+		}
+		size := int(binary.NativeEndian.Uint16(b))
+		kind := binary.NativeEndian.Uint16(b[2:])
+		if size == 0 {
+			b = b[4:]
+			continue
+		} // padding ignored by the netlink decoder
+		if size < 4 || size > len(b) {
+			return nil, nil, false, fmt.Errorf("invalid inet_diag attribute length")
+		}
+		data := b[4:size]
+		switch kind {
+		case 2, 8, 22:
+			full = true
+			if traffic && kind == 2 {
+				counters = parseTCPBytes(data)
+			}
+		case 11:
+			if len(data) == 1 {
+				value := data[0] != 0
+				v6only = &value
+			}
+		}
+		// The final attribute need not include its alignment padding.
+		b = b[min((size+3)&^3, len(b)):]
+	}
+	return
 }
