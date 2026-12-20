@@ -67,11 +67,17 @@ function coverageStatus(t: UploadTarget, kind: LimitKind) {
     : 'Waiting for eligible sockets';
   return `${status.replace(/ · Partial$/, '')} · ${detail}`;
 }
+function wineNote(t:UploadTarget) {
+  if(!t.wine)return '';
+  const count=view.snapshot?.kernel?.bindings?.some(b=>b.app===t.uid+':'+t.application && b.covered);
+  return ' · Wine TCP only. UDP is unsupported.'+(count && !coverageExpired()?'':' Waiting for an eligible verified TCP connection.');
+}
 function paintButton(b:HTMLButtonElement,t:UploadTarget) {
   if(b.dataset.limitDirection==='priority'){
     const configured=view.snapshot?.configured_caps.some(c=>c.uid===t.uid&&c.application===t.application&&(scopeOf(t)==='all'||scopeOf(c)===scopeOf(t))&&c.traffic_priority!==undefined)===true;
     b.classList.toggle('upload-configured',configured);b.dataset.uploadState=prioritySummary(view,t);
-    b.title=`Traffic priority · ${prioritySummary(view,t)}`;
+    b.title=`Traffic priority · ${prioritySummary(view,t)}`+wineNote(t);
+    b.setAttribute('aria-description',b.title);
     return;
   }
   const direction=(b.dataset.limitDirection || 'upload') as LimitDirection, label=direction==='download'?'Download':'Upload';
@@ -82,15 +88,15 @@ function paintButton(b:HTMLButtonElement,t:UploadTarget) {
   const state=['Partial','Error','Unavailable','Applying','Unknown','Idle','Off','Active'].find(
     value=>lines.some(l=>l.state===value));
   b.dataset.enforcement=state || '';
-  b.title=`${label} limit · ${lines.map(l=>l.detail).join('\n') || b.dataset.uploadState}`;
+  b.title=`${label} limit · ${lines.map(l=>l.detail).join('\n') || b.dataset.uploadState}`+wineNote(t);
   b.setAttribute('aria-description',b.title);
 }
 const inspectors=new WeakMap<HTMLElement,UploadTarget>();
 function describe(el:HTMLElement,t:UploadTarget) {
   const lines=(['upload','download'] as const).flatMap(dir=>
     enforcementLines(view,t,dir,performance.now()>=reportExpiry).map(l=>({...l,detail:(dir==='upload'?'UL':'DL')+' · '+l.detail})));
-  el.hidden=!lines.length;
-  const content=lines.map(l=>l.detail).join('\n');
+  el.hidden=!lines.length && !t.wine;
+  const content=lines.map(l=>l.detail).join('\n')+wineNote(t);
   if(el.textContent!==content)el.textContent=content;
   el.classList.toggle('has-gap',lines.some(l=>l.state==='Partial'||l.state==='Error'));
 }
@@ -176,10 +182,13 @@ function emptySlot() {
 function configuredTarget(cap: UploadTarget): UploadTarget {
   const state = latestState;
   if (!state) return cap;
+  const runtime = state.observation.connected && state.observation.activity?.rows?.find(r =>
+    r.runtime_application?.wine_shaping_identity && r.runtime_application.uid===cap.uid && r.runtime_application.application.key===cap.application)?.runtime_application;
+  if(runtime)return {...cap,revision:runtime.application.revision,wine:true};
   const live = state.observation.connected && Object.values(state.observation.activity?.processes || {})
-    .find(p => p.uid === cap.uid && p.application.key === cap.application && p.application.kind === 'native');
+    .find(p => p.uid === cap.uid && p.application.key === cap.application && (p.application.kind === 'native' || p.wine_shaping_identity));
   const rule = state.control.rules?.find(r => r.filter.uid === cap.uid && r.filter.application === cap.application);
-  return { ...cap, revision: live ? live.application.revision : rule?.filter.revision };
+  return { ...cap, wine:!!(live && live.wine_shaping_identity || rule?.wine_shaping_candidate), revision: live ? live.application.revision : rule?.filter.revision };
 }
 export async function openUploadLimits() {
   const sent=performance.now(), start=context; const v=await window.flowgate.uploadStatus(); if(start!==context) throw Error("Connection changed; reopen limits"); adopt(v,sent);
@@ -267,7 +276,7 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
   const live=text('p','');live.id='uploadCoverageLive';
   const contextNote=text('p','');contextNote.id='uploadCoverageContext';contextNote.className='shaping-detail-note';
   const controllerError=text('p','');controllerError.id='uploadControllerError';
-  const detail=text('p',isPriority
+  const detail=text('p',t.wine ? 'Wine and Proton · verified TCP only. UDP is unsupported. Saved settings wait for a verified connection. Priority requires a budget in each direction.' : isPriority
     ? 'Best effort on busy, budgeted directions. Low priority can stall.'
     : direction==='download'
       ? 'Established TCP only. Limits apply to local delivery.'
@@ -275,8 +284,8 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
   detail.className='shaping-detail-note';
   const technical=text('details','');technical.append(
     text('summary','Technical notes'),
-    text('p',isPriority
-      ? 'Priority can favor verified native sockets under contention. Per-app download priority covers established TCP. Eligible connected UDP uses the shared class. Delete a zone override to restore inheritance.'
+    text('p',t.wine ? 'Each prefix and executable has a separate limit. The observer must confirm the Windows owner before binding and renewal.' : isPriority
+      ? 'Priority can favor verified sockets under contention. Per-app download priority covers established TCP. Eligible connected UDP uses the shared class. Delete a zone override to restore inheritance.'
       : 'Initial traffic and unsupported sockets can escape shaping. UDP GSO is unsupported. Socket assignments last until close or fresh rebinding. Zone limits also respect the All networks cap. Bytes use binary prefixes and bits use decimal prefixes.'),
     text('p','Socket coverage does not measure byte coverage. Bypass throughput is unavailable. Unknown classifications use All networks. After restart, saved settings require fresh socket ownership. Firewall permissions are separate.'),
   );

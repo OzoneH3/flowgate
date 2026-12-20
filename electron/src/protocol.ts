@@ -131,6 +131,7 @@ export interface PermissionTarget {
   prefix?: string;
 }
 export interface Process {
+  wine_shaping_identity?: boolean;
   process_name?: string;
   thread_group_pid?: number;
   id: string;
@@ -154,7 +155,7 @@ export interface Traffic {
   upload_bps?: number;
   download_bps?: number;
 }
-export interface RuntimeApplication { display_verified_at?: string; display_source?: string; application: Application; uid: number; evidence: RuntimeTable; }
+export interface RuntimeApplication { wine_shaping_identity?: boolean; display_verified_at?: string; display_source?: string; application: Application; uid: number; evidence: RuntimeTable; }
 export interface RuntimeTable { runtime: string; prefix: string; broker_pid: number; broker_start_ticks: string; socket_cookie: string; uid: number; method: string; windows_handle_holders: {pid:number; creation_time:string; image:string}[]; }
 export interface SocketRow {
   checked_holder?: { pid: number; start_ticks: string; uid: number; executable: string; revision: string };
@@ -672,6 +673,7 @@ function process(v: unknown): Process {
   const p = object(v);
   return {
     id: string(p.id),
+    ...(p.wine_shaping_identity===true && {wine_shaping_identity:true}),
     ...(string(p.process_name) && { process_name: string(p.process_name).slice(0, 64) }),
     pid: number(p.pid),
     thread_group_pid: number(p.thread_group_pid) > 0 ? number(p.thread_group_pid) : undefined,
@@ -1215,7 +1217,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
           wine_opening: wineOpening(row, s, processes),
           shared_executable: sharedExecutable(row, processes),
           fast_path: row.fast_path ? (() => { const h=object(row.fast_path); if(!['in_use','authorized','inactive','unsupported','unknown'].includes(string(h.state)) || !string(h.code) || !string(h.reason) || string(h.reason).length>1024) throw Error('Invalid fast-path presentation'); return {state:h.state as 'in_use'|'authorized'|'inactive'|'unsupported'|'unknown',code:string(h.code),reason:string(h.reason),sampled_at:string(h.sampled_at)}; })() : undefined,
-          runtime_application: row.runtime_application ? (()=> {const r=object(row.runtime_application), evidence=parseRuntimeTable(r.evidence); if(!evidence)throw Error("Invalid runtime evidence");return {application:application(r.application),uid:number(r.uid),evidence,display_verified_at:r.display_verified_at===undefined?undefined:string(r.display_verified_at),display_source:r.display_source===undefined?undefined:string(r.display_source)};})() : undefined,
+          runtime_application: row.runtime_application ? (()=> {const r=object(row.runtime_application), evidence=parseRuntimeTable(r.evidence); if(!evidence)throw Error("Invalid runtime evidence");return {...(r.wine_shaping_identity===true && {wine_shaping_identity:true}),application:application(r.application),uid:number(r.uid),evidence,display_verified_at:r.display_verified_at===undefined?undefined:string(r.display_verified_at),display_source:r.display_source===undefined?undefined:string(r.display_source)};})() : undefined,
           ownership: string(row.ownership),
           ownership_category: string(row.ownership_category),
           holder_witness: row.holder_witness === undefined || row.holder_witness === '' ? undefined : (() => {

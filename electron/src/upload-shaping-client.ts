@@ -1,5 +1,5 @@
 import { call, type Backend } from './backend';
-import { parseUpload, replaceCap, validateBudget, savedUploadTarget, sameTarget, SAVED_SHAPING_CAPABILITY, ZONE_CAPABILITY, scopeOf, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, UPLOAD_CAPABILITY, type UploadView, type UploadEdit, type UploadCleanup, type BudgetEdit } from './upload-shaping';
+import { parseUpload, replaceCap, validateBudget, liveWineTarget, savedUploadTarget, sameTarget, SAVED_SHAPING_CAPABILITY, ZONE_CAPABILITY, scopeOf, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, UPLOAD_CAPABILITY, type UploadView, type UploadEdit, type UploadCleanup, type BudgetEdit } from './upload-shaping';
 export class UploadShapingClient {
   private busy = false;
   constructor(private backend: Backend) {}
@@ -39,14 +39,14 @@ export class UploadShapingClient {
       let target = e.target && { ...e.target, stored_only: undefined as boolean | undefined };
       if(e.cleanup_only !== true && e.budgets===undefined && (e.priority!==undefined ? e.priority!==null && (e.priority!=='normal' || scopeOf(e.target)!=='all') : e.bits_per_second!==null)) {
         const state=this.backend.view();
-        const saved = savedUploadTarget(state,e.target);
+        const saved = liveWineTarget(state,e.target) || savedUploadTarget(state,e.target);
         if (saved) {
           target = { ...saved, stored_only: saved.stored_only === true };
         } else {
           const observation=state.observation;
           if (!observation.connected) throw Error("Activity disconnected and no saved native application identity is available.");
           const processes=Object.values(observation.activity?.processes || {});
-          if(!processes.some(p=>p.uid===e.target.uid && p.application.key===e.target.application && p.application.kind==='native' && !!p.application.revision && p.application.revision===e.target.revision && !p.application.hosted)) throw Error('No current native application observation or saved identity matches this target.');
+          if(!processes.some(p=>p.uid===e.target.uid && p.application.key===e.target.application && p.application.kind==='native' && !!p.application.revision && p.application.revision===e.target.revision && !p.application.hosted)) throw Error('No current native or verified Wine application or saved identity matches this target.');
         }
       }
       const caps=e.cleanup_only === true ? [] : e.budgets!==undefined ? current.snapshot.configured_caps : replaceCap(current.snapshot,{...e,target:target!});

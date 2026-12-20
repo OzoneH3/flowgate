@@ -295,3 +295,39 @@ test('per-direction coverage expires independently from a saved limit',()=>{
  assert.equal(read().state,'Applying');
  assert.deepEqual(enforcementLines({snapshot:snap()},cap,'upload',false),[]);
 });
+
+test('two verified Windows applications in two prefixes need no firewall rules for limits or priority', async t=>{
+ const h=await harness(t), {WINE_TARGETS,WINE_SHAPING_CAPABILITY,PRIORITY_CAPABILITY,DOWNLOAD_CAPABILITY,ZONE_CAPABILITY}=require('../dist/test/upload-shaping.cjs');
+ h.state.control.capabilities.push(WINE_TARGETS,WINE_SHAPING_CAPABILITY,PRIORITY_CAPABILITY,DOWNLOAD_CAPABILITY,ZONE_CAPABILITY);
+ h.state.control.networkZones={model:'net'};
+ h.setSnapshot(snap({configured_caps:[]}));const activity=h.state.observation.activity;
+ activity.processes.b={pid:12,start_ticks:'9002',uid:1000,application:{kind:'wine-unresolved',key:'broker',revision:'broker-r'}};
+ activity.rows=[];
+ let ver=1;
+ for(const prefix of ['/p1','/p2'])for(const exe of ['alpha','beta']){
+  const key=prefix+exe;
+  const runtimeApplication={uid:1000,wine_shaping_identity:true,application:{key,kind:'wine',revision:'r',prefix,executable:'/image/'+exe},evidence:{prefix,windows_handle_holders:[{pid:42}],uid:1000,socket_cookie:key,broker_pid:12,broker_start_ticks:'9002'}};
+  const socket={uid:1000,protocol:'udp',cookie:key};
+  activity.rows.push({runtime_application:runtimeApplication,socket,owners:['b']});
+  const row={kind:'application',label:exe,runtimeApplication,applicationZone:{model:'net',zone:'local'}};
+  const target=uploadTarget(row,h.state);
+  assert.equal(target.application,key);assert.equal(target.scope,'local');
+  for(const settings of [{direction:'download',bits_per_second:8388608},{direction:'upload',bits_per_second:16777216},{priority:'low'},{priority:'normal'},{priority:'high'}]){
+   const edit={target,generation:'g1',expected_version:ver++,bits_per_second:null,...settings};
+   const result=await h.client.configure(edit);
+   const item=result.snapshot.configured_caps.find(c=>c.application===key);
+   assert.equal(item.download_bits_per_second,8388608);assert.equal(item.scope,'local');
+   if(settings.priority)assert.equal(item.traffic_priority,settings.priority);
+   assert.equal('wine' in item,false);
+  }
+  runtimeApplication.display_source='last-verified-snapshot';
+  assert.equal(uploadTarget(row,h.state),undefined);
+  await assert.rejects(h.client.configure({target,generation:'g1',bits_per_second:8388608,expected_version:ver}),/verified Wine/);
+  delete runtimeApplication.display_source;socket.cookie='other';
+  assert.equal(uploadTarget(row,h.state),undefined);
+  socket.cookie=key;runtimeApplication.evidence.windows_handle_holders.push({pid:43});
+  assert.equal(uploadTarget(row,h.state),undefined);
+ }
+ assert.equal(h.calls.filter(c=>c.operation==='upload-configure').length,20);
+ assert.ok(h.calls.every(c=>['upload-status','upload-configure'].includes(c.operation)));
+});

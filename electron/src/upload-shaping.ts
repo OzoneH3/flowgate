@@ -1,6 +1,7 @@
 import type { Row } from './model';
-import { isWineConsentSchema, type ClientState } from './protocol';
+import { isWineConsentSchema, runtimeWitness, type Application, type ClientState } from './protocol';
 export const SAVED_SHAPING_CAPABILITY = 'saved-shaping-settings-v1';
+export const WINE_TARGETS = 'wine-shaping-targets-v1';
 export const WINE_SHAPING_CAPABILITY = 'experimental-wine-tcp-shaping-v1';
 export const MAX_STORED_CAPS = 1024;
 export const ZONE_CAPABILITY = 'experimental-zone-shaping-v1';
@@ -17,7 +18,7 @@ export const PRIORITY_CAPABILITY = 'experimental-traffic-priority-v1';
 export type TrafficPriority = 'low' | 'normal' | 'high';
 export const TRAFFIC_PRIORITIES: readonly TrafficPriority[] = ['low','normal','high'];
 export const MIN_BUDGET = 16000000, MAX_BUDGET = 10000000000;
-export interface UploadTarget { scope?: '' | LimitScope; uid: number; application: string; label?: string; revision?: string; stored_only?: boolean }
+export interface UploadTarget { wine?: boolean; scope?: '' | LimitScope; uid: number; application: string; label?: string; revision?: string; stored_only?: boolean }
 export interface UploadCap extends UploadTarget { bits_per_second: number; download_bits_per_second?: number; traffic_priority?: TrafficPriority }
 export interface UploadSnapshot {
   enforcement?: {version:number; valid_for_ms:number; limits:EnforcementLimit[]; used:number; available:number};
@@ -43,10 +44,49 @@ export function savedUploadTarget(state: ClientState, target: UploadTarget): Upl
   if (rules?.some(rule => rule.native_shaping_identity === true)) return target;
   if (state.control.capabilities?.includes(WINE_SHAPING_CAPABILITY) &&
       rules?.some(rule => rule.wine_shaping_candidate === true))
-    return { ...target, stored_only: false };
+    return { ...target, wine:true, stored_only: false };
   if (rules?.length && state.control.capabilities?.includes(SAVED_SHAPING_CAPABILITY))
     return { ...target, stored_only: true };
 }
+// The renderer and main process each use the current daemon snapshot.
+// A key selects preferences. No observer or renderer proof goes to the controller.
+export function liveWineTarget(state:ClientState, target:UploadTarget): UploadTarget | undefined {
+  const caps=state.control?.capabilities, a=state.observation?.activity;
+  if (!state.control?.connected || !state.observation?.connected || !a ||
+      !caps?.includes(WINE_TARGETS) || !caps.includes(WINE_SHAPING_CAPABILITY) ||
+      !target.application || !target.revision) return;
+  const exact=(app:Application,uid:number)=>uid===target.uid && app.kind==='wine' && !app.hosted &&
+    app.key===target.application && app.revision===target.revision &&
+    app.executable?.startsWith('/') && app.prefix?.startsWith('/');
+  const matched=(a.rows||[]).some(row=>{
+    const r=row.runtime_application;
+    if (!r?.wine_shaping_identity || r.display_source || r.display_verified_at ||
+        !exact(r.application,r.uid) || r.evidence.prefix!==r.application.prefix ||
+        r.evidence.windows_handle_holders.length!==1 || row.socket.uid!==r.uid) return false;
+    return !!runtimeWitness(row,a.processes);
+  });
+  const inspected=Object.values(a.processes||{}).some(p=>p.wine_shaping_identity &&
+    p.pid>0 && !!p.start_ticks && exact(p.application,p.uid));
+  if (matched || inspected) return {...target,wine:true,stored_only:false};
+}
+
+function wineReason(row:Row,state:ClientState): string {
+  const r=row.runtimeApplication, a=r?.application||row.process?.application;
+  if (row.displayApplication || r?.display_source || r?.display_verified_at)
+    return 'Display-only application. Wait for a fresh, verified Windows owner.';
+  if (!state.control?.capabilities?.includes(WINE_SHAPING_CAPABILITY))
+    return 'Wine/runtime or shared-owner verification unavailable. Check that the Wine observer is enabled.';
+  if (row.rows?.some(x=>x.evidence?.includes('ABI unavailable')))
+    return 'Wine runtime or observer ABI unavailable. Check the supported runtime and prefix.';
+  if (r?.evidence && r.evidence.windows_handle_holders.length!==1)
+    return 'Windows socket ownership is shared or ambiguous.';
+  if (!a?.executable || !a.revision) return 'Windows executable verification is missing.';
+  if (!a.prefix || !a.key) return 'No verified application and Wine prefix identity.';
+  if (!state.control.capabilities.includes(WINE_TARGETS))
+    return 'This daemon requires an exact saved application identity for Wine TCP shaping.';
+  return 'Waiting for a fresh Wine identity. Check the executable, prefix and runtime observer.';
+}
+
 export function uploadTarget(row: Row, state: ClientState): UploadTarget | undefined {
   if (row.displayApplication || !['application','process'].includes(row.kind)) return;
   const zone=row.applicationZone;
@@ -60,14 +100,15 @@ export function uploadTarget(row: Row, state: ClientState): UploadTarget | undef
   if (row.runtimeApplication) {
     const {uid, application} = row.runtimeApplication;
     if (!application?.key || !application.revision) return;
-    return savedUploadTarget(state,{uid, application:application.key, revision:application.revision, label:row.label,
-      ...(zone ? {scope:zone.zone} : {})});
+    const target={uid,application:application.key,revision:application.revision,label:row.label,
+      ...(zone ? {scope:zone.zone} : {})};
+    return liveWineTarget(state,target) || savedUploadTarget(state,target);
   }
   const p = row.process;
   if (!p || !p.application.key || !p.application.revision) return;
   const target = {uid:p.uid, application:p.application.key, revision:p.application.revision, label:row.label,
     ...(zone?{scope:zone.zone}:{})};
-  return p.application.kind === 'native' && !p.application.hosted ? target : savedUploadTarget(state,target);
+  return p.application.kind === 'native' && !p.application.hosted ? target : (p.application.kind==='wine' ? liveWineTarget(state,target) : undefined) || savedUploadTarget(state,target);
 }
 // Presentation only. Socket binding is verified independently by the controller.
 export function shapingUnavailableReason(row: Row, state: ClientState, view: UploadView, kind: LimitDirection|'priority'): string | undefined {
@@ -75,7 +116,7 @@ export function shapingUnavailableReason(row: Row, state: ClientState, view: Upl
   const target = uploadTarget(row,state);
   if (row.inactive && !target) reasons.push('No matching saved application identity is available for shaping.');
   else if (!row.inactive && !state.observation?.connected) reasons.push('Current socket observation is disconnected.');
-  else if (!target && (row.runtimeApplication || row.displayApplication || row.process?.application.kind==='wine')) reasons.push('Wine/runtime or shared-owner socket verification is unavailable for this row. Wine TCP needs a supported runtime and an exact saved application and prefix.');
+  else if (!target && (row.runtimeApplication || row.displayApplication || row.process?.application.kind?.startsWith('wine'))) reasons.push(wineReason(row,state));
   else if (!target) reasons.push('No current eligible native application target is available for this row.');
   if (!state.control?.connected) reasons.push('The control connection is disconnected.');
   else if (!state.control.capabilities?.includes(UPLOAD_CAPABILITY) || (kind==='download'&&!state.control.capabilities?.includes(DOWNLOAD_CAPABILITY)) || (kind==='priority'&&!state.control.capabilities?.includes(PRIORITY_CAPABILITY))) reasons.push('This backend does not provide the requested shaping capability.');
@@ -99,7 +140,7 @@ export function validateCap(c: UploadCap) {
   const prio=c?.traffic_priority;
   if (!['all','local','internet'].includes(scopeOf(c || {}))) throw Error('Invalid network zone');
   if (prio!==undefined && !TRAFFIC_PRIORITIES.includes(prio)) throw Error('Traffic priority must be Low, Normal or High');
-  if (!c || !Number.isSafeInteger(c.uid) || c.uid < 0 || typeof c.application !== 'string' || !c.application || c.application.length > 4096 || !validRate(c.bits_per_second) || !validRate(c.download_bits_per_second ?? 0) || !(c.bits_per_second || c.download_bits_per_second || prio)) throw Error('Use a native application and a rate from 1 to 1000 Mbit/s');
+  if (!c || !Number.isSafeInteger(c.uid) || c.uid < 0 || typeof c.application !== 'string' || !c.application || c.application.length > 4096 || !validRate(c.bits_per_second) || !validRate(c.download_bits_per_second ?? 0) || !(c.bits_per_second || c.download_bits_per_second || prio)) throw Error('Use a verified application and a rate from 1 to 1000 Mbit/s');
 }
 export function validateCapacity(caps: UploadCap[]) {
   const active = caps.filter(c => !c.stored_only);
