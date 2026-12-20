@@ -41,7 +41,7 @@ func retryableHolderTopology(c HolderCensus, d HolderRecheck) bool {
 
 // holderSource is the /proc census provider; tests substitute a model so
 // Resolve and ResolveBatch can be compared without a live kernel.
-var holderSource = procHolders
+var holderSource = procHoldersFor
 
 func resolveHolderIdentities(wanted map[string]bool, inspect func(int) (Process, error), refresh func()) (HolderCensus, holderIdentities) {
 	return resolveHoldersWith(wanted, inspect, refresh, inspectHolderIdentities)
@@ -49,7 +49,7 @@ func resolveHolderIdentities(wanted map[string]bool, inspect func(int) (Process,
 
 func resolveHoldersWith(wanted map[string]bool, inspect func(int) (Process, error), refresh func(),
 	verify func(HolderCensus, func(int) (Process, error)) holderIdentities) (HolderCensus, holderIdentities) {
-	p := holderSource()
+	p := holderSource(wanted)
 	lim := defaultHolderLimits
 	return retryHolderIdentities(p.now, lim, refresh, func(b *holderBudget) (HolderCensus, holderIdentities) {
 		c := p.censusBudget(wanted, lim, b)

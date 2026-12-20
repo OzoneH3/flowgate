@@ -805,7 +805,9 @@ func (p holderProc) checkMembers(tgid int, g *holderGroup, tids []int) error {
 	return nil
 }
 
-func procHolders() holderProc {
+func procHolders() holderProc { return procHoldersFor(nil) }
+
+func procHoldersFor(wanted map[string]bool) holderProc {
 	reader := holderIterator.Load()
 	var sharesLeader func(int, time.Time) (bool, error)
 	if reader != nil {
@@ -837,7 +839,7 @@ func procHolders() holderProc {
 		},
 		stat: readHolderStat,
 		fds: func(tgid, tid int, visit func(path, target string) bool) error {
-			return readFDTable("/proc/"+strconv.Itoa(tgid)+"/task/"+strconv.Itoa(tid)+"/fd", holderSocketLink, visit)
+			return readFDTable("/proc/"+strconv.Itoa(tgid)+"/task/"+strconv.Itoa(tid)+"/fd", func(dir int, name string) (string, error) { return wantedSocketLink(dir, name, wanted) }, visit)
 		},
 		readlink: os.Readlink,
 		sameFiles: func(a, b int) (bool, error) {

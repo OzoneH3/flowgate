@@ -29,7 +29,7 @@ func batchHolderModel(t *testing.T) *censusProc {
 		statErr: map[int]error{}, fdErr: map[int]error{}, hidden: map[int]bool{}, now: time.Unix(0, 0),
 	}
 	saved := holderSource
-	holderSource = f.proc
+	holderSource = func(map[string]bool) holderProc { return f.proc() }
 	t.Cleanup(func() { holderSource = saved })
 	return f
 }
@@ -48,7 +48,7 @@ func TestResolveBatchEmptyInputPerformsNoDumpOrCensus(t *testing.T) {
 	m.install(t)
 	called := false
 	saved := holderSource
-	holderSource = func() holderProc { called = true; return saved() }
+	holderSource = func(wanted map[string]bool) holderProc { called = true; return saved(wanted) }
 	t.Cleanup(func() { holderSource = saved })
 	if out := ResolveBatch(nil); len(out) != 0 || len(m.full) != 0 || called {
 		t.Fatalf("empty input did work: dumps=%d census=%v", len(m.full), called)

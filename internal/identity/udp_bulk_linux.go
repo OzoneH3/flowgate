@@ -36,7 +36,7 @@ func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (Holde
 	if inode == 0 || holderIterator.Load() == nil {
 		return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
 	}
-	p := holderSource()
+	p := holderSource(wanted)
 	// The file program tags rows with initial namespace task IDs. Nested
 	// namespaces can still use per-TID iteration, never this correlation.
 	if p.iterator != nil && p.iterator.HasRoster() && link("/proc/self/ns/pid") == initialPIDNamespace {

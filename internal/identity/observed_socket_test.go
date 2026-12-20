@@ -16,7 +16,7 @@ func observeSingleTask(t *testing.T, setup func(*holderProc)) {
 	pid := os.Getpid()
 	old := holderSource
 	t.Cleanup(func() { holderSource = old })
-	holderSource = func() holderProc {
+	holderSource = func(map[string]bool) holderProc {
 		p := procHolders()
 		p.iterator = nil
 		p.groups = func() ([]int, error) { return []int{pid}, nil }

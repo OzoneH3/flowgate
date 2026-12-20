@@ -13,7 +13,7 @@ import (
 // to this process (an unprivileged test cannot read other processes' fds).
 func ownProcessOnly(t *testing.T) {
 	old := holderSource
-	holderSource = func() holderProc {
+	holderSource = func(map[string]bool) holderProc {
 		p := procHolders()
 		p.groups = func() ([]int, error) { return []int{os.Getpid()}, nil }
 		return p

@@ -61,6 +61,12 @@ func walkHolderDir(base string, visit func(int, string) (bool, error)) error {
 // even for a 64-bit inode). A longer link cannot identify a socket. Never
 // compare a truncated link or allocate an unbounded pathname for a non-socket.
 func holderSocketLink(dir int, name string) (string, error) {
+	return wantedSocketLink(dir, name, nil)
+}
+
+// Still read and charge every descriptor. A nonmatching socket takes the
+// same empty visit as a nonsocket, without constructing its target and path.
+func wantedSocketLink(dir int, name string, wanted map[string]bool) (string, error) {
 	var buf [64]byte
 	for {
 		n, err := unix.Readlinkat(dir, name, buf[:])
@@ -71,6 +77,9 @@ func holderSocketLink(dir int, name string) (string, error) {
 			return "", err
 		}
 		if n == len(buf) || !bytes.HasPrefix(buf[:n], []byte("socket:[")) {
+			return "", nil
+		}
+		if wanted != nil && !wanted[string(buf[:n])] && !wanted[""] {
 			return "", nil
 		}
 		return string(buf[:n]), nil
