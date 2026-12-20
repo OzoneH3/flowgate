@@ -104,6 +104,9 @@ func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
 	}
 	if row.app.Kind == "wine" {
 		p.line("Wine · TCP only · UDP unsupported", amber)
+		if row.proto == "UDP" {
+			p.line("No UDP handle renewal proof", muted)
+		}
 		if row.wineSetting {
 			p.line("Application identity verified", text)
 		}
@@ -117,6 +120,12 @@ func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
 	}
 	if status != "Configured" {
 		p.field("Controller", status, amber)
+	} else if v.known != "" {
+		state := v.known
+		if state == "Active" && l.expired {
+			state = "Unknown"
+		}
+		p.field("Known sockets", state, muted)
 	}
 	// Each network lists only explicit settings. Missing directions must
 	// not imply that the application-wide limit is disabled in this zone.

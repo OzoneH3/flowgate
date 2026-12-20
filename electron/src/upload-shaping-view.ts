@@ -1,7 +1,7 @@
 import { showAccountIn } from './accounts';
 import { popupPosition } from './popup-position';
 import { editorChoices, networkScopeChoices } from './network-scope-choices';
-import {schedulerDetails, enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
+import {knownCoverage, schedulerDetails, enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
 import type {Row} from './model';
 import type {ClientState} from './protocol';
 let view:UploadView={supported:false,writable:false,message:'Unsupported: experimental upload controller is not enabled.'};
@@ -131,7 +131,10 @@ function paint() {
     }
     const meta = document.getElementById('uploadCoverageContext')!;
     const device = view.snapshot?.interface ? 'Interface ' + view.snapshot.interface : '';
-    meta.textContent = [device, dialogDirection === 'priority' ? budgetText() : ''].filter(Boolean).join(' · ');
+    const current = knownCoverage(view.snapshot, coverageExpired() || performance.now() >= reportExpiry);
+    meta.title = current && current === view.snapshot?.enforcement?.current_state
+      ? view.snapshot.enforcement.current_reason || '' : '';
+    meta.textContent = [device, current ? 'Known sockets · ' + current : '', dialogDirection === 'priority' ? budgetText() : ''].filter(Boolean).join(' · ');
     document.getElementById('uploadControllerError')!.textContent =
       view.snapshot?.last_error || (!view.writable ? view.message : '');
   }
@@ -283,7 +286,7 @@ async function open(t:UploadTarget, anchor?:HTMLElement, direction:LimitKind='up
   const live=text('p','');live.id='uploadCoverageLive';
   const contextNote=text('p','');contextNote.id='uploadCoverageContext';contextNote.className='shaping-detail-note';
   const controllerError=text('p','');controllerError.id='uploadControllerError';
-  const detail=text('p',t.wine ? 'Wine and Proton · verified TCP only. UDP is unsupported. Saved settings wait for a verified connection. Priority requires a budget in each direction.' : isPriority
+  const detail=text('p',t.wine ? 'Wine and Proton · verified TCP only. UDP is unsupported. Packet attribution cannot verify continuing Windows handle ownership. Saved settings wait for a verified connection. Priority requires a budget in each direction.' : isPriority
     ? 'Best effort on busy, budgeted directions. Low priority can stall.'
     : direction==='download'
       ? 'Established TCP only. Limits apply to local delivery.'

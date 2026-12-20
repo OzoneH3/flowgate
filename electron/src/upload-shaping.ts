@@ -21,7 +21,7 @@ export const MIN_BUDGET = 16000000, MAX_BUDGET = 10000000000;
 export interface UploadTarget { wine?: boolean; scope?: '' | LimitScope; uid: number; application: string; label?: string; revision?: string; stored_only?: boolean }
 export interface UploadCap extends UploadTarget { bits_per_second: number; download_bits_per_second?: number; traffic_priority?: TrafficPriority }
 export interface UploadSnapshot {
-  enforcement?: {version:number; valid_for_ms:number; limits:EnforcementLimit[]; priorities?:EnforcementLimit[]; used:number; available:number};
+  enforcement?: {version:number; current_state?:string; current_reason?:string; valid_for_ms:number; limits:EnforcementLimit[]; priorities?:EnforcementLimit[]; used:number; available:number};
 
   version: number; applied_version: number; enabled: boolean; interface: string; status: string; interface_pending?: boolean;
   configured_caps: UploadCap[]; upload_budget_bits_per_second?: number; download_budget_bits_per_second?: number; last_error?: string; coverage_snapshot_expired?: boolean; coverage_valid_for_ms?: number;
@@ -345,4 +345,21 @@ export function schedulerDetails(v:UploadView,t:UploadTarget,expired:boolean,exa
     const budget=dir==='upload'?s.upload_budget_bits_per_second:s.download_budget_bits_per_second;
     return [{state:'Unknown' as const,detail:name+' priority · '+(budget?'Waiting for verification':'Inactive (no budget)')}];
   });
+}
+
+// Optional scoped summary. Never substitute interface history or a saved
+// preference for a live observation of the requested directions.
+export function knownCoverage(s: UploadSnapshot | undefined, expired: boolean): string {
+  const report = s?.enforcement;
+  const state = report?.current_state;
+  if (!s || report?.version !== 1 || !state) return '';
+  if (state === 'Active') {
+    const rows = [...(report.limits || []), ...(report.priorities || [])];
+    if (expired || !s.enabled || s.version !== s.applied_version || s.coverage_snapshot_expired ||
+        !(report.valid_for_ms > 0) || !rows.some(r => r.state === 'Active') ||
+        rows.some(r => r.state !== 'Idle' && (r.state !== 'Active' || !r.covered ||
+          r.covered !== r.known_eligible || r.pending || r.uncovered || r.unsupported))) return 'Unknown';
+  }
+  return ['Disabled','Applying','Discovering','Active','Idle','Partial','Unavailable',
+    'Error','Recovering','Unknown'].includes(state) ? state : 'Unknown';
 }

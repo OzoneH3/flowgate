@@ -346,3 +346,16 @@ test('Wine TCP priority needs current class evidence in each direction',()=>{
  delete snapshot.enforcement.priorities;
  assert.deepEqual(schedulerDetails(view,target,false),[]);
 });
+
+test('known socket summary distinguishes historical Partial and live expiry',()=>{
+ const {knownCoverage}=require('../dist/test/upload-shaping.cjs');
+ const s=snap();
+ assert.equal(knownCoverage(s,false),'');
+ s.enforcement={version:1,current_state:'Active',valid_for_ms:900,limits:[{state:'Active',covered:32,known_eligible:32}]};
+ assert.equal(knownCoverage(s,false),'Active');
+ assert.equal(knownCoverage(s,true),'Unknown');
+ s.enforcement.priorities=[{state:'Partial'}];
+ assert.equal(knownCoverage(s,false),'Unknown');
+ s.enforcement.current_state='Recovering';
+ assert.equal(knownCoverage(s,false),'Recovering');
+});

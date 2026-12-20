@@ -84,3 +84,19 @@ func TestCoverageRefreshIndependentOfList(t *testing.T) {
 		t.Fatal("disconnected read")
 	}
 }
+
+func TestKnownCoverageDoesNotSurviveLegacySnapshot(t *testing.T) {
+	var v limitView
+	s := uploadshape.Snapshot{Status: "Partial", Enabled: true, Version: 2, AppliedVersion: 2, Enforcement: &uploadshape.CoverageReport{Version: 1, CurrentState: "Active", ValidMS: 10, Rows: []uploadshape.Enforcement{{State: "Active", Eligible: 1, Covered: 1}}}}
+	if !v.project(&s) || v.known != "Active" {
+		t.Fatal(v.known)
+	}
+	s.CoverageExpired = true
+	if !v.project(&s) || v.known != "Unknown" {
+		t.Fatal(v.known)
+	}
+	s.Enforcement = nil
+	if !v.project(&s) || v.known != "" {
+		t.Fatal(v.known)
+	}
+}

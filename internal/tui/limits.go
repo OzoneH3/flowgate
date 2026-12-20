@@ -23,13 +23,13 @@ type limitKey struct {
 }
 
 type limitView struct {
-	validFor             time.Duration
-	config               uploadshape.Config
-	support              limitSupport
-	since, next, sampled time.Time
-	version              uint64
-	status, budget       string
-	byApp                map[limitKey]*appLimits
+	validFor              time.Duration
+	config                uploadshape.Config
+	support               limitSupport
+	since, next, sampled  time.Time
+	version               uint64
+	status, budget, known string
+	byApp                 map[limitKey]*appLimits
 }
 
 type appLimits struct {
@@ -114,6 +114,32 @@ func (v *limitView) project(s *uploadshape.Snapshot) bool {
 		*dest = c
 	}
 	v.byApp = apps
+	v.known = ""
+	if r := s.Enforcement; r != nil && r.Version == 1 {
+		switch r.CurrentState {
+		case "Disabled", "Applying", "Discovering", "Idle", "Partial", "Unavailable", "Error", "Recovering", "Unknown":
+			v.known = r.CurrentState
+		case "Active":
+			v.known = "Unknown"
+			if s.Enabled && s.Version == s.AppliedVersion && !s.CoverageExpired && r.ValidMS > 0 {
+				active, consistent := false, true
+				for _, group := range [][]uploadshape.Enforcement{r.Rows, r.Priorities} {
+					for _, e := range group {
+						if e.State == "Idle" {
+							continue
+						}
+						active = true
+						if e.State != "Active" || e.Covered <= 0 || e.Covered != e.Eligible || e.Pending != 0 || e.Outside != 0 || e.Unsupported != 0 {
+							consistent = false
+						}
+					}
+				}
+				if active && consistent {
+					v.known = "Active"
+				}
+			}
+		}
+	}
 	v.attachCoverage(s)
 	v.config = uploadshape.Config{Schema: 4, Enabled: s.Enabled, UploadBudget: s.UploadBudget, DownloadBudget: s.DownloadBudget, Caps: slices.Clone(s.Caps)}
 	switch {
