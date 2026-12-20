@@ -76,6 +76,10 @@ const (
 )
 
 type packetWorkers struct {
+	synWorkers                          int
+	synWidth                            int
+	synWatch                            *time.Timer
+	synProgress                         time.Time
 	firstHolding                        bool
 	firstSeen                           map[string]firstProofDecision
 	policyEpoch                         func() uint64
@@ -124,6 +128,7 @@ func newPacketLanes(general, census int, process func(packetJob, bool, bool) boo
 
 func newPacketBatchLanes(general, census int, process func(packetJob, bool, bool) bool, batch func([]packetJob, bool, bool) bool, reject func(packetJob, rejectionCause)) *packetWorkers {
 	w := &packetWorkers{coalesceWindow: udpCoalesceWindow, jobs: make(map[string][]packetJob), census: make(map[string]bool), active: make(map[string]bool), activeBatch: make(map[string]int), recent: make(map[string]time.Time), capacity: make(chan struct{}, 1), stopping: make(chan struct{}), process: process, processBatch: batch, reject: reject}
+	w.synWidth = max(2, runtime.GOMAXPROCS(0))
 	for lane, n := range []int{general, census} {
 		w.wake[lane] = sync.NewCond(&w.mu)
 		for i := 0; i < n; i++ {
@@ -583,11 +588,45 @@ func (w *packetWorkers) nextBatchLocked(key string, lane int) (run, frozen int, 
 	return run, frozen, collect
 }
 
+// Full socket inventories compete for CPU even when the kernel only
+// returns a single row. Pace homogeneous outgoing SYN bursts on small
+// machines. This is a soft parallelism target, never a worker reservation.
+// Any other ready work immediately restores normal scheduling. A stalled
+// pair of observers must not pin the entire general queue.
+const synProgressWindow = 6 * time.Millisecond
+
+func (w *packetWorkers) paceSYNLocked(now time.Time) bool {
+	if w.stopped || w.synWorkers < w.synWidth || w.synWidth == 0 {
+		return false
+	}
+	for _, k := range w.ready[0] {
+		if f := w.jobs[k][0].flow; f.Protocol != "tcp" || f.Direction != "outgoing" {
+			return false
+		}
+	}
+	if w.synProgress.IsZero() {
+		w.synProgress = now
+	}
+	left := synProgressWindow - now.Sub(w.synProgress)
+	if left <= 0 {
+		return false
+	}
+	if w.synWatch == nil {
+		w.synWatch = time.AfterFunc(left, func() {
+			w.mu.Lock()
+			w.synWatch = nil
+			w.wake[0].Broadcast()
+			w.mu.Unlock()
+		})
+	}
+	return true
+}
+
 func (w *packetWorkers) run(lane int) {
 	defer w.wg.Done()
 	for {
 		w.mu.Lock()
-		for len(w.ready[lane]) == 0 && !w.stopped {
+		for !w.stopped && (len(w.ready[lane]) == 0 || lane == 0 && w.synWorkers >= w.synWidth && w.paceSYNLocked(time.Now())) {
 			w.wake[lane].Wait()
 		}
 		if len(w.ready[lane]) == 0 && w.stopped {
@@ -665,6 +704,13 @@ func (w *packetWorkers) run(lane int) {
 		batch := append([]packetJob(nil), w.jobs[key][:n]...)
 		w.activeBatch[key] = frozen
 		w.active[key] = true
+		opening := lane == 0 && p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing"
+		if opening {
+			if w.synWorkers == 0 {
+				w.synProgress = time.Time{}
+			}
+			w.synWorkers++
+		}
 		stop := w.stopped
 		// Moving queued packets into the dispatch can free waiting slots
 		// before attribution finishes. Global charges and reserves still apply.
@@ -704,6 +750,11 @@ func (w *packetWorkers) run(lane int) {
 			diagnostics.Count(diagnostics.CompletedVisits, uint64(n))
 		}
 		w.mu.Lock()
+		if opening {
+			w.synWorkers--
+			w.synProgress = time.Now()
+			w.wake[0].Signal()
+		}
 		delete(w.diagnosticActive, key)
 		if !done {
 			delete(w.recent, key)
