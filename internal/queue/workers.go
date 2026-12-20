@@ -35,6 +35,11 @@ const CensusWorkers = 2
 const MaxCensusPackets = 32
 const MaxCensusBytes = 1 << 19
 const AttributionTimeout = 5 * time.Second
+
+// A cold SYN gains nothing by replacing another singleton SYN of equal
+// scheduling priority. Give a running general worker a bounded chance to
+// complete first, using only the existing NFQUEUE callback slot.
+const synTurnWait = 20 * time.Millisecond
 const AdmissionWait = 250 * time.Millisecond
 const EndpointBurstWait = 2 * time.Millisecond
 const endpointStallWindow = 100 * time.Millisecond
@@ -160,7 +165,9 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		if ctx.Err() != nil || !time.Now().Before(until) {
 			return false
 		}
-		if w.submit(p) {
+		grace := started.Add(synTurnWait)
+		spare := p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing" && time.Now().Before(grace)
+		if w.trySubmit(p, spare) {
 			return true
 		}
 		w.mu.Lock()
@@ -242,10 +249,14 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		}
 		// Most callbacks submit immediately. Only create a timer when admission
 		// actually blocks, still measured from the original absolute cutoff.
+		wake := until
+		if spare && grace.Before(wake) {
+			wake = grace
+		}
 		if timer == nil {
-			timer = time.NewTimer(time.Until(until))
+			timer = time.NewTimer(time.Until(wake))
 		} else {
-			timer.Reset(time.Until(until))
+			timer.Reset(time.Until(wake))
 		}
 		waitStart := time.Now()
 		resume := false
@@ -253,6 +264,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		case <-ctx.Done():
 		case <-w.stopping:
 		case <-timer.C:
+			resume = wake.Before(until)
 		case <-w.capacity:
 			resume = true
 		}
@@ -332,6 +344,10 @@ func (w *packetWorkers) endpointWaitBudgetLocked(now time.Time) time.Duration {
 // it is never processed or allowed. Active heads and surviving endpoint FIFO
 // are preserved. Global count/byte limits and the census subset do not increase.
 func (w *packetWorkers) submit(p packetJob) bool {
+	return w.trySubmit(p, false)
+}
+
+func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
 	w.mu.Lock()
 	key := p.key()
 	q := w.jobs[key]
@@ -360,7 +376,7 @@ func (w *packetWorkers) submit(p packetJob) bool {
 			displaced = w.displaceDeniedTailLocked(p, key)
 		}
 		if displaced == nil && lane == 0 && !p.firstProof {
-			displaced = w.displaceLocked(p, key, len(q))
+			displaced = w.selectDisplacementLocked(p, key, len(q), spare)
 		}
 		if displaced == nil {
 			w.mu.Unlock()
@@ -432,6 +448,10 @@ func (w *packetWorkers) submit(p packetJob) bool {
 // queued tail. A single victim must free enough bytes: no speculative drops and
 // no unbounded sequence of verdict writes in the admission callback.
 func (w *packetWorkers) displaceLocked(incoming packetJob, incomingKey string, incomingDepth int) *packetJob {
+	return w.selectDisplacementLocked(incoming, incomingKey, incomingDepth, false)
+}
+
+func (w *packetWorkers) selectDisplacementLocked(incoming packetJob, incomingKey string, incomingDepth int, spare bool) *packetJob {
 	now := time.Now()
 	incomingRecent := w.recentlyCompletedLocked(incomingKey, now)
 	needed := incoming.size - (MaxAttributionBytes - w.bytes)
@@ -467,6 +487,15 @@ func (w *packetWorkers) displaceLocked(incoming packetJob, incomingKey string, i
 		}
 	}
 	if depth == 0 {
+		return nil
+	}
+	// Preserve the original victim choice for unequal competitors and after
+	// the grace period. Do not trade one equal cold outgoing SYN for another
+	// when the callback can wait. An already admitted job keeps its FIFO turn.
+	if depth == 1 && incomingDepth == 0 && !incomingRecent && !w.census[victimKey] &&
+		incoming.flow.Protocol == "tcp" && incoming.flow.Direction == "outgoing" &&
+		victim.flow.Protocol == "tcp" && victim.flow.Direction == "outgoing" &&
+		spare {
 		return nil
 	}
 	lane := 0
