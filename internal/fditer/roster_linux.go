@@ -40,8 +40,16 @@ func (r *Reader) Roster(limit int, until time.Time) (map[int]Singleton, error) {
 }
 
 func (b *readBuffer) decodeRoster(f io.Reader, limit int, until time.Time) (map[int]Singleton, error) {
+	return b.inventory(f, limit, until, nil)
+}
+
+// On the second pass only groups from the first inventory can survive.
+// Mark a matching leader by complementing its nonnegative descriptor count.
+// A worker on either side of the leader permanently removes its group.
+// This scratch map belongs to Exclude and is discarded on any error.
+func (b *readBuffer) inventory(f io.Reader, limit int, until time.Time, prior map[int]Singleton) (map[int]Singleton, error) {
 	const width = 24
-	groups := make(map[int]Singleton)
+	groups := prior
 	used, pending, count, last := 0, 0, 0, 0
 	defer func() { clear(b[:used]) }()
 	ended := false
@@ -55,6 +63,9 @@ func (b *readBuffer) decodeRoster(f io.Reader, limit int, until time.Time) (map[
 		}
 		n += pending
 		used = max(used, n)
+		if groups == nil {
+			groups = make(map[int]Singleton, min(limit, n/width))
+		}
 		pos := 0
 		for ; pos+width <= n; pos += width {
 			d := b[pos : pos+width]
@@ -79,6 +90,18 @@ func (b *readBuffer) decodeRoster(f io.Reader, limit int, until time.Time) (map[
 			}
 			// Even a worker preceding a recycled leader disqualifies the
 			// entire group. Never rely on nr_threads alone.
+			if prior != nil {
+				s, ok := groups[group]
+				if ok {
+					if tid != group || state != 0 || threads != 1 || born == 0 || s.Born != born {
+						delete(groups, group)
+					} else {
+						s.Descriptors = ^s.Descriptors
+						groups[group] = s
+					}
+				}
+				continue
+			}
 			_, seen := groups[group]
 			if !seen && tid == group && state == 0 && threads == 1 && born != 0 {
 				groups[group] = Singleton{Born: born}
@@ -93,6 +116,16 @@ func (b *readBuffer) decodeRoster(f io.Reader, limit int, until time.Time) (map[
 			}
 			if !ended || pending != 0 || count == 0 {
 				return nil, io.ErrUnexpectedEOF
+			}
+			if prior != nil {
+				for id, s := range groups {
+					if s.Descriptors >= 0 {
+						delete(groups, id)
+						continue
+					}
+					s.Descriptors = ^s.Descriptors
+					groups[id] = s
+				}
 			}
 			return groups, nil
 		}
@@ -112,6 +145,15 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 	}
 	self := os.Getpid()
 	seenSelf := false
+	// decodeStream enforces monotonic table tags. Flush each complete
+	// table once instead of updating the task inventory on every fd.
+	var last int
+	var current Singleton
+	flush := func() {
+		if current.Born != 0 {
+			a[last] = current
+		}
+	}
 	matches := make(map[int]bool)
 	uncertain := false
 	err = r.iterate(0, false, false, until, func(f io.Reader, b *readBuffer) error {
@@ -120,42 +162,47 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 			if id == self {
 				seenSelf = true
 			}
-			s := a[id]
+			if last != id {
+				flush()
+				last = id
+				current = a[id]
+			}
 			if row.Inode == inode {
 				// A private worker may not even have existed at either
 				// bookend. Its file tag alone does not say which leader
 				// to disqualify. Discard the entire optimization.
-				if s.Born == 0 || len(matches) >= 32 && !matches[id] {
+				if current.Born == 0 || len(matches) >= 32 && !matches[id] {
 					uncertain = true
 				} else {
 					matches[id] = true
 				}
 			}
-			if s.Born != 0 {
-				s.Descriptors++
-				a[id] = s
-			}
+			current.Descriptors++
 		})
 		return e
 	})
 	if err != nil {
 		return nil, err
 	}
+	flush()
 	if !seenSelf || uncertain || len(matches) == 0 {
 		return nil, fmt.Errorf("unconfirmed bulk observation")
 	}
-	b, err := r.Roster(tasks, until)
+	err = r.iterate(0, false, true, until, func(f io.Reader, b *readBuffer) error {
+		_, e := b.inventory(f, tasks, until, a)
+		return e
+	})
 	if err != nil {
 		return nil, err
 	}
 	for id := range matches {
-		if b[id].Born != a[id].Born {
+		if a[id].Born == 0 {
 			return nil, fmt.Errorf("matching group changed")
 		}
 		delete(a, id)
 	}
 	for id, s := range a {
-		if id == self || s.Born == 0 || b[id].Born != s.Born || s.Descriptors > MaxFDs {
+		if id == self || s.Born == 0 || s.Descriptors > MaxFDs {
 			delete(a, id)
 		}
 	}
