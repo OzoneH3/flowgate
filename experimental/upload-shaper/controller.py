@@ -40,7 +40,11 @@ DEFAULT_MINOR = 0xfffe
 # Traffic priority: provisional FlowGate constants (validated in the isolated
 # guest only; not NetLimiter behaviour and not kernel requirements).
 PRIORITIES = ('low', 'normal', 'high')
+# Stable logical ranks in the controller protocol. Linux stores a leaf's
+# active band separately from its configured prio until the queue drains.
+# Keep one band and change the byte deficit refill used on every round.
 HTB_PRIO = {'high': 0, 'normal': 1, 'low': 2}
+SERVICE_QUANTA = (9, 3, 1)  # MTUs per service round, indexed by logical rank
 FLOOR_PERCENT = {'low': 10, 'normal': 15, 'high': 20}
 FLOOR_POOL = (3, 5)          # all floors together never exceed 60 % of the budget
 MIN_FLOOR = 256_000
@@ -1582,11 +1586,12 @@ class Controller:
                 'burst', str(burst), 'cburst', str(burst), 'quantum', str(self.mtu)]
 
     def tuple_params(self, t):
-        # Complete class tuple (rate, ceil, prio); never individual fields.
+        # Class weights govern excess service. Floors and ceilings still
+        # apply to each class as a whole, independently of socket count.
         r, c, prio = t
         burst = burst_bytes(c, self.mtu, self.gso())
         return ['htb', 'rate', f'{r}bit', 'ceil', f'{c}bit', 'burst', str(burst),
-                'cburst', str(burst), 'quantum', str(self.mtu), 'prio', str(prio)]
+                'cburst', str(burst), 'quantum', str(self.mtu * SERVICE_QUANTA[prio]), 'prio', '1']
 
     def direction_device(self, d):
         return (self.dev, self.handle) if d == 'ul' else (self.ifb, self.dl_handle)
@@ -2367,6 +2372,7 @@ class Controller:
                 'traffic_priority': {
                     'budgets': {'upload': self.budgets['ul'], 'download': self.budgets['dl']},
                     'applied_budgets': {'upload': self.applied_budget['ul'], 'download': self.applied_budget['dl']},
+                    'service_quanta_mtu': dict(zip(('high', 'normal', 'low'), SERVICE_QUANTA)),
                     'sparse_upload_class': self.class_state['ul'].get(SPARSE_MINOR),
                     'sparse_download_class': self.class_state['dl'].get(SPARSE_MINOR),
                     'default_class': {'upload': self.class_state['ul'].get(DEFAULT_MINOR), 'download': self.class_state['dl'].get(DEFAULT_MINOR)},

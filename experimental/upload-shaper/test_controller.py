@@ -1248,6 +1248,31 @@ class TrafficPriorityTests(unittest.TestCase):
                 out.append((int(o[o.index('rate') + 1][:-3]), int(o[o.index('ceil') + 1][:-3])))
         return out
 
+    def test_backlogged_reversal_keeps_band_and_reweights_both_directions(self):
+        c = self.fake()
+        for app in ('0:a', '0:b'):
+            c.set_cap(app, 24_000_000, 24_000_000)
+        for left, right in [('high', 'low'), ('low', 'high'), ('normal', 'low')]:
+            c.ops.clear()
+            c.set_policy({'upload_budget': 40_000_000, 'download_budget': 40_000_000,
+                          'apps': {app: {'rate': 24_000_000, 'download_rate': 24_000_000,
+                                         'priority': value}
+                                   for app, value in [('0:a', left), ('0:b', right)]}})
+            for d, major in [('ul', '123'), ('dl', '456')]:
+                for minor, value in [(1, left), (2, right)]:
+                    params = c.tuple_params(c.class_state[d][minor])
+                    self.assertEqual(params[params.index('prio') + 1], '1')
+                    self.assertEqual(params[params.index('ceil') + 1], '24000000bit')
+                    self.assertEqual(int(params[params.index('quantum') + 1]),
+                                     {'high': 13500, 'normal': 4500, 'low': 1500}[value])
+                    if left == 'low':
+                        changes = [op for op in c.ops if op[:3] == ('tc', 'class', 'change')
+                                   and f'{major}:{minor}' in op]
+                        self.assertEqual(changes[-1][-len(params):], tuple(params))
+            if left == 'low':
+                self.assertFalse(any(op[0] == 'tc' and op[1:3] != ('class', 'change')
+                                     for op in c.ops))
+
     def test_sparse_service_is_inside_default_allocation_and_published_last(self):
         c = self.fake()
         for bits in (40_000_000, 16_000_000, 32_000_000, 0):
