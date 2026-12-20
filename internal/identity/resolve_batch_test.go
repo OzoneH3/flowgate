@@ -450,6 +450,7 @@ func TestRecheckFailureKeepsObservedOwnersLikeFrozenReference(t *testing.T) {
 	failSecond := func() func() {
 		saved := socketDumps
 		calls := 0
+		socketDumps.tcpPort = func(uint16) ([]Socket, error) { return socketDumps.full() }
 		socketDumps.full = func() ([]Socket, error) {
 			calls++
 			if calls == 2 {

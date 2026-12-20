@@ -189,8 +189,8 @@ func TestWineUnverifiedImageRetryEvidence(t *testing.T) {
 	a := Attribution{VisibilityComplete: true, Owners: []Process{broker}, Sockets: []Socket{sock}, Status: "unidentified"}
 	p := preparedWineCensus{flow: f, initial: a, broker: &broker, family: 4, first: snap, rows: snap.Rows}
 	w := WineTable{prefix: prefix, generation: "current"}
-	old := socketDumps.full
-	t.Cleanup(func() { socketDumps.full = old })
+	old := socketDumps.tcpPort
+	t.Cleanup(func() { socketDumps.tcpPort = old })
 	for _, which := range []string{"same", "stale session", "ambiguous", "replaced", "foreign holder", "deleted image", "changed windows generation", "wrong row address"} {
 		t.Run(which, func(t *testing.T) {
 			live := sock
@@ -212,7 +212,7 @@ func TestWineUnverifiedImageRetryEvidence(t *testing.T) {
 			case "foreign holder":
 				again.Owners = append([]Process{broker}, Process{PID: broker.PID + 1, Application: Application{Executable: "/elsewhere/beta.exe"}})
 			}
-			socketDumps.full = func() ([]Socket, error) { return []Socket{live}, nil }
+			socketDumps.tcpPort = func(uint16) ([]Socket, error) { return []Socket{live}, nil }
 			got := w.finishAdmissionCensus(&p, again, after, func(*Process, string, string) wineImageProof { return proof }, func() bool { return which != "stale session" })
 			if got.Application != nil || got.freshConnectionProof {
 				t.Fatal("became a verified application")

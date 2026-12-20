@@ -178,71 +178,9 @@ func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) (
 			if e != nil && len(msgs) == 0 {
 				return result, e
 			}
-			for _, m := range msgs {
-				if limit > 0 && len(result) >= limit {
-					return result, ErrSocketCensusCapacity
-				}
-				b := m.Data
-				if len(b) < 72 {
-					return nil, fmt.Errorf("short inet_diag response")
-				}
-				var la, ra netip.Addr
-				if family == unix.AF_INET {
-					la = netip.AddrFrom4([4]byte(b[8:12]))
-					ra = netip.AddrFrom4([4]byte(b[24:28]))
-				} else {
-					la = netip.AddrFrom16([16]byte(b[8:24]))
-					ra = netip.AddrFrom16([16]byte(b[24:40]))
-				}
-				iface := binary.NativeEndian.Uint32(b[40:44])
-				// Scope identifiers are presentation for host snapshots only; the
-				// established enforcement matching path retains its exact behavior.
-				if limit > 0 && iface != 0 {
-					if la.IsLinkLocalUnicast() {
-						la = la.WithZone(strconv.FormatUint(uint64(iface), 10))
-					}
-					if ra.IsLinkLocalUnicast() {
-						ra = ra.WithZone(strconv.FormatUint(uint64(iface), 10))
-					}
-				}
-				name := "tcp"
-				if proto == unix.IPPROTO_UDP {
-					name = "udp"
-				}
-				var v6only *bool
-				var counters *TCPBytes
-				var full bool
-				attrs, err := netlink.UnmarshalAttributes(b[72:])
-				if err != nil {
-					return nil, err
-				}
-				for _, attr := range attrs {
-					if attr.Type == 2 || attr.Type == 8 || attr.Type == 22 {
-						full = true
-					}
-					if limit > 0 && proto == unix.IPPROTO_TCP && attr.Type == 2 /* INET_DIAG_INFO */ {
-						counters = parseTCPBytes(attr.Data)
-					}
-					if attr.Type == 11 && len(attr.Data) == 1 {
-						value := attr.Data[0] != 0
-						v6only = &value
-					}
-				}
-				// Full shaping observations still validate the complete dump,
-				// but avoid per-socket namespace reads and materialization for
-				// ports which cannot compete. Bounded nominations are filtered
-				// separately by filteredDiag before their row limit.
-				if limit == 0 && keep != nil && !keep(b) {
-					continue
-				}
-				// Linux omits SKV6ONLY on some connected TCP diagnostics.
-				// Concrete IPv4-mapped endpoints on a full IPv6 socket are
-				// themselves kernel evidence that IPv4 delivery is enabled.
-				if v6only == nil && full && binary.NativeEndian.Uint32(b[68:72]) != 0 && family == unix.AF_INET6 && la.Is4In6() && ra.Is4In6() {
-					value := false
-					v6only = &value
-				}
-				result = append(result, Socket{diagObserved: true, diagFull: full, Counters: counters, Interface: iface, Family: family, V6Only: v6only, Protocol: name, Local: netip.AddrPortFrom(la.Unmap(), binary.BigEndian.Uint16(b[4:6])), Remote: netip.AddrPortFrom(ra.Unmap(), binary.BigEndian.Uint16(b[6:8])), State: b[1], Inode: binary.NativeEndian.Uint32(b[68:72]), UID: binary.NativeEndian.Uint32(b[64:68]), Cookie: fmt.Sprintf("%x", b[44:52]), NetNS: NetNS()})
+			result, e = appendSocketRows(result, msgs, family, proto, limit, keep)
+			if e != nil {
+				return result, e
 			}
 			if dumpErr != nil {
 				return result, dumpErr
@@ -251,6 +189,84 @@ func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) (
 	}
 	return result, nil
 }
+
+func appendSocketRows(result []Socket, msgs []netlink.Message, requestedFamily, proto byte, limit int, keep func([]byte) bool) ([]Socket, error) {
+	for _, m := range msgs {
+		if limit > 0 && len(result) >= limit {
+			return result, ErrSocketCensusCapacity
+		}
+		b := m.Data
+		if len(b) < 72 {
+			return nil, fmt.Errorf("short inet_diag response")
+		}
+		family := requestedFamily
+		if family == unix.AF_UNSPEC {
+			family = b[0]
+			if family != unix.AF_INET && family != unix.AF_INET6 {
+				return nil, fmt.Errorf("invalid TCP diagnostic family")
+			}
+		}
+		var la, ra netip.Addr
+		if family == unix.AF_INET {
+			la = netip.AddrFrom4([4]byte(b[8:12]))
+			ra = netip.AddrFrom4([4]byte(b[24:28]))
+		} else {
+			la = netip.AddrFrom16([16]byte(b[8:24]))
+			ra = netip.AddrFrom16([16]byte(b[24:40]))
+		}
+		iface := binary.NativeEndian.Uint32(b[40:44])
+		// Scope identifiers are presentation for host snapshots only; the
+		// established enforcement matching path retains its exact behavior.
+		if limit > 0 && iface != 0 {
+			if la.IsLinkLocalUnicast() {
+				la = la.WithZone(strconv.FormatUint(uint64(iface), 10))
+			}
+			if ra.IsLinkLocalUnicast() {
+				ra = ra.WithZone(strconv.FormatUint(uint64(iface), 10))
+			}
+		}
+		name := "tcp"
+		if proto == unix.IPPROTO_UDP {
+			name = "udp"
+		}
+		var v6only *bool
+		var counters *TCPBytes
+		var full bool
+		attrs, err := netlink.UnmarshalAttributes(b[72:])
+		if err != nil {
+			return nil, err
+		}
+		for _, attr := range attrs {
+			if attr.Type == 2 || attr.Type == 8 || attr.Type == 22 {
+				full = true
+			}
+			if limit > 0 && proto == unix.IPPROTO_TCP && attr.Type == 2 /* INET_DIAG_INFO */ {
+				counters = parseTCPBytes(attr.Data)
+			}
+			if attr.Type == 11 && len(attr.Data) == 1 {
+				value := attr.Data[0] != 0
+				v6only = &value
+			}
+		}
+		// Filtered observations still validate the complete dump,
+		// but avoid per-socket namespace reads and materialization for
+		// ports which cannot compete. Bounded nominations are filtered
+		// separately by filteredDiag before their row limit.
+		if limit == 0 && keep != nil && !keep(b) {
+			continue
+		}
+		// Linux omits SKV6ONLY on some connected TCP diagnostics.
+		// Concrete IPv4-mapped endpoints on a full IPv6 socket are
+		// themselves kernel evidence that IPv4 delivery is enabled.
+		if v6only == nil && full && binary.NativeEndian.Uint32(b[68:72]) != 0 && family == unix.AF_INET6 && la.Is4In6() && ra.Is4In6() {
+			value := false
+			v6only = &value
+		}
+		result = append(result, Socket{diagObserved: true, diagFull: full, Counters: counters, Interface: iface, Family: family, V6Only: v6only, Protocol: name, Local: netip.AddrPortFrom(la.Unmap(), binary.BigEndian.Uint16(b[4:6])), Remote: netip.AddrPortFrom(ra.Unmap(), binary.BigEndian.Uint16(b[6:8])), State: b[1], Inode: binary.NativeEndian.Uint32(b[68:72]), UID: binary.NativeEndian.Uint32(b[64:68]), Cookie: fmt.Sprintf("%x", b[44:52]), NetNS: NetNS()})
+	}
+	return result, nil
+}
+
 func matches(s Socket, f Flow) bool {
 	if s.Protocol != f.Protocol || s.Local.Port() != f.Local.Port() {
 		return false
@@ -305,16 +321,17 @@ func exactTCPPeer(s Socket, f Flow) bool {
 var socketDumps = struct {
 	full    func() ([]Socket, error)
 	udpPort func(uint16) ([]Socket, error)
-}{Sockets, UDPPortSockets}
+	tcpPort func(uint16) ([]Socket, error)
+}{Sockets, UDPPortSockets, tcpPortSockets}
 
-// resolveDump selects the socket census for a flow. A UDP flow with a concrete
-// local port can only be received by UDP sockets bound to that port in either
-// address family (matches requires equal protocol and local port), so the
-// kernel's port-filtered multipart dump yields exactly the competitor set the
-// full dump yields after matches: wildcard, dual-stack and reuseport
-// candidates included. Every other flow, and a zero port, keeps the full dump.
-// This changes cost only: failure handling and the recheck are unchanged.
+// Each invocation of the selected provider makes a fresh observation. Both
+// matches and exactTCPPeer require an equal protocol and local port. Keep
+// incoming TCP on the existing listener and simultaneous-open path.
 func resolveDump(f Flow) (func() ([]Socket, error), string) {
+	if f.Protocol == "tcp" && f.Direction == "outgoing" && f.Local.Port() != 0 {
+		port := f.Local.Port()
+		return func() ([]Socket, error) { return socketDumps.tcpPort(port) }, "tcp-port"
+	}
 	if f.Protocol == "udp" && f.Local.Port() != 0 {
 		port := f.Local.Port()
 		return func() ([]Socket, error) { return socketDumps.udpPort(port) }, "udp-port"

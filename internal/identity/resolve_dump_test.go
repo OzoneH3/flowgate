@@ -30,6 +30,7 @@ func (m *dumpModel) install(t *testing.T) {
 		}
 		return append([]Socket(nil), m.sockets...), nil
 	}
+	socketDumps.tcpPort = func(uint16) ([]Socket, error) { return socketDumps.full() }
 	socketDumps.udpPort = func(port uint16) ([]Socket, error) {
 		m.port = append(m.port, port)
 		if m.portErr != nil {

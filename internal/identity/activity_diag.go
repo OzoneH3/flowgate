@@ -13,13 +13,16 @@ import (
 // ErrSocketCensusCapacity denotes an incomplete bounded census, never an empty one.
 var ErrSocketCensusCapacity = errors.New("socket diagnostic capacity exceeded")
 
-// The ordinary netlink library assembles an entire multipart dump before return.
-// Monitoring needs a bounded accumulator; enforcement retains its original path.
+// Bound the accumulator while validating the complete multipart reply.
 func boundedDiag(req []byte, limit int) ([]netlink.Message, error) {
 	return filteredDiag(req, limit, nil)
 }
 
 func filteredDiag(req []byte, limit int, keep func([]byte) bool) ([]netlink.Message, error) {
+	return readDiag(req, 20, limit, keep)
+}
+
+func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) bool) ([]netlink.Message, error) {
 	if limit <= 0 {
 		return nil, ErrSocketCensusCapacity
 	}
@@ -34,7 +37,7 @@ func filteredDiag(req []byte, limit int, keep func([]byte) bool) ([]netlink.Mess
 	if err = unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
 	}
-	request := netlink.Message{Header: netlink.Header{Length: uint32(16 + len(req)), Type: 20, Flags: netlink.Request | netlink.Dump, Sequence: 1}, Data: req}
+	request := netlink.Message{Header: netlink.Header{Length: uint32(16 + len(req)), Type: kind, Flags: netlink.Request | netlink.Dump, Sequence: 1}, Data: req}
 	data, err := request.MarshalBinary()
 	if err != nil {
 		return nil, err
@@ -78,7 +81,11 @@ func filteredDiag(req []byte, limit int, keep func([]byte) bool) ([]netlink.Mess
 				}
 				return result, nil
 			}
-			if keep != nil {
+			if kind == tcpDiagGetSock {
+				if m.Header.Type != tcpDiagGetSock || m.Header.Flags&unix.NLM_F_MULTI == 0 || len(m.Data) < 72 {
+					return nil, fmt.Errorf("invalid TCP diagnostic row")
+				}
+			} else if keep != nil {
 				if m.Header.Type != 20 || len(m.Data) < 72 || m.Data[0] != req[0] {
 					return nil, fmt.Errorf("invalid shaping diagnostic row")
 				}
