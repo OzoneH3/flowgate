@@ -376,7 +376,7 @@ func (m *Manager) Resume() {
 	}
 }
 func newManager(o Options) *Manager {
-	m := &Manager{opts: o, wake: make(chan struct{}, 1), hints: make(chan hint, 128), pending: map[string]bool{}, sockets: func() ([]identity.Socket, error) { return identity.ShapingCandidates(DiscoveryCapacity, nil) }, resolve: identity.Resolve, resolveBatch: identity.ResolveBatch, priorityHints: nativePriorityHints}
+	m := &Manager{opts: o, wake: make(chan struct{}, 1), hints: make(chan hint, 4*identity.MaxShapingBatch), pending: map[string]bool{}, sockets: func() ([]identity.Socket, error) { return identity.ShapingCandidates(DiscoveryCapacity, nil) }, resolve: identity.Resolve, resolveBatch: identity.ResolveBatch, priorityHints: nativePriorityHints}
 	mode := "isolated"
 	if o.HostTrial {
 		mode = "host-trial"
@@ -1068,34 +1068,7 @@ func (m *Manager) run() {
 		case <-m.wake:
 			continue
 		case h := <-m.hints:
-			// A second group may have arrived during controller proof.
-			// Publish it ahead of the expensive full status read. Keep
-			// membership frozen per proof and yield after two groups.
-			for pass := 0; pass < 2; pass++ {
-				group := []hint{h}
-				if scaled {
-					for len(group) < width && len(m.hints) > 0 {
-						group = append(group, <-m.hints)
-					}
-				}
-				if scaled {
-					m.bindGroup(t, group, version, width)
-				} else if !bound[h.cookie] {
-					m.bind(t, h, version)
-				}
-				m.mu.Lock()
-				for _, row := range group {
-					delete(m.pending, row.cookie)
-				}
-				m.mu.Unlock()
-				if !scaled || pass > 0 || len(m.hints) == 0 {
-					break
-				}
-				if _, v, closed := m.current(); closed || v != version {
-					break
-				}
-				h = <-m.hints
-			}
+			m.publishOffers(t, h, version, width, scaled, bound)
 		case <-tick.C:
 			if len(renewals) == 0 && time.Now().After(nextWine) {
 				for _, b := range ks.Bindings {
@@ -1303,8 +1276,38 @@ func (m *Manager) run() {
 	}
 }
 
-// bind asks the controller to prove and bind one socket; it reports whether a
-// controller request was actually issued (false for stale/uncapped/invalid).
+// Drain a replacement wave before the next full status round trip. The
+// queue contains nominations only. Never widen one proof, hold up edits
+// between commands, or take an extra item on the last iteration.
+func (m *Manager) publishOffers(t transport, h hint, version uint64, width int, scaled bool, bound map[string]bool) {
+	start := time.Now()
+	for pass := 0; pass < 4; pass++ {
+		group := []hint{h}
+		if scaled {
+			for len(group) < width && len(m.hints) > 0 {
+				group = append(group, <-m.hints)
+			}
+		}
+		if scaled {
+			m.bindGroup(t, group, version, width)
+		} else if !bound[h.cookie] {
+			m.bind(t, h, version)
+		}
+		m.mu.Lock()
+		for _, row := range group {
+			delete(m.pending, row.cookie)
+		}
+		m.mu.Unlock()
+		if !scaled || pass == 3 || len(m.hints) == 0 || time.Since(start) >= 40*time.Millisecond {
+			break
+		}
+		if _, v, closed := m.current(); closed || v != version {
+			break
+		}
+		h = <-m.hints
+	}
+}
+
 func (m *Manager) bindingRequest(h hint, version uint64) map[string]any {
 	cfg, v, closed := m.current()
 	if v != version || closed || !cfg.Enabled {
@@ -1353,6 +1356,7 @@ func (m *Manager) bindingError(err error) {
 	m.snap.LastError = err.Error()
 	m.mu.Unlock()
 }
+// bind reports whether the controller received a request for one socket.
 func (m *Manager) bind(t transport, h hint, version uint64) bool {
 	q := m.bindingRequest(h, version)
 	if q == nil {

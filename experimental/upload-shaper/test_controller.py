@@ -1628,3 +1628,26 @@ class LiveLinkObservationTests(unittest.TestCase):
         self.assertEqual(m1.maintenance_wait(10, 10), 1)
         self.assertEqual(m1.maintenance_wait(10, 10.75), .25)
         self.assertEqual(m1.maintenance_wait(10, 11.25), 0)
+
+class ConcurrentRouteTests(unittest.TestCase):
+    def test_slow_route_needs_unchanged_second_proof(self):
+        from unittest.mock import Mock
+        c = object.__new__(m1.Controller)
+        c.dev, c.route_worker, c.proof_worker = 'nic', Mock(), Mock()
+        q = dict(protocol='tcp', local='10.1.1.1:123', remote='10.1.1.2:443')
+        a = json.dumps([dict(socket=q, app='0:a')])
+        b = json.dumps([dict(socket=q, app='0:b')])
+        future = c.route_worker.submit.return_value
+        future.result.return_value = Mock(returncode=0, stdout='[{"dev":"nic"}]')
+        future.done.return_value = False
+        c.proof_worker.call.side_effect = [a, b]
+        self.assertIn('error', c.native_proofs([q])[0])
+        c.proof_worker.call.side_effect = ['[]', a]
+        with self.assertRaises(RuntimeError):
+            c.native_proofs([q])
+        future.done.return_value = True
+        c.proof_worker.call.side_effect = [a]
+        self.assertEqual(c.native_proofs([q])[0]['app'], '0:a')
+        future.result.return_value.stdout = '[{"dev":"wrong"}]'
+        c.proof_worker.call.side_effect = [a]
+        self.assertIn('error', c.native_proofs([q])[0])

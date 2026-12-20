@@ -71,3 +71,23 @@ func TestShapingGroupUsesDistinctProtocolAndBound(t *testing.T) {
 		t.Fatal("stale or oversize group published")
 	}
 }
+
+func TestReplacementWaveBoundsAndConfigChange(t *testing.T) {
+	m := newManager(Options{})
+	m.cfg = Config{Enabled: true, Caps: []Cap{{Application: "app", DownloadBitsPerSecond: 33554432}}}
+	tr := &batchTransport{}
+	for _, r := range censusRows(6) {
+		h := hint{flow: identity.Flow{Protocol: r.Protocol, Local: r.Local, Remote: r.Remote}, app: "0:app", cookie: r.Cookie}
+		m.hints <- h
+		m.pending[h.cookie] = true
+	}
+	m.publishOffers(tr, <-m.hints, 1, 1, true, nil)
+	if len(tr.calls) != 4 || len(m.pending) != 2 || len(m.hints) != 2 {
+		t.Fatalf("wave lost a nomination or overran its bound: %d %d %d", len(tr.calls), len(m.pending), len(m.hints))
+	}
+	m.snap.Version++
+	m.publishOffers(tr, <-m.hints, 1, 1, true, nil)
+	if len(tr.calls) != 4 || len(m.hints) != 1 {
+		t.Fatal("old version continued publishing")
+	}
+}

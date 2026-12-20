@@ -3,6 +3,7 @@
 Socket binding is shaping accounting, NEVER permission authority.
 """
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 import ipaddress
@@ -2002,22 +2003,37 @@ class Controller:
                 raise ValueError('unsupported scoped address')
             commands.append(f'route get {remote} from {local}\n')
             queries.append(q)
-        proc = subprocess.run(['ip', '-j', '-batch', '-'], input=''.join(commands),
-                              text=True, capture_output=True, timeout=3)
+        if getattr(self, 'proof_worker', None) is None:
+            self.proof_worker = KernelWorker([str(self.base / 'probe'), 'serve-proof'])
+        if getattr(self, 'route_worker', None) is None:
+            self.route_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='shaping-route')
+        # Overlap two independent read-only operations within this request.
+        # Never park an ownership result behind a slow route lookup.
+        route = self.route_worker.submit(subprocess.run, ['ip', '-j', '-batch', '-'],
+                                         input=''.join(commands), text=True, capture_output=True, timeout=3)
+        data = json.dumps(queries, separators=(',', ':')).encode().hex()
+        def prove():
+            answers = json.loads(self.proof_worker.call('prove', data))
+            if not isinstance(answers, list) or len(answers) != len(rows):
+                raise RuntimeError('invalid native proof count')
+            for q, result in zip(queries, answers):
+                if not isinstance(result, dict):
+                    raise RuntimeError('invalid proof response')
+                if 'error' not in result and any(result['socket'][k] != v for k, v in q.items()):
+                    raise RuntimeError('native proof endpoint mismatch')
+            return answers
+
+        answers = prove()
+        repeat = not route.done()
+        proc = route.result()
         if proc.returncode:
             return None  # isolate failed route via ordinary per-row path
         routes = decode_tc_batch(proc.stdout, len(rows))
-        if getattr(self, 'proof_worker', None) is None:
-            self.proof_worker = KernelWorker([str(self.base / 'probe'), 'serve-proof'])
-        data = json.dumps(queries, separators=(',', ':')).encode().hex()
-        answers = json.loads(self.proof_worker.call('prove', data))
-        if not isinstance(answers, list) or len(answers) != len(rows):
-            raise RuntimeError('invalid native proof count')
-        for q, route, result in zip(queries, routes, answers):
-            if not isinstance(result, dict):
-                raise RuntimeError('invalid proof response')
-            if 'error' not in result and any(result['socket'][k] != v for k, v in q.items()):
-                raise RuntimeError('native proof endpoint mismatch')
+        if repeat:
+            for result, fresh in zip(answers, prove()):
+                if 'error' not in result and fresh != result:
+                    result['error'] = 'binding proof changed during route lookup'
+        for route, result in zip(routes, answers):
             if len(route) != 1 or route[0].get('dev') != self.dev:
                 result['error'] = 'Unsupported: flow does not use selected interface'
         return answers
@@ -2404,6 +2420,8 @@ class Controller:
             finally:
                 if getattr(self, 'kernel_worker', None):
                     self.kernel_worker.close()
+                if getattr(self, 'route_worker', None):
+                    self.route_worker.shutdown(wait=True)
                 if getattr(self, 'proof_worker', None):
                     self.proof_worker.close()
                 if getattr(self, 'socket_worker', None):
