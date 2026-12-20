@@ -34,15 +34,23 @@ the headroom below the true capacity is lost for all budgeted traffic.
 
 Semantics under a saturated budget (FlowGate design, not NetLimiter parity)
 --------------------------------------------------------------------------
-Priority is experimental and best effort. Under a saturated budget the HTB tree is
-configured to favor High, then Normal, then Low when borrowing capacity. Its per-class
-rate parameters are scheduler allocations, not a guaranteed charged service or receiver
-payload minimum. Low can become very slow or stall under contention, with no bounded
-progress or latency. The measured receiver misses do not establish whether the queue
-remained backlogged throughout or how many bytes the scheduler charged.
-Floor parameters (provisional constants configured and sampled in the isolated guest;
-charged service was not validated): Low 10 %,
-Normal 15 %, High 20 % of the budget per class, clamped to the class ceiling, all scaled
+Priority is experimental and best effort. All competing leaves use the same
+HTB priority band. Linux can retain a busy leaf in its original active
+band until the queue drains. Changing the band in place could therefore
+leave the previous order in effect throughout a long download.
+
+FlowGate updates the byte deficit refill in place. High receives 36 MTUs
+per round, Normal 12 and Low 4. The scheduler consults the current refill
+when a class spends its deficit. A class keeps its backlog and existing
+credit. The logical rank in a reported class tuple indexes these weights.
+It no longer denotes the kernel priority field. The controller reports the
+weights in traffic_priority.service_quanta_mtu.
+
+These weights govern borrowing. A five-second payload ratio also depends
+on floors, ceilings, packet aggregation and offered load. No minimum
+receiver rate or convergence deadline is guaranteed. The configured
+floor parameters are Low 10 %, Normal 15 %, High 20 % of the budget per class,
+clamped to the class ceiling, all scaled
 by one factor so the sum never exceeds 60 % of the budget. Population = the aggregate
 default plus every CONFIGURED app with a cap or non-Normal priority in that direction.
 A configuration whose floor would fall below 256 kbit/s is refused
@@ -80,13 +88,14 @@ NIC and owned IFB: root HTB (default = bypass fff1) -> budget fff0 -> {default f
 applications 1..ffef}; bypass fff1 beside the budget. Reserved minors are excluded from
 application ids in allocator, kernel helper and both BPF readers; a socket cannot select
 them via SO_PRIORITY (namespace cleared before classification). Edits apply complete
-(rate, ceil, prio) tuples per class in order: shrink, budget parent, grow, leaf sizing;
+(rate, ceil, quantum, prio) tuples per class in order: shrink, budget parent, grow, leaf sizing;
 mode transitions withdraw/publish the BPF budget flag around the TC changes. API
 acknowledgement is desired state; status reports applied version. Controller loss: after
 the 5 s lease, NEW packets bypass both budgets (UL unmarked -> bypass, DL not redirected);
 packets already queued drain or drop (storage bounded, time not). Firewall Deny is
-unaffected. Steady-state ownership checks cover HTB rate/ceil/burst/cburst/prio via ordinary dumps;
-quantum/linklayer are not protected by those steady-state observations. During pending setup,
+unaffected. Steady-state ownership checks cover HTB rate/ceil/burst/cburst/prio via ordinary dumps.
+The rtnetlink class reader also checks quantum and rate specifications.
+Ordinary tc output can omit quantum and link-layer settings. During pending setup,
 a detailed upload tree checkpoint is required. A crash after journalling an upload qdisc or
 class operation but before journalling its result is ambiguous even when ordinary dumps look
 unchanged: automatic reconciliation refuses and preserves the journal and kernel resources.

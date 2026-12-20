@@ -118,3 +118,43 @@ same normal borrowing priority and share the original floor. The sparse
 queue takes the lesser of half the floor and 2 Mbit/s. If either queue
 would fall below the existing minimum floor, the original queue handles
 both. Bound application classes are selected first.
+
+## Runtime evidence still needed for Windows UDP
+
+The current shaping interface, `ResolveShapingTCP`, accepts a frozen
+group of outbound TCP flows. The daemon orders the renewal round by
+application so that interleaved connections can share image and server
+inspection inside each group of at most eight. Every socket must still
+match its own proof. Changing the sort key cannot authorize a binding.
+The controller checks each old deadline again after topology verification.
+
+Packet-specific Windows UDP attribution and denied-packet rechecks cannot
+answer who holds every live Windows handle at a later publication or
+renewal. Even a connected socket can acquire a second holder without a
+change to its cookie or peer. A temporary machine permission says nothing
+about that relationship.
+
+A future internal resolver could expose a bounded `ResolveShapingUDP`
+operation with the following contract. This is a proposed interface.
+
+* Accept an immutable group of kernel-observed socket identities, including
+  namespace, cookie, inode, family, protocol, account, local address and
+  connected peer. A client cannot supply or replay these observations.
+* Return one ordered result per input. Distinguish exclusive verified owner,
+  multiple owners, incomplete evidence, retired socket, stale generation and
+  unsupported runtime. Require a supported ABI and a complete inventory of
+  current handle holders, including duplicated and inherited handles.
+* Bind each positive result to the verified Windows executable and revision,
+  prefix identity, UID, server and client process generations, holder set,
+  Linux socket evidence and observation start. Check the inventory on both
+  sides of resolution. Invalidate changed or incomplete observations.
+* Recheck the exact socket at publication and obtain a fresh independent
+  proof for every renewal. Reject an expired prior or proposed deadline
+  even if verification began in time. Revoke on uncertainty. Never turn
+  the diagnostic result into a firewall grant or a reusable client token.
+
+Start with connected unicast upload only after those checks exist. Download
+would also need an independently validated inbound socket match through
+peer changes and address reuse. Unconnected and multi-peer sockets require
+a destination-specific classifier and zone proof. An upload observation
+cannot establish that every future datagram has the same owner or peer.

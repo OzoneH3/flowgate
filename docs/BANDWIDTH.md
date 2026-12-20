@@ -203,3 +203,44 @@ during that interval. For sensitive sessions, configure upload before
 starting traffic, edit rates in place, and wait until transfers finish
 before removing the last setting. Confirm Disabled and restored topology
 before performing unrelated traffic-control work.
+
+## What happens during a live edit
+
+Priority controls how backlogged application classes compete for spare
+bandwidth. High, Normal and Low use different byte allowances per service
+round. Editing a priority updates that allowance in place. Active priority
+means eligible sockets have a scheduled class under a directional budget.
+The receiver may see a different proportion because of caps, other active
+classes, offloads and protocol overhead. See [traffic priority](TRAFFIC-PRIORITY.txt).
+
+A bulk replacement can still exceed an application cap. The first payload
+can arrive before the established socket has a verified owner. The controller
+queries the route separately for every socket, normally through RTM_GETROUTE.
+Unrecognized replies use the ordinary iproute2 checks. No route response
+supplies ownership. Until publication a matching connected flow can use the
+existing shared budget, if configured. There is no implicit machine cap.
+Known connection coverage has no byte denominator.
+
+During download setup, the attached classifier can observe packet spacing
+before redirection begins. That observation does not redirect packets,
+identify an application or issue bandwidth credit. It lets an already
+sparse flow use the existing bounded allowance when the budget takes effect.
+A congested queue can still lose or reorder packets during transitions.
+
+## Automatic worker recovery
+
+A daemon that loses IPC to a ready controller can retry after it confirms
+an external SIGKILL. It must reap that process first. The replacement
+checks the exact ready generation against the completed journal, boot,
+namespace and adapter, then performs normal object and topology validation.
+It reads the latest policy and rebuilds bindings from fresh evidence.
+Coverage can lapse during this operation. The API exposes `recovering`,
+`recovery_attempts`, `recovery_cause` and `failure_age_ms` when available.
+The attempt count describes retries since the last reset. Past failures
+alone do not change current coverage.
+
+Retries wait 250 and 500 ms. A third failure stops retries. A gap of more
+than one minute between crashes resets the counter. Protocol faults,
+controller refusals, ambiguous setup and changed ownership require inspection.
+Keep the journal, confirm the adapter and other traffic-control owners,
+and use verified cleanup before retrying. Never remove a pin by name.
