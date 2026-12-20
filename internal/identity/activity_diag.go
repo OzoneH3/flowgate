@@ -22,6 +22,27 @@ func filteredDiag(req []byte, limit int, keep func([]byte) bool) ([]netlink.Mess
 	return readDiag(req, 20, limit, keep)
 }
 
+// Only retain scratch space, never transport, results or authorization
+// evidence. Datagrams are parsed up to the exact received length and
+// accepted payloads copied before this storage is returned.
+var diagBuffers = make(chan *[65536]byte, 4)
+
+func diagScratch() *[65536]byte {
+	select {
+	case buf := <-diagBuffers:
+		return buf
+	default:
+		return new([65536]byte)
+	}
+}
+
+func returnDiagScratch(buf *[65536]byte) {
+	select {
+	case diagBuffers <- buf:
+	default:
+	}
+}
+
 func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) bool) ([]netlink.Message, error) {
 	if limit <= 0 {
 		return nil, ErrSocketCensusCapacity
@@ -45,7 +66,9 @@ func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) 
 	if err = unix.Sendto(fd, data, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
 	}
-	buffer := make([]byte, 65536)
+	storage := diagScratch()
+	defer returnDiagScratch(storage)
+	buffer := storage[:]
 	start := time.Now()
 	total := 0
 	result := []netlink.Message{}
