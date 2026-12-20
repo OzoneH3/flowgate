@@ -167,12 +167,12 @@ const apiIOTimeout = 3 * time.Second
 
 // Each connection carries one request and one reply. Start the write budget
 // after processing, since a rule may already be durable by the time we reply.
-func writeAPIResponse(c net.Conn, r *Response) {
+func writeAPIResponse(c net.Conn, r *Response) error {
 	if err := c.SetWriteDeadline(time.Now().Add(apiIOTimeout)); err != nil {
-		return
+		return err
 	}
 	// A failed write ends this exchange. Never retry a mutation to send its reply.
-	_ = json.NewEncoder(c).Encode(r)
+	return json.NewEncoder(c).Encode(r)
 }
 
 func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
@@ -230,6 +230,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 			}
 			select {
 			case slots <- struct{}{}:
+				accepted := time.Now()
 				go func() {
 					pprof.SetGoroutineLabels(apiProfileContext)
 					defer func() { <-slots }()
@@ -259,6 +260,10 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						return
 					}
 					valid := json.Unmarshal(scanner.Bytes(), &q) == nil && q.Version == 1
+					var timing *editTiming
+					if valid && q.Operation == "rule" && !readonly {
+						timing = &editTiming{accepted: accepted, decoded: time.Now()}
+					}
 					if valid && (strings.HasPrefix(q.Operation, temporaryudp.Prefix) || q.TemporaryUDP != nil) {
 						e.temporaryUDPRequest(scanner.Bytes(), q, &r)
 						writeAPIResponse(c, &r)
@@ -977,7 +982,10 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							if r.ReadOnly {
 								r.ErrorCode, r.Error = "read_only", "read-only API"
 							} else {
-								changed, err := e.changeRule(q.Generation, q.ID, q.Action, q.ExpectedVersion, cred.Uid, admin)
+								changed, err := e.timedChangeRule(q.Generation, q.ID, q.Action, q.ExpectedVersion, cred.Uid, admin, timing)
+								if timing != nil {
+									timing.changed = time.Now()
+								}
 								ruleMutationError(&r, err)
 								if err == nil {
 									if q.Action == "delete" {
@@ -1139,7 +1147,13 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							r.SnapshotRevision, r.SnapshotAt = published.revision, published.at
 						}
 					}
-					writeAPIResponse(c, &r)
+					if timing != nil {
+						timing.published = time.Now()
+					}
+					writeErr := writeAPIResponse(c, &r)
+					if timing != nil {
+						timing.report(time.Now(), writeErr != nil)
+					}
 					if stopAfterResponse {
 						e.StopMonitoring()
 					}

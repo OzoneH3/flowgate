@@ -1148,11 +1148,24 @@ func (e *Engine) ChangeRule(generation, id, action string, expected *uint64, uid
 }
 
 func (e *Engine) changeRule(generation, id, action string, expected *uint64, uid uint32, admin bool) (policy.Rule, error) {
+	return e.timedChangeRule(generation, id, action, expected, uid, admin, nil)
+}
+
+func (e *Engine) timedChangeRule(generation, id, action string, expected *uint64, uid uint32, admin bool, t *editTiming) (policy.Rule, error) {
+	if t != nil {
+		t.begin = time.Now()
+	}
 	active := false
 	if e.Enforcement != nil {
 		active = e.Enforcement().State != "stopped"
 	}
+	if t != nil {
+		t.lock = time.Now()
+	}
 	e.mu.Lock()
+	if t != nil {
+		t.locked = time.Now()
+	}
 	defer e.unlockAndSettle()
 	if generation == "" || generation != e.Generation {
 		return policy.Rule{}, mutationError("generation_conflict", "backend generation changed or missing; reload")
@@ -1212,7 +1225,15 @@ func (e *Engine) changeRule(generation, id, action string, expected *uint64, uid
 	if err := e.reconcileSocketPolicyLocked(next); err != nil {
 		return policy.Rule{}, err
 	}
-	if err := e.SaveRules(next); err != nil {
+	if t != nil {
+		t.save = time.Now()
+	}
+	err := e.SaveRules(next)
+	if t != nil {
+		t.saved = time.Now()
+		t.durable = err == nil
+	}
+	if err != nil {
 		return policy.Rule{}, mutationError("persistence_failed", "rule transaction failed; old policy retained: "+err.Error())
 	}
 	e.publishRuleStateLocked(next)
