@@ -63,3 +63,20 @@ func TestSlowWineRoundYieldsAfterLastRenewal(t *testing.T) {
 		t.Fatal("late renewals must precede discovery without starving new candidates")
 	}
 }
+
+func TestInterleavedWineApplicationsStayDistinctInRenewalRound(t *testing.T) {
+	var rows []Binding
+	apps := []string{"1:one/p1", "1:one/p2", "1:two/p1", "2:two/p1"}
+	for i := 0; i < identity.MaxRuntimeObservationFlows; i++ {
+		for _, app := range apps {
+			rows = append(rows, Binding{App: app, Wine: true, Cookie: app + string(rune('a'+i))})
+		}
+	}
+	groupRenewals(rows)
+	for i, b := range rows {
+		app := apps[i/identity.MaxRuntimeObservationFlows]
+		if !b.Wine || b.App != app || b.Cookie != app+string(rune('a'+i%identity.MaxRuntimeObservationFlows)) {
+			t.Fatalf("changed or misplaced renewal target %d: %+v", i, b)
+		}
+	}
+}

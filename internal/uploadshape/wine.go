@@ -2,6 +2,7 @@ package uploadshape
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -136,6 +137,18 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, gro
 	}
 	_, err := call(t, map[string]any{"op": "renew_wine_group", "rows": rows})
 	return len(rows), err
+}
+
+// Keep each application's sockets together in a finite renewal round. The
+// runtime can then share its image and server inspection within one frozen
+// group even if the sockets were opened in alternating order. The sort key
+// never participates in proof acceptance. Each row keeps its own deadline.
+func groupRenewals(rows []Binding) {
+	if len(rows) > identity.MaxRuntimeObservationFlows {
+		slices.SortStableFunc(rows, func(a, b Binding) int {
+			return strings.Compare(a.App, b.App)
+		})
+	}
 }
 
 // renewalProofs is all-or-nothing for framing. A failed proof for any member

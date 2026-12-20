@@ -1148,6 +1148,9 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 						renewals = append(renewals, b)
 					}
 				}
+				if ks.WineGroup == identity.MaxRuntimeObservationFlows && m.opts.WineBatch != nil {
+					groupRenewals(renewals)
+				}
 				nextWine = time.Now().Add(time.Second)
 			}
 			if len(renewals) > 0 {
