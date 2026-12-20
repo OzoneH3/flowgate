@@ -32,3 +32,27 @@ func TestWineRenewalRejectsTruncationAndUnverifiedJSONFields(t *testing.T) {
 		}
 	}
 }
+
+func TestWineDiscoveryProgressAcrossUncappedPrefix(t *testing.T) {
+	var d wineDiscovery
+	for i := 0; i < identity.MaxShapingBatch; i++ {
+		d = append(d, wineCandidate{cookie: string(rune(100 + i))})
+	}
+	bound := map[string]bool{d[21].cookie: true}
+	seen := map[string]bool{}
+	for len(d) > 0 {
+		group := d.take(bound)
+		if len(group) > 8 {
+			t.Fatal("unbounded observer work")
+		}
+		for _, row := range group {
+			if bound[row.cookie] || seen[row.cookie] {
+				t.Fatalf("repeated %q", row.cookie)
+			}
+			seen[row.cookie] = true
+		}
+	}
+	if len(seen) != identity.MaxShapingBatch-1 {
+		t.Fatal("starved later candidate")
+	}
+}

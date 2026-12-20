@@ -781,6 +781,7 @@ func (m *Manager) run() {
 	var nextCensus time.Time
 	var nextWine time.Time
 	var renewals []Binding
+	var windows wineDiscovery
 	defer tick.Stop()
 	var t transport
 	var applied uint64
@@ -1000,7 +1001,7 @@ func (m *Manager) run() {
 				pause = 0
 			}
 		}
-		if len(renewals) > 0 {
+		if len(renewals) > 0 || len(windows) > 0 {
 			pause = 0
 		}
 		tick.Reset(pause)
@@ -1052,6 +1053,15 @@ func (m *Manager) run() {
 					return
 				}
 				renewals = renewals[n:]
+			}
+			// Give policy edits, kernel observations and expiring leases a turn
+			// between Windows groups. Never restart at the first eight sockets.
+			if len(windows) > 0 {
+				m.discoverWine(t, &windows, version, width, bound)
+				if len(windows) == 0 && discovery.view.Pending == 0 && !discovery.view.Incomplete {
+					m.completeSweep(version)
+				}
+				continue
 			}
 			if scaled && discovery.view.Pending == 0 && !urgent && time.Now().Before(nextCensus) {
 				continue
@@ -1189,17 +1199,12 @@ func (m *Manager) run() {
 				continue
 			}
 			var batch []hint
-			wineAttempts := 0
+
 			for i, s := range candidates {
 				app, cookie := eligible(attributions[i])
-				var proof *wineProof
-				if app == "" && flows[i].Protocol == "tcp" && m.opts.WineResolve != nil &&
-					wineAttempts < max(4, min(8, ks.WineGroup)) && maybeWine(attributions[i]) {
-					wineAttempts++
-					app, proof = m.proveWine(flows[i])
-					if proof != nil {
-						cookie = proof.Socket.Cookie
-					}
+				if app == "" && flows[i].Protocol == "tcp" && m.opts.WineResolve != nil && maybeWine(attributions[i]) {
+					windows = append(windows, wineCandidate{flow: flows[i], cookie: s.Cookie})
+					continue
 				}
 				if app == "" {
 					m.mu.Lock()
@@ -1219,10 +1224,13 @@ func (m *Manager) run() {
 					continue
 				}
 				stats.EligibleCandidates++
-				batch = append(batch, hint{flow: flows[i], app: app, cookie: cookie, wine: proof})
+				batch = append(batch, hint{flow: flows[i], app: app, cookie: cookie})
 			}
 			stats.BindRequests += uint64(m.bindGroup(t, batch, version, width))
-			if discovery.view.Pending == 0 && !discovery.view.Incomplete {
+			m.mu.Lock()
+			m.tracking.winePending = len(windows)
+			m.mu.Unlock()
+			if len(windows) == 0 && discovery.view.Pending == 0 && !discovery.view.Incomplete {
 				m.completeSweep(version)
 			}
 			m.discovered(stats)

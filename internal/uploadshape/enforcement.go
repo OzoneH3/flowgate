@@ -42,6 +42,7 @@ type observation struct {
 	app, protocol, zone, refusal string
 }
 type tracking struct {
+	winePending        int
 	wineUnknown        bool
 	known              map[string]observation
 	started, completed time.Time
@@ -251,6 +252,9 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			case tr.previousGap || tr.lost || s.DiscoverySnapshot.Incomplete:
 				e.State = "Unknown"
 				e.Reason = "Incomplete socket discovery. Some traffic may exceed the limit."
+			case tr.winePending > 0:
+				e.State = "Applying"
+				e.Reason = fmt.Sprintf("Waiting for Windows socket verification (%d candidates).", tr.winePending)
 			case tr.completed.IsZero() || e.Pending > 0:
 				e.State = "Applying"
 				e.Reason = "Checking connection ownership."

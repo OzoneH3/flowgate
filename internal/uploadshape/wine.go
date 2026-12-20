@@ -165,3 +165,76 @@ func (m *Manager) renewalProofs(bindings []Binding) []*wineProof {
 	m.mu.Unlock()
 	return proofs
 }
+
+// A discovery batch has at most MaxShapingBatch nominations. Never retain
+// application identity, descriptor holders or Windows proofs across turns.
+type wineCandidate struct {
+	flow   identity.Flow
+	cookie string
+}
+type wineDiscovery []wineCandidate
+
+func (d *wineDiscovery) take(bound map[string]bool) []wineCandidate {
+	var batch []wineCandidate
+	for len(*d) > 0 && len(batch) < identity.MaxRuntimeObservationFlows {
+		c := (*d)[0]
+		*d = (*d)[1:]
+		if !bound[c.cookie] {
+			batch = append(batch, c)
+		}
+	}
+	return batch
+}
+
+func (m *Manager) discoverWine(t transport, d *wineDiscovery, version uint64, width int, bound map[string]bool) {
+	rows := d.take(bound)
+	flows := make([]identity.Flow, len(rows))
+	for i, r := range rows {
+		flows[i] = r.flow
+	}
+	var answers []identity.Attribution
+	start := monotonicNS()
+	grouped := len(rows) > 1 && m.opts.WineBatch != nil && start > 0
+	if grouped {
+		answers = m.opts.WineBatch(flows)
+	}
+	var hints []hint
+	var missed int
+	for i, r := range rows {
+		var app string
+		var p *wineProof
+		if !grouped {
+			app, p = m.proveWine(r.flow)
+		} else if len(answers) == len(rows) {
+			app, p = wineLease(r.flow, answers[i], start)
+		}
+		if p == nil || p.Socket.Cookie != r.cookie {
+			missed++
+			continue
+		}
+		hints = append(hints, hint{flow: r.flow, app: app, cookie: r.cookie, wine: p})
+	}
+	m.mu.Lock()
+	if grouped {
+		m.snap.Discovery.WineGroupCalls++
+		m.snap.Discovery.WineGroupFlows += uint64(len(rows))
+		m.snap.Discovery.WineGroupMisses += uint64(missed)
+	}
+	stale := m.snap.Version != version || m.closed
+	if !stale && missed > 0 {
+		m.tracking.unidentified += missed
+		m.tracking.wineUnknown = true
+		m.snap.Gaps["unsupported_or_shared_discovery"] += uint64(missed)
+	}
+	m.mu.Unlock()
+	if stale {
+		return
+	}
+	n := m.bindGroup(t, hints, version, width)
+	m.discovered(DiscoveryStats{EligibleCandidates: uint64(len(hints)), BindRequests: uint64(n)})
+	m.mu.Lock()
+	if m.snap.Version == version {
+		m.tracking.winePending = len(*d)
+	}
+	m.mu.Unlock()
+}
