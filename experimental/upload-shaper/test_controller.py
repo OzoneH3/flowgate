@@ -412,6 +412,20 @@ class ModelTests(unittest.TestCase):
         c.k = lambda *a: json.dumps(c.health if a[0]=='health' else c.counters)
         return c
 
+    def test_scope_planning_does_not_share_cookie_evidence(self):
+        from unittest.mock import Mock
+        c = self.fake()
+        c.class_ids = Mock(wraps=c.class_ids)
+        c.bindings['absent'] = dict(app='uid:key', protocol='tcp')
+        c.bindings['other'] = dict(app='uid:key', protocol='tcp', zone='local')
+        c.health['bindings'].append(dict(cookie='other', minor=9, until=2**64-1))
+        observed = c.status()
+        self.assertEqual(c.class_ids.call_count, 2)
+        self.assertEqual([b['covered'] for b in observed['bindings']], [True, False, False])
+        c.class_state['ul'].clear()
+        self.assertEqual(c.status()['covered_bindings'], 0)
+        self.assertEqual(c.class_ids.call_count, 4)
+
     def test_status_never_claims_application_wide_coverage(self):
         c = self.fake()
         self.assertEqual(c.status()['status'], 'Active')

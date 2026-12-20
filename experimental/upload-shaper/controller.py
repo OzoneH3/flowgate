@@ -2391,7 +2391,13 @@ class Controller:
         # cannot make the reported verification age younger than it is at report time.
         verified_age_ms, verification = self.verification_observation()
         live = {b['cookie']: b for b in health['bindings'] if b['until'] > now}
-        covered_cookies = {c for c, b in self.bindings.items() if c in live and (str(live[c]['minor']), str(live[c].get('download', 0))) == self.class_ids(b['app'], b.get('zone', ''))}
+        # Derive the expected scheduler tuple once per scope *in this
+        # observation*. Every cookie still needs its own fresh kernel row.
+        targets = {key: self.class_ids(*key) for key in
+                   {(b['app'], b.get('zone', '')) for b in self.bindings.values()}}
+        covered_cookies = {c for c, b in self.bindings.items() if c in live and
+                           (str(live[c]['minor']), str(live[c].get('download', 0))) ==
+                           targets[b['app'], b.get('zone', '')]}
         covered = len(covered_cookies)
         valid_until = min([health['config_until']] + [b['until'] for b in live.values()])
         if health['config_until'] <= now:
@@ -2439,7 +2445,7 @@ class Controller:
                 'reserved_per_app': RESERVED, 'quiesce': True, 'proof_batch': 128, 'wine_group': WINE_GROUP,
                 'bindings': [dict({k: v for k, v in b.items() if k not in ('wine_fingerprint', 'wine_until_ns')},
                                   covered=bool(covered and c in covered_cookies),
-                                  download=bool(b.get('protocol') == 'tcp' and int(self.class_ids(b['app'], b.get('zone', ''))[1])),
+                                  download=bool(b.get('protocol') == 'tcp' and int(targets[b['app'], b.get('zone', '')][1])),
                                   upload_class=self.apps[b['app']]['minor'] in self.class_state['ul'],
                                   download_class=bool(b.get('protocol') == 'tcp' and self.apps[b['app']]['minor'] in self.class_state['dl']))
                              for c, b in self.bindings.items()], 'next_minor': self.next_minor, 'counters': counters,
