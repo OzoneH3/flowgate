@@ -96,7 +96,16 @@ func (m *model) editApp(a appRow, col field, now time.Time) {
 		return
 	}
 	if !m.shapingTarget(a, now) {
-		m.note = "Traffic editing unavailable · check identity and admin access"
+		switch {
+		case !m.canShape:
+			m.note = "Traffic settings require administrator access and a shaping controller"
+		case a.app.Kind == "wine" && !m.has("experimental-wine-tcp-shaping-v1"):
+			m.note = "Wine TCP observer unavailable · check runtime support"
+		case a.app.Kind == "wine" && !a.wineSetting:
+			m.note = "Waiting for verified Windows executable and prefix"
+		default:
+			m.note = "Traffic editing unavailable · check identity and controller status"
+		}
 		return
 	}
 	e.version, e.config = m.limits.version, m.limits.config

@@ -47,6 +47,25 @@ func (v *limitView) attachCoverage(s *uploadshape.Snapshot) {
 		}
 		a.enforcement = append(a.enforcement, e)
 	}
+	for _, e := range r.Priorities {
+		a := v.byApp[limitKey{e.UID, e.Application}]
+		if a == nil {
+			continue
+		}
+		budget := s.UploadBudget
+		if e.Direction == "download" {
+			budget = s.DownloadBudget
+		} else if e.Direction != "upload" {
+			continue
+		}
+		if budget == 0 || e.Configured != budget {
+			continue
+		}
+		if e.State == "Active" && (!s.Enabled || s.AppliedVersion != s.Version || s.CoverageExpired || e.Covered <= 0 || e.Covered != e.Eligible || e.Unsupported != 0 || e.Outside != 0 || e.Pending != 0 || e.Effective == 0 || e.Effective > budget) {
+			e.State = "Unknown"
+		}
+		a.priorities = append(a.priorities, e)
+	}
 	v.validFor = time.Duration(max(0, min(r.ValidMS, 1000))) * time.Millisecond
 }
 func (a *appLimits) indicator(dir string) string {

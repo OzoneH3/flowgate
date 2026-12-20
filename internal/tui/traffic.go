@@ -154,6 +154,7 @@ func protocol(src string) string {
 }
 
 type appRow struct {
+	wineSetting            bool
 	id, name, proto, state string
 	kind                   activityKind
 	protocols              []*appRow
@@ -225,6 +226,9 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 			}
 			row := rows[id]
 			if known {
+				if w := r.RuntimeApplication; w != nil && w.WineShapingIdentity && w.UID == row.uid && sameApplication(row.app, w.Application) {
+					row.wineSetting = true
+				}
 				if row.target.RowID == "" && r.ID != "" {
 					if v := r.RuntimeApplication; v != nil {
 						// Only the matching broker generation can witness a runtime
@@ -313,6 +317,22 @@ func (m *meter) apps(a *identity.ActivitySnapshot) []appRow {
 			}
 		}
 		result = append(result, *row)
+	}
+	// Process identity alone can select preferences. It never supplies
+	// traffic counters, an observed firewall target or binding evidence.
+	if a != nil && a.Error == "" {
+		for _, p := range a.Processes {
+			app := p.Application
+			if !p.WineShapingIdentity || p.Start == "" || p.PID <= 0 || app.Kind != "wine" || app.Prefix == "" || app.Revision == "" || app.Key != identity.ApplicationKey(p.UID, app) {
+				continue
+			}
+			id := fmt.Sprintf("app:%d:%q:%q:%q:%q:%q", p.UID, app.Key, app.Revision, app.Kind, app.Runtime, app.Prefix)
+			if _, ok := byApp[id]; ok {
+				continue
+			}
+			byApp[id] = len(result)
+			result = append(result, appRow{id: id, app: app, uid: p.UID, name: app.Name, wineSetting: true, state: "Waiting"})
+		}
 	}
 	slices.SortFunc(result, func(a, b appRow) int {
 		if a.rate.down+a.rate.up != b.rate.down+b.rate.up {

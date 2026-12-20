@@ -102,6 +102,15 @@ func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
 	} else {
 		p.section("Traffic settings")
 	}
+	if row.app.Kind == "wine" {
+		p.line("Wine · TCP only · UDP unsupported", amber)
+		if row.wineSetting {
+			p.line("Application identity verified", text)
+		}
+		if row.proto == "UDP" || row.sockets == 0 {
+			p.line("Waiting for verified TCP", muted)
+		}
+	}
 	if l == nil {
 		p.line(status, muted)
 		return
@@ -133,6 +142,31 @@ func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
 				name += " · " + v.budget
 			}
 			p.field("Priority", name, ink)
+			if l.reporting && c.TrafficPriority != "" && !c.StoredOnly && v.support.priority {
+				for _, d := range []struct {
+					name, dir string
+					budget    uint64
+				}{{"UL", "upload", v.config.UploadBudget}, {"DL", "download", v.config.DownloadBudget}} {
+					state := "Unknown"
+					if d.budget == 0 {
+						state = "Inactive · no budget"
+					} else {
+						for _, e := range l.priorities {
+							if e.Direction != d.dir || e.Scope != c.Scope {
+								continue
+							}
+							state = e.State
+							if state == "Active" && l.expired {
+								state = "Unknown"
+							}
+							if state == "Idle" {
+								state = "Waiting for sockets"
+							}
+						}
+					}
+					p.field(d.name+" priority", state, text)
+				}
+			}
 		}
 		if i == 0 || c.BitsPerSecond != 0 {
 			p.limit("Upload limit", c.BitsPerSecond, lime)

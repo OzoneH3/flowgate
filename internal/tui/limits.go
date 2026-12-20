@@ -13,6 +13,7 @@ import (
 // These are the controller's configured settings, not measured throughput
 // or a claim that a particular socket has a verified binding.
 type limitSupport struct {
+	wine                                    bool
 	available, download, priority, coverage bool
 }
 
@@ -32,6 +33,7 @@ type limitView struct {
 }
 
 type appLimits struct {
+	priorities           []uploadshape.Enforcement
 	reporting, expired   bool
 	enforcement          []uploadshape.Enforcement
 	all, internet, local uploadshape.Cap
@@ -40,6 +42,7 @@ type appLimits struct {
 func (v *limitView) configure(r daemon.Response, now time.Time) {
 	admin := r.Permissions != nil && r.Permissions.Role == "administrator"
 	s := limitSupport{
+		wine:      slices.Contains(r.Capabilities, "experimental-wine-tcp-shaping-v1"),
 		available: admin && slices.Contains(r.Capabilities, "experimental-native-upload-v1"),
 		download:  slices.Contains(r.Capabilities, "experimental-native-download-v1"),
 		priority:  slices.Contains(r.Capabilities, "experimental-traffic-priority-v1"),
@@ -157,7 +160,11 @@ func (v *limitView) lookup(row *appRow, now time.Time) (*appLimits, string) {
 		rowLimits.expired = now.Sub(v.sampled) >= v.validFor
 		return &rowLimits, v.status
 	}
-	if row.app.Kind != "native" || row.app.Hosted != nil || v.status == "Unsupported" || v.status == "Waiting for interface" {
+	wine := row.app.Kind == "wine" && row.wineSetting && v.support.wine
+	if row.app.Kind == "wine" && !v.support.wine {
+		return nil, "Wine observer unavailable"
+	}
+	if row.app.Kind != "native" && !wine || row.app.Hosted != nil || v.status == "Unsupported" || v.status == "Waiting for interface" {
 		return nil, "Unavailable"
 	}
 	return &appLimits{}, v.status

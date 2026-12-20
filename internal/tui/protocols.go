@@ -33,6 +33,7 @@ func joinProtocols(a, b appRow) appRow {
 	parent.id, parent.proto = a.id, "Both"
 	parent.protocols = []*appRow{&tcp, &udp}
 	parent.sockets = tcp.sockets + udp.sockets
+	parent.wineSetting = tcp.wineSetting || udp.wineSetting
 	parent.rate = rate{tcp.rate.down + udp.rate.down, tcp.rate.up + udp.rate.up, tcp.rate.known || udp.rate.known}
 	switch {
 	case tcp.state == "Active" || udp.state == "Active":

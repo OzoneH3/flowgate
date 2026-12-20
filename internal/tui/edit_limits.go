@@ -30,7 +30,7 @@ func (m *model) shapingTarget(row appRow, now time.Time) bool {
 		}
 	}
 	a := row.app
-	if a.Key == "" || a.Revision == "" || a.Executable == "" || a.Hosted != nil || row.sockets == 0 {
+	if a.Key == "" || a.Revision == "" || a.Executable == "" || a.Hosted != nil || row.sockets == 0 && !row.wineSetting {
 		return false
 	}
 	if a.Kind == "native" {
@@ -38,6 +38,9 @@ func (m *model) shapingTarget(row appRow, now time.Time) bool {
 	}
 	if a.Kind != "wine" || a.Prefix == "" || !m.has("experimental-wine-tcp-shaping-v1") {
 		return false
+	}
+	if row.wineSetting && m.has("wine-shaping-targets-v1") && a.Key == identity.ApplicationKey(row.uid, a) {
+		return true
 	}
 	for _, r := range m.inventory {
 		f := r.Filter
