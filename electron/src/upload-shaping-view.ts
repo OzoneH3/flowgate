@@ -1,7 +1,7 @@
 import { showAccountIn } from './accounts';
 import { popupPosition } from './popup-position';
 import { editorChoices, networkScopeChoices } from './network-scope-choices';
-import {knownCoverage, schedulerDetails, enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
+import {knownCoverage, recoveryLabel, schedulerDetails, enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
 import type {Row} from './model';
 import type {ClientState} from './protocol';
 let view:UploadView={supported:false,writable:false,message:'Unsupported: experimental upload controller is not enabled.'};
@@ -134,7 +134,7 @@ function paint() {
     const current = knownCoverage(view.snapshot, coverageExpired() || performance.now() >= reportExpiry);
     meta.title = current && current === view.snapshot?.enforcement?.current_state
       ? view.snapshot.enforcement.current_reason || '' : '';
-    meta.textContent = [device, current ? 'Known sockets · ' + current : '', dialogDirection === 'priority' ? budgetText() : ''].filter(Boolean).join(' · ');
+    meta.textContent = [device, view.snapshot?.recovering ? recoveryLabel(view.snapshot) : current ? 'Known sockets · ' + current : '', dialogDirection === 'priority' ? budgetText() : ''].filter(Boolean).join(' · ');
     document.getElementById('uploadControllerError')!.textContent =
       view.snapshot?.last_error || (!view.writable ? view.message : '');
   }

@@ -92,3 +92,15 @@ func TestWorkerReapedBeforeNextIPC(t *testing.T) {
 		t.Fatal("untrusted error text caused retry")
 	}
 }
+
+func TestRecoveryReasonIncludesAttemptOnlyWhileChecking(t *testing.T) {
+	s := Snapshot{Recovering: true, RecoveryAttempts: 2, RecoveryCause: "Controller process killed."}
+	r := CoverageReport{}
+	if state, why := r.current(&s, nil, nil); state != "Recovering" || why != "Recovery attempt 2. Controller process killed." {
+		t.Fatalf("missing attempt: %s %s", state, why)
+	}
+	s.Recovering = false
+	if state, _ := r.current(&s, nil, nil); state != "Disabled" {
+		t.Fatalf("historical attempt masks current state: %s", state)
+	}
+}

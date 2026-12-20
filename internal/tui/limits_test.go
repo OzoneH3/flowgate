@@ -258,3 +258,15 @@ func TestLimitsRejectIncompleteOrConflictingReads(t *testing.T) {
 		})
 	}
 }
+
+func TestControllerRetryStatus(t *testing.T) {
+	v := limitView{}
+	s := &uploadshape.Snapshot{Status: "Applying", Enabled: true, Recovering: true, RecoveryAttempts: 2}
+	if !v.project(s) || v.status != "Recovering · attempt 2" {
+		t.Fatalf("recovery hidden: %q", v.status)
+	}
+	s.Recovering = false
+	if !v.project(s) || v.status != "Pending" {
+		t.Fatalf("stale recovery: %q", v.status)
+	}
+}

@@ -230,7 +230,7 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 				e.State = "Applying"
 				e.Reason = "Preparing traffic classes and verifying the adapter."
 				if s.Recovering {
-					e.Reason = "Checking ownership of the previous adapter and queues."
+					e.Reason = recoveryReason(s)
 				}
 			case !s.Enabled || s.Status == "Disabled":
 				e.State = "Off"
@@ -313,7 +313,7 @@ func (r *CoverageReport) current(s *Snapshot, tr *tracking, budgets map[string]u
 	k := s.Kernel
 	switch {
 	case s.Recovering:
-		return "Recovering", "Verifying the previous adapter and owned queues"
+		return "Recovering", recoveryReason(s)
 	case s.InterfacePending:
 		return "Unavailable", "Waiting for the selected adapter"
 	case s.Status == "Unsupported" || k != nil && (k.Fault != "" || k.Status == "Unsupported"):
@@ -359,6 +359,13 @@ func (r *CoverageReport) current(s *Snapshot, tr *tracking, budgets map[string]u
 	default:
 		return "Active", "Known connections only. Initial packets and undiscovered sockets can escape"
 	}
+}
+
+func recoveryReason(s *Snapshot) string {
+	if s.RecoveryAttempts > 0 && s.RecoveryCause != "" {
+		return fmt.Sprintf("Recovery attempt %d. %s", s.RecoveryAttempts, s.RecoveryCause)
+	}
+	return "Checking ownership of the previous adapter and queues."
 }
 
 func isCapacity(err string) bool { return strings.Contains(err, "binding capacity") }

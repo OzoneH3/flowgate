@@ -147,6 +147,11 @@ func (v *limitView) project(s *uploadshape.Snapshot) bool {
 		v.status = "Waiting for interface"
 	case s.Status == "Unsupported":
 		v.status = "Unsupported"
+	case s.Recovering:
+		v.status = "Recovering"
+		if s.RecoveryAttempts > 0 {
+			v.status += " · attempt " + strconv.Itoa(s.RecoveryAttempts)
+		}
 	case s.Status == "Applying" || s.Enabled && s.AppliedVersion != s.Version:
 		v.status = "Pending"
 	case !s.Enabled || s.Status == "Disabled":

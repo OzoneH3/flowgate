@@ -168,6 +168,9 @@ func (p *infoPanel) limits(row *appRow, v *limitView, now time.Time) {
 							if state == "Active" && l.expired {
 								state = "Unknown"
 							}
+							if state == "Active" {
+								state = "Active · scheduled"
+							}
 							if state == "Idle" {
 								state = "Waiting for sockets"
 							}

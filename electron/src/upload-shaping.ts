@@ -21,6 +21,7 @@ export const MIN_BUDGET = 16000000, MAX_BUDGET = 10000000000;
 export interface UploadTarget { wine?: boolean; scope?: '' | LimitScope; uid: number; application: string; label?: string; revision?: string; stored_only?: boolean }
 export interface UploadCap extends UploadTarget { bits_per_second: number; download_bits_per_second?: number; traffic_priority?: TrafficPriority }
 export interface UploadSnapshot {
+  recovering?: boolean; recovery_attempts?: number; recovery_cause?: string; failure_age_ms?: number;
   enforcement?: {version:number; current_state?:string; current_reason?:string; valid_for_ms:number; limits:EnforcementLimit[]; priorities?:EnforcementLimit[]; used:number; available:number};
 
   version: number; applied_version: number; enabled: boolean; interface: string; status: string; interface_pending?: boolean;
@@ -190,6 +191,7 @@ export function prioritySummary(v: UploadView, t?: UploadTarget): string {
   const s=v.snapshot, c=t && s.configured_caps.find(c=>sameTarget(c,t));
   if (t?.stored_only || c?.stored_only) return c?.traffic_priority ? `${capPriority(c)} · Saved only` : 'Normal · Saved only';
   if (s.status==='Unsupported') return 'Unsupported';
+  if (s.recovering) return recoveryLabel(s);
   if (s.status==='Applying' || s.applied_version!==s.version) return 'Pending';
   const prio=capPriority(c), name=prio[0].toUpperCase()+prio.slice(1);
   if (prio==='normal') return 'Normal';
@@ -220,6 +222,7 @@ export function uploadSummary(v: UploadView, t?: UploadTarget, direction: LimitD
   const bits = capRate(c, direction);
   if (t?.stored_only || c?.stored_only) return bits ? `${limitRateLabel(v,bits,direction)} · Saved only` : 'Off · Saved only';
   if (s.status==='Unsupported') return 'Unsupported';
+  if (s.recovering) return recoveryLabel(s);
   if (s.status==='Applying' || s.applied_version!==s.version) return 'Pending';
   if (!bits) return 'Off';
   return `${limitRateLabel(v,bits,direction)} · Partial`;
@@ -325,6 +328,7 @@ export function enforcementLines(view: UploadView, target: UploadTarget, directi
     if (e.unsupported) parts.push(`${e.unsupported} unsupported`);
     if (e.class_ceiling_bps && !expired && (state === 'Active' || state === 'Partial'))
       parts.push('Ceiling ' + limitRateLabel(view,e.class_ceiling_bps,direction));
+    if (priority && state === 'Active') parts.push('Scheduled under the shared budget. Actual share depends on demand and limits.');
     if (e.reason) parts.push(e.reason);
     else if (state === 'Applying') parts.push(e.pending ? 'Waiting for socket verification and publication' : 'Preparing traffic classes');
     if (expired && state === 'Unknown') parts.push('Waiting for fresh verification');
@@ -349,9 +353,15 @@ export function schedulerDetails(v:UploadView,t:UploadTarget,expired:boolean,exa
 
 // Optional scoped summary. Never substitute interface history or a saved
 // preference for a live observation of the requested directions.
+export function recoveryLabel(s:UploadSnapshot):string {
+  const count=s.recovery_attempts;
+  return Number.isSafeInteger(count) && count! > 0 ? 'Recovering · attempt '+count : 'Recovering';
+}
+
 export function knownCoverage(s: UploadSnapshot | undefined, expired: boolean): string {
   const report = s?.enforcement;
   const state = report?.current_state;
+  if (s?.recovering) return 'Recovering';
   if (!s || report?.version !== 1 || !state) return '';
   if (state === 'Active') {
     const rows = [...(report.limits || []), ...(report.priorities || [])];

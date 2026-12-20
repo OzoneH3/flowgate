@@ -340,6 +340,7 @@ test('Wine TCP priority needs current class evidence in each direction',()=>{
  const lines=schedulerDetails(view,target,false);
  assert.match(lines[0].detail,/Inactive .*no budget/);
  assert.equal(lines[1].state,'Active');
+ assert.match(lines[1].detail,/Scheduled under the shared budget/);
  assert.equal(schedulerDetails(view,target,true)[1].state,'Unknown');
  e.pending=1;
  assert.equal(schedulerDetails(view,target,false)[1].state,'Partial');
@@ -358,4 +359,15 @@ test('known socket summary distinguishes historical Partial and live expiry',()=
  assert.equal(knownCoverage(s,false),'Unknown');
  s.enforcement.current_state='Recovering';
  assert.equal(knownCoverage(s,false),'Recovering');
+});
+
+test('controller retries take precedence over historical coverage and clear on recovery',()=>{
+ const {knownCoverage,prioritySummary}=require('../dist/test/upload-shaping.cjs');
+ const s=snap({status:'Applying',recovering:true,recovery_attempts:2});
+ const v={supported:true,prioritySupported:true,snapshot:s};
+ assert.equal(knownCoverage(s,false),'Recovering');
+ assert.equal(uploadSummary(v,cap),'Recovering · attempt 2');
+ assert.equal(prioritySummary(v,cap),'Recovering · attempt 2');
+ s.recovering=false;
+ assert.equal(uploadSummary(v,cap),'Pending');
 });
