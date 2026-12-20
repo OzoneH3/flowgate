@@ -7,12 +7,19 @@ legacy all-network behavior and existing limitations below remain applicable.
 
 Scope and separation
 --------------------
-One Low / Normal / High traffic priority per verified native application, applying to
-both directions. Normal is the default and is not stored. It is part of the existing
-limiter: same daemon, discovery, socket-binding proof, configuration/CAS API, controller,
-leases, ownership journal, status and compact popup. It is SHAPING ONLY: never an
-Allow/Deny input, never related to firewall rule "Priority" (verdict precedence) or to
-priority_discovery (binding hint order). No launcher/parent inheritance.
+One Low / Normal / High priority applies to both eligible directions for a
+verified application. Normal is the all-network default. A zone can explicitly
+override inheritance with Normal. Supported Wine and Proton targets use fresh
+Windows TCP ownership evidence. See OWNERSHIP-SHAPING.md for the capability
+matrix. Priority uses the same socket proof, controller and leases as limits.
+It cannot affect firewall precedence or discovery order. No launcher or
+parent permissions transfer.
+
+A connected UDP receiver can compete in the shared default download class
+without being eligible for a per-application download class. Under heavy
+competition this can add latency or loss to unrelated interactive traffic.
+Check each directional budget and the actual transport before attributing
+a change to application priority.
 
 Budgets (manual, per direction, independent)
 --------------------------------------------
