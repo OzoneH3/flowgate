@@ -43,7 +43,7 @@ func main() {
 		}
 		f.NetNS = identity.NetNS()
 		a := identity.Resolve(f)
-		if err := inspectNative(a); err != nil {
+		if err := inspectNative(a, identity.Inspect); err != nil {
 			fail(err)
 		}
 		b := identity.Resolve(f)

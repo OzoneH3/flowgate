@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-func inspectNative(a identity.Attribution) error {
+func inspectNative(a identity.Attribution, inspect func(int) (identity.Process, error)) error {
 	if !a.VisibilityComplete || a.Status != "directly-associated" || len(a.Owners) != 1 || len(a.Sockets) != 1 || a.Application == nil {
 		return fmt.Errorf("unproven or shared socket: %s", a.Status)
 	}
@@ -18,7 +18,7 @@ func inspectNative(a identity.Attribution) error {
 	if p.PID != p.ThreadGroup || p.HolderWitness != "" || p.Application.Kind != "native" || p.Application.Executable != p.Executable || p.Application.Revision != p.ExecutableRevision || identity.RuntimeRuleBlocked(&p.Application) != "" || !identity.LiveRuleable(p.Application) {
 		return fmt.Errorf("native leader evidence required")
 	}
-	fresh, err := identity.Inspect(p.PID)
+	fresh, err := inspect(p.PID)
 	if err != nil {
 		return err
 	}
@@ -29,6 +29,26 @@ func inspectNative(a identity.Attribution) error {
 }
 func unchanged(a, b identity.Attribution) bool {
 	return b.VisibilityComplete && b.Status == "directly-associated" && b.Fingerprint == a.Fingerprint && len(b.Sockets) == 1 && b.Sockets[0].Cookie == a.Sockets[0].Cookie && len(b.Owners) == 1 && b.Application != nil
+}
+
+// Within one immutable batch, sockets held by the same leader share
+// one middle process observation. Each still compares its own complete
+// identity against that observation and against the second holder pass.
+// Never retain a process observation between requests.
+func batchInspector(inspect func(int) (identity.Process, error)) func(int) (identity.Process, error) {
+	type observation struct {
+		p   identity.Process
+		err error
+	}
+	seen := make(map[int]observation)
+	return func(pid int) (identity.Process, error) {
+		if prior, ok := seen[pid]; ok {
+			return prior.p, prior.err
+		}
+		p, err := inspect(pid)
+		seen[pid] = observation{p, err}
+		return p, err
+	}
 }
 
 // Only the proof worker accepts larger messages. It retains no evidence
@@ -62,8 +82,9 @@ func serveProof(in io.Reader, out io.Writer) error {
 		}
 		first := identity.ResolveShapingBatch(flows)
 		results := make([]any, len(flows))
+		inspect := batchInspector(identity.Inspect)
 		for i, a := range first {
-			if e := inspectNative(a); e != nil {
+			if e := inspectNative(a, inspect); e != nil {
 				results[i] = map[string]string{"error": e.Error()}
 			}
 		}

@@ -1,7 +1,10 @@
 package identity
 
 import (
+	"encoding/binary"
 	"fmt"
+
+	"golang.org/x/sys/unix"
 
 	diagnostics "flowgate/internal/serveprofile"
 )
@@ -29,7 +32,7 @@ const MaxResolveBatch = 8
 // Output is positional: out[i] belongs to flows[i]. An empty input performs no
 // dump and no census; more than MaxResolveBatch inputs are refused as a whole.
 func ResolveBatch(flows []Flow) []Attribution {
-	return resolveGroup(flows, MaxResolveBatch)
+	return resolveGroup(flows, MaxResolveBatch, socketDumps.full)
 }
 
 // MaxShapingBatch limits one immutable set of connected socket observations.
@@ -39,10 +42,46 @@ const MaxShapingBatch = 128
 // ResolveShapingBatch uses the full discovery proof. A binding requires a
 // separate bookending proof in the controller helper, even after success here.
 func ResolveShapingBatch(flows []Flow) []Attribution {
-	return resolveGroup(flows, MaxShapingBatch)
+	if len(flows) > MaxShapingBatch {
+		return resolveGroup(flows, MaxShapingBatch, socketDumps.full)
+	}
+	return resolveGroup(flows, MaxShapingBatch, shapingDump(flows))
 }
 
-func resolveGroup(flows []Flow, limit int) []Attribution {
+// Every receiver, including a wildcard listener or mapped IPv6 competitor,
+// must have the requested local port and protocol. Keep both families and
+// every state. Never use nomination inodes, addresses or cookies as filters.
+// Only the query plan is shared between the two independent observations.
+func shapingDump(flows []Flow) func() ([]Socket, error) {
+	ports := make(map[uint16]bool, len(flows))
+	var tcp, udp bool
+	for _, f := range flows {
+		switch f.Protocol {
+		case "tcp":
+			tcp = true
+		case "udp":
+			udp = true
+		default:
+			return socketDumps.full
+		}
+		ports[f.Local.Port()] = true
+	}
+	var protocols []byte
+	if tcp {
+		protocols = append(protocols, unix.IPPROTO_TCP)
+	}
+	if udp {
+		protocols = append(protocols, unix.IPPROTO_UDP)
+	}
+	return func() ([]Socket, error) {
+		keep := func(row []byte) bool {
+			return ports[binary.BigEndian.Uint16(row[4:6])]
+		}
+		return socketRows(protocols, 0, 0, keep)
+	}
+}
+
+func resolveGroup(flows []Flow, limit int, dump func() ([]Socket, error)) []Attribution {
 	out := make([]Attribution, len(flows))
 	for i := range out {
 		out[i] = Attribution{Status: "unidentified", Reason: "no visible matching socket", ReasonCode: ReasonNoSocketObserved}
@@ -72,7 +111,7 @@ func resolveGroup(flows []Flow, limit int) []Attribution {
 	if len(local) == 0 {
 		return out
 	}
-	sockets, e := socketDumps.full()
+	sockets, e := dump()
 	if e != nil {
 		for _, i := range local {
 			out[i].setReason(ReasonSocketCensusUnavailable, "socket diagnostics unavailable: "+e.Error())
@@ -116,7 +155,7 @@ func resolveGroup(flows []Flow, limit int) []Attribution {
 		out[i].diagnosticIssues = resolved.Issues
 		covered[i] = collectOwners(&out[i], wanted[i], mine)
 	}
-	again, err := socketDumps.full()
+	again, err := dump()
 	for _, i := range pending {
 		if err != nil {
 			out[i].setReason(ReasonSocketCensusUnavailable, "socket recheck unavailable")

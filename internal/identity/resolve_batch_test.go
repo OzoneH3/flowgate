@@ -475,3 +475,56 @@ func TestRecheckFailureKeepsObservedOwnersLikeFrozenReference(t *testing.T) {
 		t.Fatalf("recheck-failure evidence differs:\nwant  %+v\ngot   %+v\nbatch %+v", want, got, batch)
 	}
 }
+
+func TestShapingDumpCoversAllRequestedPortsAndRefreshes(t *testing.T) {
+	l, err := net.Listen("tcp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	peer, err := net.Dial("tcp4", fmt.Sprintf("127.0.0.1:%d", l.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Close()
+	conn, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	u, err := net.ListenPacket("udp4", "0.0.0.0:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	tcp := batchFlow("tcp", conn.LocalAddr().String(), conn.RemoteAddr().String())
+	udp := batchFlow("udp", u.LocalAddr().String(), "127.0.0.1:42")
+	for _, flows := range [][]Flow{{tcp}, {udp}, {tcp, udp}} {
+		dump := shapingDump(flows)
+		rows, err := dump()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range flows {
+			matches := receivers(rows, f)
+			if len(matches) == 0 {
+				t.Fatal("missing", f)
+			}
+			if f.Protocol == "tcp" && len(matches) < 2 {
+				t.Fatal("lost listener competitor", matches)
+			}
+		}
+		for _, s := range rows {
+			if s.Local.Port() != tcp.Local.Port() && s.Local.Port() != udp.Local.Port() {
+				t.Fatal("unrelated port materialized", s)
+			}
+		}
+	}
+	dump := shapingDump([]Flow{udp})
+	if err := u.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := dump(); err != nil || len(receivers(rows, udp)) != 0 {
+		t.Fatal("stale descriptor", rows, err)
+	}
+}

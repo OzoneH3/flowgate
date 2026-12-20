@@ -228,6 +228,13 @@ func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) (
 						v6only = &value
 					}
 				}
+				// Full shaping observations still validate the complete dump,
+				// but avoid per-socket namespace reads and materialization for
+				// ports which cannot compete. Bounded nominations are filtered
+				// separately by filteredDiag before their row limit.
+				if limit == 0 && keep != nil && !keep(b) {
+					continue
+				}
 				// Linux omits SKV6ONLY on some connected TCP diagnostics.
 				// Concrete IPv4-mapped endpoints on a full IPv6 socket are
 				// themselves kernel evidence that IPv4 delivery is enabled.
