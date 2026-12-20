@@ -1053,6 +1053,12 @@ func (m *Manager) run() {
 					return
 				}
 				renewals = renewals[n:]
+				// One expensive discovery per renewal doubles the revisit time
+				// under overload. Finish a slow, finite renewal round first.
+				// Still observe kernel state and service edits between groups.
+				if renewalDebt(len(renewals), time.Until(nextWine)) {
+					continue
+				}
 			}
 			// Give policy edits, kernel observations and expiring leases a turn
 			// between Windows groups. Never restart at the first eight sockets.

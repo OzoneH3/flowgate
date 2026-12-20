@@ -3,6 +3,7 @@ package uploadshape
 import (
 	"flowgate/internal/identity"
 	"testing"
+	"time"
 )
 
 func TestWineRenewalRejectsTruncationAndUnverifiedJSONFields(t *testing.T) {
@@ -54,5 +55,11 @@ func TestWineDiscoveryProgressAcrossUncappedPrefix(t *testing.T) {
 	}
 	if len(seen) != identity.MaxShapingBatch-1 {
 		t.Fatal("starved later candidate")
+	}
+}
+
+func TestSlowWineRoundYieldsAfterLastRenewal(t *testing.T) {
+	if renewalDebt(8, time.Second) || !renewalDebt(1, 500*time.Millisecond) || !renewalDebt(8, -time.Second) || renewalDebt(0, -time.Second) {
+		t.Fatal("late renewals must precede discovery without starving new candidates")
 	}
 }

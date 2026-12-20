@@ -238,3 +238,10 @@ func (m *Manager) discoverWine(t transport, d *wineDiscovery, version uint64, wi
 	}
 	m.mu.Unlock()
 }
+
+// The renewal schedule is one second. Spend at most its first half
+// interleaving discovery. Always admit another discovery turn after the
+// last group, even when every round overruns. Never move a lease deadline.
+func renewalDebt(remaining int, untilNext time.Duration) bool {
+	return remaining > 0 && untilNext <= 500*time.Millisecond
+}
