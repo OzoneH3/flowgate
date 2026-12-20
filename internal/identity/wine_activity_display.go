@@ -104,6 +104,7 @@ func (m *WineObservers) retainWineActivityAnnotations(s *ActivitySnapshot, now t
 			continue
 		}
 		copy := copyActivityRuntime(old.runtime)
+		copy.WineShapingIdentity = false
 		copy.DisplaySource = "last-verified-snapshot"
 		if !s.Complete {
 			copy.DisplaySource = "last-verified-partial-snapshot"

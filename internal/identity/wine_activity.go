@@ -98,6 +98,9 @@ func (m *WineObservers) annotateActivityFresh(s *ActivitySnapshot, useDispatch b
 		if !retired {
 			if failure != "" {
 				msg := "Wine observer startup failed. No Windows owner was verified."
+				if failure == wineStartupContract || failure == wineStartupLoader || failure == wineStartupLifetime {
+					msg = "Wine runtime or observer ABI unavailable. No complete supported owner census."
+				}
 				if !retryAt.IsZero() {
 					msg = "Wine observer startup timed out. Use Recheck Unidentified after the cooldown."
 					if !time.Now().Before(retryAt) {
@@ -290,6 +293,7 @@ func (w *WineTable) annotateCensus(s, fresh *ActivitySnapshot, sockets []Socket,
 		got := w.finishCensus(f, a, again, broker, before, after, rows, visible)
 		if got.Status == "corroborated-runtime-table" && got.Application != nil && got.Table != nil {
 			result[i] = &RuntimeApplication{Application: *got.Application, UID: got.Table.UID, Evidence: *got.Table}
+			result[i].WineShapingIdentity = result[i].verifiedWineSetting(row.Socket)
 		}
 	}
 	return result

@@ -14,18 +14,19 @@ import (
 )
 
 type ActivityProcess struct {
-	ProcessName string      `json:"process_name,omitempty"`
-	BootID      string      `json:"boot_id,omitempty"`
-	NetNS       string      `json:"netns,omitempty"`
-	MountNS     string      `json:"mountns,omitempty"`
-	PIDNS       string      `json:"pidns,omitempty"`
-	ThreadGroup int         `json:"thread_group_pid,omitempty"`
-	ID          string      `json:"id"`
-	PID         int         `json:"pid"`
-	Start       string      `json:"start_ticks"`
-	UID         uint32      `json:"uid"`
-	Executable  string      `json:"executable"`
-	Application Application `json:"application"`
+	WineShapingIdentity bool        `json:"wine_shaping_identity,omitempty"`
+	ProcessName         string      `json:"process_name,omitempty"`
+	BootID              string      `json:"boot_id,omitempty"`
+	NetNS               string      `json:"netns,omitempty"`
+	MountNS             string      `json:"mountns,omitempty"`
+	PIDNS               string      `json:"pidns,omitempty"`
+	ThreadGroup         int         `json:"thread_group_pid,omitempty"`
+	ID                  string      `json:"id"`
+	PID                 int         `json:"pid"`
+	Start               string      `json:"start_ticks"`
+	UID                 uint32      `json:"uid"`
+	Executable          string      `json:"executable"`
+	Application         Application `json:"application"`
 	// Display-only launch provenance (captured at first sight, cached per PID+start).
 	Provenance *Provenance `json:"provenance,omitempty"`
 	// The running executable's own stamp (for an Electron app: the runtime's;
@@ -33,11 +34,12 @@ type ActivityProcess struct {
 	ExecutableRevision string `json:"executable_revision,omitempty"`
 }
 type RuntimeApplication struct {
-	DisplayVerifiedAt string        `json:"display_verified_at,omitempty"` // display only; never a proof timestamp
-	DisplaySource     string        `json:"display_source,omitempty"`      // presentation only; never a fresh identity observation
-	Application       Application   `json:"application"`
-	UID               uint32        `json:"uid"`
-	Evidence          TableEvidence `json:"evidence"`
+	WineShapingIdentity bool          `json:"wine_shaping_identity,omitempty"`
+	DisplayVerifiedAt   string        `json:"display_verified_at,omitempty"` // display only; never a proof timestamp
+	DisplaySource       string        `json:"display_source,omitempty"`      // presentation only; never a fresh identity observation
+	Application         Application   `json:"application"`
+	UID                 uint32        `json:"uid"`
+	Evidence            TableEvidence `json:"evidence"`
 }
 
 // FastPathPresentation is advisory API output, never permission authority.
@@ -276,7 +278,7 @@ func (c *ActivityCollector) collect(selection activitySelection) ActivitySnapsho
 				if p.ThreadGroup != p.PID {
 					group = p.ThreadGroup
 				}
-				out.Processes[id] = ActivityProcess{ProcessName: p.activityName, BootID: p.BootID, NetNS: p.NetNS, MountNS: p.MountNS, PIDNS: p.PIDNS, ID: id, PID: p.PID, Start: p.Start, UID: p.UID, Executable: p.Executable, Application: p.Application, ThreadGroup: group, Provenance: p.Provenance, ExecutableRevision: p.ExecutableRevision}
+				out.Processes[id] = ActivityProcess{WineShapingIdentity: p.PID > 0 && p.Start != "" && p.ExecutableRevision != "" && wineSettingsKey(p.UID, p.Application), ProcessName: p.activityName, BootID: p.BootID, NetNS: p.NetNS, MountNS: p.MountNS, PIDNS: p.PIDNS, ID: id, PID: p.PID, Start: p.Start, UID: p.UID, Executable: p.Executable, Application: p.Application, ThreadGroup: group, Provenance: p.Provenance, ExecutableRevision: p.ExecutableRevision}
 				for _, index := range wanted[socket] {
 					row := &out.Rows[index]
 					if len(row.Owners) >= 32 {
