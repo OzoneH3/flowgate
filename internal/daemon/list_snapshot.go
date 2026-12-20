@@ -91,7 +91,7 @@ func (s *listReadState) publish(e *Engine) error {
 	e.pruneLeasesLocked(now, true)
 	// Expiring previews is lifecycle work, not a side effect of list polling.
 	e.pruneDecisionPreviews(now)
-	view := ListSnapshot{Revision: strconv.FormatUint(s.revision+1, 10), At: now, Events: []Event{}, Zones: e.Zones, Rules: []policy.Rule{}, RuleStates: map[string]RuleTargetState{}, Leases: []ProcessLease{}}
+	view := ListSnapshot{Revision: strconv.FormatUint(s.revision+1, 10), At: now, Events: make([]Event, 0, len(e.events)), Zones: e.Zones, Rules: make([]policy.Rule, 0, len(e.rules)), RuleStates: make(map[string]RuleTargetState, len(e.rules)), Leases: make([]ProcessLease, 0, len(e.processLeases))}
 	targets := map[string]identity.PermissionTarget{}
 	for _, event := range e.events {
 		if target := identity.DescribePermissionTarget(event.Attribution); target != nil {

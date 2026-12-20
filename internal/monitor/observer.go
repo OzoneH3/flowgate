@@ -64,6 +64,20 @@ func (o *Observer) ConnectionSample(localPort uint16) identity.ConnectionSample 
 	return identity.CollectConnectionSample(localPort, o.AnalyzeRuntime)
 }
 
+// Count the encoded payload without retaining a second multi-megabyte
+// copy of the snapshot. Encoder.Encode adds exactly one trailing newline.
+type encodedSize int
+
+func (n *encodedSize) Write(p []byte) (int, error) { *n += encodedSize(len(p)); return len(p), nil }
+
+func snapshotSize(snapshot identity.ActivitySnapshot) (int, error) {
+	var size encodedSize
+	if err := json.NewEncoder(&size).Encode(snapshot); err != nil {
+		return 0, err
+	}
+	return int(size) - 1, nil
+}
+
 func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 	if o.Annotate != nil {
 		serveprofile.Work(context.Background(), "activity_wine", func() { o.Annotate(&snapshot) })
@@ -71,8 +85,8 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 	// Cap serialized API retention as well as row/process counts. Never return an
 	// old success as current after a failure or oversized snapshot.
 	const maxSnapshot = 3 * 1024 * 1024
-	b, err := json.Marshal(snapshot)
-	if len(b) > maxSnapshot {
+	size, err := snapshotSize(snapshot)
+	if size > maxSnapshot {
 		// Optional display labels must never displace live socket evidence.
 		trimmed := false
 		for i := range snapshot.Rows {
@@ -85,10 +99,10 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 			}
 		}
 		if trimmed {
-			b, err = json.Marshal(snapshot)
+			size, err = snapshotSize(snapshot)
 		}
 	}
-	if err != nil || len(b) > maxSnapshot {
+	if err != nil || size > maxSnapshot {
 		snapshot.Rows = nil
 		snapshot.Processes = nil
 		snapshot.Complete = false
