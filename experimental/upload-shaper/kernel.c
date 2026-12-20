@@ -70,7 +70,8 @@ static int dispatch(int argc, char **argv) {
     struct bpf_map *m;
     bpf_object__for_each_map(m, o) {
       const char *name = bpf_map__name(m);
-      if (!strcmp(name, "spacing") || !strcmp(name, "flow_spacing"))
+      if (!strcmp(name, "spacing") || !strcmp(name, "flow_spacing") ||
+          !strcmp(name, "sparse_clocks"))
         continue;
       char path[512];
       if (snprintf(path, sizeof(path), "%s/%s", pin, name) >= (int)sizeof(path) || bpf_map__pin(m, path))
