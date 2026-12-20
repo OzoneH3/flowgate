@@ -121,13 +121,19 @@ func TestTCPPortLive(t *testing.T) {
 				want = append(want, s)
 			}
 		}
-		msgs, err := readDiag(tcpPortRequest(port), tcpDiagGetSock, 4096, nil)
-		if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EPERM) {
-			t.Skip(err)
-		}
-		got, err := tcpPortReply(port, msgs, err, nil)
-		if err != nil || len(want) != len(got) || fingerprint(nil, want) != fingerprint(nil, got) {
-			t.Fatalf("port %d: %v full=%+v filtered=%+v", port, err, want, got)
+		for _, req := range [][]byte{tcpPortRequest(port), tcpPortFilter(port)} {
+			msgs, err := readDiag(req, tcpDiagGetSock, 4096, nil)
+			if len(req) > 60 && errors.Is(err, unix.EINVAL) {
+				t.Log("kernel declined optional equality predicate")
+				continue
+			}
+			if errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, unix.EPERM) {
+				t.Skip(err)
+			}
+			got, err := tcpPortReply(port, msgs, err, nil)
+			if err != nil || len(want) != len(got) || fingerprint(nil, want) != fingerprint(nil, got) {
+				t.Fatalf("port %d: %v full=%+v filtered=%+v", port, err, want, got)
+			}
 		}
 	}
 	for _, family := range []int{unix.AF_INET, unix.AF_INET6} {
@@ -177,5 +183,31 @@ func TestTCPPortLive(t *testing.T) {
 		defer unix.Close(server)
 		check(port)
 		check(uint16(c.LocalAddr().(*net.TCPAddr).Port))
+	}
+}
+
+func TestTCPPortPredicateFallback(t *testing.T) {
+	for _, failure := range []error{unix.EINVAL, unix.EOPNOTSUPP, unix.EINTR} {
+		calls := 0
+		rows, err := queryTCPPort(0x8123, func(req []byte, k netlink.HeaderType, n int, keep func([]byte) bool) ([]netlink.Message, error) {
+			calls++
+			if k != tcpDiagGetSock || n != 3*1024*1024/72 || keep != nil || string(req[:60]) != string(tcpPortRequest(0x8123)) {
+				t.Fatal(req)
+			}
+			if calls == 1 {
+				u := binary.NativeEndian
+				if len(req) != 72 || u.Uint16(req[60:]) != 12 || u.Uint16(req[62:]) != 1 || req[64] != 11 || req[65] != 8 || u.Uint16(req[66:]) != 12 || u.Uint16(req[68:]) != 0 || u.Uint16(req[70:]) != 0x8123 {
+					t.Fatal(req)
+				}
+				return []netlink.Message{{Data: []byte{1}}}, failure
+			}
+			if len(req) != 60 {
+				t.Fatal(req)
+			}
+			return nil, nil
+		})
+		if len(rows) != 0 || failure == unix.EINTR && (err != failure || calls != 1) || failure != unix.EINTR && (err != nil || calls != 2) {
+			t.Fatal(calls, rows, err)
+		}
 	}
 }
