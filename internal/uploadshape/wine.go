@@ -107,7 +107,16 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, gro
 			return len(bindings), nil
 		}
 		if proof == nil {
-			m.gap("wine_ownership_lost")
+			// Removing a binding also removes the old kernel observation.
+			// Until another census, a failed proof cannot distinguish a
+			// retired socket from an active one with unresolved ownership.
+			m.mu.Lock()
+			if m.snap.Version == version && !m.closed {
+				m.snap.Gaps["wine_ownership_lost"]++
+				m.tracking.unidentified++
+				m.tracking.wineUnknown = true
+			}
+			m.mu.Unlock()
 		}
 		row := map[string]any{"cookie": b.Cookie, "proof": proof}
 		if group != 8 {

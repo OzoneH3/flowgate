@@ -182,3 +182,50 @@ func TestCurrentScopeDoesNotInheritHistoricalGapsOrSingleDirection(t *testing.T)
 	k.Fault = "worker exited"
 	check("Error")
 }
+
+func TestLostWineRenewalNeedsAnotherCensus(t *testing.T) {
+	for _, group := range []int{1, 8} {
+		m := newManager(Options{})
+		now := time.Now()
+		zero := int64(0)
+		m.snap.Kernel = &KernelStatus{
+			Verification: "fresh", VerifiedAgeMillis: &zero, ProofBatch: 128, Covered: 1,
+			Bindings: []Binding{{App: "1:a", Cookie: "aa", Protocol: "tcp", Covered: true, Download: true, DownloadClass: true}},
+			Ceilings: map[string]map[string][]uint64{"1:a": {"": {0, 8000000}}},
+		}
+		m.snap.Caps = []Cap{{UID: 1, Application: "a", DownloadBitsPerSecond: 8000000}, {UID: 1, Application: "b", DownloadBitsPerSecond: 8000000}}
+		m.snap.Enabled = true
+		m.snap.AppliedVersion = m.snap.Version
+		m.snap.Status = "Partial"
+		m.snap.VerifiedUntil = now.Add(4 * time.Second)
+		m.sampleStart, m.sampleReceived, m.tracking.completed = now, now, now
+		v := m.snap.Version
+		tr := &directionTransport{}
+		b := []Binding{{Wine: true, App: "1:b", Cookie: "bb"}}
+		check := func(want string) {
+			t.Helper()
+			r := m.Snapshot().Enforcement
+			if r.CurrentState != want || want == "Unknown" && (r.Rows[1].State != "Unknown" || r.Rows[1].Percent != nil) {
+				t.Fatalf("group=%d expected %s, got %+v", group, want, r)
+			}
+		}
+		check("Active")
+		m.renewWine(tr, b, v+1, group)
+		check("Active")
+		if _, err := m.renewWine(tr, b, v, group); err != nil || len(tr.calls) != 1 {
+			t.Fatalf("renewal calls %v error %v", tr.calls, err)
+		}
+		row := tr.calls[0]
+		if group == 8 {
+			row = row["rows"].([]map[string]any)[0]
+		}
+		if row["cookie"] != "bb" || row["proof"] != (*wineProof)(nil) {
+			t.Fatalf("expected revocation: %v", row)
+		}
+		check("Unknown")
+		m.beginSweep(nil, v)
+		check("Unknown")
+		m.completeSweep(v)
+		check("Active")
+	}
+}
