@@ -522,18 +522,21 @@ func (w *packetWorkers) selectDisplacementLocked(incoming packetJob, incomingKey
 	if depth == 0 {
 		return nil
 	}
-	// Preserve the original victim choice for unequal competitors and after
-	// the grace period. Do not trade one equal cold outgoing SYN for another
-	// when the callback can wait. An already admitted job keeps its FIFO turn.
-	// Source-port reuse across destinations puts two independent SYNs on
-	// one ordering key. Spare the second peer too, but never a duplicate
-	// or a deeper backlog. No change to ordering, capacity or victim rank.
-	isolated := depth == 1 || depth == 2 && w.jobs[victimKey][0].flow.Remote != victim.flow.Remote
-	if isolated && incomingDepth == 0 && !incomingRecent && !w.census[victimKey] &&
-		incoming.flow.Protocol == "tcp" && incoming.flow.Direction == "outgoing" &&
-		victim.flow.Protocol == "tcp" && victim.flow.Direction == "outgoing" &&
-		spare {
-		return nil
+	// Keep the original ranking and victim. Only an isolated cold
+	// SYN can yield its existing callback turn. In addition to equal
+	// SYN peers, let an actively draining datagram endpoint finish a
+	// batch. Its waiting tail may have arrived after the first verdict
+	// and no longer carry firstProof. Never spare an idle or census
+	// backlog. At the absolute cutoff every tail is reclaimable as before.
+	if spare && incomingDepth == 0 && !incomingRecent && !w.census[victimKey] &&
+		incoming.flow.Protocol == "tcp" && incoming.flow.Direction == "outgoing" {
+		// Source port reuse puts distinct peers on a single FIFO.
+		isolated := depth == 1 || depth == 2 && w.jobs[victimKey][0].flow.Remote != victim.flow.Remote
+		peer := isolated && victim.flow.Protocol == "tcp" && victim.flow.Direction == "outgoing"
+		draining := w.active[victimKey] && victim.flow.Protocol == "udp" && victim.flow.Direction == "outgoing"
+		if peer || draining {
+			return nil
+		}
 	}
 	lane := 0
 	if w.census[victimKey] {
