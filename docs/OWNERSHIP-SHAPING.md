@@ -18,7 +18,7 @@ predicate. Even a verified Windows table result took the separate census path.
 Editors could consult saved rule metadata for Wine but had no independent
 signal that a live Windows application key was suitable for settings.
 
-## Proposed handoff and validation boundary
+## Shared handoff and validation boundary
 
 ```
 socket + holders + Windows table -> daemon attribution -> firewall only
@@ -49,3 +49,42 @@ and executable key, with the current revision checked when selecting a live
 target. No socket identity or authorization comes from a setting. A configured
 priority only competes in directions with a parent budget. No UDP permission
 establishes ongoing Windows handle ownership for a class.
+
+## Eligibility on the experimental controller
+
+| Socket | Upload | Download | Priority |
+| --- | --- | --- | --- |
+| Native established TCP | Socket cookie | Reverse tuple to local receiver cookie | Either budget |
+| Eligible native UDP | Locally generated, verified cookie | Unsupported | Upload budget only |
+| Supported Wine or Proton outbound established TCP | Renewable cookie | Same connection's receiver | Either budget |
+| Windows UDP, unknown owner, M3-only evidence | Unsupported | Unsupported | Neither |
+
+Priority uses the same class and proof as a limit. High, Normal and Low
+compete under the configured directional budget. A zone override otherwise
+inherits its parent. Without a budget the preference has no scheduling effect.
+A kernel class ceiling includes headers and ACKs. It cannot guarantee payload
+throughput. A socket-level class cannot express different simultaneous
+destination zones on an unconnected UDP socket. A verified UDP opening or
+reply does not establish a renewable Windows handle lease for every datagram.
+Read Active as coverage of known eligible connections within the supported
+subset only. Check unsupported traffic and stale observations separately.
+
+In Activity choose the verified Windows executable and account, check the
+prefix, and use the traffic editor as administrator. A live target needs no
+firewall rule. Saved eligible application metadata can also select a target
+before launch. Display labels, stale rows and broker process names alone
+cannot select a new live target. Preferences use UID, executable path, kind
+and prefix. A new process or updated executable needs fresh evidence before
+receiving a binding. A different prefix has a different key. The observer
+has to support the actual runtime ABI. A reported Windows owner, even when
+shown for troubleshooting, may lack corroboration for the settings key.
+
+Each group of up to eight Windows connections freezes its membership before
+the two descriptor observations. Runtime evidence and the exact application
+must match for each member. Failure to acquire a complete proof cannot renew
+a lease. New candidates yield between groups to renewal and configuration.
+This reduces repeated Linux enumeration without assuming that one verified
+process owns another handle. The 64 per application and 128 global Wine
+limits are ceilings. Slow inspection may reduce coverage below them.
+When Partial, inspect the reason and compare the number of eligible and
+covered sockets. Even one uncovered socket can carry most of the traffic.

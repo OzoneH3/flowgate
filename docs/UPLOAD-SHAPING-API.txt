@@ -293,3 +293,15 @@ the exclusive controller lock and independent kernel checks establish trust.
 Only the final incomplete line may be ignored. Completed setup is atomically
 compacted to the ordinary JSON journal. Finish recovery with a matching
 controller before downgrading. Keep unresolved state for operator review.
+
+wine-shaping-targets-v1 complements experimental-wine-tcp-shaping-v1.
+wine_shaping_identity on a current process or runtime application permits
+the administrator UI to select a settings key without a saved firewall rule.
+It is never a binding credential. Do not retain it from stale display rows.
+Clients missing that feature must use only previously supported selectors.
+
+enforcement.priorities, when present, reports directional state for explicit
+priorities by UID, application and scope. configured_bps refers to the parent
+budget in these rows. Inspect the preference in configured_caps. Absence of
+a budget leaves priority inactive. Missing or expired evidence cannot confirm
+active priority. See OWNERSHIP-SHAPING.md for protocol restrictions.

@@ -1,10 +1,13 @@
-Experimental native TCP download limiter
+Experimental TCP download limiter
 =======================================
 
 This extends the existing upload service, configuration, socket-binding proof,
-lease and journal. It is not a second permission system. A native application
+lease and journal. Shaping never grants network access. A verified application
 may have upload, download or both rates; each nonzero rate is 1..1000 Mbit/s.
-Both directions share the existing 16-application / 128-binding limits.
+Both directions share the existing 16 class nodes and 2,048 binding slots.
+One application may use up to 1,024 bindings, subject to reservations.
+Renewable Wine TCP bindings have lower admission bounds of 64 per
+application and 128 total. See OWNERSHIP-SHAPING.md.
 
 The download adapter looks up the LOCAL established TCP receiver by the packet
 4-tuple in the ingress namespace, reads its socket cookie, and requires the

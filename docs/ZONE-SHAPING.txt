@@ -3,8 +3,9 @@ Zone-scoped UL/DL limits and traffic priority
 
 Contract
 --------
-This extends the shared experimental native UL/DL controller, not firewall rules.
-A cap entry is keyed by verified native application, UID and scope. Omitted scope,
+This extends the shared experimental UL/DL controller independently of firewall rules.
+A cap entry is keyed by verified application, UID and scope. Eligible Windows targets require the
+separate Wine TCP proof for activation. Omitted scope,
 empty scope, and input "all" mean All networks (stored omitted). "local" and
 "internet" select the existing authoritative NetworkZones classifier. Unknown or
 ambiguous membership matches neither specific scope. No rule here grants permission.
