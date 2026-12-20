@@ -24,6 +24,23 @@ download. The Activity traffic measurement and kernel counters do not
 provide aligned byte coverage. Bypass throughput is unavailable.
 Older daemons can expose saved values without per-direction verification.
 
+**Known sockets** in the terminal inspector and Electron editor details
+summarizes the configured directions and priorities. Check each direction
+for the actual class rate and missing connections. A shared budget alone
+can be running while application classes are idle. A saved priority
+requires a budget in that direction before it can affect service.
+
+Administrator clients can read `enforcement.current_state` and
+`current_reason` on `upload-status`. Discovering means the initial sweep
+or binding publication is pending. Recovering means the daemon is checking
+existing infrastructure. Active expires after `valid_for_ms` measured
+conservatively from request start. Never promote an absent summary to
+Active. The legacy top-level Partial includes the possibility of traffic
+before discovery. It can coexist with complete current coverage. A worker
+failure invalidates coverage. Resolve the cause and use explicit verified
+reconciliation or a supervised daemon restart. There is no automatic
+retry of a controller with an unknown fault.
+
 ## Scope and units
 
 An application key and user share one aggregate budget across verified
@@ -41,7 +58,13 @@ Native ownership must be unambiguous. The special Wine path needs its own
 fresh outgoing TCP proof. The controller admits up to 64 per application
 and 128 total inside the normal pool. These are admission bounds. Slow,
 unavailable or ambiguous runtime evidence can reduce actual coverage.
-Each renewal still needs a matching process, executable, account, prefix,
+Wine UDP remains unsupported in both directions. The observer can
+attribute specific packets on supported runtimes, but cannot independently
+recheck all Windows handle owners of a UDP socket for admission and renewal.
+Even a connected socket or a previously allowed packet lacks that proof.
+Only supported local traffic can use the default network budget.
+
+Each Wine TCP renewal still needs a matching process, executable, account, prefix,
 socket and Windows owner before the five-second deadline. Check the
 directional state on the actual Wine or Proton runtime before relying on it.
 Ambiguous initial ownership does not qualify a socket. Once verified, a
@@ -59,6 +82,14 @@ Attribution events can prompt new binding work. Connected socket discovery
 also runs about once a second when enabled. Bounded groups of up to 128
 drain without a fixed pause between groups. Each binding still needs a
 fresh identity, route, generation and socket check. Early bytes can escape.
+
+The controller can start the route batch alongside native ownership
+verification. If routing finishes late, a second proof must agree. The daemon
+buffers at most 512 nominations. It starts at most four proof groups before
+a full status read and stops taking more groups once 40 ms has elapsed.
+An individual proof may finish later. An overflow marks discovery incomplete
+and relies on a fresh census. Each socket still needs its own live cookie
+and exact descriptor check. Opening connections creates no new rate credit.
 
 The controller can maintain 2,048 bindings across up to 16 class nodes.
 Each potential application has 64 protected places and there are 1,024
@@ -134,6 +165,10 @@ reduces waiting behind bursts of new traffic. It does not choose a game,
 raise application priority, bypass the ceiling or change any firewall rule.
 New flows, sudden bursts, an overloaded link, large TSO/GSO packets and a
 busy host can still produce jitter. Changing queues can affect ordering.
+Qualified flows share a 2 Mbit/s admission clock with an 8 KiB burst per
+direction across all CPUs. Excess traffic goes to the ordinary queue
+under the same budget. This is a queue selection threshold. Application
+ceilings and the parent scheduler still determine the available bandwidth.
 
 Changing a cap in place avoids replacing the root queue. When shaping
 is switched off, a supporting controller withdraws both directions first
@@ -143,6 +178,28 @@ A new enable during that interval must reapply policy and verify bindings.
 The final Disabled state requires verified cleanup. Wait for that state
 before changing the adapter or other traffic controls.
 
-Installing or detaching root and clsact queues can briefly interrupt
-transmission on Linux. For sensitive interactive sessions, prefer editing
-a rate in place and avoid switching the entire scheduler on or off.
+## Attachment and recovery
+
+On capable kernels the native controller worker holds unpinned TCX links.
+Both hooks must be free. Attachment uses the observed revisions, and the
+worker checks each program, link ID and revision. Closing the worker releases
+only those links. Never delete filters by name or remove an ownership journal
+to clear an error. On older kernels the existing clsact path is used when
+the initial capability query explicitly indicates lack of support.
+
+When TCX and isolated template generation are available, a download-only
+policy leaves the physical root alone. The helper creates a temporary IFB
+in a fresh, empty network namespace to measure the detailed queue templates.
+The real IFB still requires durable intent and exact verification at every
+setup step. The first upload class or upload budget installs the physical
+scheduler under the same ownership checks. The scheduler stays in place
+while other shaping remains enabled. If the private template is unavailable,
+the original paired setup supplies the templates. Administrator snapshots
+expose `kernel.tcx` and `kernel.upload_deferred` when true.
+
+Linux can briefly deactivate transmit queues during a physical root or
+clsact change. Draining queued packets cannot protect a packet arriving
+during that interval. For sensitive sessions, configure upload before
+starting traffic, edit rates in place, and wait until transfers finish
+before removing the last setting. Confirm Disabled and restored topology
+before performing unrelated traffic-control work.
