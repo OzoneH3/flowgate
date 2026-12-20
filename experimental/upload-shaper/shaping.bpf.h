@@ -34,7 +34,7 @@ struct download_config {
 #define FG_BUDGET_MINOR 0xfff0
 #define FG_BYPASS_MINOR 0xfff1
 #define FG_SPARSE_MINOR 0xfff2
-#define FG_DL_SPARSE 2
+#define FG_SPARSE 2
 #define FG_DEFAULT_MINOR 0xfffe
 #define FG_DL_BUDGET 1
 #define FG_UL_BUDGET 1
@@ -86,7 +86,7 @@ struct {
 struct fg_pkt {
   struct bpf_sock_tuple t;
   __u32 size;
-  __u8 proto, unicast, v4, pad;
+  __u8 proto, unicast, v4, egress;
 };
 static __always_inline int fg_parse(struct __sk_buff *skb, struct fg_pkt *p, int egress) {
   void *data = (void *)(long)skb->data, *end = (void *)(long)skb->data_end;
@@ -176,5 +176,45 @@ static __always_inline int fg_count(__u32 idx, struct __sk_buff *skb) {
   }
   return 0;
 }
+
+// A congestion hint only. The key is the full directional tuple, never an
+// application identity. New, idle and evicted flows start on the ordinary
+// queue. Sustained sparse traffic can share a separate part of the same
+// normal guarantee. Neither workload can select a binding or skip HTB.
+struct activity {
+  __u64 last, ready, debt;
+};
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 4096);
+  __type(key, struct fg_pkt);
+  __type(value, struct activity);
+} flow_spacing SEC(".maps");
+
+static __always_inline __u32 default_queue(__u32 flags, const struct fg_pkt *p,
+                                          __u64 now, __u32 bytes) {
+  if (!(flags & FG_SPARSE))
+    return FG_DEFAULT_MINOR;
+  struct activity next = {.last = now, .ready = now + 100000000};
+  struct activity *prev = bpf_map_lookup_elem(&flow_spacing, p);
+  if (prev) {
+    __u64 gap = now - prev->last;
+    if (gap < 1000000000) {
+      next.ready = prev->ready;
+      next.debt = prev->debt > gap ? prev->debt - gap : 0;
+    }
+  }
+  // Virtual serialization time at 2 Mbit/s. A burst above 4 KiB
+  // requires another quiet period before switching back.
+  next.debt += (__u64)bytes * 4000;
+  if (next.debt > 16384000) {
+    next.ready = now + 100000000;
+    next.debt = 16384000;
+  }
+  if (bpf_map_update_elem(&flow_spacing, p, &next, BPF_ANY))
+    return FG_DEFAULT_MINOR;
+  return now >= next.ready ? FG_SPARSE_MINOR : FG_DEFAULT_MINOR;
+}
+
 
 #endif

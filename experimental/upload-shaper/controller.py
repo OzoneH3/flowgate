@@ -671,7 +671,8 @@ class Controller:
         self.ids = None
         self.save()  # journal intent before any kernel object creation
         try:
-            self.k('load', str(self.base / 'classify.bpf.o'))
+            features = self.k('load', str(self.base / 'classify.bpf.o'))
+            self.sparse_upload = (features or '').strip() == 'sparse-upload-v1'
             self.ids = json.loads(self.k('ids'))
             self.k('init', str(self.major))
             self.save()
@@ -1461,7 +1462,7 @@ class Controller:
             # Keep the existing default guarantee and parent ceiling. A
             # second normal-priority queue is affordable only when both
             # halves can retain a supported floor. Install before marking.
-            if d == 'dl' and floor >= 2 * MIN_FLOOR:
+            if (d == 'dl' or getattr(self, 'sparse_upload', False)) and floor >= 2 * MIN_FLOOR:
                 share = min(floor // 2, 2_000_000)
                 out[SPARSE_MINOR] = (share, ceiling, prio)
                 floor -= share
@@ -1504,9 +1505,9 @@ class Controller:
         was_budget = bool(self.applied_budget.get(d))
         self.applied_budget_before = self.applied_budget.get(d, 0)
         before = dict(state)
-        split_changed = d == 'dl' and (SPARSE_MINOR in state) != (SPARSE_MINOR in want)
+        split_changed = (SPARSE_MINOR in state) != (SPARSE_MINOR in want)
         if split_changed and was_budget and b and SPARSE_MINOR in state:
-            self.k('download', str(self.dl_major), str(self.ifb_index), '1')
+            self.mark_budget(d, '1')
         if was_budget and not b:
             self.publish_budget(d, False)  # withdraw marking before legacy tree
         for minor in sorted([m for m in state if m != DEFAULT_MINOR and m not in want], key=lambda m: self.interior(m, d)):
@@ -1598,13 +1599,14 @@ class Controller:
                     self.mutate('qdisc', 'del', 'dev', dev, 'parent', root(a['minor']), 'handle', f"{a['minor']:x}:")
             a['zone_dirs'] = sorted(desired)
 
-    def publish_budget(self, d, on):
+    def mark_budget(self, d, flags):
         if d == 'ul':
-            self.k('ulbudget', '1' if on else '0')
+            self.k('ulbudget', flags)
         else:
-            flags = '3' if SPARSE_MINOR in self.class_state[d] else '1'
-            self.k('download', str(self.dl_major), str(self.ifb_index), flags if on else '0')
-
+            self.k('download', str(self.dl_major), str(self.ifb_index), flags)
+    def publish_budget(self, d, on):
+        flags = '3' if SPARSE_MINOR in self.class_state[d] else '1'
+        self.mark_budget(d, flags if on else '0')
     def apply_policy(self):
         self.applying = True
         try:
@@ -2180,6 +2182,7 @@ class Controller:
                 'traffic_priority': {
                     'budgets': {'upload': self.budgets['ul'], 'download': self.budgets['dl']},
                     'applied_budgets': {'upload': self.applied_budget['ul'], 'download': self.applied_budget['dl']},
+                    'sparse_upload_class': self.class_state['ul'].get(SPARSE_MINOR),
                     'sparse_download_class': self.class_state['dl'].get(SPARSE_MINOR),
                     'default_class': {'upload': self.class_state['ul'].get(DEFAULT_MINOR), 'download': self.class_state['dl'].get(DEFAULT_MINOR)},
                     'apps': {a: {'priority': v.get('priority', 'normal'), 'upload': self.class_state['ul'].get(v['minor']), 'download': self.class_state['dl'].get(v['minor'])} for a, v in self.apps.items()},

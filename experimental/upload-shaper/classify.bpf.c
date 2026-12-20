@@ -46,7 +46,8 @@ SEC("classifier") int classify(struct __sk_buff *skb) {
           bpf_sk_release(sk);
         }
         if (exact) {
-          skb->priority = (c->major << 16) | FG_DEFAULT_MINOR;
+          p.egress = 1;
+          skb->priority = (c->major << 16) | default_queue(c->flags, &p, now, skb->len);
           fg_count(14, skb);
         } else
           fg_count(13, skb);

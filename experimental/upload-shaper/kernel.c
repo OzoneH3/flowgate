@@ -69,7 +69,7 @@ static int dispatch(int argc, char **argv) {
     struct bpf_map *m;
     bpf_object__for_each_map(m, o) {
       const char *name = bpf_map__name(m);
-      if (!strcmp(name, "spacing"))
+      if (!strcmp(name, "spacing") || !strcmp(name, "flow_spacing"))
         continue;
       char path[512];
       if (snprintf(path, sizeof(path), "%s/%s", pin, name) >= (int)sizeof(path) || bpf_map__pin(m, path))
@@ -94,6 +94,8 @@ static int dispatch(int argc, char **argv) {
     }
     if (pinned != 2)
       exit(2);
+    if (bpf_object__find_map_by_name(o, "flow_spacing"))
+      puts("sparse-upload-v1");
     bpf_object__close(o);
     return 0;
   }
@@ -153,14 +155,14 @@ static int dispatch(int argc, char **argv) {
     return 0;
   }
   if (!strcmp(op, "ulbudget")) {
-    // Upload budget flag (bit0 of config.flags); until/major are preserved.
-    if (argc != 4 || (strcmp(argv[3], "0") && strcmp(argv[3], "1")))
+    // Upload budget and optional sparse queue (bits 0 and 1); until/major are preserved.
+    if (argc != 4 || (strcmp(argv[3], "0") && strcmp(argv[3], "1") && strcmp(argv[3], "3")))
       return 2;
     int fd = map(pin, "config");
     struct value v = {0};
     if (bpf_map_lookup_elem(fd, &z, &v))
       die("config");
-    v.download = argv[3][0] == '1';
+    v.download = argv[3][0] - '0';
     if (bpf_map_update_elem(fd, &z, &v, BPF_ANY))
       die("ulbudget");
     close(fd);

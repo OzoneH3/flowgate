@@ -127,7 +127,7 @@ local traffic during discovery, including exact connected UDP replies.
 It cannot cover forwarded traffic, unsupported packet formats or packets
 without a matching local socket. Wine UDP still has no application limit.
 
-During download competition the default class can split its guarantee
+During upload or download competition each default class can split its guarantee
 between two normal-priority FQ-CoDel queues. Both sit under the same HTB
 budget. One serves established flows with sustained low demand. This
 reduces waiting behind bursts of new traffic. It does not choose a game,

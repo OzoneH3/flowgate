@@ -1210,6 +1210,28 @@ class TrafficPriorityTests(unittest.TestCase):
                 self.assertEqual(c.ops[updates[0]][-1], '1' if bits else '0')
                 self.assertLess(updates[0], queue[0])
 
+    def test_sparse_upload_capability_and_independent_withdrawal(self):
+        c = self.fake()
+        c.sparse_upload = True
+        apps = {f'0:h{i}': {'priority': 'high'} for i in range(16)}
+        for bits, flags in ((40_000_000, '3'), (16_000_000, '1'), (32_000_000, '3'), (0, '0')):
+            c.ops.clear()
+            c.set_policy({'upload_budget': bits, 'download_budget': 40_000_000, 'apps': apps})
+            ul = c.class_state['ul']
+            self.assertIn(m1.SPARSE_MINOR, c.class_state['dl'])
+            self.assertEqual(m1.SPARSE_MINOR in ul, flags == '3')
+            if bits:
+                allocation = m1.allocate(bits, {'default': ('normal', 0), **{a: ('high', 0) for a in apps}})
+                floor, ceiling, priority = allocation['default']
+                self.assertEqual(sum(r for r, _, _ in ul.values()), floor)
+                self.assertTrue(all(r >= m1.MIN_FLOOR and (cap, prio) == (ceiling, priority)
+                                    for r, cap, prio in ul.values()))
+            else:
+                self.assertFalse(ul)
+            mark = c.ops.index(('k', 'ulbudget', flags))
+            queue = next(i for i, op in enumerate(c.ops) if op[:2] == ('tc', 'qdisc') and 'fff2:' in op)
+            self.assertEqual(mark > queue, flags == '3')
+
     def test_mode_transitions_order_and_rate_le_ceil(self):
         c = self.fake()
         c.set_cap('0:cap', 8_000_000, 0, 'normal')   # legacy cap-only

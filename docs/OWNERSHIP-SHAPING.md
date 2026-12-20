@@ -105,7 +105,9 @@ The second ownership pass, socket cookie, application checks, route and
 topology checks remain required. Generic firewall decisions use their
 existing resolver. No firewall verdict is delegated to the scheduler.
 
-The ingress spacing table is separate, transient congestion information.
+The spacing table tracks transient congestion separately by direction.
+Upload splitting requires the matching helper and classifier capability.
+Without it, the original single upload queue remains in use.
 It is an LRU map with 4,096 tuple entries, released with the program.
 Only exact local flows already eligible for the aggregate can consult it.
 A flow begins in the ordinary queue. Its virtual serialization time at
