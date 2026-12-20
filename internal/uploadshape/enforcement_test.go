@@ -146,3 +146,39 @@ func TestPriorityEvidenceRequiresMatchingDirectionalScheduler(t *testing.T) {
 	m.tracking.unidentified = 1
 	check("Unknown")
 }
+
+func TestCurrentScopeDoesNotInheritHistoricalGapsOrSingleDirection(t *testing.T) {
+	k := &KernelStatus{ProofBatch: 128, Covered: 1, Bindings: []Binding{{Covered: true}}, Status: "Partial", Limitations: []string{"restart reconciled; fresh bindings required"}}
+	s := &Snapshot{Kernel: k, Status: "Partial", Enabled: true, Verification: "fresh", Version: 4, AppliedVersion: 4}
+	r := &CoverageReport{ValidMS: 10, Rows: []Enforcement{{State: "Active"}, {State: "Idle"}}}
+	tr := &tracking{completed: time.Now()}
+	check := func(expected string) {
+		t.Helper()
+		got, _ := r.current(s, tr, nil)
+		if got != expected || s.Status != "Partial" {
+			t.Fatalf("current=%s, want %s, legacy=%s", got, expected, s.Status)
+		}
+	}
+	check("Active")
+	r.Priorities = []Enforcement{{State: "Partial"}}
+	check("Partial")
+	r.Priorities[0].State = "Applying"
+	check("Discovering")
+	r.Priorities = nil
+	k.Covered = 0
+	check("Partial")
+	k.Covered = 1
+	s.UploadBudget = 4000000
+	check("Unknown")
+	s.UploadBudget = 0
+	tr.lost = true
+	check("Unknown")
+	tr.lost = false
+	r.ValidMS = 0
+	check("Unknown")
+	s.Recovering = true
+	check("Recovering")
+	s.Recovering = false
+	k.Fault = "worker exited"
+	check("Error")
+}

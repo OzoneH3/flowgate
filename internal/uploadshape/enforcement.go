@@ -27,16 +27,18 @@ type Enforcement struct {
 	Percent     *float64 `json:"connection_percent,omitempty"`
 }
 type CoverageReport struct {
-	Version      int           `json:"version"`
-	ValidMS      int64         `json:"valid_for_ms"`
-	ReconcileMS  int64         `json:"reconcile_ms"`
-	Unidentified int           `json:"unidentified_candidates"`
-	Used         int           `json:"used"`
-	Available    int           `json:"available"`
-	PerApp       int           `json:"per_app_capacity,omitempty"`
-	Reserved     int           `json:"reserved_per_app,omitempty"`
-	Priorities   []Enforcement `json:"priorities,omitempty"`
-	Rows         []Enforcement `json:"limits"`
+	CurrentState  string        `json:"current_state,omitempty"`
+	CurrentReason string        `json:"current_reason,omitempty"`
+	Version       int           `json:"version"`
+	ValidMS       int64         `json:"valid_for_ms"`
+	ReconcileMS   int64         `json:"reconcile_ms"`
+	Unidentified  int           `json:"unidentified_candidates"`
+	Used          int           `json:"used"`
+	Available     int           `json:"available"`
+	PerApp        int           `json:"per_app_capacity,omitempty"`
+	Reserved      int           `json:"reserved_per_app,omitempty"`
+	Priorities    []Enforcement `json:"priorities,omitempty"`
+	Rows          []Enforcement `json:"limits"`
 }
 type observation struct {
 	app, protocol, zone, refusal string
@@ -300,7 +302,63 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			}
 		}
 	}
+	r.CurrentState, r.CurrentReason = r.current(s, tr, scheduler.Applied)
 	return r
+}
+
+// current summarizes the requested classes on known connections only.
+// The legacy interface-wide Partial includes cumulative misses, including
+// packets before binding. Never turn it into an application-wide guarantee.
+func (r *CoverageReport) current(s *Snapshot, tr *tracking, budgets map[string]uint64) (string, string) {
+	k := s.Kernel
+	switch {
+	case s.Recovering:
+		return "Recovering", "Verifying the previous adapter and owned queues"
+	case s.InterfacePending:
+		return "Unavailable", "Waiting for the selected adapter"
+	case s.Status == "Unsupported" || k != nil && (k.Fault != "" || k.Status == "Unsupported"):
+		return "Error", "Controller verification failed. Check the adapter and recovery journal"
+	case s.Status == "Applying" || s.Enabled && s.Version != s.AppliedVersion:
+		return "Applying", "Reconciling traffic settings"
+	case !s.Enabled || s.Status == "Disabled":
+		return "Disabled", ""
+	case k == nil || k.ProofBatch == 0 || s.CoverageExpired:
+		return "Unknown", "No live controller observation"
+	}
+	active, pending, unknown := false, false, false
+	for _, rows := range [][]Enforcement{r.Rows, r.Priorities} {
+		for _, e := range rows {
+			switch e.State {
+			case "Partial", "Unavailable", "Error":
+				return e.State, e.Reason
+			case "Applying":
+				pending = true
+			case "Active":
+				active = true
+			case "Idle":
+			default:
+				unknown = true
+			}
+		}
+	}
+	switch {
+	case s.DiscoverySnapshot.Overloaded || s.DiscoverySnapshot.Incomplete || tr.lost || tr.previousGap || r.Unidentified > 0:
+		return "Unknown", "Socket discovery incomplete or ownership unresolved"
+	case tr.completed.IsZero() && len(s.Caps) > 0 || pending || tr.winePending > 0:
+		return "Discovering", "Verifying ownership and publishing bindings"
+	case unknown || s.Verification != "fresh" || s.LastError != "":
+		return "Unknown", "Check the directional rows and the last controller error"
+	case k.Covered != len(k.Bindings):
+		return "Partial", "One or more controller bindings lack live kernel coverage"
+	case budgets["upload"] != s.UploadBudget || budgets["download"] != s.DownloadBudget:
+		return "Unknown", "Directional budget differs from the scheduler"
+	case !active:
+		return "Idle", "No active application class. Priority needs a directional budget and eligible traffic"
+	case r.ValidMS <= 0 || k.Covered == 0:
+		return "Unknown", "Binding observation expired"
+	default:
+		return "Active", "Known connections only. Initial packets and undiscovered sockets can escape"
+	}
 }
 
 func isCapacity(err string) bool { return strings.Contains(err, "binding capacity") }
