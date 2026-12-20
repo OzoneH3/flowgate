@@ -76,6 +76,7 @@ const (
 )
 
 type packetWorkers struct {
+	coldWorkers                         int
 	synWorkers                          int
 	synWidth                            int
 	synWatch                            *time.Timer
@@ -619,15 +620,70 @@ func (w *packetWorkers) nextBatchLocked(key string, lane int) (run, frozen int, 
 	return run, frozen, collect
 }
 
-// Full socket inventories compete for CPU even when the kernel only
-// returns a single row. Pace homogeneous outgoing SYN bursts on small
-// machines. This is a soft parallelism target, never a worker reservation.
-// Any other ready work immediately restores normal scheduling. A stalled
-// pair of observers must not pin the entire general queue.
+// A first proof blocks the entire ordered endpoint, including every
+// still-unresolved follower. While one is running, pace two fewer
+// concurrent opening scans. A small machine can reach a target of
+// zero, so even the first SYN must get a timed probe. Existing work
+// keeps its worker. Release unused turns as soon as the proof returns.
+func (w *packetWorkers) openingTargetLocked() int {
+	if w.coldWorkers > 0 && w.synWidth > 1 {
+		return w.synWidth - 2
+	}
+	return w.synWidth
+}
+
+func (w *packetWorkers) releaseProofTurnLocked() {
+	w.coldWorkers--
+	if w.coldWorkers == 0 {
+		// A pending cold probe could outlive the normal stall window.
+		// If Stop loses, the callback owns the pointer and wakeup.
+		if w.synWatch != nil && w.synWatch.Stop() {
+			w.synWatch = nil
+		}
+		w.wake[0].Broadcast()
+	}
+}
+
+// A ready non-opening endpoint breaks SYN pacing. Give the worker
+// it wakes to that class instead of starting another expensive SYN.
+// Share the existing bounded priority turns with recent completions.
+// FIFO is mandatory after two overtakes, irrespective of traffic class.
+func (w *packetWorkers) generalTurnLocked(now time.Time) int {
+	next := 0
+	if w.recentPreferredTurns < MaxRecentPreferredTurns {
+		mixed := !w.stopped && w.synWidth > 0 && w.synWorkers >= w.openingTargetLocked()
+		for i, k := range w.ready[0] {
+			f := w.jobs[k][0].flow
+			if w.recentlyCompletedLocked(k, now) || mixed && (f.Protocol != "tcp" || f.Direction != "outgoing") {
+				next = i
+				break
+			}
+		}
+	}
+	if next > 0 {
+		w.recentPreferredTurns++
+	} else {
+		w.recentPreferredTurns = 0
+	}
+	return next
+}
+
+// Pace CPU-intensive outgoing inventories. A slow observation must
+// not pin the lane, but releasing every waiter simultaneously compounds
+// contention. Re-arm the escape interval after each extra dispatch.
+func (w *packetWorkers) openSYNLocked(now time.Time) {
+	if w.synWorkers >= w.openingTargetLocked() {
+		w.synProgress = now
+	} else if w.synWorkers == 0 {
+		w.synProgress = time.Time{}
+	}
+	w.synWorkers++
+}
+
 const synProgressWindow = 6 * time.Millisecond
 
 func (w *packetWorkers) paceSYNLocked(now time.Time) bool {
-	if w.stopped || w.synWorkers < w.synWidth || w.synWidth == 0 {
+	if w.stopped || w.synWorkers < w.openingTargetLocked() || w.synWidth == 0 {
 		return false
 	}
 	for _, k := range w.ready[0] {
@@ -638,7 +694,14 @@ func (w *packetWorkers) paceSYNLocked(now time.Time) bool {
 	if w.synProgress.IsZero() {
 		w.synProgress = now
 	}
-	left := synProgressWindow - now.Sub(w.synProgress)
+	window := synProgressWindow
+	if w.coldWorkers > 0 {
+		// Do not compound a slow first census with a wave of
+		// speculative probes. This only paces dispatch. It never
+		// renews a callback wait or extends a packet deadline.
+		window = synTurnWait
+	}
+	left := window - now.Sub(w.synProgress)
 	if left <= 0 {
 		return false
 	}
@@ -657,7 +720,7 @@ func (w *packetWorkers) run(lane int) {
 	defer w.wg.Done()
 	for {
 		w.mu.Lock()
-		for !w.stopped && (len(w.ready[lane]) == 0 || lane == 0 && w.synWorkers >= w.synWidth && w.paceSYNLocked(time.Now())) {
+		for !w.stopped && (len(w.ready[lane]) == 0 || lane == 0 && w.synWorkers >= w.openingTargetLocked() && w.paceSYNLocked(time.Now())) {
 			w.wake[lane].Wait()
 		}
 		if len(w.ready[lane]) == 0 && w.stopped {
@@ -682,26 +745,16 @@ func (w *packetWorkers) run(lane int) {
 				w.firstPreferredTurns = 0
 			}
 		}
-		if lane == 0 && w.recentPreferredTurns < MaxRecentPreferredTurns {
-			now := time.Now()
-			for i, key := range w.ready[lane] {
-				if w.recentlyCompletedLocked(key, now) {
-					next = i
-					break
-				}
-			}
-		}
 		if lane == 0 {
-			if next > 0 {
-				w.recentPreferredTurns++
-			} else {
-				w.recentPreferredTurns = 0
-			}
+			next = w.generalTurnLocked(time.Now())
 		}
 		key := w.ready[lane][next]
 		w.ready[lane] = append(w.ready[lane][:next], w.ready[lane][next+1:]...)
 		p := w.jobs[key][0]
 		n, frozen, collect := w.nextBatchLocked(key, lane)
+		if p.firstProof {
+			w.coldWorkers++
+		}
 		if collect {
 			// Reserve the endpoint/head while waiting so another worker cannot
 			// overtake it. Tail packets remain bounded and displaceable until frozen.
@@ -737,10 +790,7 @@ func (w *packetWorkers) run(lane int) {
 		w.active[key] = true
 		opening := lane == 0 && p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing"
 		if opening {
-			if w.synWorkers == 0 {
-				w.synProgress = time.Time{}
-			}
-			w.synWorkers++
+			w.openSYNLocked(time.Now())
 		}
 		stop := w.stopped
 		// Moving queued packets into the dispatch can free waiting slots
@@ -781,6 +831,9 @@ func (w *packetWorkers) run(lane int) {
 			diagnostics.Count(diagnostics.CompletedVisits, uint64(n))
 		}
 		w.mu.Lock()
+		if p.firstProof {
+			w.releaseProofTurnLocked()
+		}
 		if opening {
 			w.synWorkers--
 			w.synProgress = time.Now()
