@@ -101,6 +101,9 @@ type packetWorkers struct {
 	census                              map[string]bool        // ordering only; never permission authority
 	ready                               [2][]string
 	count, bytes                        int
+	peak                                int
+	waits, afterWait                    uint64
+	endpointRefusals, globalRefusals    uint64
 	censusCount, censusBytes            int
 	burstWindow                         time.Time
 	burstSpent                          time.Duration
@@ -147,7 +150,29 @@ func newPacketBatchLanes(general, census int, process func(packetJob, bool, bool
 func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted bool) {
 	defer diagnostics.Begin(diagnostics.AdmissionWait).End()
 	var mask uint8
+	waited := false
 	defer func() {
+		if waited || !admitted && mask != 0 {
+			live := ctx.Err() == nil
+			w.mu.Lock()
+			if waited {
+				w.waits++
+				if admitted {
+					w.afterWait++
+				}
+			}
+			// Limit bits can overlap. A stop or cancelled callback is not
+			// counted as a capacity refusal.
+			if !admitted && mask&8 == 0 && !w.stopped && live {
+				if mask&1 != 0 {
+					w.endpointRefusals++
+				}
+				if mask&2 != 0 {
+					w.globalRefusals++
+				}
+			}
+			w.mu.Unlock()
+		}
 		if !admitted && w.admissionRejected != nil {
 			w.admissionRejected(mask)
 		}
@@ -263,6 +288,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		} else {
 			timer.Reset(time.Until(wake))
 		}
+		waited = true
 		waitStart := time.Now()
 		resume := false
 		select {
@@ -413,6 +439,7 @@ func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
 		close(ch)
 	}
 	w.count++
+	w.peak = max(w.peak, w.count)
 	w.bytes += p.size
 	if len(q) == 0 {
 		w.ready[lane] = append(w.ready[lane], key)
@@ -900,5 +927,34 @@ func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 			workers--
 		}
 	}
-	return queuehealth.Gauges{FirstProofAdmissions: fmt.Sprint(w.firstAdmissions), FirstProofDisplacements: fmt.Sprint(w.firstDisplacements), FirstProofHistory: len(w.firstSeen), FirstProofHistoryEvictions: fmt.Sprint(w.firstEvictions), FirstProofHistoryFull: fmt.Sprint(w.firstFull), AttributionPackets: w.count, AttributionBytes: w.bytes, CensusPackets: w.censusCount, CensusBytes: w.censusBytes, ActiveWorkers: workers}
+	// Compute the split only on demand. The scan is bounded by the
+	// unchanged global job limit and cannot outlive this lock.
+	tcp, udp := 0, 0
+	for _, q := range w.jobs {
+		if len(q) == 0 {
+			continue
+		}
+		switch q[0].flow.Protocol {
+		case "tcp":
+			tcp += len(q)
+		case "udp":
+			udp += len(q)
+		}
+	}
+	return queuehealth.Gauges{
+		AttributionTCP: tcp, AttributionUDP: udp, AttributionPeak: w.peak,
+		OpeningWorkers: w.synWorkers, ReadyEndpoints: len(w.ready[0]) + len(w.ready[1]),
+		AdmissionWaits: fmt.Sprint(w.waits), AdmittedAfterWait: fmt.Sprint(w.afterWait),
+		EndpointRefusals: fmt.Sprint(w.endpointRefusals), GlobalRefusals: fmt.Sprint(w.globalRefusals),
+		FirstProofAdmissions:       fmt.Sprint(w.firstAdmissions),
+		FirstProofDisplacements:    fmt.Sprint(w.firstDisplacements),
+		FirstProofHistory:          len(w.firstSeen),
+		FirstProofHistoryEvictions: fmt.Sprint(w.firstEvictions),
+		FirstProofHistoryFull:      fmt.Sprint(w.firstFull),
+		AttributionPackets:         w.count,
+		AttributionBytes:           w.bytes,
+		CensusPackets:              w.censusCount,
+		CensusBytes:                w.censusBytes,
+		ActiveWorkers:              workers,
+	}
 }

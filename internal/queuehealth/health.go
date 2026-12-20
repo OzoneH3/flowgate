@@ -42,6 +42,19 @@ const (
 var names = [...]string{"attribution_capacity_rejections", "census_capacity_rejections", "fairness_displacement_rejections", "deadline_rejections", "shutdown_rejections", "retention_capacity_rejections", "retained_deadline_rejections", "retained_shutdown_rejections", "parse_rejections", "missing_payload_rejections", "netlink_overflow_notifications", "receive_failures", "verdict_failures", "self_tracking_failures", "verdict_write_retries", "verdict_target_gone"}
 
 type Gauges struct {
+	// The protocol split counts jobs still on the ordering queues. A
+	// detached drop can remain charged until its verdict write completes.
+	AttributionTCP  int `json:"attribution_tcp,omitempty"`
+	AttributionUDP  int `json:"attribution_udp,omitempty"`
+	AttributionPeak int `json:"attribution_peak,omitempty"`
+	ReadyEndpoints  int `json:"ready_endpoints,omitempty"`
+	OpeningWorkers  int `json:"opening_workers,omitempty"`
+	// Lifetime counts for this queue generation. Waiting is not a drop.
+	AdmissionWaits    string `json:"admission_waits,omitempty"`
+	AdmittedAfterWait string `json:"admitted_after_wait,omitempty"`
+	EndpointRefusals  string `json:"endpoint_refusals,omitempty"`
+	GlobalRefusals    string `json:"global_refusals,omitempty"`
+
 	FirstProofAdmissions       string `json:"first_proof_admissions,omitempty"`
 	FirstProofDisplacements    string `json:"first_proof_denied_tails_reclaimed,omitempty"`
 	FirstProofHistory          int    `json:"first_proof_history_rows,omitempty"`
