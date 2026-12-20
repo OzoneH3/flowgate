@@ -262,6 +262,9 @@ type Snapshot struct {
 // path. They describe work performed, never uncovered traffic, and are kept
 // apart from known_gaps for that reason.
 type DiscoveryStats struct {
+	WineGroupCalls     uint64 `json:"wine_group_calls"`
+	WineGroupFlows     uint64 `json:"wine_group_flows"`
+	WineGroupMisses    uint64 `json:"wine_group_misses"`
 	WineDecisionOffers uint64 `json:"wine_decision_offers"`
 	WineDecisionQueued uint64 `json:"wine_decision_queued"`
 	WineIndependent    uint64 `json:"wine_independent"`
@@ -283,6 +286,7 @@ type DiscoveryStats struct {
 }
 
 type Options struct {
+	WineBatch                              func([]identity.Flow) []identity.Attribution
 	Interface, Helpers, State, ParentNetNS string
 	Zones                                  func() identity.NetworkZones
 	HostTrial                              bool

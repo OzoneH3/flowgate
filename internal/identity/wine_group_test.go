@@ -58,3 +58,22 @@ func TestWineFrozenGroupIncompleteBrokerlessFallsBack(t *testing.T) {
 		t.Fatal("missing completion")
 	}
 }
+
+func TestShapingGroupRejectsMixedOrRepeatedEndpoints(t *testing.T) {
+	model := &dumpModel{fullErr: errors.New("incomplete")}
+	model.install(t)
+	m := &WineObservers{}
+	f := batchFlow("tcp", "192.0.2.10:40003", "203.0.113.9:443")
+	g := batchFlow("tcp", "192.0.2.10:40004", "203.0.113.9:443")
+	for _, mutate := range []func(*Flow){func(x *Flow) { *x = f }, func(x *Flow) { x.Protocol = "udp" }, func(x *Flow) { x.Direction = "incoming" }, func(x *Flow) { x.NetNS += "2" }} {
+		v := g
+		mutate(&v)
+		if m.ResolveShapingTCP([]Flow{f, v}) != nil || len(model.full) != 0 {
+			t.Fatal("invalid group reached discovery")
+		}
+	}
+	out := m.ResolveShapingTCP([]Flow{f, g})
+	if len(out) != 2 || len(model.full) != 1 || out[0].FreshConnectionProof() || out[1].FreshConnectionProof() {
+		t.Fatal("incomplete discovery authorized a binding")
+	}
+}

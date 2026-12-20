@@ -19,6 +19,33 @@ const MaxRuntimeObservationFlows = 8
 // finishes independently, so a slow prefix is not a whole-group verdict barrier.
 // A nil attribution asks the caller to use its unchanged ordinary resolver.
 func (m *WineObservers) ResolveFrozenRuntime(flows []Flow, emit func(int, *Attribution)) {
+	m.resolveFrozen(flows, "udp", emit)
+}
+
+// ResolveShapingTCP shares only the fresh bookending scans and checks scoped
+// to this frozen group. Keep TCP out of the UDP grant API. Missing evidence
+// returns a zero attribution, never a successful renewal.
+func (m *WineObservers) ResolveShapingTCP(flows []Flow) []Attribution {
+	if len(flows) == 0 || len(flows) > MaxRuntimeObservationFlows {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, f := range flows {
+		if f.Protocol != "tcp" || f.Direction != "outgoing" || f.NetNS == "" || f.NetNS != flows[0].NetNS || seen[f.Key()] {
+			return nil
+		}
+		seen[f.Key()] = true
+	}
+	out := make([]Attribution, len(flows))
+	m.resolveFrozen(flows, "tcp", func(i int, a *Attribution) {
+		if a != nil {
+			out[i] = *a
+		}
+	})
+	return out
+}
+
+func (m *WineObservers) resolveFrozen(flows []Flow, protocol string, emit func(int, *Attribution)) {
 	started := time.Now()
 	defer func() { m.renewalCount.Add(1); m.renewalTotalNS.Add(uint64(time.Since(started))) }()
 	if len(flows) == 0 {
@@ -31,7 +58,7 @@ func (m *WineObservers) ResolveFrozenRuntime(flows []Flow, emit func(int, *Attri
 		return
 	}
 	for _, f := range flows {
-		if f.Protocol != "udp" || f.NetNS != flows[0].NetNS || f.Direction != flows[0].Direction {
+		if f.Protocol != protocol || f.NetNS != flows[0].NetNS || f.Direction != flows[0].Direction {
 			for i := range flows {
 				emit(i, nil)
 			}

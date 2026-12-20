@@ -86,10 +86,17 @@ func wineLease(f identity.Flow, a identity.Attribution, before int64) (string, *
 func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, group int) (int, error) {
 	start := time.Now()
 	rows := make([]map[string]any, 0, 8)
-	for _, b := range bindings {
+	var grouped []*wineProof
+	if group == identity.MaxRuntimeObservationFlows && len(bindings) > 1 && m.opts.WineBatch != nil {
+		bindings = bindings[:min(group, len(bindings))]
+		grouped = m.renewalProofs(bindings)
+	}
+	for i, b := range bindings {
 		f, ok := bindingFlow(b)
 		var proof *wineProof
-		if ok {
+		if grouped != nil {
+			proof = grouped[i]
+		} else if ok {
 			f.Protocol, f.Direction = "tcp", "outgoing"
 			app, verified := m.proveWine(f)
 			if app == b.App && verified != nil && verified.Socket.Cookie == b.Cookie {
@@ -111,7 +118,7 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, gro
 			continue
 		}
 		rows = append(rows, row)
-		if len(rows) == group || time.Since(start) >= 100*time.Millisecond {
+		if len(rows) == group || (grouped == nil && time.Since(start) >= 100*time.Millisecond) {
 			break
 		}
 	}
@@ -120,4 +127,41 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, gro
 	}
 	_, err := call(t, map[string]any{"op": "renew_wine_group", "rows": rows})
 	return len(rows), err
+}
+
+// renewalProofs is all-or-nothing for framing. A failed proof for any member
+// explicitly revokes that member. No missing row may borrow a sibling proof.
+func (m *Manager) renewalProofs(bindings []Binding) []*wineProof {
+	flows := make([]identity.Flow, len(bindings))
+	for i, b := range bindings {
+		f, ok := bindingFlow(b)
+		if !ok || !b.Wine || b.Cookie == "" {
+			return nil
+		}
+		f.Protocol, f.Direction = "tcp", "outgoing"
+		flows[i] = f
+	}
+	start := monotonicNS()
+	if start <= 0 {
+		return nil
+	}
+	results := m.opts.WineBatch(flows)
+	proofs := make([]*wineProof, len(bindings))
+	var misses uint64
+	for i, b := range bindings {
+		if len(results) == len(flows) {
+			app, p := wineLease(flows[i], results[i], start)
+			if p != nil && app == b.App && p.Socket.Cookie == b.Cookie {
+				proofs[i] = p
+				continue
+			}
+		}
+		misses++
+	}
+	m.mu.Lock()
+	m.snap.Discovery.WineGroupCalls++
+	m.snap.Discovery.WineGroupFlows += uint64(len(flows))
+	m.snap.Discovery.WineGroupMisses += misses
+	m.mu.Unlock()
+	return proofs
 }

@@ -210,6 +210,7 @@ func serveCommand(args []string) error {
 			return identity.Resolve(f), start
 		},
 	}
+	var wineBatch func([]identity.Flow) []identity.Attribution
 	var wineResolve func(identity.Flow) identity.Attribution
 	if *wineHelper != "" {
 		health := readiness.NewRuntimeMonitor()
@@ -233,6 +234,7 @@ func serveCommand(args []string) error {
 		}
 		defer wines.Close()
 		wineResolve = wines.ResolveFresh
+		wineBatch = wines.ResolveShapingTCP
 		socketResolvers = daemon.SocketSessionResolvers{Fresh: wines.ResolveFresh, Observed: wines.ResolveObserved, Group: wines.ResolveFrozenRuntime, Diagnostics: wines.RenewalStatus}
 		resolver := identity.NewUDPAttributionReuse(wines.Resolve)
 		resolver.Try = wines.TryResolve
@@ -249,7 +251,7 @@ func serveCommand(args []string) error {
 		}
 		options := uploadshape.Options{Zones: e.CurrentZones, Interface: *shapeInterface,
 			Helpers: *shapeHelpers, State: *shapeState, ParentNetNS: *shapeParent, HostTrial: *shapeHost,
-			WineResolve: wineResolve}
+			WineResolve: wineResolve, WineBatch: wineBatch}
 		if *shapeDiscover && *shapeInterface == "" {
 			if !options.HostTrial || options.ParentNetNS != "" {
 				return fmt.Errorf("shaping interface discovery requires host-trial configuration")
