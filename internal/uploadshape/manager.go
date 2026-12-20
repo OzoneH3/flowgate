@@ -262,6 +262,10 @@ type Snapshot struct {
 // path. They describe work performed, never uncovered traffic, and are kept
 // apart from known_gaps for that reason.
 type DiscoveryStats struct {
+	WineDecisionOffers uint64 `json:"wine_decision_offers"`
+	WineDecisionQueued uint64 `json:"wine_decision_queued"`
+	WineIndependent    uint64 `json:"wine_independent"`
+
 	CensusAttempts     uint64 `json:"census_attempts"`     // ticks that asked for a socket census
 	CensusErrors       uint64 `json:"census_errors"`       // census calls that returned an error (partial rows unused)
 	CensusPasses       uint64 `json:"census_passes"`       // successful complete censuses, including empty ones
@@ -683,8 +687,8 @@ func eligible(a identity.Attribution) (string, string) {
 	return strconv.FormatUint(uint64(p.UID), 10) + ":" + p.Application.Key, a.Sockets[0].Cookie
 }
 
-// Offer is a bounded nonblocking hint, not binding authority. The helper always
-// performs the full M1 proof again. It is independent of the firewall decision.
+// Offer never takes a verdict. Native nominations require a full helper
+// proof. A fresh Wine lease still needs the controller publication checks.
 func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 	if f.Direction != "outgoing" {
 		return
@@ -694,6 +698,16 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 	defer m.mu.Unlock()
 	if !m.cfg.Enabled || !m.running {
 		return
+	}
+	var proof *wineProof
+	if app == "" && m.opts.WineResolve != nil && a.Table != nil && f.Protocol == "tcp" {
+		m.snap.Discovery.WineDecisionOffers++
+		if start := a.TakeWineTCPStart(f); start > 0 {
+			app, proof = wineLease(f, a, start)
+			if proof != nil {
+				cookie = proof.Socket.Cookie
+			}
+		}
 	}
 	if app == "" {
 		m.snap.Gaps["unsupported_or_shared_observation"]++
@@ -713,7 +727,10 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 		return
 	}
 	select {
-	case m.hints <- hint{flow: f, app: app, cookie: cookie}:
+	case m.hints <- hint{flow: f, app: app, cookie: cookie, wine: proof}:
+		if proof != nil {
+			m.snap.Discovery.WineDecisionQueued++
+		}
 		m.pending[cookie] = true
 		m.remember(cookie, observation{app: app, protocol: f.Protocol})
 	default:
@@ -1243,7 +1260,7 @@ func (m *Manager) bindingRequest(h hint, version uint64) map[string]any {
 	}
 	req := map[string]any{"zone": zone, "op": "bind", "protocol": h.flow.Protocol, "local": h.flow.Local.String(), "remote": h.flow.Remote.String(), "rate": rate, "download_rate": downloadRate, "priority": prio, "expected_app": h.app, "expected_cookie": h.cookie}
 	if h.wine != nil {
-		if h.wine.Until <= monotonicNS() {
+		if now := monotonicNS(); now <= 0 || h.wine.Until <= now {
 			return nil
 		}
 		req["wine_proof"] = h.wine

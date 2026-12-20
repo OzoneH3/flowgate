@@ -60,11 +60,17 @@ func (m *Manager) proveWine(f identity.Flow) (string, *wineProof) {
 	if before == 0 || m.opts.WineResolve == nil {
 		return "", nil
 	}
-	a := m.opts.WineResolve(f)
+	m.mu.Lock()
+	m.snap.Discovery.WineIndependent++
+	m.mu.Unlock()
+	return wineLease(f, m.opts.WineResolve(f), before)
+}
+
+func wineLease(f identity.Flow, a identity.Attribution, before int64) (string, *wineProof) {
 	app, s, ok := wineOwner(f, a)
 	until := before + int64(5*time.Second)
 	now := monotonicNS()
-	if !ok || now == 0 || now >= until {
+	if !ok || before <= 0 || now < before || now >= until {
 		return "", nil
 	}
 	// Counters are irrelevant and must not be carried to the controller.

@@ -46,6 +46,7 @@ func (f Flow) Key() string {
 }
 
 type Attribution struct {
+	wineDecision                                                    *wineDecision
 	WineUDPCheck                                                    *WineUDPCheck `json:"wine_udp_check,omitempty"`
 	udpReviewObserved                                               bool
 	singleUnreadableTable                                           bool

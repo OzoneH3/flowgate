@@ -29,6 +29,7 @@ func copyWineInitial(a Attribution) Attribution {
 	a.Application, a.Association, a.Table = nil, nil, nil
 	a.presentationTarget = nil
 	a.freshConnectionProof = false
+	a.wineDecision = nil
 	a.renewalPhase = nil
 	return a
 }

@@ -275,6 +275,7 @@ func (m *WineObservers) resolveDispatch(f Flow, wait bool, resolveNative func(Fl
 		// A hint never supplies a refusal or a permission: retry once from
 		// fresh discovery. Queue deadlines remain checked by the caller.
 	}
+	start := wineDecisionStart(f)
 	a := resolveNative(f)
 	a.renewalPhase = phase
 	if phase != nil {
@@ -297,6 +298,7 @@ func (m *WineObservers) resolveDispatch(f Flow, wait bool, resolveNative func(Fl
 	result, done = m.resolveAttribution(f, a, wait)
 	if done {
 		m.rememberDispatch(f, a, result, observed, time.Now())
+		result.markWineDecision(f, start)
 	}
 	return result, done
 }
