@@ -36,7 +36,7 @@ const MaxCensusPackets = 32
 const MaxCensusBytes = 1 << 19
 const AttributionTimeout = 5 * time.Second
 
-// A cold SYN gains nothing by replacing another singleton SYN of equal
+// A cold SYN gains nothing by replacing another isolated SYN of equal
 // scheduling priority. Give a running general worker a bounded chance to
 // complete first, using only the existing NFQUEUE callback slot.
 const synTurnWait = 20 * time.Millisecond
@@ -497,7 +497,11 @@ func (w *packetWorkers) selectDisplacementLocked(incoming packetJob, incomingKey
 	// Preserve the original victim choice for unequal competitors and after
 	// the grace period. Do not trade one equal cold outgoing SYN for another
 	// when the callback can wait. An already admitted job keeps its FIFO turn.
-	if depth == 1 && incomingDepth == 0 && !incomingRecent && !w.census[victimKey] &&
+	// Source-port reuse across destinations puts two independent SYNs on
+	// one ordering key. Spare the second peer too, but never a duplicate
+	// or a deeper backlog. No change to ordering, capacity or victim rank.
+	isolated := depth == 1 || depth == 2 && w.jobs[victimKey][0].flow.Remote != victim.flow.Remote
+	if isolated && incomingDepth == 0 && !incomingRecent && !w.census[victimKey] &&
 		incoming.flow.Protocol == "tcp" && incoming.flow.Direction == "outgoing" &&
 		victim.flow.Protocol == "tcp" && victim.flow.Direction == "outgoing" &&
 		spare {
