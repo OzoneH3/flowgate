@@ -138,3 +138,54 @@ input()`)
 		}
 	}
 }
+
+func TestTCPRosterScreen(t *testing.T) {
+	ids := make([]int, 301)
+	m := make(map[int]fditer.Singleton)
+	for i := range ids {
+		ids[i] = 100 + i
+		m[100+i] = fditer.Singleton{Born: 60000000000, Descriptors: 2}
+	}
+	p := holderProc{bulkTCP: true,
+		tasks: func(id, max int) ([]int, error) {
+			if id%11 == 0 {
+				return nil, unix.EACCES
+			}
+			if id%5 == 1 {
+				return []int{id, id + 1}, nil
+			}
+			return []int{id}, nil
+		},
+		stat: func(id, tid int) (string, bool, error) {
+			if id%17 == 0 {
+				return "6001", false, nil
+			}
+			return "6000", id%13 == 0, nil
+		},
+	}
+	b := holderBudget{}
+	lim := defaultHolderLimits
+	got := p.screenTCPGroups(ids, m, lim, &b)
+	if len(got) != len(ids) || b.tasks != 0 || b.fds != 0 {
+		t.Fatal("precheck affected budget")
+	}
+	for i, id := range ids {
+		if got[i] != (p.confirmNegative(id, m[id], lim, &b) != nil) {
+			t.Fatalf("id %d changed result", id)
+		}
+	}
+	tcpRosterLane <- struct{}{}
+	busy := p.screenTCPGroups(ids, m, lim, &b)
+	<-tcpRosterLane
+	if busy != nil {
+		t.Fatal("busy worker")
+	}
+	lim.Tasks = len(ids) - 1
+	if p.screenTCPGroups(ids, m, lim, &holderBudget{}) != nil {
+		t.Fatal("task budget")
+	}
+	p.bulkTCP = false
+	if p.screenTCPGroups(ids, m, defaultHolderLimits, &holderBudget{}) != nil {
+		t.Fatal("cross-protocol scheduling")
+	}
+}

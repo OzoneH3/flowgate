@@ -213,13 +213,19 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 	if len(excluded) == 0 {
 		c.src.bulkInode = 0
 	}
-	for _, tgid := range groups {
+	screened := p.screenTCPGroups(groups, excluded, lim, budget)
+	for i, tgid := range groups {
 		if p.late() {
 			issue("time_limit")
 			break
 		}
 		if s, ok := excluded[tgid]; ok {
-			if g := p.confirmNegative(tgid, s, lim, budget); g != nil {
+			if screened != nil {
+				if screened[i] && budget.tasks < lim.Tasks && s.Descriptors <= lim.FDs-budget.fds {
+					c.groups[tgid] = chargeNegative(s, budget)
+					continue
+				}
+			} else if g := p.confirmNegative(tgid, s, lim, budget); g != nil {
 				c.groups[tgid] = g
 				continue
 			}
