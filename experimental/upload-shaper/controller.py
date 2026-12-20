@@ -34,6 +34,7 @@ MAX_RATE = 1_000_000_000
 MAX_APP_MINOR = 0xffef
 BUDGET_MINOR = 0xfff0
 BYPASS_MINOR = 0xfff1
+SPARSE_MINOR = 0xfff2
 DEFAULT_MINOR = 0xfffe
 # Traffic priority: provisional FlowGate constants (validated in the isolated
 # guest only; not NetLimiter behaviour and not kernel requirements).
@@ -1455,7 +1456,16 @@ class Controller:
         for m, (app, e) in live.items():
             for z, minor in (self.apps[app].get('zone_minors', {}) if self.zone_direction(e, d) else {}).items():
                 out[minor] = children[app][z]
-        if b: out[DEFAULT_MINOR] = alloc['default']
+        if b:
+            floor, ceiling, prio = alloc['default']
+            # Keep the existing default guarantee and parent ceiling. A
+            # second normal-priority queue is affordable only when both
+            # halves can retain a supported floor. Install before marking.
+            if d == 'dl' and floor >= 2 * MIN_FLOOR:
+                share = min(floor // 2, 2_000_000)
+                out[SPARSE_MINOR] = (share, ceiling, prio)
+                floor -= share
+            out[DEFAULT_MINOR] = (floor, ceiling, prio)
         return out, b or None
 
     def class_parent(self, minor):
@@ -1494,6 +1504,9 @@ class Controller:
         was_budget = bool(self.applied_budget.get(d))
         self.applied_budget_before = self.applied_budget.get(d, 0)
         before = dict(state)
+        split_changed = d == 'dl' and (SPARSE_MINOR in state) != (SPARSE_MINOR in want)
+        if split_changed and was_budget and b and SPARSE_MINOR in state:
+            self.k('download', str(self.dl_major), str(self.ifb_index), '1')
         if was_budget and not b:
             self.publish_budget(d, False)  # withdraw marking before legacy tree
         for minor in sorted([m for m in state if m != DEFAULT_MINOR and m not in want], key=lambda m: self.interior(m, d)):
@@ -1546,7 +1559,7 @@ class Controller:
             elif minor == DEFAULT_MINOR and b and was_budget and self.applied_budget_before != b:
                 self.mutate('qdisc', 'change', 'dev', dev, 'parent', root(minor), 'handle', 'fffe:', 'fq_codel', 'limit', '128', 'memory_limit', str(self.leaf_memory(b)))
             state[minor] = new
-        if b and not was_budget:
+        if b and (not was_budget or split_changed):
             self.publish_budget(d, True)  # marking only after the tree is ready
 
     def prepare_zone_directions(self):
@@ -1589,7 +1602,8 @@ class Controller:
         if d == 'ul':
             self.k('ulbudget', '1' if on else '0')
         else:
-            self.k('download', str(self.dl_major), str(self.ifb_index), '1' if on else '0')
+            flags = '3' if SPARSE_MINOR in self.class_state[d] else '1'
+            self.k('download', str(self.dl_major), str(self.ifb_index), flags if on else '0')
 
     def apply_policy(self):
         self.applying = True
@@ -2143,6 +2157,7 @@ class Controller:
                 'traffic_priority': {
                     'budgets': {'upload': self.budgets['ul'], 'download': self.budgets['dl']},
                     'applied_budgets': {'upload': self.applied_budget['ul'], 'download': self.applied_budget['dl']},
+                    'sparse_download_class': self.class_state['dl'].get(SPARSE_MINOR),
                     'default_class': {'upload': self.class_state['ul'].get(DEFAULT_MINOR), 'download': self.class_state['dl'].get(DEFAULT_MINOR)},
                     'apps': {a: {'priority': v.get('priority', 'normal'), 'upload': self.class_state['ul'].get(v['minor']), 'download': self.class_state['dl'].get(v['minor'])} for a, v in self.apps.items()},
                     'counters': {'upload_default_marked': counters[14], 'upload_excluded_no_exact_socket': counters[13],

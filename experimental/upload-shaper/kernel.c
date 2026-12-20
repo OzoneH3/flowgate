@@ -64,8 +64,17 @@ static int dispatch(int argc, char **argv) {
     struct bpf_object *o = bpf_object__open_file(argv[3], NULL);
     if (libbpf_get_error(o) || bpf_object__load(o))
       die("load");
-    if (bpf_object__pin_maps(o, pin))
-      die("pin");
+    // Scheduling history has no userspace consumer. Keep it private to
+    // the program lifetime, outside the durable ownership pin set.
+    struct bpf_map *m;
+    bpf_object__for_each_map(m, o) {
+      const char *name = bpf_map__name(m);
+      if (!strcmp(name, "spacing"))
+        continue;
+      char path[512];
+      if (snprintf(path, sizeof(path), "%s/%s", pin, name) >= (int)sizeof(path) || bpf_map__pin(m, path))
+        die("pin");
+    }
     // One object carries both direction adapters sharing one map set:
     // egress "classify" -> program, ingress "classify_ingress" -> ingress.
     struct bpf_program *prog;
@@ -158,12 +167,12 @@ static int dispatch(int argc, char **argv) {
     return 0;
   }
   if (!strcmp(op, "download")) {
-    if (argc != 6 || (strcmp(argv[5], "0") && strcmp(argv[5], "1")))
+    if (argc != 6 || (strcmp(argv[5], "0") && strcmp(argv[5], "1") && strcmp(argv[5], "3")))
       return 2;
     int fd = map(pin, "download");
     struct download_config d = {.major = strtoul(argv[3], NULL, 10),
                                 .ifindex = strtoul(argv[4], NULL, 10),
-                                .flags = argv[5][0] == '1'};
+                                .flags = argv[5][0] - '0'};
     if ((d.major && (d.major < 0x100 || d.major >= 0xff00)) || (!d.major) != (!d.ifindex) || (!d.major && d.flags))
       return 2;
     if (bpf_map_update_elem(fd, &z, &d, BPF_ANY))

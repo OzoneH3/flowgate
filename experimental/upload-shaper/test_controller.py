@@ -1185,6 +1185,31 @@ class TrafficPriorityTests(unittest.TestCase):
                 out.append((int(o[o.index('rate') + 1][:-3]), int(o[o.index('ceil') + 1][:-3])))
         return out
 
+    def test_sparse_service_is_inside_default_allocation_and_published_last(self):
+        c = self.fake()
+        for bits in (40_000_000, 16_000_000, 32_000_000, 0):
+            c.ops.clear()
+            apps = {f'0:h{i}': {'priority': 'high'} for i in range(16)}
+            c.set_policy({'download_budget': bits, 'apps': apps})
+            dl = c.class_state['dl']
+            self.assertFalse(c.class_state['ul'])
+            self.assertNotIn(m1.SPARSE_MINOR, range(1, m1.MAX_APP_MINOR + 1))
+            if bits:
+                floor, ceiling, priority = m1.allocate(bits, {'default': ('normal', 0), **{a: ('high', 0) for a in apps}})['default']
+                self.assertEqual(sum(r for r, _, _ in dl.values()), floor)
+                self.assertTrue(all(r >= m1.MIN_FLOOR and (cap, prio) == (ceiling, priority)
+                                    for r, cap, prio in dl.values()))
+            else:
+                self.assertEqual(dl, {})
+            updates = [i for i, op in enumerate(c.ops) if op[:2] == ('k', 'download')]
+            queue = [i for i, op in enumerate(c.ops) if op[:2] == ('tc', 'qdisc') and 'fff2:' in op]
+            if bits > 16_000_000:
+                self.assertEqual(c.ops[updates[-1]][-1], '3')
+                self.assertLess(queue[-1], updates[-1])
+            else:
+                self.assertEqual(c.ops[updates[0]][-1], '1' if bits else '0')
+                self.assertLess(updates[0], queue[0])
+
     def test_mode_transitions_order_and_rate_le_ceil(self):
         c = self.fake()
         c.set_cap('0:cap', 8_000_000, 0, 'normal')   # legacy cap-only

@@ -39,6 +39,45 @@ struct tcp_sock { struct inet_connection_sock inet_conn; } __attribute__((preser
 #include "shaping.bpf.h"
 
 
+// A congestion hint only. The key is the full parsed tuple, never an
+// application identity. New, idle and evicted flows start on the ordinary
+// queue. Sustained sparse traffic can share a separate part of the same
+// normal guarantee. Neither workload can select a binding or skip HTB.
+struct activity {
+  __u64 last, ready, debt;
+};
+struct {
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 4096);
+  __type(key, struct fg_pkt);
+  __type(value, struct activity);
+} spacing SEC(".maps");
+
+static __always_inline __u32 default_queue(const struct download_config *d, const struct fg_pkt *p,
+                                          __u64 now, __u32 bytes) {
+  if (!(d->flags & FG_DL_SPARSE))
+    return FG_DEFAULT_MINOR;
+  struct activity next = {.last = now, .ready = now + 100000000};
+  struct activity *prev = bpf_map_lookup_elem(&spacing, p);
+  if (prev) {
+    __u64 gap = now - prev->last;
+    if (gap < 1000000000) {
+      next.ready = prev->ready;
+      next.debt = prev->debt > gap ? prev->debt - gap : 0;
+    }
+  }
+  // Virtual serialization time at 2 Mbit/s. A burst above 4 KiB
+  // requires another quiet period before switching back.
+  next.debt += (__u64)bytes * 4000;
+  if (next.debt > 16384000) {
+    next.ready = now + 100000000;
+    next.debt = 16384000;
+  }
+  if (bpf_map_update_elem(&spacing, p, &next, BPF_ANY))
+    return FG_DEFAULT_MINOR;
+  return now >= next.ready ? FG_SPARSE_MINOR : FG_DEFAULT_MINOR;
+}
+
 static __always_inline int redirect(struct __sk_buff *skb, __u32 major, __u32 minor, __u32 ifindex, __u32 idx) {
   skb->priority = (major << 16) | minor;
   fg_count(idx, skb);
@@ -83,7 +122,7 @@ SEC("classifier") int classify_ingress(struct __sk_buff *skb) {
       fg_count(12, skb);
       return TC_ACT_UNSPEC;
     }
-    return redirect(skb, d->major, FG_DEFAULT_MINOR, d->ifindex, 8);
+    return redirect(skb, d->major, default_queue(d, &p, now, skb->len), d->ifindex, 8);
   }
   // TCP. Per-application download keeps its existing contract: an exactly
   // matched ESTABLISHED local socket whose cookie has a fresh binding. The
@@ -115,5 +154,5 @@ SEC("classifier") int classify_ingress(struct __sk_buff *skb) {
     fg_count(12, skb);
     return TC_ACT_UNSPEC;
   }
-  return redirect(skb, d->major, FG_DEFAULT_MINOR, d->ifindex, 8);
+  return redirect(skb, d->major, default_queue(d, &p, now, skb->len), d->ifindex, 8);
 }

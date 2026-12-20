@@ -24,7 +24,7 @@ struct config {
 struct download_config {
   __u32 major;   // IFB HTB major, 0 = download adapter withdrawn
   __u32 ifindex; // owned IFB ifindex, 0 = withdrawn
-  __u32 flags;   // bit0: download budget active (host-local default redirect)
+  __u32 flags;   // bit0: download budget, bit1: sparse default leaf ready
   __u32 reserved;
 };
 // Reserved class minors shared by both trees. Application classes are
@@ -33,6 +33,8 @@ struct download_config {
 #define FG_MAX_APP_MINOR 0xffef
 #define FG_BUDGET_MINOR 0xfff0
 #define FG_BYPASS_MINOR 0xfff1
+#define FG_SPARSE_MINOR 0xfff2
+#define FG_DL_SPARSE 2
 #define FG_DEFAULT_MINOR 0xfffe
 #define FG_DL_BUDGET 1
 #define FG_UL_BUDGET 1
