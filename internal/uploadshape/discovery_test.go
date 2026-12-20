@@ -43,7 +43,14 @@ func TestDiscoveryVisitsEightRowsAndResolvesOnceSharedPerTick(t *testing.T) {
 	}
 	defer m.Close()
 	m.Configure(1, Config{Enabled: true, Caps: []Cap{{UID: 0, Application: "a", BitsPerSecond: 4_000_000}}})
-	until(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(batches) >= 2 })
+	// The resolver appends before returning. Wait for the worker to publish
+	// the second result as well as for the callback to record its input.
+	until(t, func() bool {
+		mu.Lock()
+		recorded := len(batches) >= 2
+		mu.Unlock()
+		return recorded && m.Snapshot().Discovery.SharedResolutions >= 2
+	})
 	mu.Lock()
 	first := batches[0]
 	mu.Unlock()
