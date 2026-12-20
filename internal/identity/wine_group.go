@@ -163,16 +163,24 @@ func (w *WineTable) resolveFrozenPrefix(flows []Flow, initial []Attribution, obs
 		servers[key] = ok
 		return ok
 	}
+	// Scope both raw observations to this frozen group and observer.
+	// Each row still goes through the independent per-flow checks.
+	var first, last wineTCPObservation
 	for i, f := range flows {
 		a := initial[i]
+		var firstTable *wineTCPObservation
+		if groupShapingTables && len(flows) > 1 && f.Protocol == "tcp" {
+			firstTable = &first
+		}
 		flowObserved := observed
 		if time.Since(observed) >= wineDispatchTTL {
 			flowObserved = time.Now()
 			a = Resolve(f)
+			firstTable = nil // independent Linux refresh needs a new Windows bookend
 		}
 		a.diagnosticSource = "frozen_runtime_group"
 		a.diagnosticHintAge = time.Since(flowObserved)
-		p, result := w.prepareCensusLocked(f, a, serverValid)
+		p, result := w.prepareWithRows(f, a, serverValid, firstTable)
 		if p == nil {
 			out[i] = result
 			continue
@@ -195,7 +203,11 @@ func (w *WineTable) resolveFrozenPrefix(flows []Flow, initial []Attribution, obs
 		return ok
 	}
 	for j, i := range pending {
-		out[i] = w.completeCensusLocked(prepared[i], final[j], imageVisible)
+		var lastTable *wineTCPObservation
+		if groupShapingTables && len(pending) > 1 && flows[i].Protocol == "tcp" {
+			lastTable = &last
+		}
+		out[i] = w.completeWithTable(prepared[i], final[j], imageVisible, lastTable)
 	}
 	return out
 }

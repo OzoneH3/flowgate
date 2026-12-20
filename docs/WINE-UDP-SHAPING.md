@@ -50,3 +50,23 @@ consistent complete bookends and a final live publication check. Expiry,
 replacement, ambiguity, lost evidence or generation change invalidates
 the result. A new request must start from scratch. No existing runtime
 returns a verified example under this contract.
+
+## Separate TCP shaping experiment
+
+The `winegroupedtcp` test build tag enables shared raw Windows TCP
+observations inside `ResolveShapingTCP`. It is off in distribution builds.
+The existing maximum group size, dedicated observer lock, runtime and
+prefix boundaries, image checks and two Linux observations still apply.
+Every member has to be present before the first query. Each family has
+a separate raw table. The first table can be read only during preparation.
+The closing table starts after every included first check and after the
+second Linux observation. Neither table leaves the locked group. Missing
+rows still trigger independent reads. An independently refreshed Linux
+observation needs a fresh first table. No status, selected row, binding
+decision or permission is shared between sockets.
+
+This experiment can lower cost per proof while increasing total CPU on
+a busy controller that can now finish more renewal rounds. Compare both
+metrics and remaining lease margin before considering deployment. It
+does not change cadence, extend a lease, identify UDP handle owners or
+supply firewall permission.

@@ -387,6 +387,10 @@ type preparedWineCensus struct {
 }
 
 func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(*Process) bool) (*preparedWineCensus, Attribution) {
+	return w.prepareWithRows(f, a, serverValid, nil)
+}
+
+func (w *WineTable) prepareWithRows(f Flow, a Attribution, serverValid func(*Process) bool, firstTable *wineTCPObservation) (*preparedWineCensus, Attribution) {
 	if w.session != nil && !w.session.current() {
 		a.Application = nil
 		a.Association = nil
@@ -476,7 +480,7 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 		a.setReason(ReasonRuntimeEvidenceIncomplete, "IPv4 delivery to IPv6 socket requires observed dual-stack mode")
 		return nil, a
 	}
-	first, rows, err := w.snapshotRows(f, family)
+	first, rows, err := w.snapshotGroupRows(f, family, firstTable)
 	if err != nil {
 		a.setReason(ReasonRuntimeCensusUnavailable, err.Error())
 		return nil, a
@@ -489,7 +493,11 @@ func (w *WineTable) prepareCensusLocked(f Flow, a Attribution, serverValid func(
 }
 
 func (w *WineTable) completeCensusLocked(p *preparedWineCensus, again Attribution, imageProof func(*Process, string, string) wineImageProof) Attribution {
-	second, err := w.snapshotFamily(p.flow.Protocol, p.family)
+	return w.completeWithTable(p, again, imageProof, nil)
+}
+
+func (w *WineTable) completeWithTable(p *preparedWineCensus, again Attribution, imageProof func(*Process, string, string) wineImageProof, lastTable *wineTCPObservation) Attribution {
+	second, err := lastTable.observe(w, p.flow.Protocol, p.family)
 	if err != nil {
 		a := p.initial
 		a.setReason(ReasonRuntimeCensusUnavailable, err.Error())
@@ -825,6 +833,10 @@ func consistentWineHolders(owners []Process, b Process, app Application) bool {
 // Bounded retries only bridge publication timing while connect is still held.
 // Empty evidence never becomes authority and cannot wait for successful connect.
 func (w *WineTable) snapshotRows(f Flow, family int) (tableSnapshot, []WindowsOwner, error) {
+	return w.snapshotGroupRows(f, family, nil)
+}
+
+func (w *WineTable) snapshotGroupRows(f Flow, family int, group *wineTCPObservation) (tableSnapshot, []WindowsOwner, error) {
 	var s tableSnapshot
 	var rows []WindowsOwner
 	var err error
@@ -832,7 +844,8 @@ func (w *WineTable) snapshotRows(f Flow, family int) (tableSnapshot, []WindowsOw
 		if attempt > 0 {
 			time.Sleep(20 * time.Millisecond)
 		}
-		s, err = w.snapshotFamily(f.Protocol, family)
+		s, err = group.observe(w, f.Protocol, family)
+		group = nil // Each missing row retains two independent retries.
 		if err != nil {
 			return s, nil, err
 		}
