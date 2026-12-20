@@ -18,7 +18,8 @@ func TestRosterAndTrailerGuest(t *testing.T) {
 	if os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
 		t.Skip("guest-only")
 	}
-	r, err := Load(os.Getenv("FLOWGATE_ITERATOR_TEST_HELPER"), os.Getenv("IT_SHA"))
+	// Exercise the same explicit roster request used by the initial PID namespace daemon.
+	r, err := LoadWithRoster(os.Getenv("FLOWGATE_ITERATOR_TEST_HELPER"), os.Getenv("IT_SHA"))
 	if err != nil {
 		t.Fatal(err)
 	}
