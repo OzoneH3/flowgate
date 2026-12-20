@@ -438,7 +438,7 @@ func (p holderProc) scanGroupFrom(tgid int, start string, zombie bool, wanted ma
 	now, deadline, maxFDs := p.now, p.deadline, lim.FDs
 	for _, rep := range reps {
 		stopped, late := false, false
-		err := p.scanFDTable(tgid, rep, maxFDs-*fdCount, func(path, target string) bool {
+		err := p.scanFDTable(tgid, rep, maxFDs-*fdCount, wanted, func(path, target string) bool {
 			if *fdCount++; *fdCount > maxFDs {
 				stopped = true
 				return false

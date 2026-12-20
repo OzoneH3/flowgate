@@ -128,24 +128,46 @@ func probeHolderIterator(r *fditer.Reader) error {
 	return nil
 }
 
-func (p holderProc) scanFDTable(tgid, tid, remaining int, visit func(string, string) bool) error {
+// A table may contain thousands of unrelated sockets. Compare the canonical
+// target in scratch storage before allocating either a string or a proc path.
+// A nil filter requests every socket. Keep empty-key callers on the original
+// path because a skipped descriptor is charged with an empty target.
+func wantedIteratorSocket(wanted map[string]bool, inode uint64) string {
+	if inode == 0 {
+		return ""
+	}
+	var buf [32]byte
+	b := append(buf[:0], "socket:["...)
+	b = strconv.AppendUint(b, inode, 10)
+	b = append(b, ']')
+	if wanted != nil && !wanted[string(b)] && !wanted[""] {
+		return ""
+	}
+	return string(b)
+}
+
+func visitIteratorRows(tgid, tid int, rows []fditer.Row, wanted map[string]bool, visit func(string, string) bool) {
+	for _, row := range rows {
+		target := wantedIteratorSocket(wanted, row.Inode)
+		var path string
+		if target != "" {
+			path = fmt.Sprintf("/proc/%d/task/%d/fd/%d", tgid, tid, row.FD)
+		}
+		// Charge every descriptor to the existing count and deadline, even
+		// when no socket matches. Only validated streams reach this loop.
+		if !visit(path, target) {
+			return
+		}
+	}
+}
+
+func (p holderProc) scanFDTable(tgid, tid, remaining int, wanted map[string]bool, visit func(string, string) bool) error {
 	if p.iterator != nil {
 		rows, err := p.iterator.Read(tid, min(max(remaining, 0), fditer.MaxFDs), p.deadline)
 		if err == nil {
 			iteratorTableCount.Add(1)
 			diagnostics.Count(diagnostics.HolderIteratorTables, 1)
-			for _, row := range rows {
-				// Charge non-socket FDs too, without constructing thousands
-				// of unused proc paths during a live thread-group scan.
-				var path, target string
-				if row.Inode != 0 {
-					target = fmt.Sprintf("socket:[%d]", row.Inode)
-					path = fmt.Sprintf("/proc/%d/task/%d/fd/%d", tgid, tid, row.FD)
-				}
-				if !visit(path, target) {
-					break
-				}
-			}
+			visitIteratorRows(tgid, tid, rows, wanted, visit)
 			return nil
 		}
 		diagnostics.Count(diagnostics.HolderIteratorFallback, 1)
@@ -169,7 +191,7 @@ func (p holderProc) scanGroupSockets(tgid int, wanted map[string]bool, limit int
 		if row.Inode == 0 {
 			return
 		}
-		socket := fmt.Sprintf("socket:[%d]", row.Inode)
+		socket := wantedIteratorSocket(wanted, row.Inode)
 		if wanted[socket] {
 			if matches == nil {
 				matches = map[string]bool{}

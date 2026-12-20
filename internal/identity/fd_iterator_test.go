@@ -20,7 +20,7 @@ func TestUnavailableIteratorFallsBackWithoutPublishingRows(t *testing.T) {
 			visit("/proc/7/task/9/fd/3", "socket:[42]")
 			return nil
 		}}
-	err := p.scanFDTable(7, 9, 1, func(path, target string) bool {
+	err := p.scanFDTable(7, 9, 1, nil, func(path, target string) bool {
 		visits++
 		if target != "socket:[42]" {
 			t.Fatal(target)
@@ -35,7 +35,7 @@ func TestUnavailableIteratorFallsBackWithoutPublishingRows(t *testing.T) {
 func TestIteratorFallbackDoesNotExtendExpiredCensus(t *testing.T) {
 	p := holderProc{iterator: fditer.New(nil), now: time.Now, deadline: time.Now().Add(-time.Second),
 		fds: func(int, int, func(string, string) bool) error { t.Fatal("expired census retried"); return nil }}
-	if err := p.scanFDTable(7, 9, 1, func(string, string) bool { t.Fatal("published rows"); return true }); !errors.Is(err, os.ErrDeadlineExceeded) {
+	if err := p.scanFDTable(7, 9, 1, nil, func(string, string) bool { t.Fatal("published rows"); return true }); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatal(err)
 	}
 }
@@ -161,6 +161,53 @@ func TestLeaderPartitionDepartingWorker(t *testing.T) {
 				}
 			} else if !slices.Equal(got, live) {
 				t.Fatal("unreadable task dropped")
+			}
+		})
+	}
+}
+
+func TestIteratorSocketFilterPreservesBudgetAndMatches(t *testing.T) {
+	rows := []fditer.Row{{FD: 1}, {FD: 2, Inode: 45}, {FD: 3, Inode: 46}, {FD: 4, Inode: 45}, {FD: 5, Inode: ^uint64(0)}}
+	wanted := map[string]bool{"socket:[45]": true, "socket:[046]": true, "socket:[18446744073709551615]": true}
+	var paths, targets []string
+	visitIteratorRows(8, 9, rows, wanted, func(path, target string) bool {
+		paths = append(paths, path)
+		targets = append(targets, target)
+		return true
+	})
+	if !slices.Equal(paths, []string{"", "/proc/8/task/9/fd/2", "", "/proc/8/task/9/fd/4", "/proc/8/task/9/fd/5"}) ||
+		!slices.Equal(targets, []string{"", "socket:[45]", "", "socket:[45]", "socket:[18446744073709551615]"}) {
+		t.Fatal(paths, targets)
+	}
+	n := 0
+	visitIteratorRows(8, 9, rows, map[string]bool{}, func(path, target string) bool { n++; return n < 3 })
+	if n != 3 {
+		t.Fatalf("budget charged %d", n)
+	}
+	for _, filter := range []map[string]bool{nil, {"": true}} {
+		if wantedIteratorSocket(filter, 46) != "socket:[46]" {
+			t.Fatal("lost socket", filter)
+		}
+	}
+	if n := testing.AllocsPerRun(100, func() { visitIteratorRows(8, 9, rows[2:3], wanted, func(path, target string) bool { return true }) }); n != 0 {
+		t.Fatal("allocated for unrelated socket", n)
+	}
+}
+
+func BenchmarkIteratorSocketTargets(b *testing.B) {
+	rows := make([]fditer.Row, 4200)
+	for i := range rows {
+		rows[i].Inode = uint64(i + 1)
+	}
+	for _, name := range []string{"all", "one"} {
+		b.Run(name, func(b *testing.B) {
+			var wanted map[string]bool
+			if name == "one" {
+				wanted = map[string]bool{"socket:[4200]": true}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				visitIteratorRows(8, 9, rows, wanted, func(path, target string) bool { return true })
 			}
 		})
 	}
