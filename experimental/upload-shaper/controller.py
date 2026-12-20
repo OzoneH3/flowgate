@@ -581,6 +581,68 @@ class AdapterUnavailable(RuntimeError):
     pass
 
 
+# RTM_GETLINK single-object response. Read anew for every verification.
+# Creation, recovery and teardown retain the full iproute2 observations.
+LINK_MESSAGE = struct.Struct('=BxHiII')
+LINK_FIELDS = ('ifindex', 'address', 'parentbus', 'parentdev', 'link_type', 'mtu',
+               'num_tx_queues', 'gso_max_size', 'gso_ipv4_max_size', 'tso_max_size')
+
+
+def decode_link(data, dev, index, port):
+    rows = list(aligned_records(data, NL_HEADER))
+    if len(rows) != 1:
+        raise RuntimeError('ambiguous adapter observation')
+    (_, kind, flags, seq, pid), body = rows[0]
+    if (kind, flags, seq, pid) != (16, 0, 1, port) or len(body) < LINK_MESSAGE.size:
+        raise RuntimeError('invalid adapter response')
+    _, hwtype, observed, bits, _ = LINK_MESSAGE.unpack_from(body)
+    attrs = tc_attributes(body[LINK_MESSAGE.size:])
+
+    def string(raw):
+        if not raw.endswith(b'\0') or b'\0' in raw[:-1]:
+            raise RuntimeError('invalid adapter string')
+        return raw[:-1].decode('utf-8', 'strict')
+
+    if (hwtype != 1 or observed != index or string(attrs.get(3, b'')) != dev
+            or len(attrs.get(1, b'')) != 6):
+        raise RuntimeError('adapter identity changed')
+    row = dict(ifname=dev, ifindex=index, link_type='ether', address=attrs[1].hex(':'),
+               flags=[name for mask, name in ((1, 'UP'), (65536, 'LOWER_UP')) if bits & mask])
+    for key, name in ((4, 'mtu'), (13, 'txqlen'), (31, 'num_tx_queues'), (41, 'gso_max_size'),
+                      (59, 'tso_max_size'), (63, 'gso_ipv4_max_size')):
+        if key in attrs:
+            if len(attrs[key]) != 4:
+                raise RuntimeError('invalid adapter scalar')
+            row[name] = struct.unpack('=I', attrs[key])[0]
+    for key, name in ((20, 'ifalias'), (56, 'parentdev'), (57, 'parentbus')):
+        if key in attrs:
+            row[name] = string(attrs[key])
+    if 18 in attrs:
+        info = tc_attributes(attrs[18])
+        if 1 in info:
+            row['linkinfo'] = {'info_kind': string(info[1])}
+    return row
+
+
+def observed_link(dev, index):
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as conn:
+        conn.bind((0, 0))
+        port, _ = conn.getsockname()
+        conn.settimeout(3)
+        body = LINK_MESSAGE.pack(socket.AF_UNSPEC, 0, index, 0, 0)
+        conn.sendto(NL_HEADER.pack(NL_HEADER.size + len(body), 18, 1, 1, port) + body, (0, 0))
+        data, _, flags, sender = conn.recvmsg(65536)
+        if sender != (0, 0) or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+            raise RuntimeError('incomplete adapter observation')
+        return decode_link(data, dev, index, port)
+
+
+def maintenance_wait(last, now):
+    # IPC remains interruptible. The next verification is due one second
+    # after the last completed pass, regardless of earlier IPC wakeups.
+    return max(0., min(1., last + 1 - now))
+
+
 class Controller:
     def __init__(self, args):
         self.args = args
@@ -701,6 +763,9 @@ class Controller:
             self.pending_setup = False
             self.save()
             self.default_leaf_options = {'ul': default_options, 'dl': default_options}
+            # Negotiate once against the original representation. Never
+            # switch readers on a failed live verification.
+            self.direct_links = self.supports_link_reader()
             self.applying = False
             self.last_tick = 0.0
         except BaseException:
@@ -725,6 +790,15 @@ class Controller:
         if getattr(self, 'kernel_worker', None) is None:
             self.kernel_worker = KernelWorker([str(self.base / 'kernel'), 'serve'])
         return self.kernel_worker.call(op, self.pin, *args)
+
+    def supports_link_reader(self):
+        try:
+            link = observed_link(self.dev, self.index)
+            ifb = observed_link(self.ifb, self.ifb_index)
+            return (all(link.get(k) == self.link.get(k) for k in (*LINK_FIELDS, 'txqlen'))
+                    and self.ifb_identity_matches(ifb) and 'UP' in ifb['flags'])
+        except (RuntimeError, ValueError, OSError):
+            return False
 
     def get_link(self):
         try:
@@ -884,10 +958,13 @@ class Controller:
         # Owned IFB identity: journalled random name, kind ifb, recorded ifindex.
         if not getattr(self, 'ifb', None):
             return None
-        p = subprocess.run(['ip', '-d', '-j', 'link', 'show', 'dev', self.ifb], capture_output=True, text=True, timeout=3)
-        if p.returncode:
-            return None
-        link = json.loads(p.stdout)[0]
+        if getattr(self, 'direct_links', False) and not getattr(self, 'cleaning', False):
+            link = observed_link(self.ifb, self.ifb_index)
+        else:
+            p = subprocess.run(['ip', '-d', '-j', 'link', 'show', 'dev', self.ifb], capture_output=True, text=True, timeout=3)
+            if p.returncode:
+                return None
+            link = json.loads(p.stdout)[0]
         if not self.ifb_identity_matches(link):
             raise RuntimeError('Unsupported: IFB ownership identity mismatch')
         if not getattr(self, 'pending_setup', False) and not getattr(self, 'cleaning', False) and 'UP' not in link.get('flags', []):
@@ -961,8 +1038,10 @@ class Controller:
 
     def verify(self):
         verify_started = time.monotonic()
-        link = self.get_link()
-        identity_fields = ('ifindex', 'address', 'parentbus', 'parentdev', 'link_type', 'mtu', 'num_tx_queues', 'gso_max_size', 'gso_ipv4_max_size', 'tso_max_size')
+        link = (observed_link(self.dev, self.index)
+                if getattr(self, 'direct_links', False) and not getattr(self, 'cleaning', False)
+                else self.get_link())
+        identity_fields = LINK_FIELDS
         if getattr(self, 'cleaning', False):
             identity_fields = tuple(k for k in identity_fields if k not in ('mtu', 'gso_max_size', 'gso_ipv4_max_size', 'tso_max_size'))
         if os.readlink('/proc/self/ns/net') != self.ns or any(link.get(k) != self.link.get(k) for k in identity_fields):
@@ -2145,7 +2224,7 @@ class Controller:
             state = 'Active'
         return {'status': state, 'coverage': 'observed socket bindings on selected interface only',
                 'verified_age_ms': verified_age_ms, 'verification': verification,
-                'verifications': self.verifications, 'status_reports': self.status_reports,
+                'verifications': self.verifications, 'status_reports': self.status_reports, 'direct_link_queries': getattr(self, 'direct_links', False),
                 'existence_pass_ms': getattr(self, 'existence_pass_ms', None),
                 'maintenance_pass_ms': getattr(self, 'maintenance_pass_ms', None),
                 'maintenance_cycles': getattr(self, 'maintenance_cycles', 0),
@@ -2280,7 +2359,7 @@ def main():
                     c.tick()
                 except Exception as e:
                     c.fault = str(e); c.withdraw_download(); print(json.dumps({'status': 'Unsupported', 'error': str(e), 'leases': 'expire within5s'}), flush=True); break
-            for key, _ in poll.select(.2):
+            for key, _ in poll.select(maintenance_wait(c.last_tick, time.monotonic())):
                 chunk = os.read(key.fileobj.fileno(), 4096)
                 if not chunk:
                     return

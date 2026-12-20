@@ -1535,3 +1535,33 @@ class WithdrawalTests(unittest.TestCase):
                 self.assertFalse(c.paused)
             self.assertEqual(calls, ['verify', 'pause', 'nic', 'ifb', 'clear'] +
                              ([] if residual else ['tick']))
+
+
+class LiveLinkObservationTests(unittest.TestCase):
+    def packet(self, extra=b'', flags=0):
+        def attr(key, value):
+            return m1.NL_ATTR.pack(4 + len(value), key) + value + bytes(-len(value) % 4)
+        p = (m1.LINK_MESSAGE.pack(0, 1, 8, 65537, 0)
+             + attr(3, b'dummy0\0') + attr(1, b'\x02abcde')
+             + attr(4, m1.struct.pack('=I', 1500)) + attr(20, b'owner\0')
+             + attr(18, attr(1, b'ifb\0')) + extra)
+        return m1.NL_HEADER.pack(len(p) + 16, 16, flags, 1, 9) + p
+
+    def test_strict_generation_and_complete_reply(self):
+        p = self.packet()
+        d = m1.decode_link(p, 'dummy0', 8, 9)
+        self.assertEqual((d['ifalias'], d['linkinfo']['info_kind'], d['mtu']), ('owner', 'ifb', 1500))
+        self.assertEqual(d['flags'], ['UP', 'LOWER_UP'])
+        self.assertEqual(d['address'], '02:61:62:63:64:65')
+        for bad in (p+p, p[:-1], self.packet(flags=2), self.packet(m1.NL_ATTR.pack(4, 4)),
+                    self.packet(m1.NL_ATTR.pack(4, 31))):
+            with self.assertRaises(RuntimeError):
+                m1.decode_link(bad, 'dummy0', 8, 9)
+        for args in [('other', 8, 9), ('dummy0', 7, 9), ('dummy0', 8, 10)]:
+            with self.assertRaises(RuntimeError):
+                m1.decode_link(p, *args)
+
+    def test_maintenance_deadline_does_not_slide_on_wakeup(self):
+        self.assertEqual(m1.maintenance_wait(10, 10), 1)
+        self.assertEqual(m1.maintenance_wait(10, 10.75), .25)
+        self.assertEqual(m1.maintenance_wait(10, 11.25), 0)
