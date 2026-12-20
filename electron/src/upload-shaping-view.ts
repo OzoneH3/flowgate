@@ -1,7 +1,7 @@
 import { showAccountIn } from './accounts';
 import { popupPosition } from './popup-position';
 import { editorChoices, networkScopeChoices } from './network-scope-choices';
-import {enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
+import {schedulerDetails, enforcementLines, DEFAULT_SHAPING, shapingUnavailableReason, ZONE_CAPABILITY, scopeOf, scopeLabel, sameTarget, type LimitScope, uploadTarget, uploadSummary, limitRateLabel, limitCoverage, capRate, capPriority, prioritySummary, priorityCoverage, validateBudget, DOWNLOAD_CAPABILITY, PRIORITY_CAPABILITY, type TrafficPriority, type LimitDirection, UPLOAD_CAPABILITY, UPLOAD_RATE_UNITS, uploadRateBits, uploadRateValue, type UploadRateUnit, type UploadView, type UploadTarget} from './upload-shaping';
 import type {Row} from './model';
 import type {ClientState} from './protocol';
 let view:UploadView={supported:false,writable:false,message:'Unsupported: experimental upload controller is not enabled.'};
@@ -54,6 +54,10 @@ function coverageStatus(t: UploadTarget, kind: LimitKind) {
     if(lines.length)return lines[0].detail;
   }
   const priority = kind === 'priority';
+  if(priority) {
+    const rows=schedulerDetails(view,t,performance.now()>=reportExpiry,true);
+    if(rows.length)return rows.map(r=>r.detail).join(' · ');
+  }
   const status = priority ? prioritySummary(view, t) : uploadSummary(view, t, kind);
   if (status === 'Pending') return 'Applying configuration…';
   if (status === 'Unsupported' || status === 'Off') return status;
@@ -76,7 +80,9 @@ function paintButton(b:HTMLButtonElement,t:UploadTarget) {
   if(b.dataset.limitDirection==='priority'){
     const configured=view.snapshot?.configured_caps.some(c=>c.uid===t.uid&&c.application===t.application&&(scopeOf(t)==='all'||scopeOf(c)===scopeOf(t))&&c.traffic_priority!==undefined)===true;
     b.classList.toggle('upload-configured',configured);b.dataset.uploadState=prioritySummary(view,t);
-    b.title=`Traffic priority · ${prioritySummary(view,t)}`+wineNote(t);
+    const lines=schedulerDetails(view,t,performance.now()>=reportExpiry);
+    b.dataset.enforcement=lines.some(l=>l.state==='Partial')?'Partial':'';
+    b.title='Traffic priority · '+(lines.map(l=>l.detail).join('\n')||prioritySummary(view,t))+wineNote(t);
     b.setAttribute('aria-description',b.title);
     return;
   }
@@ -95,6 +101,7 @@ const inspectors=new WeakMap<HTMLElement,UploadTarget>();
 function describe(el:HTMLElement,t:UploadTarget) {
   const lines=(['upload','download'] as const).flatMap(dir=>
     enforcementLines(view,t,dir,performance.now()>=reportExpiry).map(l=>({...l,detail:(dir==='upload'?'UL':'DL')+' · '+l.detail})));
+  lines.push(...schedulerDetails(view,t,performance.now()>=reportExpiry));
   el.hidden=!lines.length && !t.wine;
   const content=lines.map(l=>l.detail).join('\n')+wineNote(t);
   if(el.textContent!==content)el.textContent=content;

@@ -21,7 +21,7 @@ export const MIN_BUDGET = 16000000, MAX_BUDGET = 10000000000;
 export interface UploadTarget { wine?: boolean; scope?: '' | LimitScope; uid: number; application: string; label?: string; revision?: string; stored_only?: boolean }
 export interface UploadCap extends UploadTarget { bits_per_second: number; download_bits_per_second?: number; traffic_priority?: TrafficPriority }
 export interface UploadSnapshot {
-  enforcement?: {version:number; valid_for_ms:number; limits:EnforcementLimit[]; used:number; available:number};
+  enforcement?: {version:number; valid_for_ms:number; limits:EnforcementLimit[]; priorities?:EnforcementLimit[]; used:number; available:number};
 
   version: number; applied_version: number; enabled: boolean; interface: string; status: string; interface_pending?: boolean;
   configured_caps: UploadCap[]; upload_budget_bits_per_second?: number; download_budget_bits_per_second?: number; last_error?: string; coverage_snapshot_expired?: boolean; coverage_valid_for_ms?: number;
@@ -289,15 +289,18 @@ export interface EnforcementLimit extends UploadTarget {
 // Limits are per observed connection set. Byte totals from Activity and
 // classifier counters cannot be subtracted to estimate escaped traffic.
 export function enforcementLines(view: UploadView, target: UploadTarget, direction: LimitDirection,
-  expired: boolean, exact = false) {
+  expired: boolean, exact = false, priority = false) {
   const s = view.snapshot;
   const report = s?.enforcement;
   if (!s || report?.version !== 1 || !Array.isArray(report.limits)) return [];
-  return report.limits.flatMap(e => {
+  const rows=priority ? report.priorities : report.limits;
+  if (!Array.isArray(rows)) return [];
+  return rows.flatMap(e => {
     if (e.application !== target.application || e.uid !== target.uid || e.direction !== direction ||
         ((exact || scopeOf(target) !== 'all') && !sameTarget(e, target))) return [];
     const cap = s.configured_caps.find(c => sameTarget(c, e));
-    const rate = capRate(cap, direction);
+    const budget=direction==='upload'?s.upload_budget_bits_per_second:s.download_budget_bits_per_second;
+    const rate = priority ? (cap?.traffic_priority ? budget : 0) : capRate(cap, direction);
     if (!cap || !rate) return [];
     let state = e.state;
     const valid = [e.known_eligible, e.covered, e.pending, e.uncovered, e.unsupported].every(
@@ -313,10 +316,10 @@ export function enforcementLines(view: UploadView, target: UploadTarget, directi
           !Number.isSafeInteger(e.class_ceiling_bps) || !(e.class_ceiling_bps! > 0 && e.class_ceiling_bps! <= rate))
         state = 'Unknown';
     }
-    const parts = [scopeLabel(scopeOf(e)), limitRateLabel(view, rate, direction), state];
+    const parts = [scopeLabel(scopeOf(e)), priority ? capPriority(cap)+' priority' : limitRateLabel(view, rate, direction), state];
     if (valid && ['Active','Partial','Applying'].includes(state) && e.known_eligible) {
       parts.push(`${e.covered}/${e.known_eligible} sockets (${(100*e.covered/e.known_eligible).toFixed(1)}%)`);
-      if (e.uncovered && state === 'Partial') parts.push(`${e.uncovered} of ${e.known_eligible} outside the ${direction} limit`);
+      if (e.uncovered && state === 'Partial') parts.push(`${e.uncovered} of ${e.known_eligible} outside the ${direction} ${priority?"priority class":"limit"}`);
       if (e.pending) parts.push(`${e.pending} pending`);
     }
     if (e.unsupported) parts.push(`${e.unsupported} unsupported`);
@@ -326,5 +329,20 @@ export function enforcementLines(view: UploadView, target: UploadTarget, directi
     else if (state === 'Applying') parts.push(e.pending ? 'Waiting for socket verification and publication' : 'Preparing traffic classes');
     if (expired && state === 'Unknown') parts.push('Waiting for fresh verification');
     return [{ state, detail: parts.join(' · ') }];
+  });
+}
+
+// Keep each direction independent. A saved preference or budget alone
+// cannot establish class membership, even for an authenticated live row.
+export function schedulerDetails(v:UploadView,t:UploadTarget,expired:boolean,exact=false) {
+  const s=v.snapshot;
+  if (!v.prioritySupported || !s || !Array.isArray(s.enforcement?.priorities)) return [];
+  return (['upload','download'] as const).flatMap(dir=>{
+    const name=dir==='upload'?'UL':'DL';
+    const rows=enforcementLines(v,t,dir,expired,exact,true);
+    if (rows.length) return rows.map(r=>({...r,detail:name+' · '+r.detail}));
+    if (!s.configured_caps.some(c=>sameTarget(c,t) && c.traffic_priority)) return [];
+    const budget=dir==='upload'?s.upload_budget_bits_per_second:s.download_budget_bits_per_second;
+    return [{state:'Unknown' as const,detail:name+' priority · '+(budget?'Waiting for verification':'Inactive (no budget)')}];
   });
 }

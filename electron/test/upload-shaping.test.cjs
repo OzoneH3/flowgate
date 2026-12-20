@@ -331,3 +331,18 @@ test('two verified Windows applications in two prefixes need no firewall rules f
  assert.equal(h.calls.filter(c=>c.operation==='upload-configure').length,20);
  assert.ok(h.calls.every(c=>['upload-status','upload-configure'].includes(c.operation)));
 });
+test('Wine TCP priority needs current class evidence in each direction',()=>{
+ const {schedulerDetails}=require('../dist/test/upload-shaping.cjs');
+ const target={uid:1000,application:'app-a',wine:true};
+ const e={...target,direction:'download',state:'Active',configured_bps:32000000,class_ceiling_bps:32000000,covered:4,known_eligible:4,pending:0,uncovered:0,unsupported:0};
+ const snapshot=snap({download_budget_bits_per_second:32000000,configured_caps:[{...target,traffic_priority:'high',bits_per_second:0}],enforcement:{version:1,valid_for_ms:800,priorities:[e],limits:[]}});
+ const view={prioritySupported:true,snapshot};
+ const lines=schedulerDetails(view,target,false);
+ assert.match(lines[0].detail,/Inactive .*no budget/);
+ assert.equal(lines[1].state,'Active');
+ assert.equal(schedulerDetails(view,target,true)[1].state,'Unknown');
+ e.pending=1;
+ assert.equal(schedulerDetails(view,target,false)[1].state,'Partial');
+ delete snapshot.enforcement.priorities;
+ assert.deepEqual(schedulerDetails(view,target,false),[]);
+});
