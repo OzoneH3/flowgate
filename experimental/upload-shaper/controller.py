@@ -644,6 +644,55 @@ def observed_link(dev, index):
         return decode_link(data, dev, index, port)
 
 
+ROUTE_HEADER = struct.Struct('=8BI')
+
+
+def selected_route(data, seq, port, local, remote):
+    # Accept only one complete unicast RTM_NEWROUTE for this exact query.
+    # Extended, multipart or ambiguous replies take the ordinary ip path.
+    head, body = next(aligned_records(data, NL_HEADER))
+    if head != (len(data), 24, 0, seq, port) or len(body) < ROUTE_HEADER.size:
+        raise RuntimeError('unexpected route response')
+    family, dstlen, srclen, _, _, _, _, kind, _ = ROUTE_HEADER.unpack_from(body)
+    af = socket.AF_INET if local.version == 4 else socket.AF_INET6
+    if (family, dstlen, srclen, kind) != (af, local.max_prefixlen, local.max_prefixlen, 1):
+        raise RuntimeError('incomplete unicast route')
+    attrs = tc_attributes(body[ROUTE_HEADER.size:])
+    if (attrs.get(1) != remote.packed or attrs.get(2) != local.packed or
+            len(attrs.get(4, b'')) != 4 or 9 in attrs):
+        raise RuntimeError('ambiguous route')
+    return struct.unpack('=I', attrs[4])[0]
+
+
+def route_batch(pairs, commands):
+    # One fresh RTM_GETROUTE per socket, including repeated destinations.
+    # Never carry a response, socket or ownership result into another group.
+    try:
+        until = time.monotonic() + 1
+        with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, socket.NETLINK_ROUTE) as conn:
+            conn.bind((0, 0))
+            port, _ = conn.getsockname()
+            indices = []
+            for seq, (local, remote) in enumerate(pairs, 1):
+                if local.version != remote.version or time.monotonic() >= until:
+                    raise RuntimeError('unsupported route batch')
+                af = socket.AF_INET if local.version == 4 else socket.AF_INET6
+                bits = local.max_prefixlen
+                body = ROUTE_HEADER.pack(af, bits, bits, 0, 0, 0, 0, 0, 0)
+                for key, addr in ((1, remote), (2, local)):
+                    body += NL_ATTR.pack(4 + len(addr.packed), key) + addr.packed
+                conn.settimeout(max(.001, until - time.monotonic()))
+                conn.sendto(NL_HEADER.pack(16 + len(body), 26, 1, seq, port) + body, (0, 0))
+                data, _, flags, sender = conn.recvmsg(65536)
+                if sender != (0, 0) or flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC):
+                    raise RuntimeError('incomplete route response')
+                indices.append(selected_route(data, seq, port, local, remote))
+            return indices
+    except (OSError, RuntimeError, StopIteration):
+        return subprocess.run(['ip', '-j', '-batch', '-'], input=''.join(commands),
+                              text=True, capture_output=True, timeout=3)
+
+
 def maintenance_wait(last, now):
     # IPC remains interruptible. The next verification is due one second
     # after the last completed pass, regardless of earlier IPC wakeups.
@@ -2021,12 +2070,14 @@ class Controller:
         # Canonical numeric addresses only, no command text from the request.
         queries = []
         commands = []
+        pairs = []
         for r in rows:
             q = {key: r[key] for key in ('protocol', 'local', 'remote')}
             local, remote = [ipaddress.ip_address(q[k].rsplit(':', 1)[0].strip('[]'))
                              for k in ('local', 'remote')]
             if '%' in str(local) + str(remote):
                 raise ValueError('unsupported scoped address')
+            pairs.append((local, remote))
             commands.append(f'route get {remote} from {local}\n')
             queries.append(q)
         if getattr(self, 'proof_worker', None) is None:
@@ -2035,8 +2086,7 @@ class Controller:
             self.route_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='shaping-route')
         # Overlap two independent read-only operations within this request.
         # Never park an ownership result behind a slow route lookup.
-        route = self.route_worker.submit(subprocess.run, ['ip', '-j', '-batch', '-'],
-                                         input=''.join(commands), text=True, capture_output=True, timeout=3)
+        route = self.route_worker.submit(route_batch, pairs, commands)
         data = json.dumps(queries, separators=(',', ':')).encode().hex()
         def prove():
             answers = json.loads(self.proof_worker.call('prove', data))
@@ -2052,15 +2102,21 @@ class Controller:
         answers = prove()
         repeat = not route.done()
         proc = route.result()
-        if proc.returncode:
-            return None  # isolate failed route via ordinary per-row path
-        routes = decode_tc_batch(proc.stdout, len(rows))
+        if isinstance(proc, list):
+            if len(proc) != len(rows) or socket.if_nametoindex(self.dev) != self.index:
+                raise RuntimeError('incomplete routes or adapter changed')
+            matches = [index == self.index for index in proc]
+        else:
+            if proc.returncode:
+                return None  # isolate failed route via ordinary per-row path
+            routes = decode_tc_batch(proc.stdout, len(rows))
+            matches = [len(r) == 1 and r[0].get('dev') == self.dev for r in routes]
         if repeat:
             for result, fresh in zip(answers, prove()):
                 if 'error' not in result and fresh != result:
                     result['error'] = 'binding proof changed during route lookup'
-        for route, result in zip(routes, answers):
-            if len(route) != 1 or route[0].get('dev') != self.dev:
+        for match, result in zip(matches, answers):
+            if not match:
                 result['error'] = 'Unsupported: flow does not use selected interface'
         return answers
 

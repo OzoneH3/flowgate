@@ -1689,3 +1689,39 @@ class ConcurrentRouteTests(unittest.TestCase):
         future.result.return_value.stdout = '[{"dev":"wrong"}]'
         c.proof_worker.call.side_effect = [a]
         self.assertIn('error', c.native_proofs([q])[0])
+
+class ExactRouteTests(unittest.TestCase):
+    def test_require_exact_route_reply(self):
+        for version in (4, 6):
+            local, remote = (m1.ipaddress.ip_address(s) for s in (
+                ('10.0.0.1', '10.0.0.2') if version == 4 else ('2001:db8::1', '2001:db8::2')))
+            bits = local.max_prefixlen
+            body = m1.ROUTE_HEADER.pack(2 if version == 4 else 10, bits, bits, 0, 0, 0, 0, 1, 0)
+            for key, addr in ((1, remote), (2, local)):
+                body += m1.NL_ATTR.pack(4 + len(addr.packed), key) + addr.packed
+            oif = m1.struct.pack('=HHI', 8, 4, 7)
+            def packet(attrs):
+                return m1.NL_HEADER.pack(16 + len(body + attrs), 24, 0, 1, 50) + body + attrs
+            good = packet(oif)
+            self.assertEqual(m1.selected_route(good, 1, 50, local, remote), 7)
+            for data in (packet(b''), packet(oif * 2), good[:-1], good + good):
+                with self.assertRaises(RuntimeError):
+                    m1.selected_route(data, 1, 50, local, remote)
+            for args in [(2, 50, local, remote), (1, 51, local, remote), (1, 50, remote, local)]:
+                with self.assertRaises(RuntimeError):
+                    m1.selected_route(good, *args)
+
+    def test_same_destination_distinct_interfaces(self):
+        from unittest.mock import Mock, patch
+        c = object.__new__(m1.Controller)
+        c.dev, c.index, c.route_worker, c.proof_worker = 'nic', 5, Mock(), Mock()
+        q = [dict(protocol='tcp', local=f'10.1.1.1:{i}', remote='10.1.1.2:443') for i in (21, 22)]
+        c.proof_worker.call.return_value = json.dumps([dict(socket=x, app='0:a') for x in q])
+        c.route_worker.submit.return_value.result.return_value = [5, 6]
+        with patch.object(m1.socket, 'if_nametoindex', return_value=5):
+            answers = c.native_proofs(q)
+            self.assertNotIn('error', answers[0])
+            self.assertIn('selected interface', answers[1]['error'])
+        with patch.object(m1.socket, 'if_nametoindex', return_value=6):
+            with self.assertRaises(RuntimeError):
+                c.native_proofs(q)
