@@ -109,8 +109,40 @@ first binding observation. That includes buffering and observation delay.
 It is not a measured bypass count. Results depend on storage, CPU,
 adapter and socket activity.
 
-Changing an existing rate avoids most of the initial setup. Removing the
-last limit and adding it back requires setup again. After an application
+Changing an existing rate avoids most of the initial setup. After full cleanup,
+adding the first limit requires setup again. After an application
 restart, traffic can arrive while new sockets are being verified. Use the
 directional state and a sustained transfer to check results. A momentary
 Unknown at high load means the freshness check could not confirm coverage.
+
+
+## Download competition and connection changes
+
+An application limit starts with a verified binding. A new TCP connection
+can already carry payload while FlowGate checks its holders. Replacing
+many sockets can exceed an application limit even when the class counter
+tracks that limit accurately. Configure a shared download budget as well
+when the total load on the selected interface matters. It covers supported
+local traffic during discovery, including exact connected UDP replies.
+It cannot cover forwarded traffic, unsupported packet formats or packets
+without a matching local socket. Wine UDP still has no application limit.
+
+During download competition the default class can split its guarantee
+between two normal-priority FQ-CoDel queues. Both sit under the same HTB
+budget. One serves established flows with sustained low demand. This
+reduces waiting behind bursts of new traffic. It does not choose a game,
+raise application priority, bypass the ceiling or change any firewall rule.
+New flows, sudden bursts, an overloaded link, large TSO/GSO packets and a
+busy host can still produce jitter. Changing queues can affect ordering.
+
+Changing a cap in place avoids replacing the root queue. When shaping
+is switched off, a supporting controller withdraws both directions first
+and allows queued data a brief drain period. During rapid edits it keeps
+the neutral topology for up to 650 ms after withdrawal and class cleanup.
+A new enable during that interval must reapply policy and verify bindings.
+The final Disabled state requires verified cleanup. Wait for that state
+before changing the adapter or other traffic controls.
+
+Installing or detaching root and clsact queues can briefly interrupt
+transmission on Linux. For sensitive interactive sessions, prefer editing
+a rate in place and avoid switching the entire scheduler on or off.

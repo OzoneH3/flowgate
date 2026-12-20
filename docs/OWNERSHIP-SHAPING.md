@@ -88,3 +88,31 @@ process owns another handle. The 64 per application and 128 global Wine
 limits are ceilings. Slow inspection may reduce coverage below them.
 When Partial, inspect the reason and compare the number of eligible and
 covered sockets. Even one uncovered socket can carry most of the traffic.
+
+## Scope of a native binding proof
+
+The controller's proof worker groups at most 128 nominations. It requests
+every state of the protocols in that batch, across IPv4 and IPv6. Each
+full dump validates the returned rows before omitting unrelated local
+ports from the materialized socket list. A listener, wildcard address,
+mapped IPv6 peer or another holder can still prevent a binding.
+
+Between the two independent ownership passes the worker reads each
+distinct leader once. Every row must match that observation, including
+the process generation, namespaces and executable revision. Failed reads
+remain failures for that batch. The observation expires with the request.
+The second ownership pass, socket cookie, application checks, route and
+topology checks remain required. Generic firewall decisions use their
+existing resolver. No firewall verdict is delegated to the scheduler.
+
+The ingress spacing table is separate, transient congestion information.
+It is an LRU map with 4,096 tuple entries, released with the program.
+Only exact local flows already eligible for the aggregate can consult it.
+A flow begins in the ordinary queue. Its virtual serialization time at
+2 Mbit/s accumulates a bounded debt. A burst above 4 KiB resets a 100 ms
+qualification period. A gap of at least one second resets the observation.
+These thresholds affect queue choice only. Both default queues have the
+same normal borrowing priority and share the original floor. The sparse
+queue takes the lesser of half the floor and 2 Mbit/s. If either queue
+would fall below the existing minimum floor, the original queue handles
+both. Bound application classes are selected first.
