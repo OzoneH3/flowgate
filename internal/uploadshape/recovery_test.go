@@ -1,0 +1,74 @@
+package uploadshape
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+)
+
+type crashedWorker struct{ generation string }
+
+func (c crashedWorker) Call(map[string]any) (json.RawMessage, error) {
+	return nil, errors.New("worker exited")
+}
+func (c crashedWorker) Close() error                { return errors.New("signal: killed") }
+func (c crashedWorker) lostGeneration(error) string { return c.generation }
+
+func TestCrashRecoveryRechecksPolicyAfterStart(t *testing.T) {
+	m := newManager(Options{})
+	entered, allow := make(chan string, 1), make(chan struct{})
+	worker := &model{}
+	m.start = func() (transport, error) { return crashedWorker{"ready"}, nil }
+	m.resume = func(g string) (transport, error) { entered <- g; <-allow; return worker, nil }
+	defer m.Close()
+	config := Config{Enabled: true, Caps: []Cap{{UID: 1, Application: "client", BitsPerSecond: 8_000_000}}}
+	if _, err := m.Configure(1, config); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case token := <-entered:
+		if token != "ready" {
+			t.Error(token)
+		}
+	case <-time.After(4 * time.Second):
+		close(allow)
+		t.Fatal("no restart")
+	}
+	s := m.Snapshot()
+	if !s.Recovering || s.Kernel != nil || s.RecoveryAttempts != 1 || s.AppliedVersion != 0 || s.FailureAgeMS == nil {
+		t.Errorf("stale recovery snapshot %+v", s)
+	}
+	_, err := m.Configure(s.Version, Config{})
+	close(allow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	until(t, func() bool { return m.Snapshot().Status == "Disabled" })
+	worker.mu.Lock()
+	defer worker.mu.Unlock()
+	if len(worker.calls) != 0 || !worker.closed {
+		t.Errorf("replayed stale policy or leaked worker: %+v", worker)
+	}
+}
+
+func TestRecoveryBoundAndUnknownFailure(t *testing.T) {
+	for _, token := range []string{"", "ready"} {
+		m := newManager(Options{})
+		m.start = func() (transport, error) { return crashedWorker{token}, nil }
+		m.resume = func(string) (transport, error) { return m.start() }
+		if _, err := m.Configure(1, Config{Enabled: true, Caps: []Cap{{Application: "client", BitsPerSecond: 8_000_000}}}); err != nil {
+			t.Fatal(err)
+		}
+		until(t, func() bool { m.mu.Lock(); defer m.mu.Unlock(); return !m.running })
+		s := m.Snapshot()
+		want := 0
+		if token != "" {
+			want = 2
+		}
+		if s.RecoveryAttempts != want || s.Status != "Unsupported" || s.Recovering || s.Kernel != nil {
+			t.Fatalf("unbounded retry or false success: %+v", s)
+		}
+		m.Close()
+	}
+}

@@ -3,12 +3,14 @@ package uploadshape
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -73,34 +75,43 @@ func validateOptions(o Options) error {
 }
 
 type process struct {
-	cmd     *exec.Cmd
-	in      io.WriteCloser
-	lines   chan json.RawMessage
-	done    chan error
-	stopped bool
-	fault   string
+	cmd          *exec.Cmd
+	in           io.WriteCloser
+	lines        chan json.RawMessage
+	done         chan error
+	stopped      bool
+	fault        string
+	generation   string
+	disconnected bool
+	killed       atomic.Bool
 }
 
-func startProcess(o Options) (transport, error) { return startProcessMode(o, false) }
+func startProcess(o Options) (transport, error) { return startProcessMode(o, false, "") }
 func cleanupProcess(o Options) error {
 	if _, err := os.Lstat(filepath.Join(o.State, "owner.json")); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
 		return err
 	}
-	p, err := startProcessMode(o, true)
+	p, err := startProcessMode(o, true, "")
 	if err != nil {
 		return err
 	}
 	return p.Close()
 }
-func startProcessMode(o Options, cleanup bool) (transport, error) {
+func startProcessMode(o Options, cleanup bool, resume string) (transport, error) {
 	// Helpers are root startup configuration, never supplied by an API request.
 	args := []string{"-I", filepath.Join(o.Helpers, "controller.py"), "--interface", o.Interface, "--state", o.State, "--helpers", o.Helpers}
 	if o.HostTrial {
 		args = append(args, "--host-trial")
 	} else {
 		args = append(args, "--lab-parent-netns", o.ParentNetNS)
+	}
+	if resume != "" {
+		if err := validateOptions(o); err != nil {
+			return nil, err
+		}
+		args = append(args, "--resume-generation", resume)
 	}
 	cmd := exec.Command("python3", args...)
 	if cleanup {
@@ -131,6 +142,7 @@ func startProcessMode(o Options, cleanup bool) (transport, error) {
 			select {
 			case p.lines <- b:
 			default:
+				p.killed.Store(true)
 				cmd.Process.Kill()
 			}
 		}
@@ -143,12 +155,16 @@ func startProcessMode(o Options, cleanup bool) (transport, error) {
 		return nil, err
 	}
 	var hello struct {
-		Ready   bool `json:"ready"`
-		Stopped bool `json:"stopped"`
+		Generation string `json:"generation"`
+		Ready      bool   `json:"ready"`
+		Stopped    bool   `json:"stopped"`
 	}
 	if json.Unmarshal(raw, &hello) != nil || (!cleanup && !hello.Ready) || (cleanup && !hello.Stopped) {
 		p.Close()
 		return nil, fmt.Errorf("controller not ready: %s", raw)
+	}
+	if generationPattern.MatchString(hello.Generation) {
+		p.generation = hello.Generation
 	}
 	return p, nil
 }
@@ -160,6 +176,7 @@ func (p *process) readWithin(timeout time.Duration) (json.RawMessage, error) {
 	select {
 	case b, ok := <-p.lines:
 		if !ok {
+			p.disconnected = true
 			return nil, fmt.Errorf("controller exited; leases expire within5s")
 		}
 		var v struct {
@@ -182,6 +199,7 @@ func (p *process) readWithin(timeout time.Duration) (json.RawMessage, error) {
 		}
 		return b, nil
 	case <-time.After(timeout):
+		p.killed.Store(true)
 		_ = p.cmd.Process.Kill()
 		return nil, fmt.Errorf("controller timed out; leases expire within5s")
 	}
@@ -191,6 +209,7 @@ func (p *process) Call(q map[string]any) (json.RawMessage, error) {
 		return nil, fmt.Errorf("controller stopped")
 	}
 	if err := json.NewEncoder(p.in).Encode(q); err != nil {
+		p.disconnected = errors.Is(err, syscall.EPIPE)
 		return nil, err
 	}
 	// A full policy may update both trees for all configured applications.
@@ -201,6 +220,21 @@ func (p *process) Call(q map[string]any) (json.RawMessage, error) {
 	}
 	return p.read()
 }
+
+var generationPattern = regexp.MustCompile("^[0-9a-f]{32}$")
+
+// A protocol error or a topology refusal must never initiate takeover.
+// Only consider a reaped, externally terminated worker after IPC loss.
+func (p *process) lostGeneration(err error) string {
+	exit, ok := err.(*exec.ExitError)
+	if ok && !p.killed.Load() && p.disconnected && p.fault == "" && exit.ProcessState != nil {
+		if ws, ok := exit.Sys().(syscall.WaitStatus); ok && ws.Signaled() && ws.Signal() == syscall.SIGKILL {
+			return p.generation
+		}
+	}
+	return ""
+}
+
 func (p *process) Close() error {
 	if p.stopped {
 		return nil
@@ -222,6 +256,7 @@ func (p *process) Close() error {
 		}
 		return err
 	case <-time.After(10 * time.Second):
+		p.killed.Store(true)
 		_ = p.cmd.Process.Kill()
 		<-p.done
 		return fmt.Errorf("controller cleanup timed out; leases expire within5s")

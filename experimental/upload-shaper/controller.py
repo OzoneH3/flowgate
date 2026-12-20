@@ -671,7 +671,7 @@ class Controller:
         try:
             self.link = self.get_link()
         except RuntimeError:
-            if not self.manifest.exists():
+            if getattr(args, "resume_generation", "") or not self.manifest.exists():
                 raise
             try:
                 self.retire_missing_adapter()
@@ -703,7 +703,8 @@ class Controller:
         self.verifications = 0
         self.status_reports = 0
         self.manifest = self.state / 'owner.json'
-        if self.manifest.exists():
+        resume = getattr(args, 'resume_generation', '')
+        if resume or self.manifest.exists():
             try:
                 self.reconcile()
             finally:
@@ -1329,12 +1330,30 @@ class Controller:
             raise ValueError('invalid owner journal')
         return owner_record(self.manifest.read_bytes())
 
+    def check_resume(self, d, resume, boot):
+        # Only the daemon that observed this ready generation may request
+        # unattended recovery. Never take the stale/empty-journal shortcut
+        # across a reboot or adapter change. Normal reconciliation still
+        # checks pinned objects and topology before any cleanup.
+        identity = {k: self.link.get(k) for k in
+                    ('ifindex', 'address', 'parentbus', 'parentdev', 'link_type')}
+        if (d.get('schema') != 1 or d.get('token') != resume or
+                not re.fullmatch('[0-9a-f]{32}', resume) or
+                d.get('pending_setup') is not False or not d.get('ids') or
+                d.get('boot_id') != boot or d.get('netns') != self.ns or
+                d.get('interface') != self.dev or d.get('ifindex') != self.index or
+                d.get('link_identity') != identity):
+            raise ValueError('Automatic recovery refused: verify adapter and owner journal')
+
     def reconcile(self):
         d = self.read_owner()
         self.class_source = d.get('class_source', 'tc')
         if self.class_source not in ('tc', 'rtnetlink'):
             raise ValueError('invalid traffic-control class journal format')
         boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        resume = getattr(getattr(self, 'args', None), 'resume_generation', '')
+        if resume:
+            self.check_resume(d, resume, boot)
         valid_pin = (isinstance(d.get('token'), str) and re.fullmatch('[0-9a-f]{32}', d['token'])
                      and d.get('pin') == '/sys/fs/bpf/fg-m1-' + d['token'])
         if not valid_pin:
@@ -2438,6 +2457,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--preflight', action='store_true')
     p.add_argument('--cleanup-only', action='store_true')
+    p.add_argument('--resume-generation', default='')
     p.add_argument('--interface', required=True)
     p.add_argument('--state', required=True)
     p.add_argument('--helpers', required=True)
@@ -2464,7 +2484,7 @@ def main():
         if args.cleanup_only:
             print(json.dumps({'stopped': True}), flush=True)
             return
-        print(json.dumps({'status': 'Applying', 'ready': True, 'scope': 'experimental host-trial' if args.host_trial else 'isolated M1'}), flush=True)
+        print(json.dumps({'status': 'Applying', 'ready': True, 'generation': c.token, 'scope': 'experimental host-trial' if args.host_trial else 'isolated M1'}), flush=True)
         poll = selectors.DefaultSelector(); poll.register(sys.stdin.buffer, selectors.EVENT_READ)
         buf = b''
         while True:

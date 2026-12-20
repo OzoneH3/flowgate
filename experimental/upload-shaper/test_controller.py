@@ -16,6 +16,19 @@ def init_policy(c, ul=None):
     return c
 
 class ModelTests(unittest.TestCase):
+    def test_automatic_recovery_requires_exact_ready_generation(self):
+        c = object.__new__(m1.Controller)
+        c.ns, c.index, c.dev = 'net:[7]', 4, 'eth0'
+        c.link = dict(ifindex=4, address='aa', parentbus=None, parentdev=None, link_type='ether')
+        d = dict(schema=1, boot_id='boot', netns=c.ns, token='b'*32, ids={'map': 5},
+                 link_identity=dict(c.link), interface=c.dev, ifindex=c.index, pending_setup=False)
+        c.check_resume(d, 'b'*32, 'boot')
+        for field, value in [('token', 'c'*32), ('ids', {}), ('boot_id', 'other'),
+                             ('link_identity', dict(c.link, address='bb')), ('netns', 'net:[8]'),
+                             ('ifindex', 5), ('interface', 'eth1'), ('pending_setup', True)]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'recovery refused'):
+                c.check_resume(dict(d, **{field:value}), 'b'*32, 'boot')
+
     def test_isolated_templates_cannot_touch_current_namespace(self):
         from unittest.mock import patch
         with patch.object(m1.Controller, 'call') as call:

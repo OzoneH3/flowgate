@@ -228,6 +228,9 @@ func (k *KernelStatus) clone() *KernelStatus {
 type Snapshot struct {
 	// Optional aggregate counters for administrator status requests only.
 	Runtime             map[string]uint64 `json:"daemon_runtime,omitempty"`
+	RecoveryAttempts    int               `json:"recovery_attempts,omitempty"`
+	RecoveryCause       string            `json:"recovery_cause,omitempty"`
+	FailureAgeMS        *int64            `json:"failure_age_ms,omitempty"`
 	Recovering          bool              `json:"recovering,omitempty"`
 	Enforcement         *CoverageReport   `json:"enforcement,omitempty"`
 	DeploymentMode      string            `json:"deployment_mode"`
@@ -321,6 +324,8 @@ type Manager struct {
 	pending         map[string]bool
 	boundCookies    map[string]bool
 	start           func() (transport, error)
+	resume          func(string) (transport, error)
+	lastCrash       time.Time
 	sockets         func() ([]identity.Socket, error)
 	cleanup         func() error
 	resolve         func(identity.Flow) identity.Attribution
@@ -336,6 +341,7 @@ func New(o Options, preferences Preferences, save func(Preferences) error) (*Man
 	m := newManager(o)
 	m.savePreferences = save
 	m.start = func() (transport, error) { return startProcess(o) }
+	m.resume = func(generation string) (transport, error) { return startProcessMode(o, false, generation) }
 	m.cleanup = func() error { return cleanupProcess(o) }
 	if _, err := os.Lstat(filepath.Join(o.State, "owner.json")); err == nil {
 		m.dirty = true
@@ -395,6 +401,10 @@ func (m *Manager) snapshotLocked() Snapshot {
 	now := time.Now()
 	// Deep copy keeps API serialization independent from worker publication.
 	s := m.snap
+	if !m.lastCrash.IsZero() {
+		age := now.Sub(m.lastCrash).Milliseconds()
+		s.FailureAgeMS = &age
+	}
 	s.Gaps = maps.Clone(s.Gaps)
 	s.Caps = slices.Clone(s.Caps)
 	s.Kernel = s.Kernel.clone()
@@ -754,6 +764,7 @@ func (m *Manager) current() (Config, uint64, bool) {
 func (m *Manager) fail(err error) {
 	m.mu.Lock()
 	m.snap.Status = "Unsupported"
+	m.snap.Recovering = false
 	if m.snap.LastError != "" {
 		m.snap.LastError += "; " + err.Error()
 	} else {
@@ -812,6 +823,56 @@ func (m *Manager) run() {
 		}
 		m.mu.Unlock()
 	}()
+	var token string
+	for {
+		restartOnEnable, token = m.session(token, &attemptedVersion)
+		if token == "" {
+			return
+		}
+		m.mu.Lock()
+		delay := m.planRecovery(time.Now())
+		m.mu.Unlock()
+		if delay == 0 {
+			return
+		}
+		// Serial ownership spans reaping, backoff and the replacement worker.
+		// Consume edits only after re-reading the latest desired version.
+		time.Sleep(delay)
+	}
+}
+
+func (m *Manager) planRecovery(now time.Time) time.Duration {
+	if m.closed || !m.cfg.Enabled || m.resume == nil {
+		return 0
+	}
+	if now.Sub(m.lastCrash) > time.Minute {
+		m.snap.RecoveryAttempts = 0
+	}
+	m.lastCrash = now
+	m.snap.RecoveryCause = "Controller process killed. Rechecking the adapter, journal and bindings."
+	if m.snap.RecoveryAttempts >= 2 {
+		m.snap.LastError = "Repeated controller failure. Inspect the adapter and recovery journal before retrying."
+		m.snap.Status = "Unsupported"
+		m.snap.Recovering = false
+		return 0
+	}
+	m.snap.RecoveryAttempts++
+	m.snap.Recovering = true
+	m.snap.Status = "Applying"
+	m.snap.LastError = ""
+	m.snap.AppliedVersion = 0
+	m.snap.Kernel = nil
+	m.snap.VerifiedUntil = time.Time{}
+	m.tracking = tracking{}
+	m.boundCookies = nil
+	m.pending = map[string]bool{}
+	for len(m.hints) > 0 {
+		<-m.hints
+	}
+	return time.Duration(m.snap.RecoveryAttempts) * 250 * time.Millisecond
+}
+
+func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEnable bool, next string) {
 	tick := time.NewTimer(0)
 	var urgent, scaled, canPause bool
 	var nextCensus time.Time
@@ -831,6 +892,9 @@ func (m *Manager) run() {
 		if t != nil {
 			if err := t.Close(); err != nil {
 				m.fail(err)
+				if crashed, ok := t.(interface{ lostGeneration(error) string }); ok {
+					next = crashed.lostGeneration(err)
+				}
 			} else {
 				m.mu.Lock()
 				m.dirty = false
@@ -840,7 +904,7 @@ func (m *Manager) run() {
 	}()
 	for {
 		cfg, version, closed := m.current()
-		attemptedVersion = version
+		*attemptedVersion = version
 		if !cfg.Enabled || closed {
 			discovery.reset()
 			m.publishDiscovery(&discovery)
@@ -890,6 +954,7 @@ func (m *Manager) run() {
 				continue
 			}
 			m.snap.Status = "Disabled"
+			m.snap.Recovering = false
 			m.snap.Kernel = nil
 			m.snap.AppliedVersion = m.snap.Version
 			m.pending = map[string]bool{}
@@ -907,7 +972,12 @@ func (m *Manager) run() {
 			m.snap.Recovering = m.dirty
 			m.dirty = true
 			m.mu.Unlock()
-			t, err = m.start()
+			if resume != "" {
+				t, err = m.resume(resume)
+				resume = ""
+			} else {
+				t, err = m.start()
+			}
 			m.mu.Lock()
 			m.snap.Recovering = false
 			m.mu.Unlock()
@@ -916,6 +986,8 @@ func (m *Manager) run() {
 				return
 			}
 			m.gap("first_packet_binding_race")
+			// Re-read the current policy after potentially slow reconciliation.
+			continue
 		}
 		if applied != version && (applied == 0 || !sameKernelPolicy(cfg, previousConfig)) {
 			// One full desired policy: configured population, budgets and
@@ -1356,6 +1428,7 @@ func (m *Manager) bindingError(err error) {
 	m.snap.LastError = err.Error()
 	m.mu.Unlock()
 }
+
 // bind reports whether the controller received a request for one socket.
 func (m *Manager) bind(t transport, h hint, version uint64) bool {
 	q := m.bindingRequest(h, version)
