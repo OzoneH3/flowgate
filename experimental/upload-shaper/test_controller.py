@@ -1277,7 +1277,7 @@ class TrafficPriorityTests(unittest.TestCase):
                     self.assertEqual(params[params.index('prio') + 1], '1')
                     self.assertEqual(params[params.index('ceil') + 1], '24000000bit')
                     self.assertEqual(int(params[params.index('quantum') + 1]),
-                                     {'high': 13500, 'normal': 4500, 'low': 1500}[value])
+                                     {'high': 54000, 'normal': 18000, 'low': 6000}[value])
                     if left == 'low':
                         changes = [op for op in c.ops if op[:3] == ('tc', 'class', 'change')
                                    and f'{major}:{minor}' in op]

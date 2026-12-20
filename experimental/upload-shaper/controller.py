@@ -44,7 +44,9 @@ PRIORITIES = ('low', 'normal', 'high')
 # active band separately from its configured prio until the queue drains.
 # Keep one band and change the byte deficit refill used on every round.
 HTB_PRIO = {'high': 0, 'normal': 1, 'low': 2}
-SERVICE_QUANTA = (9, 3, 1)  # MTUs per service round, indexed by logical rank
+# A one-MTU minimum is too small for aggregated packets. Keep the
+# ratio while allowing low-ranked leaves to serve a short train.
+SERVICE_QUANTA = (36, 12, 4)  # MTUs per service round, indexed by logical rank
 FLOOR_PERCENT = {'low': 10, 'normal': 15, 'high': 20}
 FLOOR_POOL = (3, 5)          # all floors together never exceed 60 % of the budget
 MIN_FLOOR = 256_000
