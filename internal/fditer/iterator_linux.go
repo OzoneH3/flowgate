@@ -79,6 +79,33 @@ func bpf(cmd int, attr unsafe.Pointer, size uintptr) (int, error) {
 	return int(fd), nil
 }
 
+// MatchingFD identifies one descriptor and its zero-based position in the
+// validated stream. Position counts non-socket and unrelated records too.
+type MatchingFD struct {
+	Index int
+	FD    uint32
+}
+
+// Match scans one complete, fresh per-task stream. Retain only descriptors
+// for the requested socket. Never expose a partial count or match on error.
+func (r *Reader) Match(tid, limit int, deadline time.Time, inode uint64) (int, []MatchingFD, error) {
+	if inode == 0 {
+		return 0, nil, fmt.Errorf("missing socket inode")
+	}
+	n := 0
+	var matches []MatchingFD
+	_, err := r.read(tid, false, limit, deadline, func(row Row) {
+		if row.Inode == inode {
+			matches = append(matches, MatchingFD{Index: n, FD: row.FD})
+		}
+		n++
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return n, matches, nil
+}
+
 // Read returns a complete, validated stream or no rows at all. Callers may
 // retry with /proc after any error, without double-counting partially read FDs.
 // The explicit TID selects that task's table, including unshared CLONE_FILES.

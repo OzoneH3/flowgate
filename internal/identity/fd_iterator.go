@@ -161,13 +161,57 @@ func visitIteratorRows(tgid, tid int, rows []fditer.Row, wanted map[string]bool,
 	}
 }
 
+// Keep ordinary matching for noncanonical targets and multi-socket requests.
+func singleIteratorTarget(wanted map[string]bool) (uint64, string) {
+	if len(wanted) == 1 {
+		for target, enabled := range wanted {
+			if enabled && strings.HasPrefix(target, "socket:[") && strings.HasSuffix(target, "]") {
+				if inode, err := strconv.ParseUint(target[8:len(target)-1], 10, 64); err == nil && inode != 0 && wantedIteratorSocket(nil, inode) == target {
+					return inode, target
+				}
+			}
+		}
+	}
+	return 0, ""
+}
+
+func visitMatchingFDs(tgid, tid, count int, matches []fditer.MatchingFD, target string, visit func(string, string) bool) {
+	// Preserve every budget charge and deadline checkpoint at its original
+	// position, including those before the first matching descriptor.
+	for i := 0; i < count; i++ {
+		path, name := "", ""
+		if len(matches) > 0 && matches[0].Index == i {
+			path = fmt.Sprintf("/proc/%d/task/%d/fd/%d", tgid, tid, matches[0].FD)
+			name = target
+			matches = matches[1:]
+		}
+		if !visit(path, name) {
+			return
+		}
+	}
+}
+
 func (p holderProc) scanFDTable(tgid, tid, remaining int, wanted map[string]bool, visit func(string, string) bool) error {
 	if p.iterator != nil {
-		rows, err := p.iterator.Read(tid, min(max(remaining, 0), fditer.MaxFDs), p.deadline)
+		limit := min(max(remaining, 0), fditer.MaxFDs)
+		var err error
+		if inode, target := singleIteratorTarget(wanted); inode != 0 {
+			var count int
+			var matches []fditer.MatchingFD
+			count, matches, err = p.iterator.Match(tid, limit, p.deadline, inode)
+			if err == nil {
+				visitMatchingFDs(tgid, tid, count, matches, target, visit)
+			}
+		} else {
+			var rows []fditer.Row
+			rows, err = p.iterator.Read(tid, limit, p.deadline)
+			if err == nil {
+				visitIteratorRows(tgid, tid, rows, wanted, visit)
+			}
+		}
 		if err == nil {
 			iteratorTableCount.Add(1)
 			diagnostics.Count(diagnostics.HolderIteratorTables, 1)
-			visitIteratorRows(tgid, tid, rows, wanted, visit)
 			return nil
 		}
 		diagnostics.Count(diagnostics.HolderIteratorFallback, 1)

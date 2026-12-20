@@ -255,3 +255,12 @@ func BenchmarkDecodeSmallTable(b *testing.B) {
 		}
 	}
 }
+
+func TestMatchFailureDiscardsStream(t *testing.T) {
+	r := New(nil)
+	for _, inode := range []uint64{0, 42} {
+		if n, rows, err := r.Match(1, 2, time.Now().Add(time.Second), inode); err == nil || n != 0 || rows != nil {
+			t.Fatal(n, rows, err)
+		}
+	}
+}
