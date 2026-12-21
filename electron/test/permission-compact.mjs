@@ -278,11 +278,15 @@ export async function verifyCompact({
     await popup.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled);
     await measure('resolved externally');
     await popup.mouse.up();
+    await sleep(1100);
+    assert.equal(await popup.locator('#requestDetails').getAttribute('data-event-id'), first.id);
+    assert(await action.isDisabled());
+    await popup.locator('#dismiss').click();
     await ready(2);
     await measure('after release');
     assert.equal(decisions.length, 0);
 
-    // Repeated daemon publications advance naturally without invoking Open.
+    // Queue publications never replace the displayed request without explicit Next.
     // Optional real-time frame capture uses the same native window throughout.
     const film = process.env.FLOWGATE_CAPTURE_FRAMES;
     if (film) await fs.mkdir(film, { recursive: true });
@@ -319,9 +323,12 @@ export async function verifyCompact({
         publish([current, next]);
         await popup.waitForFunction(() => document.querySelector('#dismiss')?.dataset.nextRequest === 'true');
         await measure('arrival ' + n);
-        publish([next]);
+        assert.equal(await popup.locator('#requestDetails').getAttribute('data-event-id'), current.id);
+        await popup.locator('#dismiss').click();
         await ready(n);
-        await measure('automatic ' + n);
+        publish([next]);
+        await popup.waitForFunction(() => document.querySelector('#dismiss')?.dataset.nextRequest === 'false');
+        await measure('explicit next ' + n);
         current = next;
       }
       await sleep(600);

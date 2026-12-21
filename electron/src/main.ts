@@ -15,7 +15,7 @@ import { Essential } from './essential';
 import { Protection } from './protection';
 import { placeKDEPrompt, resizeKDEPrompt, PROMPT_TITLE, promptTitle } from './prompt-placement';
 import { activateKDEMain } from './kwin';
-import { AutomaticPrompts, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, boundDecision, groupOf, inputSettled, queuedRemember, type QueuedRememberSelection } from './automatic-prompts';
+import { AutomaticPrompts, MIN_PROMPT_TIME_MS, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, boundDecision, groupOf, inputSettled, queuedRemember, type QueuedRememberSelection } from './automatic-prompts';
 import {
   app,
   BrowserWindow,
@@ -185,12 +185,10 @@ const width = dimension(
 const APP_ICON = path.join(__dirname, 'flowgate.png');
 let main: BrowserWindow;
 let prompt: BrowserWindow | undefined;
-let promptRemember = false;
 let nextRemember: ReturnType<typeof queuedRemember>;
 const automaticPrompts = new AutomaticPrompts();
 // Keep the old native window until release: its input stream must not reach a new card.
 const TRANSITION_MS = 650;
-const MIN_PROMPT_TIME_MS = 1000;
 let transitionUntil = 0;
 let transitionTimer: ReturnType<typeof setTimeout> | undefined;
 const pressedPromptKeys = new Set<string>();
@@ -246,7 +244,6 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
   const previousScale = activePromptScale;
   if (reload) activePromptScale = configuredPromptScale();
   const scale = activePromptScale;
-  promptRemember = !!remember;
   promptRefs.set(w.webContents.id, ref);
   if (reload) promptOutputRefresh.add(ref);
   // A mapped surface belongs to the user. Rebinding a request never
@@ -385,11 +382,9 @@ function automaticDecision() {
       promptAnswered(prompt.webContents);
       return;
     }
-    const next = ref && automaticPrompts.continueVisible(view, ref, promptRemember, MIN_PROMPT_TIME_MS);
-    if (!promptDismissed && next?.id === ref?.id) {
-      // The same card stays (for example a request that just ended and is now
-      // retained): cancel a transition paced while it was briefly unfollowed,
-      // otherwise its actions stay refused as "transitioning" indefinitely.
+    const pinned = ref && automaticPrompts.continueVisible(view, ref) &&
+      (measuredPrompts.has(ref) || view.control.events.some(e => e.id === ref.id));
+    if (!promptDismissed && pinned) {
       if (transitionUntil) {
         transitionUntil = 0;
         clearTimeout(transitionTimer);
@@ -402,20 +397,16 @@ function automaticDecision() {
     if (promptDismissed && promptAdvanceInPlace) {
       promptAdvanceInPlace = false;
       const following = automaticPrompts.next(view, false, MIN_PROMPT_TIME_MS, ref);
-      if (following && prompt.isFocused()) {
+      if (following) {
         // Keep the foreground window mapped for an intentional Next action.
         promptDismissed = false;
-        retarget(following, false, undefined, true);
+        retarget(following, false, undefined, prompt.isFocused());
         return;
       }
     }
-    if (promptDismissed || !next) {
-      promptIdle = true;
-      hidePrompt(prompt);
-      pacePrompt();
-    } else {
-      retarget(next);
-    }
+    promptIdle = true;
+    hidePrompt(prompt);
+    pacePrompt();
     return;
   }
   // Wait for the placement handshake. Without a verified passive reveal the
@@ -1453,7 +1444,6 @@ app.whenReady().then(async () => {
       senderURL.searchParams.get('generation') !== currentRef.generation
     )
       return false;
-    promptRemember = value.remember;
     const released =
       (promptPointerDown && !value.pointerDown) ||
       (rendererPromptKeys.size > 0 && value.keysDown.length === 0);
@@ -1495,7 +1485,7 @@ app.whenReady().then(async () => {
       const ref = promptRefs.get(e.sender.id);
       if (ref) automaticPrompts.dismiss(ref);
       const advance = next === true || next === 'pointer';
-      promptAdvanceInPlace = advance && prompt.isFocused() && !promptIdle && !promptDismissed;
+      promptAdvanceInPlace = advance && !promptIdle && !promptDismissed;
       promptDismissed = true;
       pacePrompt();
     }

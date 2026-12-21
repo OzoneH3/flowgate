@@ -307,63 +307,35 @@ test('explicit Remember review keeps its ended request, without retaining unsoli
   assert.equal(auto.follow({...s,control:{...s.control,generation:'new'}},ref,true),undefined);
 });
 
-test('a visible prompt advances through a burst of distinct eligible requests in place', () => {
-  const q = new AutomaticPrompts(), s = state(['old', 'short', 'dismissed', 'next']);
+test('a mapped card waits for explicit navigation through expiry and external settlement', () => {
+  const q = new AutomaticPrompts(), s = state(['old', 'short', 'next']);
   const ref = q.next(s, false);
-  Object.assign(s.control.events[0], { state: 'expired', remainingMs: 0 });
+  const old = s.control.events[0];
   s.control.events[1].remainingMs = 900;
-  s.control.events[2].remainingMs = s.control.events[3].remainingMs = 30_000;
-  q.dismiss({ generation: 'g', id: 'dismissed', group: 'e:dismissed' });
-  assert.equal(q.follow(s, ref), undefined, 'an explicit review stays on its own group');
-  const next = q.continueVisible(s, ref, false, 1000);
-  assert.deepEqual(next, { generation: 'g', id: 'next', group: 'e:next' });
-  assert.throws(() => boundDecision({ generation: 'g', id: 'old', action: 'allow', scope: 'once' }, next),
-                /does not belong/);
+  s.control.events[2].remainingMs = 30_000;
+  for (const status of ['awaiting-decision', 'expired', 'allowed', 'blocked']) {
+    Object.assign(old, {state: status, remainingMs: 0});
+    assert.equal(q.continueVisible(s, ref), ref);
+    assert.equal(q.next(s, false, 1000, ref).id, 'next');
+  }
+  s.control.events.shift();
+  assert.equal(q.continueVisible(s, ref), ref);
   s.control.reconciling = true;
-  assert.deepEqual(q.continueVisible(s, ref, false, 1000), ref, 'hold the old card during reconciliation');
-  s.control.reconciling = false;
+  assert.equal(q.next(s, false, 1000, ref), undefined);
   s.control.generation = 'new';
-  assert.equal(q.continueVisible(s, ref, false, 1000), undefined);
+  assert.equal(q.continueVisible(s, ref), undefined);
 });
-
-test('a clock-expired open card waits for the terminal inventory to establish its rule target', () => {
-  const q = new AutomaticPrompts(), s = state(['old', 'retry']);
+test('explicit Next reaches a same-group retry when the pinned card is no longer live', () => {
+  const q = new AutomaticPrompts(), s = state(['old', 'short', 'retry']);
+  for (const e of s.control.events) Object.assign(e, { request_group: 'same', remainingMs: 30000 });
   const ref = q.next(s, false);
-  const [old, retry] = s.control.events;
-  s.control.capabilities = ['request-application-rule-v1'];
-  retry.remainingMs = 30_000;
-  old.remainingMs = 0;
-  assert.equal(q.continueVisible(s, ref, false, 1000), ref);
-  assert.equal(q.next(s, false, 1000).id, 'retry', 'a hidden card cannot reopen on its clock');
-  old.state = 'expired';
-  old.reviewFailure = { code: 'stale_decision', terminal: true };
-  assert.equal(q.continueVisible(s, ref, false, 1000).id, 'retry', 'a terminal list with no rule target releases the card');
-  old.request_rule = { available: true };
-  assert.equal(q.continueVisible(s, ref, false, 1000), ref);
+  s.control.events[1].remainingMs = 900;
+  assert.equal(q.next(s, false, 1000, ref), undefined);
+  s.control.events[0].remainingMs = 0;
+  q.dismiss(ref);
+  assert.equal(q.next(s, false, 1000, ref).id, 'retry');
+  assert.equal(q.next(s, false, 1000), undefined);
 });
-
-test('an open card keeps its verified app rule action after the connection expires', () => {
-  const q = new AutomaticPrompts(), s = state(['old', 'retry']);
-  const ref = q.next(s, false);
-  const [old, retry] = s.control.events;
-  retry.remainingMs = 30_000;
-  s.control.capabilities = ['request-application-rule-v1'];
-  old.request_rule = { available: true };
-  old.remainingMs = 0;
-  assert.deepEqual(q.continueVisible(s, ref, false, 1000), ref, 'wait for the authoritative expiration');
-  Object.assign(old, { state: 'expired', reviewFailure: { code: 'stale_decision', terminal: true } });
-  assert.deepEqual(q.continueVisible(s, ref, false, 1000), ref, 'keep the app-rule target available');
-  assert.equal(q.next(s, false, 1000).id, 'retry', 'never auto-open an expired card');
-  s.control.permissions.can_manage_rules = false;
-  assert.equal(q.continueVisible(s, ref, false, 1000).id, 'retry');
-  s.control.permissions.can_manage_rules = true;
-  old.request_rule.available = false;
-  assert.equal(q.continueVisible(s, ref, false, 1000).id, 'retry', 'no verified target to retain');
-  retry.state = 'allowed';
-  s.control.events = [retry];
-  assert.equal(q.next(s, false, 1000), undefined, 'an acknowledged matching rule settles the retry');
-});
-
 test('allowed request is held while its outcome is unknown, released once its receipt is acknowledged', () => {
   const q = new AutomaticPrompts(),
     s = state(['a']),
@@ -374,14 +346,14 @@ test('allowed request is held while its outcome is unknown, released once its re
   assert.equal(q.follow(s, ref), undefined);
 });
 
-test('only an already open Wine card stays for the bounded retry review', () => {
+test('only the open Wine card stays visible after retry review expires', () => {
   const q = new AutomaticPrompts(), s = state(['old']);
   const ref = q.next(s, false);
   Object.assign(s.control.events[0], {state:'expired', remainingMs:0, attribution:{reported_wine:{}},
     scope_previews:{'wine-retries':'5 minutes'},wine_retry_review_until:new Date(10000).toISOString()});
   s.control.serverNow = 9999;
-  assert.equal(q.continueVisible(s,ref,false,0),ref);
+  assert.equal(q.continueVisible(s,ref),ref);
   assert.equal(q.next(s,false),undefined);
   s.control.serverNow = 10000;
-  assert.equal(q.continueVisible(s,ref,false,0),undefined);
+  assert.equal(q.continueVisible(s,ref),ref);
 });

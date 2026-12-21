@@ -1,4 +1,4 @@
-import { groupKey, requestGroups } from './automatic-prompts';
+import { groupKey, requestGroups, promptCandidates, MIN_PROMPT_TIME_MS } from './automatic-prompts';
 import { iconKey } from './icons';
 import { counterpart, LOCAL_PAIR_CAPABILITY } from './local-pair';
 import { REMEMBER_FIELDS_CAPABILITY, REMEMBER_ZONE_CAPABILITY } from './decision-remember';
@@ -28,7 +28,7 @@ export function promptQueue(state: ClientState, ref: RequestRef) {
   return {
     pendingRequests: groups.reduce((count, group) => count + group.count, 0),
     pendingGroups: groups.length,
-    nextGroups: groups.filter((g) => g.key !== ownGroup && !g.representative.attempt).length,
+    nextGroups: promptCandidates(state, groups, MIN_PROMPT_TIME_MS, ref).length,
     similar: groups.find((g) => g.key === ownGroup)?.count ?? 0,
   };
 }

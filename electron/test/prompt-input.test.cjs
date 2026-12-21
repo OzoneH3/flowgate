@@ -110,7 +110,7 @@ test('a press begun before reveal cannot answer on release, the next intentional
 
 test('a retained expired card reports the next live group without changing the permission under review', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer.ts'), 'utf8');
-  const body = source.slice(source.indexOf("  if (promptID && $('dismiss'))"), source.indexOf('  if (!promptID) {\n    const leases'));
+  const body = source.slice(source.indexOf("  if (promptID && $('dismiss'))"), source.indexOf('\n}\nfunction updateDecisions()'));
   const { code } = transformSync('function refresh(){' + body + '}', { loader: 'ts' });
   const dismiss = { textContent: 'Decide later', dataset: {} };
   const pending = { textContent: '' };
@@ -126,7 +126,7 @@ test('a retained expired card reports the next live group without changing the p
   state.prompt = { nextGroups: 2, pendingGroups: 2 };
   ctx.refresh();
   assert.equal(dismiss.dataset.nextRequest, 'true');
-  assert.equal(dismiss.textContent, 'Next request (2)');
+  assert.equal(dismiss.textContent, 'Next request');
   assert.equal(pending.textContent, 'Pending requests (2)');
   state.prompt = { nextGroups: 0, pendingGroups: 0 };
   ctx.refresh();

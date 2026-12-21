@@ -986,7 +986,7 @@ async function verifyPolish(app, requestWindow) {
   await captureCard('action-durations.png');
 
   events.push(second);
-  const next = prompt.getByRole('button', { name: 'Next request (1)' });
+  const next = prompt.getByRole('button', { name: 'Next request' });
   await next.waitFor();
   await activate(native);
   await next.focus();
@@ -1216,7 +1216,7 @@ async function verifyPolish(app, requestWindow) {
   await captureCard('expired-process-ended.png');
   await activate(native);
   assert(await prompt.locator('#closePrompt').isEnabled());
-  assert.equal(await prompt.locator('#dismiss').innerText(), 'Next request (1)');
+  assert.equal(await prompt.locator('#dismiss').innerText(), 'Next request');
   assert.deepEqual(cardOperations.slice(before), [], 'no RPC from stale or expired input');
   assert.equal(decisions.length, 0);
   // A new card must not inherit the duration, scope or focus of the old one.

@@ -1,7 +1,5 @@
-import { wineRetryOffer } from './prompt-decision';
 import {
   canDecide,
-  canManageRules,
   validateDecision,
   type ClientState,
   type Decision,
@@ -9,7 +7,7 @@ import {
   type Rule,
   type ViewEvent,
 } from './protocol';
-import { REQUEST_RULE_CAPABILITY, requestRuleAvailable } from './request-rule';
+import { requestRuleAvailable } from './request-rule';
 import { REMEMBER_DURATIONS, reviewFailureOf } from './decision-remember';
 import type { RequestRef } from './notifications';
 export interface RequestGroup {
@@ -137,6 +135,22 @@ export function queuedRemember(state: ClientState, choice: Decision) {
   return (generation: string, event: ViewEvent) =>
     generation === choice.generation && ids.has(event.id) && matches(event) ? selection : undefined;
 }
+export const MIN_PROMPT_TIME_MS = 1000;
+
+// Count and navigate the same eligible groups. An expired first member
+// must not strand a newer, actionable retry in the same group.
+export function promptCandidates(state: ClientState, groups: RequestGroup[], minimum: number, from?: RequestRef) {
+  const c = state.control;
+  if (!canDecide(c) || c.reconciling || c.events.some(e => e.attempt?.phase === 'submitting') ||
+      (from && from.generation !== c.generation)) return [];
+  const active = from && c.events.find(e => e.id === from.id && awaiting(e));
+  const own = active && groupKey(active);
+  return groups.flatMap(group => {
+    if (group.key === own) return [];
+    const candidate = group.events.find(e => !e.attempt && e.remainingMs > minimum && e.id !== from?.id);
+    return candidate ? [{ generation: c.generation, id: candidate.id, group: group.key }] : [];
+  });
+}
 // One foreground card at a time (NetLimiter): the representative of the oldest
 // group. A dismissed group never auto-opens again in that daemon generation.
 export class AutomaticPrompts {
@@ -150,40 +164,17 @@ export class AutomaticPrompts {
     while (this.dismissed.size > 512) this.dismissed.delete(this.dismissed.keys().next().value!);
   }
   next(state: ClientState, occupied: boolean, minimumRemainingMs = 0, explicitFrom?: RequestRef): RequestRef | undefined {
-    // After an unknown/rejected outcome nothing new is presented until an
-    // authoritative list issued after it was read (queue reconciliation).
-    if (occupied || !canDecide(state.control) || state.control.reconciling || state.control.events.some(e=>e.attempt?.phase==='submitting')) return;
-    if (explicitFrom && explicitFrom.generation !== state.control.generation) return;
-    const groups = requestGroups(state.control.events).filter(
-      (g) => !g.representative.attempt && g.representative.remainingMs > minimumRemainingMs &&
-        g.key !== explicitFrom?.group && g.representative.id !== explicitFrom?.id,
-    );
-    // Next is explicit navigation. If only deferred cards remain, allow
-    // revisiting them without undoing their automatic dismissal.
-    const g = groups.find((g) => !this.dismissed.has(this.key(state.control.generation, g.key)))
-      ?? (explicitFrom ? groups[0] : undefined);
-    return g && { generation: state.control.generation, id: g.representative.id, group: g.key };
+    if (occupied) return;
+    const choices = promptCandidates(state, requestGroups(state.control.events), minimumRemainingMs, explicitFrom);
+    // Prefer other groups before returning to a retry of an ended request.
+    const other = choices.filter(c => c.group !== explicitFrom?.group);
+    return other.find(c => !this.dismissed.has(this.key(c.generation, c.group)))
+      ?? (explicitFrom ? other[0] ?? choices[0] : undefined);
   }
-  // While the window is already open, use the next actionable card directly
-  // if the old one settled. A replaced daemon still gets a separate reveal.
-  continueVisible(state: ClientState, ref: RequestRef, reviewingRemember: boolean, minimumRemainingMs: number) {
-    const c = state.control;
-    if (c.generation !== ref.generation) return;
-    const current = c.events.find((e) => e.id === ref.id);
-    // The local deadline can precede the terminal list. Preserve the details
-    // and Next navigation through that gap, with the controls locked.
-    if (canManageRules(c) && current && c.capabilities?.includes(REQUEST_RULE_CAPABILITY)) {
-      if (current.state === 'awaiting-decision' && current.remainingMs <= 0 && !reviewFailureOf(current))
-        return ref;
-      if ((current.state === 'awaiting-decision' || current.state === 'expired') &&
-          requestRuleAvailable(current, c.capabilities)) return ref;
-    }
-    if (canDecide(c) && !current?.attempt && wineRetryOffer(current, 'wine-retries', c.serverNow || Date.now())) return ref;
-    const next = this.follow(state, ref, reviewingRemember);
-    if (next?.id === ref.id) return next;
-    if (next && state.control.events.some((e) => e.id === next.id && e.remainingMs > minimumRemainingMs))
-      return next;
-    return this.next(state, false, minimumRemainingMs);
+  // A mapped card remains bound even when a publication removes its event.
+  // The renderer locks its controls. Only explicit navigation may replace it.
+  continueVisible(state: ClientState, ref: RequestRef) {
+    return state.control.generation === ref.generation ? ref : undefined;
   }
   // The open card after a state update: the same ref while its request still
   // awaits; else the group's next representative (advance); else undefined (close).

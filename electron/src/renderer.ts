@@ -2496,6 +2496,7 @@ function renderRequests() {
   // Keep the presented card intact until it is hidden or retargeted.
   if (promptID && $('requestDetails').dataset.eventId === promptID &&
       (!e || e.state === 'allowed' || e.state === 'blocked')) {
+    updatePromptNavigation(e);
     syncCardLock(e);
     return;
   }
@@ -3037,6 +3038,19 @@ function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | u
   }
 }
 
+function updatePromptNavigation(e: ViewEvent | undefined) {
+  if (promptID && $('dismiss')) {
+    const other = state.prompt?.nextGroups ?? 0;
+    // Keep navigation current even when the expired card stays on screen.
+    const dismiss = $('dismiss');
+    dismiss.dataset.nextRequest = String(other > 0);
+    dismiss.textContent = other ? 'Next request'
+      : e && awaiting(e) && !cardLock(e) ? 'Decide later' : 'Close';
+    dismiss.title = other ? 'Show the next pending group without deciding this request.' :
+      'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
+  }
+  if ($('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingRequests ?? state.prompt?.pendingGroups ?? 0})`;
+}
 function updateDecisions() {
   const e = currentEvent(),
     keepPresentation = keepPromptPresentation(e),
@@ -3048,19 +3062,7 @@ function updateDecisions() {
   const processRemember = runtimeUnverified && !endedRequest(e) && !!e?.scope_previews['process-remember'];
   if (runtimeUnverified && !processRemember) rememberOn = false;
   syncRememberScope();
-  if (promptID && $('dismiss')) {
-    const other = state.prompt?.nextGroups ?? groups.filter(
-      (g) => !g.representative.attempt && (!e || g.key !== groupKey(e)),
-    ).length;
-    // Keep navigation current even when the expired card stays on screen.
-    const dismiss = $('dismiss');
-    dismiss.dataset.nextRequest = String(other > 0);
-    dismiss.textContent = other ? `Next request (${other})`
-      : e && awaiting(e) && !cardLock(e) ? 'Decide later' : 'Close';
-    dismiss.title =
-      'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
-  }
-  if ($('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingRequests ?? state.prompt?.pendingGroups ?? groups.length})`;
+  updatePromptNavigation(e);
   if (!promptID) {
     const leases = activeLeases(state.control.processLeases, now);
     renderLeases($('leaseRows'), leases);
