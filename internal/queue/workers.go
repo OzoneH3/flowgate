@@ -76,6 +76,8 @@ const (
 )
 
 type packetWorkers struct {
+	readPauses                          uint64
+	readTotal, readMax                  time.Duration
 	handoff                             handoffPressure
 	openingProgress                     time.Time // first worker start or actual completion, never probe dispatch
 	coldWorkers                         int
@@ -264,26 +266,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		// attempt and here may have removed the reason to wait.
 		pace := spare && w.paceOpeningAdmissionLocked(key, now)
 		full := endpointFull || w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes
-		mask = 0
-		if endpointFull {
-			mask |= 1
-			waiting := len(w.jobs[key])
-			if w.active[key] {
-				waiting -= w.activeBatch[key]
-			}
-			if waiting < MaxAttributionPerEndpoint && !w.firstEligibleLocked(p) {
-				mask |= 16
-			} // shared global reserve, not a full waiting batch
-		}
-		if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
-			mask |= 2
-		}
-		if w.census[key] && !w.censusRoomLocked(p) {
-			mask |= 4
-		}
-		if w.stopped {
-			mask |= 8
-		}
+		mask = w.limitsLocked(p, key)
 		// Register before unlocking so a freeze cannot race the wait. First-proof
 		// limits count active packets too, so freezing cannot relieve them.
 		if eligible && endpointFull && !firstPressure && p.flow.Protocol == "udp" {
@@ -432,16 +415,69 @@ func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
 	return w.tryAdmit(p, spare, nil)
 }
 
+func (w *packetWorkers) limitsLocked(p packetJob, key string) uint8 {
+	var mask uint8
+	if w.endpointFullForLocked(p) {
+		mask |= 1
+		waiting := len(w.jobs[key])
+		if w.active[key] {
+			waiting -= w.activeBatch[key]
+		}
+		if waiting < MaxAttributionPerEndpoint && !w.firstEligibleLocked(p) {
+			mask |= 16
+		} // shared global reserve, not a full waiting batch
+	}
+	if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
+		mask |= 2
+	}
+	if w.census[key] && !w.censusRoomLocked(p) {
+		mask |= 4
+	}
+	if w.stopped {
+		mask |= 8
+	}
+	return mask
+}
 func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
+	return w.admit(p, spare, refused, false)
+}
+func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate bool) bool {
 	lock := diagnostics.Begin(diagnostics.AdmissionLock)
 	w.mu.Lock()
 	lock.End()
 	key := p.key()
 	q := w.jobs[key]
+	refuse := func() bool {
+		if !immediate {
+			w.mu.Unlock()
+			return false
+		}
+		mask := w.limitsLocked(p, key)
+		if !w.stopped {
+			if mask&1 != 0 {
+				w.endpointRefusals++
+			}
+			if mask&2 != 0 {
+				w.globalRefusals++
+			}
+		}
+		w.mu.Unlock()
+		if w.admissionRejected != nil {
+			w.admissionRejected(mask)
+		}
+		return false
+	}
 	p.firstProof = w.firstEligibleLocked(p)
 	if w.stopped || p.size < 0 || p.size > MaxAttributionBytes || w.endpointFullForLocked(p) {
-		w.mu.Unlock()
-		return false
+		return refuse()
+	}
+	// Once read, an opening cannot take a second grace period or push
+	// another admitted packet out to make room.
+	if immediate && p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing" && (w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes) {
+		if w.handoff.draining(p.id, time.Now()) {
+			w.handoff.refused++
+		}
+		return refuse()
 	}
 	// During a saturated handoff, spend the free headroom immediately.
 	// When completely full, reject this opening rather than stalling the
@@ -450,18 +486,15 @@ func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
 		if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
 			*refused = true
 			w.handoff.refused++
-			w.mu.Unlock()
-			return false
+			return refuse()
 		}
 	} else if spare && w.count >= openingWatermark && w.paceOpeningAdmissionLocked(key, time.Now()) {
-		w.mu.Unlock()
-		return false
+		return refuse()
 	}
 	lane := 0
 	if w.census[key] {
 		if !w.censusRoomLocked(p) {
-			w.mu.Unlock()
-			return false
+			return refuse()
 		}
 		lane = 1
 	}
@@ -470,8 +503,7 @@ func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
 		// Census followers do not compete for general capacity. Only the
 		// callback owns a displaced drop; concurrent submitters cannot accumulate it.
 		if (lane == 1 && !p.firstProof) || w.reject == nil || w.displacing {
-			w.mu.Unlock()
-			return false
+			return refuse()
 		}
 		if p.firstProof {
 			displaced = w.displaceDeniedTailLocked(p, key)
@@ -480,8 +512,7 @@ func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
 			displaced = w.selectDisplacementLocked(p, key, len(q), spare)
 		}
 		if displaced == nil {
-			w.mu.Unlock()
-			return false
+			return refuse()
 		}
 		w.displacing = true
 		w.wg.Add(1) // shutdown must wait for this drop before closing the queue socket
@@ -519,7 +550,7 @@ func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
 	// signalled above runs. Give it one scheduling opportunity on that
 	// transition, without granting another slot or extending any deadline.
 	var handoff time.Time
-	if len(q)+1 == MaxAttributionPerEndpoint && lane == 0 && displaced == nil &&
+	if !immediate && len(q)+1 == MaxAttributionPerEndpoint && lane == 0 && displaced == nil &&
 		w.processBatch != nil && p.flow.Protocol == "udp" && !p.firstProof && !w.active[key] {
 		now := time.Now()
 		if now.Before(p.deadline) && !w.recentlyCompletedLocked(key, now) && w.endpointWaitBudgetLocked(now) > 0 {
@@ -1074,6 +1105,7 @@ func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 		HandoffRecoveries: fmt.Sprint(w.handoff.rounds), HandoffRefusals: fmt.Sprint(w.handoff.refused),
 		AttributionTCP: tcp, AttributionUDP: udp, AttributionPeak: w.peak,
 		OpeningWorkers: w.synWorkers, ReadyEndpoints: len(w.ready[0]) + len(w.ready[1]),
+		ReadPauses: fmt.Sprint(w.readPauses), ReadTotalNS: fmt.Sprint(w.readTotal.Nanoseconds()), ReadMaxNS: fmt.Sprint(w.readMax.Nanoseconds()),
 		AdmissionWaits: fmt.Sprint(w.waits), AdmittedAfterWait: fmt.Sprint(w.afterWait),
 		EndpointRefusals: fmt.Sprint(w.endpointRefusals), GlobalRefusals: fmt.Sprint(w.globalRefusals),
 		FirstProofAdmissions:       fmt.Sprint(w.firstAdmissions),

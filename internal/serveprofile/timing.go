@@ -42,10 +42,11 @@ const (
 	PacketParse
 	AdmissionLock
 	AdmissionBlocked
+	ReceivePause
 	stageCount
 )
 
-var stageNames = [...]string{"socket_census", "holder_census", "process_facts", "full_inspect", "full_resolve", "link_query", "policy_lock_wait", "policy_locked", "policy_evaluate", "verdict", "admission_wait", "callback_to_worker", "worker_batch", "census_service", "census_lane_wait", "callback_to_census_worker", "wine_slot_wait", "wine_session_setup_wait", "wine_lock_wait", "wine_runtime_query", "wine_helper_validation", "wine_image_validation", "wine_final_validation", "queue_callback", "callback_start_interval", "packet_parse", "admission_lock", "admission_blocked"}
+var stageNames = [...]string{"socket_census", "holder_census", "process_facts", "full_inspect", "full_resolve", "link_query", "policy_lock_wait", "policy_locked", "policy_evaluate", "verdict", "admission_wait", "callback_to_worker", "worker_batch", "census_service", "census_lane_wait", "callback_to_census_worker", "wine_slot_wait", "wine_session_setup_wait", "wine_lock_wait", "wine_runtime_query", "wine_helper_validation", "wine_image_validation", "wine_final_validation", "queue_callback", "callback_start_interval", "packet_parse", "admission_lock", "admission_blocked", "receive_pause"}
 
 type Counter uint8
 

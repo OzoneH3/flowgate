@@ -63,6 +63,11 @@ type Gauges struct {
 	// Lifetime counts for this queue generation. Waiting is not a drop.
 	HandoffRecoveries string `json:"handoff_recoveries,omitempty"`
 	HandoffRefusals   string `json:"handoff_refusals,omitempty"`
+	// Pre-read scheduling is distinct from callback admission. Completed
+	// pauses include idle time if there was no subsequent notification.
+	ReadPauses        string `json:"receive_pauses,omitempty"`
+	ReadTotalNS       string `json:"receive_pause_total_ns,omitempty"`
+	ReadMaxNS         string `json:"receive_pause_max_ns,omitempty"`
 	AdmissionWaits    string `json:"admission_waits,omitempty"`
 	AdmittedAfterWait string `json:"admitted_after_wait,omitempty"`
 	EndpointRefusals  string `json:"endpoint_refusals,omitempty"`

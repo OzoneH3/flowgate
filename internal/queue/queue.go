@@ -302,9 +302,23 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		verdictPacket(p.id, false)
 	})
 	workers.enableFirstProofHolding(e.QueuePolicyEpoch)
+	var receiver *receiveSocket
+	submit := workers.submitWait
+	if copyRange == queueHeaderBytes {
+		receiver = &receiveSocket{Conn: nf.Con, ctx: ctx, workers: workers, interrupt: make(chan struct{})}
+		nf.Con = netlink.NewConn(receiver, nf.Con.PID())
+		submit = workers.submitNow
+		if identity.GroupedOpeningsEnabled() {
+			// Let already-charged SYNs share a scan while keeping one worker
+			// outside the normal opening target. The original stall escape remains.
+			workers.mu.Lock()
+			workers.synWidth = AttributionWorkers - 1
+			workers.mu.Unlock()
+		}
+	}
 	if order != nil {
 		port := nf.Con.PID()
-		if os.Getenv("FLOWGATE_EXPERIMENTAL_HANDOFF") == "1" {
+		if receiver != nil || os.Getenv("FLOWGATE_EXPERIMENTAL_HANDOFF") == "1" {
 			order.BindPressure(func(head uint32) bool {
 				if ctx.Err() != nil {
 					return false
@@ -321,7 +335,7 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		defer order.Close()
 	}
 	processor.decisionObserved = workers.noteInitialDecision
-	// Only the single receive callback calls submitWait and reads this mask.
+	// Only the single receive callback calls submit and reads this mask.
 	var lastAdmissionMask uint8
 	workers.admissionRejected = func(mask uint8) {
 		lastAdmissionMask = mask & 31
@@ -399,6 +413,9 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		if a.PacketID == nil {
 			return 0
 		}
+		if receiver != nil {
+			receiver.last = *a.PacketID
+		}
 		if a.Payload != nil && ctx.Err() == nil {
 			packetDirection := direction
 			if direction == "both" {
@@ -466,7 +483,7 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 						selfUpdates.Store(*a.PacketID, update)
 					}
 				}
-				if workers.submitWait(ctx, packetJob{id: *a.PacketID, size: size, flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
+				if submit(ctx, packetJob{id: *a.PacketID, size: size, flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
 					diagnostics.Count(diagnostics.Admitted, 1)
 					return 0
 				}

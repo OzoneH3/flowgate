@@ -18,6 +18,12 @@ import (
 var openingScans openingRounds
 var groupOpenings = os.Getenv("FLOWGATE_EXPERIMENTAL_OPENINGS") == "1"
 
+// GroupedOpeningsEnabled selects scheduling only. Every flow still
+// requires its own live NFQUEUE interface and current namespace.
+func GroupedOpeningsEnabled() bool {
+	return groupOpenings && link("/proc/self/ns/pid") == initialPIDNamespace
+}
+
 type openingRounds struct {
 	mu      sync.Mutex
 	busy    bool
@@ -41,7 +47,7 @@ func queuedOpening(f Flow) bool {
 	if _, ok := f.QueueOutputInterface(); !ok || f.Protocol != "tcp" || f.Direction != "outgoing" || f.Local.Port() == 0 || f.NetNS == "" {
 		return false
 	}
-	return f.NetNS == NetNS() && link("/proc/self/ns/pid") == initialPIDNamespace
+	return f.NetNS == NetNS() && GroupedOpeningsEnabled()
 }
 
 func (r *openingRounds) resolve(f Flow, observe func([]Flow) []Attribution, wait time.Duration) Attribution {
