@@ -10,9 +10,19 @@ import (
 	"strings"
 )
 
-func inspectNative(a identity.Attribution, inspect func(int) (identity.Process, error)) error {
+// The packet resolver also considers wildcard binds and sockets without a
+// peer. They remain competing candidates, but they cannot prove the exact
+// endpoint requested for shaping after disconnect, close or port reuse.
+func exactEndpoint(f identity.Flow, s identity.Socket) bool {
+	return s.Protocol == f.Protocol && s.Local == f.Local && s.Remote == f.Remote && s.NetNS == f.NetNS
+}
+
+func inspectNative(f identity.Flow, a identity.Attribution, inspect func(int) (identity.Process, error)) error {
 	if !a.VisibilityComplete || a.Status != "directly-associated" || len(a.Owners) != 1 || len(a.Sockets) != 1 || a.Application == nil {
 		return fmt.Errorf("unproven or shared socket: %s", a.Status)
+	}
+	if !exactEndpoint(f, a.Sockets[0]) {
+		return fmt.Errorf("socket endpoint changed")
 	}
 	p := a.Owners[0]
 	if p.PID != p.ThreadGroup || p.HolderWitness != "" || p.Application.Kind != "native" || p.Application.Executable != p.Executable || p.Application.Revision != p.ExecutableRevision || identity.RuntimeRuleBlocked(&p.Application) != "" || !identity.LiveRuleable(p.Application) {
@@ -27,8 +37,8 @@ func inspectNative(a identity.Attribution, inspect func(int) (identity.Process, 
 	}
 	return nil
 }
-func unchanged(a, b identity.Attribution) bool {
-	return b.VisibilityComplete && b.Status == "directly-associated" && b.Fingerprint == a.Fingerprint && len(b.Sockets) == 1 && b.Sockets[0].Cookie == a.Sockets[0].Cookie && len(b.Owners) == 1 && b.Application != nil
+func unchanged(f identity.Flow, a, b identity.Attribution) bool {
+	return b.VisibilityComplete && b.Status == "directly-associated" && b.Fingerprint == a.Fingerprint && len(b.Sockets) == 1 && exactEndpoint(f, b.Sockets[0]) && b.Sockets[0].Cookie == a.Sockets[0].Cookie && len(b.Owners) == 1 && b.Application != nil
 }
 
 // Within one immutable batch, sockets held by the same leader share
@@ -80,24 +90,7 @@ func serveProof(in io.Reader, out io.Writer) error {
 			f.NetNS = ns
 			flows[i] = f
 		}
-		first := identity.ResolveShapingBatch(flows)
-		results := make([]any, len(flows))
-		inspect := batchInspector(identity.Inspect)
-		for i, a := range first {
-			if e := inspectNative(a, inspect); e != nil {
-				results[i] = map[string]string{"error": e.Error()}
-			}
-		}
-		for i, b := range identity.ResolveShapingBatch(flows) {
-			if results[i] != nil {
-				continue
-			}
-			if !unchanged(first[i], b) {
-				results[i] = map[string]string{"error": "socket evidence changed"}
-				continue
-			}
-			results[i] = map[string]any{"socket": b.Sockets[0], "app": fmt.Sprint(b.Owners[0].UID) + ":" + b.Application.Key}
-		}
+		results := proveBatch(flows, identity.ResolveShapingBatch, identity.Inspect)
 		answer, err := json.Marshal(results)
 		if err != nil || len(answer) > 1<<20 {
 			return fmt.Errorf("proof output bound")
@@ -107,4 +100,26 @@ func serveProof(in io.Reader, out io.Writer) error {
 		}
 	}
 	return scan.Err()
+}
+
+func proveBatch(flows []identity.Flow, resolve func([]identity.Flow) []identity.Attribution, read func(int) (identity.Process, error)) []any {
+	first := resolve(flows)
+	results := make([]any, len(flows))
+	inspect := batchInspector(read)
+	for i, a := range first {
+		if e := inspectNative(flows[i], a, inspect); e != nil {
+			results[i] = map[string]string{"error": e.Error()}
+		}
+	}
+	for i, b := range resolve(flows) {
+		if results[i] != nil {
+			continue
+		}
+		if !unchanged(flows[i], first[i], b) {
+			results[i] = map[string]string{"error": "socket evidence changed"}
+			continue
+		}
+		results[i] = map[string]any{"socket": b.Sockets[0], "app": fmt.Sprint(b.Owners[0].UID) + ":" + b.Application.Key}
+	}
+	return results
 }

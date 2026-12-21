@@ -43,11 +43,11 @@ func main() {
 		}
 		f.NetNS = identity.NetNS()
 		a := identity.Resolve(f)
-		if err := inspectNative(a, identity.Inspect); err != nil {
+		if err := inspectNative(f, a, identity.Inspect); err != nil {
 			fail(err)
 		}
 		b := identity.Resolve(f)
-		if !unchanged(a, b) {
+		if !unchanged(f, a, b) {
 			fail(fmt.Errorf("socket evidence changed"))
 		}
 		out = b
