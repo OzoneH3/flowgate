@@ -76,6 +76,43 @@ func TestRosterAndTrailerGuest(t *testing.T) {
 			t.Fatal("observer excluded")
 		}
 	}
+	// The Go test process has multiple threads and cannot supply a
+	// singleton witness. Leave both targets with distinct live leaders.
+	otherFD, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherFile := os.NewFile(uintptr(otherFD), "second")
+	defer otherFile.Close()
+	second := exec.Command("/bin/cat")
+	second.ExtraFiles = []*os.File{otherFile}
+	input, err := second.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { input.Close(); second.Wait() }()
+	var other unix.Stat_t
+	if err := unix.Fstat(otherFD, &other); err != nil {
+		t.Fatal(err)
+	}
+	otherFile.Close()
+	targets := []uint64{st.Ino, other.Ino}
+	m, err := r.ExcludeSet(targets, 16384, MaxCensusFDs, until)
+	if err != nil || len(m) == 0 {
+		t.Fatal("two-target inventory", err)
+	}
+	for _, pid := range []int{os.Getpid(), child.Process.Pid, second.Process.Pid} {
+		if _, ok := m[pid]; ok {
+			t.Fatal("excluded matching group", pid)
+		}
+	}
+	targets[1] += 1 << 32
+	if m, err := r.ExcludeSet(targets, 16384, MaxCensusFDs, until); err == nil || m != nil {
+		t.Fatal("partial target coverage")
+	}
 	for _, change := range []bool{false, true} {
 		err := r.iterate(unix.Gettid(), false, false, until, func(f io.Reader, b *readBuffer) error {
 			n, err := f.Read(b[:])

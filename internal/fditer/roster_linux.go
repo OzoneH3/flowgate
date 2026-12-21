@@ -136,8 +136,21 @@ func (b *readBuffer) inventory(f io.Reader, limit int, until time.Time, prior ma
 // traversal, bracketed by independent task observations. A matching row
 // disqualifies the whole table. Never publish any map on a stream error.
 func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int]Singleton, error) {
-	if inode == 0 || fds <= 0 || fds > MaxCensusFDs {
+	return r.ExcludeSet([]uint64{inode}, tasks, fds, until)
+}
+
+// ExcludeSet requires a positive witness for every requested inode in
+// this traversal. A group matching any one must undergo full inspection.
+// The input is immutable for this call and no evidence survives a failure.
+func (r *Reader) ExcludeSet(inodes []uint64, tasks, fds int, until time.Time) (map[int]Singleton, error) {
+	if len(inodes) == 0 || len(inodes) > 8 || fds <= 0 || fds > MaxCensusFDs {
 		return nil, ErrBudget
+	}
+	var seen uint16
+	for _, inode := range inodes {
+		if inode == 0 {
+			return nil, ErrBudget
+		}
 	}
 	a, err := r.Roster(tasks, until)
 	if err != nil {
@@ -167,7 +180,11 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 				last = id
 				current = a[id]
 			}
-			if row.Inode == inode {
+			for i, inode := range inodes {
+				if row.Inode != inode {
+					continue
+				}
+				seen |= 1 << i
 				// A private worker may not even have existed at either
 				// bookend. Its file tag alone does not say which leader
 				// to disqualify. Discard the entire optimization.
@@ -185,7 +202,7 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 		return nil, err
 	}
 	flush()
-	if !seenSelf || uncertain || len(matches) == 0 {
+	if !seenSelf || uncertain || seen != (1<<len(inodes))-1 {
 		return nil, fmt.Errorf("unconfirmed bulk observation")
 	}
 	err = r.iterate(0, false, true, until, func(f io.Reader, b *readBuffer) error {

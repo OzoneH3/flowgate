@@ -42,3 +42,11 @@ func TestGlobalRejectsDecreasingTable(t *testing.T) {
 		t.Fatal("accepted reversed task IDs")
 	}
 }
+
+func TestExcludeSetRequiresBoundedInodes(t *testing.T) {
+	for _, inodes := range [][]uint64{nil, {1, 0}, {1, 2, 3, 4, 5, 6, 7, 8, 9}} {
+		if m, err := new(Reader).ExcludeSet(inodes, 1, 1, time.Now().Add(time.Second)); err != ErrBudget || m != nil {
+			t.Fatal("invalid targets", inodes, err)
+		}
+	}
+}
