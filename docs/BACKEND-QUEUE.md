@@ -148,3 +148,128 @@ second pass remains essential. Streaming reduces allocation in a proof
 operation. It provides no
 authority over a subsequent socket generation, no guaranteed first-byte
 classification and no renewable [Windows UDP proof](WINE-UDP-SHAPING.md).
+
+## Phase 6 development gates
+
+Both switches default to off. Use disposable guests. Each can be selected
+independently. The distribution still uses Phase 4 admission.
+
+| Setting at launch | Effective behavior |
+| --- | --- |
+| `FLOWGATE_EXPERIMENTAL_RECEIVER=1` | Header copies, capacity check before the next netlink read, one immediate admission attempt per callback, and routed handoff pressure feedback even if the Phase 5 variable is unset. |
+| `FLOWGATE_EXPERIMENTAL_OPENINGS=1` | Initial PID namespace only. Eligible outgoing queued TCP lookups can share fresh raw discovery. Other cases use independent resolution. |
+| Both | In the initial namespace the ordinary SYN dispatch target becomes seven of eight general workers. The existing stall escape, endpoint, census and aggregate limits still apply. In a nested PID namespace only the receiver changes. |
+
+### Reception and lifecycle
+
+```text
+128 retained kernel packets at most, including unread notifications
+    |
+    +-- before read, no job or reservation
+    |       |
+    |       +-- capacity hint, pressure, stop or timer -> reevaluate or exit
+    v
+read -> validate prefix and length -> order ledger -> one admission attempt
+    |                                                      |
+    +-- malformed or refused -> Drop                        v
+                                   charged endpoint FIFO -> worker
+                                            |                  |
+                                            |           fresh evidence
+                                            |                  |
+                                      displacement          policy
+                                            |                  |
+                                           Drop         guard or Ask
+```
+
+The existing publication and cancellation paths above still apply. A
+queued worker job counts against both packet and byte budgets until its
+charge is released. Neither a read pause nor a pending group owns an
+extra job. Callback-local metadata lives only for the current submission.
+An unread notification remains in the original socket buffer. Every
+message returned by a read must pass admission individually. A malformed
+notification without a packet ID supplies no target for a verdict.
+Unresolved kernel work remains subject to teardown.
+
+The receiver checks count, byte headroom and the existing opening
+watermark under the scheduler mutex. A coalesced wake conveys no credit.
+The receiver rechecks the predicate, with a single 20 ms timer per read
+pause. Handoff pressure can end the pause even when all workers are busy.
+No delay is added to a packet's authorization deadline. Scheduling can
+still overshoot a timer. Reading can stall behind earlier TCP traffic
+in the kernel FIFO. Lock acquisition, validation and refusal publication
+can also take time. Zero callback admission waits alone cannot establish
+independent reception or successful delivery.
+
+The socket adapter preserves the netlink port ID. In the pinned libraries,
+receive and verdict sends may hold concurrent read locks. Keep exclusive
+`Execute` calls outside the serving loop. A pending writer could otherwise
+stall new verdict sends while reception waits for capacity. Recheck this
+on dependency upgrades. Cancellation, worker stop, the library's past
+read deadline and close all interrupt the pause.
+
+The copy range is 80 bytes, enough for the supported IPv4 options and
+fixed TCP header or supported IPv6 transport headers. Unsupported headers
+stay unsupported. Linux supplies the original packet length in
+[`NFQA_CAP_LEN`](https://github.com/torvalds/linux/blob/master/net/netfilter/nfnetlink_queue.c).
+The receiver charges the original packet size and rejects inconsistent
+length evidence. Only metadata verdicts are safe with prefix copies.
+Never send the prefix back as replacement packet data.
+
+### Grouped TCP discovery
+
+```text
+charged worker -> solo leader or wait behind an active scan
+                                     |
+                       freeze up to eight live callers
+                                     |
+                 all TCP states, both families, union of ports
+                                     |
+                   current holder inventory and rechecks
+                                     |
+                         fresh closing socket dump
+                                     |
+              per-flow attribution -> separate policy and guard
+```
+
+Membership freezes before the first observation. A waiting worker can
+withdraw after 20 ms only if the next leader has yet to claim it. A
+claimed worker waits for the synchronous scan. No new goroutines or
+permission cache are involved. A solitary caller takes the solo path.
+A worker retains its own original endpoint, eligibility and deadline.
+
+The filter uses the local port alone. Linux
+[validates jumps along the yes chain](https://codebrowser.dev/linux/linux/net/ipv4/inet_diag.c.html#630).
+A successful comparison reaches an unconditional jump. A miss reaches
+the next comparison or falls past the program. Tests must inspect the
+direct dump because comparing final owners alone can hide a rejected
+filter. The kernel still traverses population-dependent tables.
+
+Bulk exclusions require positive witnesses for every target, singleton
+task inventories bracketing the file walk, and the ordinary visibility
+and generation checks. A file tag alone cannot associate a transient
+private worker with the correct leader. An uncertain witness invalidates
+the shortcut for the entire observation. The complete reader remains
+available. No opening evidence becomes a bandwidth binding.
+
+### Interpreting the counters
+
+The receiver gauges `receive_pauses`, `receive_pause_total_ns` and
+`receive_pause_max_ns` are per-session cumulative decimal strings for
+timed pauses before reads. The profile separates `receive_pause` from
+callback admission. Gaps include quiet periods.
+
+The optional fields below live in `holder_enumeration`. They are
+process-lifetime counts with independent atomic reads. Zero fields are
+omitted. Verify the binary version first. Older versions can omit the
+entire capability.
+
+| Fields | Meaning |
+| --- | --- |
+| `opening_groups`, `opening_members` | Started multi-member groups and total included callers. Solo lookups and withdrawals are outside these counters. |
+| `opening_filtered` | Successful decoded filtered dumps, including closing passes. An early return can omit the second pass. |
+| `opening_invalid`, `opening_unsupported`, `opening_capacity` | Full-discovery fallback attempts due to EINVAL, unsupported operations or census capacity. These say nothing about fallback success. |
+
+Other diagnostic and decoding errors can end a group without increasing
+these dump counts. The fields cannot reconstruct every attempt. For a
+quiescent comparison expect at most two filtered dumps per started group.
+Record actual activity and reader fallbacks alongside the selected gates.

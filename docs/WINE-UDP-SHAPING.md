@@ -70,3 +70,28 @@ a busy controller that can now finish more renewal rounds. Compare both
 metrics and remaining lease margin before considering deployment. It
 does not change cadence, extend a lease, identify UDP handle owners or
 supply firewall permission.
+
+## Phase 6 capability review
+
+The reviewed [Wine socket server](https://github.com/wine-mirror/wine/blob/master/server/sock.c)
+and [Valve Wine socket server](https://github.com/ValveSoftware/wine/blob/bleeding-edge/server/sock.c)
+both walk socket handles for UDP endpoint enumeration. The exported
+[server protocol](https://github.com/wine-mirror/wine/blob/master/server/protocol.def)
+describes the local endpoint and owner. No current kernel socket
+generation is present in that row. The separate handle inventory cannot
+supply a verified join across two changing inventories. Acquiring a
+descriptor through a duplicated handle would introduce another holder
+and would still require complete, generation-checked enumeration of
+all other holders. The private server protocol also varies across
+runtime builds.
+
+A future runtime provider would need a versioned, read-only snapshot
+that joins every live handle to a specific socket object, reports the
+runtime and process generations, and detects concurrent handle transfer
+or incomplete enumeration. FlowGate would need to verify that object
+against current Linux socket and holder evidence, repeat the observations
+at renewal, and invalidate on any lost prerequisite. Unconnected sockets
+would additionally need independent destination and reply scope.
+Connected sockets, single-handle cases, shared handles and additional
+prefixes all retain the same Unsupported result for renewable UDP today.
+This assessment does not qualify any commercial game or untested runtime.
