@@ -113,7 +113,7 @@ type holderProc struct {
 	readFailures    map[string]*DescriptorReadFailure
 	refusedTables   map[string]refusedTable
 	iterator        *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
-	bulkInode       uint64         // one socket within one Resolve
+	bulkInodes      []uint64       // immutable targets of this census
 	doubleInventory bool
 	groups          func() ([]int, error)
 	tasks           func(tgid, max int) ([]int, error)
@@ -211,7 +211,7 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 	perSocket := map[string]int{}
 	excluded := p.bulkExclusions(lim, budget, len(groups))
 	if len(excluded) == 0 {
-		c.src.bulkInode = 0
+		c.src.bulkInodes = nil
 	}
 	screened := p.screenInventoryGroups(groups, excluded, lim, budget)
 	for i, tgid := range groups {

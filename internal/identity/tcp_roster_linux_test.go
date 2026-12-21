@@ -120,7 +120,7 @@ input()`)
 	scan := func(bulk bool) HolderCensus {
 		p := procHolders()
 		if bulk {
-			p.bulkInode = inode
+			p.bulkInodes = []uint64{inode}
 			p.doubleInventory = true
 		}
 		c := p.census(want, defaultHolderLimits)

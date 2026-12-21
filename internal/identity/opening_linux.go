@@ -1,0 +1,186 @@
+package identity
+
+import (
+	"encoding/binary"
+	"errors"
+	diagnostics "flowgate/internal/serveprofile"
+	"os"
+	"slices"
+	"sync"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// Only live queue callers may rendezvous. No packet, decision or result is
+// indexed for later use. A waiting caller still occupies its original worker,
+// endpoint and packet slot. A slow predecessor cannot hold the next round.
+var openingScans openingRounds
+var groupOpenings = os.Getenv("FLOWGATE_EXPERIMENTAL_OPENINGS") == "1"
+
+type openingRounds struct {
+	mu      sync.Mutex
+	busy    bool
+	pending []*openingCall
+}
+
+type openingCall struct {
+	flow   Flow
+	turn   chan []*openingCall
+	result Attribution
+}
+
+func Resolve(f Flow) Attribution {
+	if groupOpenings && queuedOpening(f) {
+		return openingScans.resolve(f, resolveOpenings, 6*time.Millisecond)
+	}
+	return resolveOne(f)
+}
+
+func queuedOpening(f Flow) bool {
+	if _, ok := f.QueueOutputInterface(); !ok || f.Protocol != "tcp" || f.Direction != "outgoing" || f.Local.Port() == 0 || f.NetNS == "" {
+		return false
+	}
+	return f.NetNS == NetNS() && link("/proc/self/ns/pid") == initialPIDNamespace
+}
+
+func (r *openingRounds) resolve(f Flow, observe func([]Flow) []Attribution, wait time.Duration) Attribution {
+	me := &openingCall{flow: f}
+	calls := []*openingCall{me}
+	r.mu.Lock()
+	if r.busy {
+		if len(r.pending) >= MaxResolveBatch || len(r.pending) > 0 && r.pending[0].flow.NetNS != f.NetNS {
+			r.mu.Unlock()
+			return resolveOne(f)
+		}
+		me.turn = make(chan []*openingCall, 1)
+		r.pending = append(r.pending, me)
+		r.mu.Unlock()
+		timer := time.NewTimer(wait)
+		select {
+		case calls = <-me.turn:
+			timer.Stop()
+		case <-timer.C:
+			// Only a still-unclaimed call can withdraw. Once frozen the
+			// observation replaces this worker's usual synchronous scan.
+			r.mu.Lock()
+			i := slices.Index(r.pending, me)
+			if i >= 0 {
+				r.pending = slices.Delete(r.pending, i, i+1)
+			}
+			r.mu.Unlock()
+			if i >= 0 {
+				return resolveOne(f)
+			}
+			calls = <-me.turn
+		}
+		if calls == nil {
+			return me.result
+		}
+	} else {
+		r.busy = true
+		r.mu.Unlock()
+	}
+
+	defer r.finish(calls)
+	flows := make([]Flow, len(calls))
+	for i, p := range calls {
+		flows[i] = p.flow
+	}
+	results := observe(flows)
+	for i, p := range calls {
+		p.result = results[i]
+	}
+	return me.result
+}
+
+func (r *openingRounds) finish(calls []*openingCall) {
+	r.mu.Lock()
+	if len(r.pending) > 0 {
+		// Freeze all membership before the next leader starts either dump.
+		group := r.pending
+		r.pending = nil
+		group[0].turn <- group
+	} else {
+		r.busy = false
+	}
+	r.mu.Unlock()
+	for _, p := range calls[1:] {
+		close(p.turn)
+	}
+}
+
+func resolveOpenings(flows []Flow) []Attribution {
+	if len(flows) == 1 {
+		return []Attribution{resolveOne(flows[0])}
+	}
+	req := openingRequest(flows)
+	return observeGroup(flows, MaxResolveBatch, func() ([]Socket, error) {
+		defer diagnostics.Begin(diagnostics.SocketCensus).End()
+		msgs, err := readDiag(req, tcpDiagGetSock, 3*1024*1024/72, nil)
+		if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, ErrSocketCensusCapacity) {
+			return Sockets()
+		}
+		if err != nil {
+			return nil, err
+		}
+		rows, err := appendSocketRows(nil, msgs, unix.AF_UNSPEC, unix.IPPROTO_TCP, 0, nil)
+		if err != nil {
+			return nil, err
+		}
+		slices.SortStableFunc(rows, func(a, b Socket) int { return int(a.Family) - int(b.Family) })
+		return rows, nil
+	}, true)
+}
+
+// OR of local ports only. The common request covers both families and all
+// states. Every true branch jumps to the end and only the last miss rejects.
+// The caller bounds this to eight operations, so the byte jump cannot wrap.
+func openingRequest(flows []Flow) []byte {
+	req := append(tcpPortRequest(0), make([]byte, 4+8*len(flows))...)
+	binary.NativeEndian.PutUint16(req[60:], uint16(len(req)-60))
+	binary.NativeEndian.PutUint16(req[62:], 1) // INET_DIAG_REQ_BYTECODE
+	for i, f := range flows {
+		op := req[64+8*i:]
+		op[0], op[1] = 11, byte(len(op)) // INET_DIAG_BC_S_EQ
+		no := uint16(8)
+		if len(op) == 8 {
+			no = 12
+		}
+		binary.NativeEndian.PutUint16(op[2:], no)
+		binary.NativeEndian.PutUint16(op[6:], f.Local.Port())
+	}
+	return req
+}
+
+// No names, group witnesses or application keys are inferred from the
+// union. Only the complete set of wanted inodes can select the fast reader.
+func openingHolders(wanted map[string]bool) (HolderCensus, holderIdentities) {
+	if len(wanted) == 0 || len(wanted) > MaxResolveBatch {
+		return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
+	}
+	targets := make([]uint64, 0, len(wanted))
+	for k, v := range wanted {
+		inode, _ := singleIteratorTarget(map[string]bool{k: v})
+		if inode == 0 {
+			return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
+		}
+		targets = append(targets, inode)
+	}
+	return resolveInventory(wanted, targets, true)
+}
+
+func privateOwner(p Process) Process {
+	p.Provenance = cloneProvenance(p.Provenance)
+	p.Application.Evidence = slices.Clone(p.Application.Evidence)
+	if v := p.Application.AppImage; v != nil {
+		c := *v
+		p.Application.AppImage = &c
+	}
+	if v := p.Application.Hosted; v != nil {
+		c := *v
+		c.Chain = slices.Clone(c.Chain)
+		p.Application.Hosted = &c
+	}
+	return p
+}

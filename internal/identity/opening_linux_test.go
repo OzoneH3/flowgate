@@ -1,0 +1,173 @@
+package identity
+
+import (
+	"errors"
+	"net"
+	"os"
+	"reflect"
+	"runtime"
+	"testing"
+	"time"
+)
+
+func TestOpeningFreeze(t *testing.T) {
+	var r openingRounds
+	entered := make(chan []Flow)
+	next := make(chan struct{})
+	result := make(chan string, 4)
+	observe := func(fs []Flow) []Attribution {
+		entered <- fs
+		<-next
+		out := make([]Attribution, len(fs))
+		for i, f := range fs {
+			out[i].Reason = f.Local.String()
+		}
+		return out
+	}
+	send := func(addr string) {
+		f := batchFlow("tcp", addr, "192.0.2.1:443")
+		go func() { result <- r.resolve(f, observe, time.Minute).Reason }()
+	}
+	wait := func(n int) {
+		until := time.Now().Add(time.Second)
+		for {
+			r.mu.Lock()
+			k := len(r.pending)
+			r.mu.Unlock()
+			if n == k {
+				return
+			}
+			if time.Now().After(until) {
+				t.Fatalf("pending %d want %d", k, n)
+			}
+			runtime.Gosched()
+		}
+	}
+	send("192.0.2.2:1")
+	if g := <-entered; len(g) != 1 {
+		t.Fatal(g)
+	}
+	send("192.0.2.2:2")
+	wait(1)
+	send("192.0.2.2:3")
+	wait(2)
+	next <- struct{}{}
+	if g := <-entered; len(g) != 2 || g[0].Local.Port() != 2 || g[1].Local.Port() != 3 {
+		t.Fatal(g)
+	}
+	send("192.0.2.2:4")
+	wait(1)
+	next <- struct{}{}
+	if g := <-entered; len(g) != 1 || g[0].Local.Port() != 4 {
+		t.Fatal(g)
+	}
+	next <- struct{}{}
+	seen := map[string]bool{}
+	for range 4 {
+		a := <-result
+		if seen[a] || a == "" {
+			t.Fatal(a)
+		}
+		seen[a] = true
+	}
+	wait(0)
+}
+
+func TestOpeningWithdrawBeforeFreeze(t *testing.T) {
+	r := openingRounds{busy: true}
+	f := Flow{NetNS: "foreign"}
+	a := r.resolve(f, nil, 0)
+	if a.ReasonCode != ReasonNamespaceMismatch || len(r.pending) != 0 {
+		t.Fatal(a)
+	}
+}
+
+func TestOpeningBookends(t *testing.T) {
+	batchHolderModel(t)
+	rows := batchSockets()[:2]
+	fs := []Flow{batchFlow("tcp", rows[0].Local.String(), rows[0].Remote.String()), batchFlow("tcp", rows[1].Local.String(), rows[1].Remote.String())}
+	for _, fail := range []bool{false, true} {
+		n := 0
+		a := observeGroup(fs, MaxResolveBatch, func() ([]Socket, error) {
+			n++
+			if n == 2 {
+				if fail {
+					return nil, errors.New("interrupted")
+				}
+				copyRows := append([]Socket(nil), rows...)
+				copyRows[0].Cookie = "replaced"
+				return copyRows, nil
+			}
+			return rows, nil
+		}, true)
+		if n != 2 || a[0].Application != nil || a[1].Application != nil {
+			t.Fatal(n, a)
+		}
+		if fail {
+			if a[0].ReasonCode != ReasonSocketCensusUnavailable || a[1].ReasonCode != ReasonSocketCensusUnavailable {
+				t.Fatal(a)
+			}
+		} else if a[0].ReasonCode != ReasonSocketChanged || a[1].ReasonCode == ReasonSocketChanged {
+			t.Fatal(a)
+		}
+	}
+}
+
+func TestOpeningOwnerIsolation(t *testing.T) {
+	p := Process{Provenance: &Provenance{}, Application: Application{Evidence: []string{"a"}, Hosted: &Hosted{Chain: []HostedStep{{PID: 1}}}, AppImage: &AppImageIdentity{verified: true}}}
+	q := privateOwner(p)
+	q.Application.Evidence[0] = "b"
+	q.Application.Hosted.Chain[0].PID = 2
+	q.Application.AppImage.verified = false
+	if p.Provenance == q.Provenance || p.Application.Evidence[0] != "a" || p.Application.Hosted.Chain[0].PID != 1 || !p.Application.AppImage.verified {
+		t.Fatal("owner evidence aliased")
+	}
+}
+
+// Each solo reference uses its own pair of dumps. Exercise all eight
+// bytecode jumps on real dual-family sockets in an isolated network.
+func TestOpeningGuestDifferential(t *testing.T) {
+	if os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
+		t.Skip("guest only")
+	}
+	if NetNS() == os.Getenv("FLOWGATE_PARENT_NETNS") || os.Getenv("FLOWGATE_PARENT_NETNS") == "" {
+		t.Fatal("need isolated network")
+	}
+	stop, err := EnableHolderIterator(os.Getenv("FLOWGATE_ITERATOR_TEST_HELPER"), os.Getenv("IT_SHA"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	var fs []Flow
+	for i := range MaxResolveBatch {
+		addr := "127.0.0.1:0"
+		if i%2 != 0 {
+			addr = "[::1]:0"
+		}
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		c, err := net.Dial("tcp", l.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		peer, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close()
+		fs = append(fs, WithQueueOutputInterface(batchFlow("tcp", c.LocalAddr().String(), c.RemoteAddr().String()), 1))
+	}
+	for _, n := range []int{2, 4, 8} {
+		out := resolveOpenings(fs[:n])
+		for i, a := range out {
+			ref := resolveOne(fs[i])
+			if !a.VisibilityComplete || len(a.Sockets) != 1 || len(a.Owners) != 1 || a.Owners[0].PID != os.Getpid() || a.ReasonCode != ref.ReasonCode || a.Fingerprint != ref.Fingerprint || !reflect.DeepEqual(a.Application, ref.Application) {
+				t.Fatalf("item %d/%d grouped %s %v %v solo %s %v %v", i, n, a.ReasonCode, a.diagnosticIssues, a.Sockets, ref.ReasonCode, ref.diagnosticIssues, ref.Sockets)
+			}
+		}
+	}
+}

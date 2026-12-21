@@ -82,6 +82,12 @@ func shapingDump(flows []Flow) func() ([]Socket, error) {
 }
 
 func resolveGroup(flows []Flow, limit int, dump func() ([]Socket, error)) []Attribution {
+	return observeGroup(flows, limit, dump, false)
+}
+
+// The packet caller supplies a frozen set of independently charged
+// requests. It never consumes a discovery or shaping result.
+func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), opening bool) []Attribution {
 	out := make([]Attribution, len(flows))
 	for i := range out {
 		out[i] = Attribution{Status: "unidentified", Reason: "no visible matching socket", ReasonCode: ReasonNoSocketObserved}
@@ -112,6 +118,17 @@ func resolveGroup(flows []Flow, limit int, dump func() ([]Socket, error)) []Attr
 		return out
 	}
 	sockets, e := dump()
+	if opening && !begin.IsZero() {
+		end := diagnostics.ObservationTime()
+		defer func() {
+			done := diagnostics.ObservationTime()
+			for i := range out {
+				out[i].diagnosticBegin = begin
+				out[i].diagnosticDumpEnd = end
+				out[i].diagnosticEnd = done
+			}
+		}()
+	}
 	if e != nil {
 		for _, i := range local {
 			out[i].setReason(ReasonSocketCensusUnavailable, "socket diagnostics unavailable: "+e.Error())
@@ -140,7 +157,13 @@ func resolveGroup(flows []Flow, limit int, dump func() ([]Socket, error)) []Attr
 	if len(pending) == 0 {
 		return out
 	}
-	census, resolved := resolveHolderIdentities(union, inspectWithProvenance, nil)
+	var census HolderCensus
+	var resolved holderIdentities
+	if opening {
+		census, resolved = openingHolders(union)
+	} else {
+		census, resolved = resolveHolderIdentities(union, inspectWithProvenance, nil)
+	}
 	// Owners are evidence recorded per flow BEFORE the recheck, restricted to that
 	// flow's sockets, exactly as Resolve does for its single flow.
 	covered := make([]int, len(flows))
@@ -154,9 +177,46 @@ func resolveGroup(flows []Flow, limit int, dump func() ([]Socket, error)) []Attr
 		out[i].recordDescriptorReadFailure(census)
 		out[i].diagnosticIssues = resolved.Issues
 		covered[i] = collectOwners(&out[i], wanted[i], mine)
+		if opening {
+			a := &out[i]
+			if d := a.DescriptorReadFailure; d != nil {
+				copy := *d
+				if d.candidate != nil {
+					v := *d.candidate
+					copy.candidate = &v
+				}
+				a.DescriptorReadFailure = &copy
+			}
+			if !begin.IsZero() {
+				a.diagnosticHolderAttempts = resolved.diagnosticAttempts
+				a.diagnosticFirstIssues = resolved.diagnosticFirstIssues
+				a.diagnosticSocketIssues = resolved.SocketIssues
+			}
+			for j, p := range a.Owners {
+				a.Owners[j] = privateOwner(p)
+			}
+			for j, s := range a.Sockets {
+				if s.Counters != nil {
+					v := *s.Counters
+					a.Sockets[j].Counters = &v
+				}
+				if s.V6Only != nil {
+					v := *s.V6Only
+					a.Sockets[j].V6Only = &v
+				}
+			}
+			a.diagnosticIssues = append([]string(nil), resolved.Issues...)
+		}
 	}
+	recheck := diagnostics.ObservationTime()
 	again, err := dump()
+	finish := diagnostics.ObservationTime()
 	for _, i := range pending {
+		if opening && !begin.IsZero() {
+			out[i].diagnosticRecheckBegin = recheck
+			out[i].diagnosticRecheckEnd = finish
+			out[i].diagnosticRecheck = receivers(again, flows[i])
+		}
 		if err != nil {
 			out[i].setReason(ReasonSocketCensusUnavailable, "socket recheck unavailable")
 			continue

@@ -333,7 +333,7 @@ func inspectWithProvenance(pid int) (Process, error) {
 	return p, err
 }
 
-func Resolve(f Flow) (result Attribution) {
+func resolveOne(f Flow) (result Attribution) {
 	begin := diagnostics.ObservationTime()
 	defer func() { result.diagnosticBegin = begin; result.diagnosticEnd = diagnostics.ObservationTime() }()
 	defer diagnostics.Begin(diagnostics.FullResolve).End()

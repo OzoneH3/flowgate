@@ -62,11 +62,14 @@ func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (Holde
 	if inode == 0 || holderIterator.Load() == nil {
 		return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
 	}
+	return resolveInventory(wanted, []uint64{inode}, doubleInventory)
+}
+func resolveInventory(wanted map[string]bool, targets []uint64, doubleInventory bool) (HolderCensus, holderIdentities) {
 	p := holderSource(wanted)
 	// The file program tags rows with initial namespace task IDs. Nested
 	// namespaces can still use per-TID iteration, never this correlation.
 	if p.iterator != nil && p.iterator.HasRoster() && link("/proc/self/ns/pid") == initialPIDNamespace {
-		p.bulkInode = inode
+		p.bulkInodes = targets
 		p.doubleInventory = doubleInventory
 	}
 	lim := defaultHolderLimits
@@ -81,10 +84,10 @@ func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int
 	if p.doubleInventory && groups < 64 {
 		return nil
 	}
-	if p.bulkInode == 0 || p.iterator == nil || p.late() {
+	if len(p.bulkInodes) == 0 || p.iterator == nil || p.late() {
 		return nil
 	}
-	m, err := p.iterator.Exclude(p.bulkInode, lim.Tasks-b.tasks, lim.FDs-b.fds, b.deadline)
+	m, err := p.iterator.ExcludeSet(p.bulkInodes, lim.Tasks-b.tasks, lim.FDs-b.fds, b.deadline)
 	if err != nil {
 		bulkFailures.Add(1)
 		return nil
@@ -125,7 +128,7 @@ func chargeNegative(s fditer.Singleton, b *holderBudget) *holderGroup {
 }
 
 func (c HolderCensus) recheckRoster() map[int]fditer.Singleton {
-	if c.src.bulkInode == 0 || c.src.iterator == nil {
+	if len(c.src.bulkInodes) == 0 || c.src.iterator == nil {
 		return nil
 	}
 	var m map[int]fditer.Singleton
@@ -133,7 +136,7 @@ func (c HolderCensus) recheckRoster() map[int]fditer.Singleton {
 	if c.src.doubleInventory {
 		// A leader can acquire a descriptor without changing generation.
 		// Demand a second complete negative, or re-scan the group normally.
-		m, err = c.src.iterator.Exclude(c.src.bulkInode, c.lim.Tasks, c.lim.FDs, c.deadline)
+		m, err = c.src.iterator.ExcludeSet(c.src.bulkInodes, c.lim.Tasks, c.lim.FDs, c.deadline)
 	} else {
 		m, err = c.src.iterator.Roster(c.lim.Tasks, c.deadline)
 	}
