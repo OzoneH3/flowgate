@@ -62,17 +62,22 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", source))
     own = int.from_bytes(s.getsockopt(socket.SOL_SOCKET, cookie_opt, 8), sys.byteorder)
-    try:
-        sent = s.sendto(b"foreign", ("127.0.0.1", dest))
-        assert sent == 7
-    except PermissionError as e:
-        if e.errno != errno.EPERM:
-            raise
+    def probe(payload):
+        try:
+            sent = s.sendto(payload, ("127.0.0.1", dest))
+            assert sent == len(payload)
+        except PermissionError as e:
+            if e.errno != errno.EPERM:
+                raise
+    probe(b"foreign")
     print(own, flush=True)
     if input() != "granted":
         raise RuntimeError("missing grant")
     sent = s.sendto(b"own-grant", ("127.0.0.1", dest))
     assert sent == 9
+    if input() != "revoked":
+        raise RuntimeError("missing revocation")
+    probe(b"revoked")
 `
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -119,9 +124,6 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
 	if _, err := fmt.Fprintln(toChild, "granted"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err != nil {
-		t.Fatal(err)
-	}
 	if err := receiver.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +133,19 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
 	if err := store.Forget(key); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := fmt.Fprintln(toChild, "revoked"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := receiver.ReadFromUDP(data[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("after foreign grant removal got %q, %v", data[:n], err)
+	}
+	t.Log("same foreign socket blocked, granted, then blocked after removal")
 }
 
 func testConnectionReceiver(t *testing.T, otherUser bool) {
