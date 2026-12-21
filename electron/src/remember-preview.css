@@ -84,3 +84,27 @@
   font-size: inherit;
   color: var(--cyan, var(--accent));
 }
+
+#retainedReview {
+  box-sizing: border-box;
+  width: min(510px, 94vw);
+  max-height: 93vh;
+  padding: 14px;
+  color: var(--text);
+  background: var(--surface, #142023);
+  border: 1px solid var(--line, #34474b);
+  border-radius: 6px;
+  font-size: 14px;
+}
+#retainedReview[open] { display: flex; flex-direction: column; gap: 8px; }
+#retainedReview::backdrop { background: #020909bb; }
+#retainedReview > strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+#retainedReview p { margin: 0; }
+#retainedReview > p { color: #ffd180; }
+#retainedReview > div:first-of-type { overflow: auto; overflow-wrap: anywhere; user-select: text; }
+#retainedReview dl { display: grid; grid-template-columns: 30% 1fr; gap: 3px 8px; margin: 8px 0; }
+#retainedReview dd { margin: 0; }
+#retainedReview > div:last-of-type { display: flex; gap: 8px; }
+#retainedReview button { flex: 1; }
+#retainedReview button.allow { color: #a7efba; border-color: #52a478; }
+#retainedReview button.block { color: #ffd1d4; border-color: #bf6472; }

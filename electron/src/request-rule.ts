@@ -1,5 +1,5 @@
 import { REMEMBER_DURATIONS, rememberScope, reviewFailureOf, type RememberFields } from './decision-remember';
-import { parseRule, type RequestEvent, type Rule } from './protocol';
+import { canManageRules, parseRule, type ClientState, type ViewEvent, type RequestEvent, type Rule } from './protocol';
 
 // request-application-rule-v1: save an application rule for FUTURE connections
 // from a retained, ended request. The backend uses the identity it captured from
@@ -89,7 +89,30 @@ export function parseRequestRulePreview(raw: unknown, choice: RequestRuleChoice)
 }
 // An ended request whose verified identity the backend still retains.
 export function requestRuleAvailable(e: RequestEvent | undefined, capabilities?: string[]) {
-  return !!e && !!reviewFailureOf(e) && !!e.request_rule?.available && !!capabilities?.includes(REQUEST_RULE_CAPABILITY);
+  return !!e && (e.state === 'expired' || !!reviewFailureOf(e)) && !!e.request_rule?.available && !!capabilities?.includes(REQUEST_RULE_CAPABILITY);
+}
+// A retained rule is a separate, explicit operation. A local timeout on a
+// still-pending event, an unresolved decision or a display name cannot offer it.
+export function retainedRuleAvailable(c: ClientState['control'], e: ViewEvent | undefined, now: number) {
+  const app = e?.attribution.application, filter = e?.remembered_filter;
+  return !!e && e.state === 'expired' && !e.attempt && !c.reconciling && canManageRules(c) &&
+    c.events.includes(e) && requestRuleAvailable(e, c.capabilities) && Date.parse(e.request_rule!.until) > now &&
+    !e.attribution.reported_wine && e.attribution.visibility_complete &&
+    e.attribution.status === 'directly-associated' && !!app?.key && !!app.revision &&
+    filter?.application === app.key && filter.revision === app.revision &&
+    filter.direction === e.flow.direction && e.attribution.owners.length > 0 &&
+    e.attribution.owners.every(o => o.uid === filter.uid);
+}
+
+export function matchesRetainedRule(e: RequestEvent, choice: RequestRuleChoice, preview: RequestRulePreview) {
+  const original = e.remembered_filter, rule = preview.rule, f = rule.filter, keep = choice.remember;
+  return !!original && !keep.process && !rule.disabled && !f.process && !f.all_programs && !f.all_uids &&
+    !rule.share_with_root && f.application === original.application && f.revision === original.revision &&
+    f.uid === original.uid && f.direction === original.direction && (f.network_zone || 'any') === choice.network_zone &&
+    f.protocol === (keep.protocol ? original.protocol : '*') && (f.remote || '') === (original.remote || '') &&
+    f.remote_address === (keep.address ? original.remote_address : '*') &&
+    f.local_port === (keep.port ? original.local_port : 0) && f.remote_port === (keep.port ? original.remote_port : 0) &&
+    (choice.scope === 'persistent' ? rule.expires.startsWith('0001-') : !rule.expires.startsWith('0001-'));
 }
 export function processInstanceEnded(e: RequestEvent | undefined) {
   return e?.request_rule?.process_state === 'ended';

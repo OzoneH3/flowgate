@@ -83,7 +83,7 @@ export function describeRemember(event: RequestEvent, allow: Preview, block: Pre
   }
   const effects: Field[] = [];
   const future = !('connection_network' in allow);
-  if (future) changes.push('Future connections only');
+  if (future) changes.push('Original connection stays closed');
   if (!future && event.flow.protocol === 'udp') {
     effects.push(['Allow', packetEffect(event.decision_effects?.allow_remember)],
       ['Block', packetEffect(event.decision_effects?.block_remember)]);

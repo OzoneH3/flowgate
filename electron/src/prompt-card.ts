@@ -480,7 +480,10 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   preview.tabIndex = -1;
   preview.hidden = true;
   scopeSection.box.append(preview);
-  notices.append(reconcile, future);
+  const retained = el('button', 'Review future rule…', 'link-button', 'reviewRetained');
+  retained.type = 'button';
+  retained.hidden = true;
+  notices.append(reconcile, future, retained);
   dock.append(actions);
   card.append(dock);
 

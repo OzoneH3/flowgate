@@ -39,6 +39,7 @@ import {
   identityUnverifiable,
   processInstanceEnded,
   requestRuleAvailable,
+  retainedRuleAvailable,
   requestRuleChoice,
   requestRuleKey,
 } from './request-rule';
@@ -973,7 +974,7 @@ if (promptID) {
   };
   $('closePrompt').onclick = () => void window.flowgate.dismissPrompt();
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
+    if (event.key === 'Escape' && !document.querySelector('#retainedReview[open]')) {
       event.preventDefault();
       void window.flowgate.dismissPrompt();
     }
@@ -2330,7 +2331,86 @@ function cardLock(e: ViewEvent | undefined) {
   if (!c.connected || !e || !c.events.includes(e)) return 'Disconnected · decisions unavailable';
   return c.readOnly ? 'Read-only · decisions unavailable' : '';
 }
+let retainedDialog: { dialog: HTMLDialogElement; valid: () => boolean } | undefined;
+function canReviewRetained(e: ViewEvent | undefined) {
+  return !!e && decisionZone === 'any' && !rememberFields.process &&
+    !localSubmitted.has(state.control.generation + ':' + e.id) &&
+    retainedRuleAvailable(state.control, e, decisionNow());
+}
+async function reviewRetained(source: ViewEvent) {
+  if (retainedDialog || !canReviewRetained(source)) return;
+  const draft = ruleKey(source);
+  const instance = selectedInstance;
+  const evidence = (e: ViewEvent) => JSON.stringify([e.first_seen, e.attribution.application?.key,
+    e.attribution.application?.revision, e.attribution.application?.prefix, e.remembered_filter, e.flow]);
+  const original = evidence(source);
+  const valid = () => {
+    const current = currentEvent();
+    return !!draft && current?.id === source.id && instance === selectedInstance &&
+      canReviewRetained(current) && evidence(current) === original && ruleKey(current) === draft;
+  };
+  const dialog = element('dialog');
+  dialog.id = 'retainedReview';
+  dialog.setAttribute('aria-label', 'Review future rule');
+  const title = element('strong', eventName(source));
+  title.title = eventName(source);
+  const warning = element('p', 'Request closed. The rule can affect matching pending and future connections.');
+  const detail = element('div', 'Checking the captured application…');
+  detail.tabIndex = 0;
+  const controls = element('div');
+  const cancel = element('button', 'Cancel');
+  cancel.onclick = () => dialog.close();
+  cancel.autofocus = true;
+  controls.append(cancel);
+  dialog.append(title, warning, detail, controls);
+  document.body.append(dialog);
+  retainedDialog = { dialog, valid };
+  dialog.onclose = () => {
+    if (retainedDialog?.dialog === dialog) retainedDialog = undefined;
+    dialog.remove();
+  };
+  dialog.showModal();
+  const flow = new EndedRuleFlow({
+    requestRulePreview: c => window.flowgate.requestRulePreview(c),
+    requestRuleSave: c => window.flowgate.requestRuleSave(c),
+  });
+  const choices = { allow: ruleChoice(source, 'allow'), block: ruleChoice(source, 'block') };
+  try {
+    await Promise.all([flow.review(choices.allow), flow.review(choices.block)]);
+    if (!dialog.open || !valid()) return dialog.close();
+    const summary = describeRemember(source, flow.reviews.allow!, flow.reviews.block!);
+    const scope = element('p', summary.notice);
+    const fields = element('dl');
+    for (const [label, value, full] of summary.fields)
+      fields.append(element('dt', label), element('dd', full ? value + ' · ' + full : value));
+    detail.replaceChildren(element('strong', summary.duration), scope, fields,
+      element('p', flow.reviews.allow!.scope_preview), element('p', flow.reviews.block!.scope_preview));
+    for (const action of ['allow', 'block'] as const) {
+      const verb = action === 'allow' ? 'Allow' : 'Block';
+      const button = element('button', verb + ' ' + (rememberDuration ? durationLabel(rememberDuration) : 'always'), action);
+      controls.append(button);
+      button.onclick = async () => {
+        if (!dialog.open || !valid()) return dialog.close();
+        for (const b of controls.querySelectorAll('button')) b.disabled = true;
+        const result = await flow.save(choices[action], decisionNow());
+        if (!dialog.open) return;
+        if (result.phase === 'saved') return dialog.close();
+        warning.textContent = result.text;
+        cancel.disabled = false;
+        if (result.phase === 'unknown') {
+          button.textContent = 'Check result';
+          button.disabled = false;
+        }
+      };
+    }
+  } catch (error) {
+    detail.textContent = shortError(errorText(error));
+  }
+}
 function syncCardLock(e: ViewEvent | undefined) {
+  if (retainedDialog && !retainedDialog.valid()) retainedDialog.dialog.close();
+  const review = $('reviewRetained');
+  if (review) review.hidden = !canReviewRetained(e);
   clearTimeout(deadlineTimer);
   const lock = cardLock(e);
   const container = $('requestDetails');
@@ -2356,6 +2436,7 @@ function syncCardLock(e: ViewEvent | undefined) {
     countdown.textContent = lock;
     countdown.hidden = false;
   }
+  if ($('futureApplicationRule')) $('futureApplicationRule').hidden = true;
   const target = $('permissionTarget');
   if (target) {
     target.hidden = false;
@@ -2806,6 +2887,11 @@ function renderRequests() {
         updateDecisions();
       }
     };
+    const retained = $('reviewRetained');
+    if (retained) retained.onclick = () => {
+      const source = currentEvent();
+      if (source?.id === e.id && card.isConnected && selectedInstance === instance) void reviewRetained(source);
+    };
     const future = $<HTMLButtonElement>('futureApplicationRule');
     future.onclick = async () => {
       const original = currentEvent();
@@ -3150,10 +3236,11 @@ function updateDecisions() {
     : IDENTITY_UNVERIFIABLE_TEXT;
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
   if (reviewFor && reviewFor !== reviewKey()) {
+    const tracksMatches = decisionReviews.allow?.matching_pending !== undefined;
     clearCardReviews();
     if (!ended && needsDecisionReview() && actionable(e)) {
       autoReviewAt = performance.now();
-      if (autoReviewAt - lastReplacement >= 30_000) {
+      if (!tracksMatches || autoReviewAt - lastReplacement >= 30_000) {
         lastReplacement = autoReviewAt;
         void prepareDecisions();
         return;

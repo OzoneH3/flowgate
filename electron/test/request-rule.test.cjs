@@ -12,6 +12,8 @@ const {
   requestRuleChoice,
   validateRequestRule,
   requestRuleAvailable,
+  retainedRuleAvailable,
+  matchesRetainedRule,
   processInstanceEnded,
 } = require('../dist/test/request-rule.cjs');
 const { DEFAULT_REMEMBER } = require('../dist/test/decision-remember.cjs');
@@ -112,4 +114,29 @@ test('sandbox identity_unverifiable is one permanent concise error (request-sand
   assert.match(src, /ruleUnverifiable\.has\(e\.id\)\) return;/);
   assert.match(src, /ruleMode && unverifiable\n\s+\? unverifiableHint/);
   assert.match(src, /unverifiableHint = promptID\s+\? IDENTITY_UNVERIFIABLE_TEXT\.replace\('Choose Remember', 'Use Allow always or Block always'\)\s+: IDENTITY_UNVERIFIABLE_TEXT/);
+});
+
+test('expired rules require a retained executable, matching account, current grant and an independent review', async t => {
+  const { b } = await setup(t);
+  const c = b.view().control, e = c.events[0], now = c.serverNow;
+  assert(retainedRuleAvailable(c, e, now));
+  for (const change of [{ state: 'awaiting-decision', remainingMs: 0 }, { state: 'allowed' },
+    { state: 'blocked' }, { request_rule: undefined }, { attempt: { phase: 'unknown' } },
+    { attribution: { ...e.attribution, visibility_complete: false } },
+    { attribution: { ...e.attribution, owners: [{ uid: 1001 }] } }]) {
+    const other = { ...e, ...change };
+    assert(!retainedRuleAvailable({ ...c, events: [other] }, other, now));
+  }
+  assert(!retainedRuleAvailable(c, e, Date.parse(e.request_rule.until)));
+  for (const change of [{readOnly: true}, {connected: false}, {reconciling: true}, {capabilities: []},
+    {permissions: {can_manage_rules:false}}, {events: []}])
+    assert(!retainedRuleAvailable({...c, ...change}, e, now));
+  const choice = requestRuleChoice({generation:'g', id:e.id, action:'allow'}, DEFAULT_REMEMBER, 0, 'zr');
+  const preview = await b.previewRequestRule(choice);
+  assert(matchesRetainedRule(e, choice, preview));
+  for (const change of [{uid:1001}, {revision:'other'}, {direction:'incoming'}, {application:'other'},
+    {all_uids:true}, {all_programs:true}, {remote_port:99}, {protocol:'tcp'}]) {
+    const rule = {...preview.rule, filter:{...preview.rule.filter,...change}};
+    assert(!matchesRetainedRule(e, choice, {...preview,rule}));
+  }
 });

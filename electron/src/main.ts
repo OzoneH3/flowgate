@@ -59,7 +59,7 @@ import type { Preferences } from './protocol';
 import { Backend, call } from './backend';
 import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
-import { validateRequestRule } from './request-rule';
+import { retainedRuleAvailable, validateRequestRule } from './request-rule';
 import { endedLeaseResult, requestLock, validateEndedLease } from './prompt-decision';
 import { attemptResult, failureResult, pairSubmissionOutcome } from './permission-results';
 import { validatePairChoice } from './local-pair';
@@ -1350,7 +1350,15 @@ app.whenReady().then(async () => {
     if (e.sender !== main.webContents && !ref) throw Error('Save application rules from a request view');
     if (ref && (ref.generation !== choice.generation || ref.id !== choice.id))
       throw Error('Rule request belongs to another permission window');
-    requireOpenCard(choice);
+    const c = backend.view().control;
+    const source = c.events.find(event => event.id === choice.id);
+    // Only the separate retained-rule RPC can use an expired source. All
+    // verdicts, leases and other operations still require an open card.
+    if (source?.state === 'expired') {
+      if (c.generation !== choice.generation || choice.remember.process || choice.action === 'ask' ||
+          !retainedRuleAvailable(c, source, c.serverNow ?? Date.now()))
+        throw Error('The retained rule target is no longer available');
+    } else requireOpenCard(choice);
     return choice;
   };
   ipcMain.handle('request-rule:preview', (e, value) => {

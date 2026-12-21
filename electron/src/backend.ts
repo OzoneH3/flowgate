@@ -1,3 +1,4 @@
+import { matchesRetainedRule } from './request-rule';
 import { acknowledgedRetryGrant, attemptResult, eventLabel, pushResult, type PermissionResult } from './permission-results';
 import { inventoryStamp } from './inventory-coherence';
 import {
@@ -867,6 +868,9 @@ export class Backend {
     if (r.error) throw Error((r.error_code ? r.error_code + ': ' : '') + r.error);
     if (r.generation !== c.generation) throw Error('Daemon generation changed');
     const preview = parseRequestRulePreview(r.request_rule_preview, c);
+    const original = this.requestRuleEvent(c);
+    if (original.state === 'expired' && !matchesRetainedRule(original, c, preview))
+      throw Error('Rule preview does not match the retained application and selected scope');
     if (this.requestRules.size >= 64) this.requestRules.delete(this.requestRules.keys().next().value!);
     this.requestRules.set(preview.token, { choice: c, preview, phase: 'reviewed' });
     return preview;
@@ -879,7 +883,9 @@ export class Backend {
     if (held.phase === 'saved' && held.saved)
       return { message: `Already saved: ${held.preview.summary}. Applies to future connections; the ended request was not allowed.`, rule: held.saved, replayed: true };
     if (held.phase === 'submitting') throw Error('Saving · waiting for backend acknowledgement');
-    this.requestRuleEvent(c);
+    const original = this.requestRuleEvent(c);
+    if (original.state === 'expired' && !matchesRetainedRule(original, c, held.preview))
+      throw Error('The retained application or reviewed scope changed');
     return this.ruleMutation(async () => {
       held.phase = 'submitting';
       let r: Reply;

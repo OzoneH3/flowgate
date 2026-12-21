@@ -147,6 +147,14 @@ function reply(q) {
     }
     return { ...r, decision_timeout: { seconds: timeoutSeconds, revision: String(timeoutRevision) } };
   }
+  if (q.operation === 'request-rule-save') {
+    assert.equal(q.id, first.id);
+    assert.equal(first.state, 'expired');
+    const saved_rule = reviewedRules.get(q.preview_token);
+    assert.equal(saved_rule.action, 'allow');
+    events = [];
+    return { ...r, saved_rule };
+  }
   if (q.operation === 'decide') {
     decisions.push(q);
     if (polish === 'refusal' && decisions.length === 1)
@@ -197,6 +205,7 @@ function reply(q) {
     };
     if (q.operation === 'request-rule-preview') {
       assert.equal(e.state, 'expired');
+      reviewedRules.set(result.decision_preview.token, result.decision_preview.rule);
       return { ...r, request_rule_preview: { ...result.decision_preview, replaces: null } };
     }
     if (q.review_impact) {
@@ -323,7 +332,54 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'refusal') {
+  if (polish === 'retained') {
+    events = [first];
+    const prompt = await requestWindow(first.id);
+    prompt.setDefaultTimeout(5000);
+    const save = prompt.locator('#retainedReview button.allow');
+    const review = prompt.locator('#reviewRetained');
+    const shot = async name => {
+      if (process.env.FLOWGATE_CAPTURE_DIR) await prompt.screenshot({path: path.join(process.env.FLOWGATE_CAPTURE_DIR, name + '.png')});
+    };
+    await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+    await prompt.locator('#allow').hover();
+    await prompt.mouse.down();
+    first.state = 'expired';
+    first.revalidation = {code:'connection_ended', reason:'Socket ended', checked_at: new Date().toISOString()};
+    first.request_rule = {available:true, process_state:'running', until:new Date(Date.now()+60000).toISOString()};
+    await review.waitFor();
+    await prompt.mouse.up();
+    assert(await prompt.locator('#allow').isDisabled());
+    assert(await prompt.locator('#allowForAWhile').isDisabled());
+    assert(await prompt.locator('#futureApplicationRule').isHidden());
+    assert(!cardOperations.some(([op]) => op === 'request-rule-preview'));
+    await prompt.mouse.move(1,1);
+    await shot('ended');
+    await review.click();
+    await save.waitFor().catch(async err => {console.error(await prompt.locator('body').innerText()); throw err;});
+    assert.equal(await prompt.evaluate(() => document.activeElement?.textContent), 'Cancel');
+    assert.match(await prompt.locator('#retainedReview').innerText(), /matching pending and future/);
+    await prompt.mouse.move(1,1);
+    await shot('retained');
+    await prompt.keyboard.press('Escape');
+    await prompt.locator('#retainedReview').waitFor({state:'detached'});
+    assert(!cardOperations.some(([op]) => op === 'request-rule-save'));
+    await review.click();
+    await save.waitFor();
+    first.attribution.visibility_complete = false;
+    await prompt.locator('#retainedReview').waitFor({state:'detached'});
+    assert(await review.isHidden());
+    assert(!cardOperations.some(([op]) => op === 'request-rule-save'));
+    first.attribution.visibility_complete = true;
+    await review.click();
+    await save.waitFor();
+    await save.click();
+    for (let i=0; i<100 && !cardOperations.some(([op]) => op === 'request-rule-save'); i++)
+      await prompt.waitForTimeout(20);
+    assert.equal(cardOperations.filter(([op]) => op === 'request-rule-save').length,1);
+    assert.deepEqual(decisions, []);
+    console.log('PASS expired press locked, cancelled retained review, separately confirmed rule, no Decide');
+  } else if (polish === 'refusal') {
     events = [first];
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(6000);
