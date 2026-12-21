@@ -144,6 +144,9 @@ func ShapingCandidates(limit int, inodes map[uint32]bool) ([]Socket, error) {
 }
 func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) ([]Socket, error) {
 	defer diagnostics.Begin(diagnostics.SocketCensus).End()
+	if limit == 0 && censusExperiment() {
+		return proofCensus(protos, port, nil)
+	}
 	c, e := netlink.Dial(unix.NETLINK_SOCK_DIAG, nil)
 	if e != nil {
 		return nil, e

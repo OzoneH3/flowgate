@@ -164,16 +164,21 @@ func resolveOpenings(flows []Flow) []Attribution {
 // A miss skips that JMP to reach the next comparison. The last comparison
 // accepts at the end of the program and rejects one word beyond it.
 func openingRequest(flows []Flow) []byte {
+	return appendPortUnion(tcpPortRequest(0), flows)
+}
+
+func appendPortUnion(req []byte, flows []Flow) []byte {
 	const (
 		jump        = 1  // INET_DIAG_BC_JMP
 		sourceEqual = 11 // INET_DIAG_BC_S_EQ
 	)
 	// Each non-final port needs twelve bytes. The last needs eight.
-	req := append(tcpPortRequest(0), make([]byte, 12*len(flows))...)
-	binary.NativeEndian.PutUint16(req[60:], uint16(len(req)-60))
-	binary.NativeEndian.PutUint16(req[62:], 1) // INET_DIAG_REQ_BYTECODE
+	base := len(req)
+	req = append(req, make([]byte, 12*len(flows))...)
+	binary.NativeEndian.PutUint16(req[base:], uint16(len(req)-base))
+	binary.NativeEndian.PutUint16(req[base+2:], 1) // INET_DIAG_REQ_BYTECODE
 	for i, f := range flows {
-		op := req[64+12*i:]
+		op := req[base+4+12*i:]
 		op[0], op[1] = sourceEqual, 8
 		binary.NativeEndian.PutUint16(op[2:], 12)
 		binary.NativeEndian.PutUint16(op[6:], f.Local.Port())

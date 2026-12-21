@@ -44,6 +44,12 @@ func returnDiagScratch(buf *[65536]byte) {
 }
 
 func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) bool) ([]netlink.Message, error) {
+	return readDiagUntil(req, kind, limit, keep, time.Now().Add(2*time.Second), false)
+}
+func readDiagUntil(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) bool, until time.Time, prime bool) ([]netlink.Message, error) {
+	if len(req) == 0 {
+		return nil, fmt.Errorf("empty diagnostic request")
+	}
 	if limit <= 0 {
 		return nil, ErrSocketCensusCapacity
 	}
@@ -52,11 +58,27 @@ func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) 
 		return nil, err
 	}
 	defer unix.Close(fd)
-	if err = unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &unix.Timeval{Sec: 2}); err != nil {
-		return nil, err
-	}
 	if err = unix.Bind(fd, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
+	}
+	storage := diagScratch()
+	defer returnDiagScratch(storage)
+	buffer := storage[:]
+	timeout := func() error {
+		left := time.Until(until)
+		if left <= 0 {
+			return fmt.Errorf("diagnostic budget expired")
+		}
+		tv := unix.NsecToTimeval(left.Nanoseconds())
+		return unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv)
+	}
+	if err = timeout(); err != nil {
+		return nil, err
+	}
+	if prime {
+		if err = primeDiag(fd, buffer); err != nil {
+			return nil, err
+		}
 	}
 	request := netlink.Message{Header: netlink.Header{Length: uint32(16 + len(req)), Type: kind, Flags: netlink.Request | netlink.Dump, Sequence: 1}, Data: req}
 	data, err := request.MarshalBinary()
@@ -66,15 +88,13 @@ func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) 
 	if err = unix.Sendto(fd, data, 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
 		return nil, err
 	}
-	storage := diagScratch()
-	defer returnDiagScratch(storage)
-	buffer := storage[:]
-	start := time.Now()
-	if len(req) == 0 {
-		return nil, fmt.Errorf("empty diagnostic request")
-	}
 	d := diagReply{kind: kind, family: req[0], limit: limit, keep: keep}
-	for time.Since(start) < 2*time.Second {
+	for first := true; time.Now().Before(until); first = false {
+		if prime || !first {
+			if err = timeout(); err != nil {
+				return d.rows, err
+			}
+		}
 		n, _, flags, from, err := unix.Recvmsg(fd, buffer, nil, 0)
 		if err != nil {
 			return d.rows, err
@@ -82,8 +102,17 @@ func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) 
 		if n < 0 || n > len(buffer) {
 			return nil, fmt.Errorf("invalid diagnostic length")
 		}
+		if !time.Now().Before(until) {
+			break
+		}
 		done, err := d.consume(buffer[:n], flags, from)
 		if err != nil || done {
+			if prime && err == nil {
+				primedDumps.Add(1)
+				if d.batches > 1 {
+					multipartDumps.Add(1)
+				}
+			}
 			return d.rows, err
 		}
 	}
@@ -100,6 +129,7 @@ type diagReply struct {
 	keep         func([]byte) bool
 	rows         []netlink.Message
 	started      bool
+	batches      int
 }
 
 func (d *diagReply) consume(b []byte, flags int, from unix.Sockaddr) (bool, error) {
@@ -107,6 +137,7 @@ func (d *diagReply) consume(b []byte, flags int, from unix.Sockaddr) (bool, erro
 	if !ok || sender.Pid != 0 || sender.Groups != 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(b) == 0 {
 		return false, fmt.Errorf("incomplete socket diagnostic datagram")
 	}
+	firstRow := true
 	for len(b) > 0 {
 		// Parse in place. Never silently discard a short tail or stop on a
 		// terminator followed by more data. Only retained rows need a copy.
@@ -151,6 +182,10 @@ func (d *diagReply) consume(b []byte, flags int, from unix.Sockaddr) (bool, erro
 		if kind != d.kind || len(data) < 72 || data[0] != unix.AF_INET && data[0] != unix.AF_INET6 || d.kind != tcpDiagGetSock && data[0] != d.family {
 			return false, fmt.Errorf("invalid socket diagnostic row")
 		}
+		if firstRow {
+			d.batches++
+			firstRow = false
+		}
 		d.started = true
 		if d.keep != nil && !d.keep(data) {
 			continue
@@ -162,4 +197,34 @@ func (d *diagReply) consume(b []byte, flags int, from unix.Sockaddr) (bool, erro
 		d.rows = append(d.rows, netlink.Message{Data: append([]byte(nil), data...)})
 	}
 	return false, nil
+}
+
+// A fresh NOOP acknowledgement lets netlink learn the receive buffer
+// size before the first data batch. It is not evidence of completeness.
+func primeDiag(fd int, b []byte) error {
+	var ack [16]byte
+	binary.NativeEndian.PutUint32(ack[:], 16)
+	binary.NativeEndian.PutUint16(ack[4:], unix.NLMSG_NOOP)
+	binary.NativeEndian.PutUint16(ack[6:], unix.NLM_F_REQUEST|unix.NLM_F_ACK)
+	binary.NativeEndian.PutUint32(ack[8:], 77)
+	if err := unix.Sendto(fd, ack[:], 0, &unix.SockaddrNetlink{Family: unix.AF_NETLINK}); err != nil {
+		return err
+	}
+	n, _, flags, from, err := unix.Recvmsg(fd, b, nil, 0)
+	if err != nil {
+		return err
+	}
+	if n != 36 {
+		return fmt.Errorf("invalid acknowledgement size")
+	}
+	return validateDiagAck(b[:n], flags, from, ack)
+}
+func validateDiagAck(b []byte, flags int, from unix.Sockaddr, ack [16]byte) error {
+	peer, ok := from.(*unix.SockaddrNetlink)
+	if !ok || peer.Pid != 0 || peer.Groups != 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(b) != 36 || binary.NativeEndian.Uint16(b[6:])&^uint16(unix.NLM_F_CAPPED) != 0 ||
+		binary.NativeEndian.Uint32(b) != 36 || binary.NativeEndian.Uint16(b[4:]) != unix.NLMSG_ERROR ||
+		binary.NativeEndian.Uint32(b[8:]) != 77 || binary.NativeEndian.Uint32(b[16:]) != 0 || string(b[20:36]) != string(ack[:]) {
+		return fmt.Errorf("invalid socket diagnostic acknowledgement")
+	}
+	return nil
 }

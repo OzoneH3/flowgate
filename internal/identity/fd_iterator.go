@@ -24,6 +24,10 @@ var openingGroups, openingMembers, openingFiltered atomic.Uint64
 var openingInvalid, openingUnsupported, openingCapacity atomic.Uint64
 
 type HolderEnumerationStatus struct {
+	CensusPrimed       uint64 `json:"census_primed,omitempty"`
+	CensusMultipart    uint64 `json:"census_multipart,omitempty"`
+	CensusFiltered     uint64 `json:"census_filtered,omitempty"`
+	CensusFallback     uint64 `json:"census_fallback,omitempty"`
 	OpeningGroups      uint64 `json:"opening_groups,omitempty"`
 	OpeningMembers     uint64 `json:"opening_members,omitempty"`
 	OpeningFiltered    uint64 `json:"opening_filtered,omitempty"`
@@ -47,6 +51,8 @@ func HolderEnumeration() HolderEnumerationStatus {
 		s.Mechanism = "task_file_iterator_with_proc_fallback"
 	}
 	s.BulkPasses, s.BulkFailures, s.BulkNegatives, s.BulkChecks = bulkPasses.Load(), bulkFailures.Load(), bulkNegatives.Load(), bulkChecks.Load()
+	s.CensusPrimed, s.CensusMultipart = primedDumps.Load(), multipartDumps.Load()
+	s.CensusFiltered, s.CensusFallback = unionDumps.Load(), unionFallback.Load()
 	s.OpeningGroups = openingGroups.Load()
 	s.OpeningMembers = openingMembers.Load()
 	s.OpeningFiltered = openingFiltered.Load()

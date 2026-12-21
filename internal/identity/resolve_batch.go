@@ -73,6 +73,10 @@ func shapingDump(flows []Flow) func() ([]Socket, error) {
 	if udp {
 		protocols = append(protocols, unix.IPPROTO_UDP)
 	}
+	if censusExperiment() {
+		plan := censusPlan(flows)
+		return func() ([]Socket, error) { return proofCensus(protocols, 0, plan) }
+	}
 	return func() ([]Socket, error) {
 		keep := func(row []byte) bool {
 			return ports[binary.BigEndian.Uint16(row[4:6])]
