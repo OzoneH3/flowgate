@@ -261,3 +261,23 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   #app #decisionActions { grid-template-rows: none; grid-auto-rows: minmax(32px, auto); }
   #app .prompt-heading { flex-wrap: wrap; }
 }
+
+/* With additional Chromium zoom a 560 × 340 frame can have only 373 × 227
+   CSS pixels. Keep the two action rows fixed and reclaim vertical padding. */
+@media (min-height: 226px) and (max-height: 299px) and (min-width: 311px) {
+  #app .prompt-heading { height: 29px; padding-block: 0; }
+  #app .prompt-heading strong { padding-block: 0; background-size: 19px; }
+  #app #closePrompt { line-height: 1; }
+  #app #promptBody { padding-block: 2px; }
+  #app #requestIdentity { min-height: 35px; padding-left: 36px; }
+  #app #requestApplication { font-size: 16px; }
+  #app .application-icon { width: 30px; height: 30px; }
+  #app #connectionHeader { font-size: 12px; line-height: 15px; }
+  #app #requestPeer { margin-top: 2px; height: 25px; font-size: 13px; }
+  #app #requestPeer:has(.peer-address bdi + bdi) { height: 36px; }
+  #app .request-meta { height: 22px; }
+  #app .request-meta > * { font-size: 12px; padding: 0; }
+  #app .request-notices { font-size: 12px; line-height: 1.16; }
+  #app footer { padding-block: 3px; }
+  #app #promptQueueControls, #app #decisionActions { grid-template-rows: 28px 30px; row-gap: 3px; }
+}
