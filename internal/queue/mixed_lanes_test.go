@@ -78,7 +78,7 @@ func TestLaneTurnBound(t *testing.T) {
 		if want == 0 {
 			w.openSYNLocked(now)
 			if w.synWorkers != AttributionWorkers {
-				t.Fatal("FIFO cannot borrow the eighth worker")
+				t.Fatal("expected FIFO to borrow the eighth worker")
 			}
 			w.synWorkers = 0
 		}
@@ -151,6 +151,16 @@ func TestLaneStallProgress(t *testing.T) {
 func TestLaneColdProofEscape(t *testing.T) {
 	w := newPacketLanes(0, 0, nil, nil)
 	defer w.stop()
+	p := job(1, 2001)
+	p.flow.Protocol = "tcp"
+	if !w.submit(p) {
+		t.Fatal("opening admission")
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.ready[0]) != 1 {
+		t.Fatal("expected a ready opening")
+	}
 	now := time.Now()
 	w.mixedLanes = true
 	w.synWidth = AttributionWorkers - 1
@@ -158,6 +168,9 @@ func TestLaneColdProofEscape(t *testing.T) {
 	w.synProgress = now
 	for n := 0; n < AttributionWorkers; n++ {
 		w.synWorkers = n
+		if w.paceSYNLocked(now.Add(synTurnWait-time.Nanosecond)) != (n >= 5) {
+			t.Fatalf("wrong reservation at %d before cold timer", n)
+		}
 		if w.paceSYNLocked(now.Add(synTurnWait)) != (n == 7) {
 			t.Fatalf("wrong reservation at %d after cold timer", n)
 		}
