@@ -76,6 +76,9 @@ const (
 )
 
 type packetWorkers struct {
+	// Enabled only for a queue with immediate admission and grouped openings.
+	mixedLanes                          bool
+	laneHolds, laneUDP, laneFIFO        uint64
 	readPauses                          uint64
 	readTotal, readMax                  time.Duration
 	handoff                             handoffPressure
@@ -757,7 +760,13 @@ func (w *packetWorkers) generalTurnLocked(now time.Time) int {
 		mixed := !w.stopped && w.synWidth > 0 && w.synWorkers >= w.openingTargetLocked()
 		for i, k := range w.ready[0] {
 			f := w.jobs[k][0].flow
-			if w.recentlyCompletedLocked(k, now) || mixed && (f.Protocol != "tcp" || f.Direction != "outgoing") {
+			// A datagram need not have completed a previous observation to
+			// compete for a priority turn. The same two-turn cap still applies.
+			udpTurn := w.mixedLanes && !w.stopped && f.Protocol == "udp"
+			if udpTurn || w.recentlyCompletedLocked(k, now) || mixed && (f.Protocol != "tcp" || f.Direction != "outgoing") {
+				if udpTurn && i != 0 {
+					w.laneUDP++
+				}
 				next = i
 				break
 			}
@@ -766,6 +775,9 @@ func (w *packetWorkers) generalTurnLocked(now time.Time) int {
 	if next > 0 {
 		w.recentPreferredTurns++
 	} else {
+		if w.mixedLanes && !w.stopped && w.recentPreferredTurns >= MaxRecentPreferredTurns {
+			w.laneFIFO++
+		}
 		w.recentPreferredTurns = 0
 	}
 	return next
@@ -796,6 +808,14 @@ func (w *packetWorkers) paceSYNLocked(now time.Time) bool {
 		if f := w.jobs[k][0].flow; f.Protocol != "tcp" || f.Direction != "outgoing" {
 			return false
 		}
+	}
+	// Do not dispatch the last worker as a speculative probe when
+	// every ready endpoint is another opening. A mixed arrival wakes
+	// this worker above. It still owes the oldest endpoint a turn
+	// after two overtakes, so this is not a permanent TCP concurrency cap.
+	if w.mixedLanes && w.synWorkers >= AttributionWorkers-1 {
+		w.laneHolds++
+		return true
 	}
 	if w.synProgress.IsZero() {
 		w.synProgress = now
@@ -1102,6 +1122,7 @@ func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 		}
 	}
 	return queuehealth.Gauges{
+		MixedLanes: w.mixedLanes, LaneHolds: w.laneHolds, LaneUDP: w.laneUDP, LaneFIFO: w.laneFIFO,
 		HandoffRecoveries: fmt.Sprint(w.handoff.rounds), HandoffRefusals: fmt.Sprint(w.handoff.refused),
 		AttributionTCP: tcp, AttributionUDP: udp, AttributionPeak: w.peak,
 		OpeningWorkers: w.synWorkers, ReadyEndpoints: len(w.ready[0]) + len(w.ready[1]),

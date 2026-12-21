@@ -29,7 +29,7 @@ func (f *testReceiveSocket) SetReadDeadline(time.Time) error  { f.deadline <- st
 func (f *testReceiveSocket) SetWriteDeadline(time.Time) error { return nil }
 
 func TestReceiveCreditSocket(t *testing.T) {
-	for _, event := range []string{"deadline", "pressure", "cancel", "capacity", "stop", "watchdog"} {
+	for _, event := range []string{"deadline", "both", "pressure", "cancel", "capacity", "stop", "watchdog"} {
 		t.Run(event, func(t *testing.T) {
 			w := newPacketLanes(0, 0, nil, nil)
 			defer w.stop()
@@ -62,6 +62,10 @@ func TestReceiveCreditSocket(t *testing.T) {
 				t.Fatal("lost socket binding", err)
 			}
 			switch event {
+			case "both":
+				if err := gate.SetDeadline(time.Now().Add(-time.Second)); err != nil {
+					t.Fatal(err)
+				}
 			case "deadline":
 				if err := c.SetReadDeadline(time.Now().Add(-time.Second)); err != nil {
 					t.Fatal(err)

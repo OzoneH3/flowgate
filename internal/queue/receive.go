@@ -43,6 +43,12 @@ func (s *receiveSocket) Close() error {
 	return s.Conn.Close()
 }
 
+func (s *receiveSocket) SetDeadline(t time.Time) error {
+	if !t.IsZero() && !t.After(time.Now()) {
+		s.wake()
+	}
+	return s.Conn.SetDeadline(t)
+}
 func (s *receiveSocket) SetReadDeadline(t time.Time) error {
 	// The library interrupts a blocking Receive with a past deadline.
 	if !t.IsZero() && !t.After(time.Now()) {
@@ -67,8 +73,7 @@ func (s *receiveSocket) awaitRead() {
 	for {
 		w.mu.Lock()
 		now := time.Now()
-		full := w.count >= MaxAttributionPackets || w.bytes > MaxAttributionBytes-(65535+40)
-		pause := !w.stopped && !w.handoff.draining(s.last+1, now) && (full || w.paceOpeningAdmissionLocked("", now))
+		pause := w.pauseReadLocked(s.last, now)
 		w.mu.Unlock()
 		if !pause || s.ctx.Err() != nil || now.Sub(started) >= synTurnWait {
 			return
@@ -106,4 +111,22 @@ func (w *packetWorkers) submitNow(ctx context.Context, p packetJob) bool {
 		return false
 	}
 	return w.admit(p, false, nil, true)
+}
+
+// A readiness decision owns no credit. The serial callback still charges
+// the full packet against every admission limit. In mixed mode allow
+// work to borrow the unused headroom until only two slots remain, one
+// for each census worker. As before, pressure can interrupt pacing and
+// the hard admission check still applies to every message in a datagram.
+func (w *packetWorkers) pauseReadLocked(last uint32, now time.Time) bool {
+	if w.stopped || w.handoff.draining(last+1, now) {
+		return false
+	}
+	if w.count >= MaxAttributionPackets || w.bytes > MaxAttributionBytes-(65535+40) {
+		return true
+	}
+	if w.mixedLanes && w.count < MaxAttributionPackets-CensusWorkers {
+		return false
+	}
+	return w.paceOpeningAdmissionLocked("", now)
 }

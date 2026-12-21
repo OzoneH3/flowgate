@@ -52,7 +52,13 @@ type KernelSample struct {
 }
 
 type Gauges struct {
-	Kernel *KernelSample `json:"kernel,omitempty"`
+	// Per-session decisions, not packet outcomes. The same wait can
+	// be re-evaluated more than once.
+	LaneHolds  uint64        `json:"lane_holds,omitempty"`
+	LaneUDP    uint64        `json:"lane_udp_overtakes,omitempty"`
+	LaneFIFO   uint64        `json:"lane_fifo_turns,omitempty"`
+	MixedLanes bool          `json:"mixed_lanes,omitempty"`
+	Kernel     *KernelSample `json:"kernel,omitempty"`
 	// The protocol split counts jobs still on the ordering queues. A
 	// detached drop can remain charged until its verdict write completes.
 	AttributionTCP  int `json:"attribution_tcp,omitempty"`
