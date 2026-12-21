@@ -951,12 +951,6 @@ if (promptID) {
     void window.flowgate.dismissPrompt(next && (event.detail === 0 ? true : 'pointer'));
   };
   $('closePrompt').onclick = () => void window.flowgate.dismissPrompt();
-  $('promptReviewJump').onclick = () => {
-    const panel = $('rememberPreview');
-    if (!panel || panel.hidden) return;
-    panel.focus();
-    panel.scrollIntoView({ block: 'center' });
-  };
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -2333,7 +2327,7 @@ function syncCardLock(e: ViewEvent | undefined) {
   // The popup duration lives outside the dock. Leave navigation, Details,
   // independently managed leases and Check result outside this lock.
   for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
-    '#decisionDock :is(button,input,select):not(#decisionReconcile), #forAWhileDuration, #wineAllowScope, #futureApplicationRule, #openSelectedPrompt',
+    '#decisionDock :is(button,input,select), #decisionActions button, #rememberPanel :is(button,input,select), #forAWhileDuration, #wineAllowScope, #futureApplicationRule, #openSelectedPrompt',
   )) {
     control.disabled = true;
   }
@@ -2362,7 +2356,8 @@ function syncCardLock(e: ViewEvent | undefined) {
   if ($('udpOnceNote')) $('udpOnceNote').hidden = true;
   if ($('forAWhileNote')) $('forAWhileNote').hidden = true;
   if ($('rememberPreview')) paintRemember($('rememberPreview'));
-  if ($('promptReviewJump')) $('promptReviewJump').hidden = true;
+  if ($('ruleWarning')) $('ruleWarning').textContent = '';
+  if ($('decisionWarning')) $('decisionWarning').textContent = '';
   if (reviewChecking || ruleChecking || (reviewFor && !localSubmitted.has(state.control.generation + ':' + e?.id)))
     clearCardReviews();
 }
@@ -2548,8 +2543,7 @@ function renderRequests() {
     container.replaceChildren();
     if (!promptID && requestChanged) container.scrollTop = 0;
     const popupDuration = $('promptLeaseDuration');
-    const popupContext = $('promptContext');
-    if (popupContext) popupContext.hidden = !e;
+    if (promptID) $('decisionActions')?.remove();
     if (popupDuration) {
       popupDuration.replaceChildren();
       popupDuration.hidden = true;
@@ -2591,22 +2585,21 @@ function renderRequests() {
       }),
     );
     stopNameObserver = observeRequestName(container);
-    if (popupContext) {
-      $('promptLocalAddress').textContent = e.flow.local || 'Unavailable';
-      $('promptPeerAddress').textContent = e.flow.remote || 'Unavailable';
+    const actions = $('decisionActions');
+    if (promptID) {
+      document.querySelector('footer')!.append(actions);
       if (focusNextHeading) {
         focusNextHeading = false;
         $('requestApplication').focus();
       }
     }
-    const controls = $('decisionControls'),
-      dock = $('decisionDock');
+    const controls = $('decisionControls');
     // An open native select can deliver a final change after its card was
     // disabled. Also reject input from detached controls after replacement.
     const card = $('requestCard');
     const guard = (event: Event) => {
       const target = event.target as HTMLElement;
-      if (!target.closest('#decisionDock, #forAWhileDuration, #wineAllowScope, #futureApplicationRule') ||
+      if (!target.closest('#decisionDock, #decisionActions, #rememberPanel, #forAWhileDuration, #wineAllowScope, #futureApplicationRule') ||
           target.closest('#decisionReconcile')) return;
       if (card.isConnected && selectedInstance === instance && !cardLock(currentEvent())) return;
       event.preventDefault();
@@ -2614,6 +2607,7 @@ function renderRequests() {
       updateDecisions();
     };
     for (const type of ['change', 'click']) card.addEventListener(type, guard, true);
+    if (promptID) actions.addEventListener('click', guard, true);
     for (const action of ['allow', 'block'] as const) {
       const button = $<HTMLButtonElement>(action);
       let pressedToken: string | undefined;
@@ -3003,22 +2997,19 @@ function renderRuleSummary(e: ViewEvent | undefined, now: number, ruleMode: bool
   const message = !summary && e && !cardLock(e) && !e.attribution.reported_wine && needsDecisionReview()
     ? ruleMode ? ruleMessage : rememberBlockReason(e, now)
     : '';
-  // A routine token renewal must not collapse the panel and ask the window
-  // manager to resize twice. Keep its footprint only for an unchanged draft.
+  // Keep the scroll position during renewal of an unchanged draft.
   const renewing = !!message && !ruleMode && !reviewMessage && !!reviewFor &&
     panel.dataset.reviewed === reviewFor && actionable(e);
   panel.toggleAttribute('data-renewing', renewing);
-  if (jump) jump.toggleAttribute('data-renewing', renewing);
+  if (jump) jump.hidden = !$('rememberPanel') || $('rememberPanel').hidden;
+  const warning = $('ruleWarning');
+  if (warning) {
+    warning.toggleAttribute('data-important', !!message || !!summary?.broad);
+    warning.textContent = summary?.notice || message || '';
+  }
   if (renewing) return;
   panel.dataset.reviewed = summary && !ruleMode ? reviewFor : '';
   paintRemember(panel, summary, message);
-  if (jump) {
-    jump.hidden = !summary;
-    if (summary) {
-      const label = ['Review ' + summary.title.toLowerCase(), summary.broad ? summary.impact : ''].filter(Boolean).join(' · ');
-      if (jump.textContent !== label) jump.textContent = label;
-    }
-  }
 }
 function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | undefined)[]) {
   const effects = options.filter((o): o is UDPDecisionInfo => !!o);
@@ -3466,6 +3457,30 @@ function updateDecisions() {
               : permissionTarget(chosenScope, e?.flow.protocol || '', needsDecisionReview() ? decisionZone : 'any');
   }
   renderRuleSummary(e, now, ruleMode);
+  if ($('decisionWarning') && e) {
+    const effects = e.decision_effects;
+    const warnings: string[] = [];
+    if (!e.attribution.reported_wine && (!e.attribution.visibility_complete ||
+        e.attribution.status !== 'directly-associated' || !e.attribution.application?.key))
+      warnings.push('Unverified identity');
+    if (e.attribution.permission_target?.shared_with_note)
+      warnings.push(e.attribution.permission_target.kind === 'helper' ? 'Rule shared across this Wine prefix' : 'Shared permission · check rule scope');
+    if (!e.attribution.reported_wine && !ended && promptID && (!rememberMode() || !rememberOn))
+      warnings.push('Saved rules unavailable');
+    if (!e.scope_previews.once && !e.attribution.reported_wine && !ended) warnings.push('Once unavailable');
+    if (onceCopy) {
+      if (effects?.allow_once === 'discard_future_only') warnings.push('Allow once: future sends only · queued packets discarded · retry required');
+      if (effects?.block_once === 'discard_may_reprompt') warnings.push('Block once: held packets only · may prompt again');
+      if (!effects?.allow_once || !effects?.block_once) warnings.push('Once: packet effect unavailable');
+      if (effects?.once_window_seconds) warnings.push('Once · ' + durationLabel(effects.once_window_seconds));
+    }
+    if (showLease) warnings.push(leaseReason || 'This process · ' + durationLabel(forAWhileSeconds) +
+      (liveUDP ? ' · packet effect unavailable' : ''));
+    if (ended && ruleMode) warnings.push('Future connections only');
+    if (cardNote?.id === e.id) warnings.push(cardNote.text);
+    if (failure) warnings.push(endedSummary(failure));
+    $('decisionWarning').textContent = warnings.join(' · ');
+  }
   const countdown = $('promptCountdown');
   if (countdown) {
     let text = '';
@@ -3473,7 +3488,7 @@ function updateDecisions() {
       if (e.state === 'expired' || (e.state === 'awaiting-decision' && e.remainingMs <= 0))
         text = 'Request expired';
       else if (ended || e.state !== 'awaiting-decision') text = 'Request ended';
-      else text = `${ordinaryUDP ? 'Decision deadline ·' : 'Respond in'} ${Math.ceil(e.remainingMs / 1000)} s`;
+      else text = Math.ceil(e.remainingMs / 1000) + ' s left';
     }
     countdown.textContent = text;
     countdown.hidden = !text;

@@ -17,6 +17,7 @@ export interface RuleSummary {
   effects: Field[];
   impact: string;
   broad: boolean;
+  notice: string;
 }
 
 // The two buttons have distinct tokens. Don't describe different scopes or
@@ -53,7 +54,7 @@ export function describeRemember(event: RequestEvent, allow: Preview, block: Pre
   const target = process ? 'PID ' + process.pid + ' · ' + name : name;
   const fields: Field[] = [
     [process ? 'Process' : 'Application', target, rule.executable],
-    ['Account', 'UID ' + f.uid + (rule.share_with_root ? ' + root' : '')],
+    ['Account', f.all_uids ? 'All users' : 'UID ' + f.uid + (rule.share_with_root ? ' + root' : '')],
     ['Direction', incoming ? 'Incoming' : 'Outgoing'],
     ['Protocol', f.protocol === '*' ? 'Any (TCP or UDP)' : f.protocol.toUpperCase()],
   ];
@@ -96,7 +97,28 @@ export function describeRemember(event: RequestEvent, allow: Preview, block: Pre
   const count = 'matching_pending' in allow ? allow.matching_pending : undefined;
   const impact = future ? '' : count === undefined ? 'Match count unavailable'
     : count === 1 ? '1 pending request matches' : count + ' pending requests match';
-  return { title, duration, fields, changes, effects, impact, broad: (count ?? 0) > 1 };
+  // Use only the paired previews. Never infer breadth from the local queue,
+  // the current user's role, or unchecked controls while a review is stale.
+  const scope = [
+    f.all_programs && 'machine-wide',
+    f.all_uids ? 'all users' : rule.share_with_root && 'includes root',
+    process && 'this process',
+    f.protocol === '*' && 'TCP + UDP',
+    !f.remote && f.remote_address === '*' && 'any address',
+    (incoming ? !f.local_port : !f.remote && !f.remote_port) && 'any port',
+    zone === 'any' ? 'any network' : zoneLabel(zone),
+    rule.follows_updates && 'follows updates',
+  ].filter(Boolean);
+  const notice = [
+    scope.length && 'Rule · ' + scope.join(', '),
+    ...changes,
+    count !== 1 && impact,
+    tcp && 'Block may disconnect TCP',
+    !future && event.flow.protocol === 'udp' &&
+      (!event.decision_effects?.allow_remember || !event.decision_effects?.block_remember) &&
+      'Rule packet effect unavailable',
+  ].filter(Boolean).join(' · ');
+  return { title, duration, fields, changes, effects, impact, broad: (count ?? 0) > 1, notice };
 }
 
 export function paintRemember(panel: HTMLElement, summary?: RuleSummary, message = '') {

@@ -448,22 +448,24 @@ test('compact card: first view is short, everything technical behind one Details
   const technical = details[0].textContent;
   for (const shown of [e.attribution.application.executable, 'PID 4242 · start 987654 · UID 1000', e.reason, e.deadline, 'socket inode'])
     assert.ok(technical.includes(shown), `Details lists ${shown}`);
-  for (const shown of ['Outgoing connection · TCP', 'curl', '10.1.0.2', 'Port:', '443', 'Process 4242'])
+  for (const shown of ['Outgoing connection · TCP', 'curl', '10.1.0.2', 'Port 443'])
     assert.ok(visible.includes(shown), `compact view shows ${shown}`);
   // Scope is presented before either decision in the same panel.
   const options = byId('decisionOptions');
   assert.deepEqual(options.children.map(c => c.children[0]?.id), ['rememberToggle', 'forAWhileToggle']);
   assert.deepEqual(byId('decisionActions').children.map(c => c.id), ['allow', 'block']);
-  assert.equal(byId('permissionTarget').parent.id, 'decisionDock');
+  for (const id of ['permissionTarget', 'rememberPanel', 'rememberPreview', 'udpOnceNote', 'forAWhileNote'])
+    assert.ok(inside.has(byId(id)), id);
+  assert.ok(!visible.includes('4242'));
   assert.ok(all.indexOf(byId('permissionTarget')) < all.indexOf(byId('allow')));
   assert.equal(byId('forAWhileToggle').parent.title, lease.FOR_A_WHILE_TOOLTIP);
   assert.ok(byId('rememberPanel').hidden, 'Remember panel collapsed until checked');
   assert.ok(byId('forAWhileNote').hidden);
   assert.ok(byId('rememberDuration'));
   assert.equal(byId('rememberDuration').children.length, 8, 'all eight expiry durations');
-  // Controls and the expiry duration share the decision panel.
+  // The expiry duration belongs to the detailed rule editor.
   const dock = byId('decisionDock');
-  assert.ok([...dock.walk()].includes(byId('allow')) && [...dock.walk()].includes(byId('rememberDuration')));
+  assert.ok([...dock.walk()].includes(byId('allow')) && inside.has(byId('rememberDuration')));
   // The ended-request rule section is gone.
   for (const id of ['saveRequestRule', 'requestRuleSection', 'requestRuleAction', 'requestRuleSummary'])
     assert.equal(byId(id), undefined);

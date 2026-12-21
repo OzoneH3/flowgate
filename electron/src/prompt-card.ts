@@ -8,7 +8,7 @@ import { PREVIOUS_REVISION_NOTICE, previousRevisionTitle, wineChoices } from './
 import type { Application, ViewEvent } from './protocol';
 import { gameIconApplication, provenanceDetails, targetLines } from './provenance';
 import { pairDetailRows, type LocalPairView } from './local-pair';
-import { connectionFields, connectionHeader, fromTo, promptSummary, rememberLabel } from './prompt-summary';
+import { connectionFields, fromTo, promptSummary, rememberLabel } from './prompt-summary';
 
 // Both surfaces use the same request content and controls. The popup exposes
 // its sections to permission-popup.css. The renderer binds decision state.
@@ -102,7 +102,7 @@ export function observeRequestName(container: HTMLElement) {
     changes.disconnect();
     label.textContent = compactName(full, value => {
       label.textContent = value;
-      return label.scrollHeight <= Math.ceil(2 * line) + 1 && label.scrollWidth <= width + 1;
+      return label.scrollHeight <= Math.ceil(line) + 1 && label.scrollWidth <= width + 1;
     });
     heading.toggleAttribute('data-shortened', label.textContent !== full);
     changes.observe(label, { childList: true });
@@ -133,21 +133,9 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   // Preserve the From/To roles even when the popup leads with the application.
   const route = el('div', '', 'connection-route nl-card-top', 'requestSummary');
   const bar = el('h3', '', 'connection-banner nl-bar', 'connectionHeader');
-  const chevron = el('button', '', 'nl-chevron', 'cardCollapse');
-  chevron.type = 'button';
-  chevron.setAttribute('aria-label', 'Collapse connection details');
-  chevron.setAttribute('aria-expanded', 'true');
-  if (!o.popup) chevron.setAttribute('aria-controls', 'fromToBox connectionFields');
   const direction = e.flow.direction === 'incoming' ? 'Incoming' : e.flow.direction === 'outgoing' ? 'Outgoing' : 'Unknown';
-  const family = e.flow.family === 'ipv4' ? 'IPv4' : e.flow.family === 'ipv6' ? 'IPv6' : '';
-  const connectionLabel = o.popup
-    ? connectionHeader(e.flow)
-    : `${direction} connection · ${[protocol, family].filter(Boolean).join(' / ')}`;
-  bar.append(chevron, el('span', '', `nl-direction nl-${e.flow.direction === 'incoming' ? 'in' : 'out'}`), el('span', connectionLabel, 'nl-bar-text'));
-  if (o.popup && e.flow.family) {
-    bar.append(el('span', `${direction} connection`, 'scope-layout-direction'),
-      el('span', `${protocol} / ${e.flow.family === 'ipv4' ? 'IPv4' : 'IPv6'}`, 'scope-layout-protocol'));
-  }
+  bar.append(el('span', '', `nl-direction nl-${e.flow.direction === 'incoming' ? 'in' : 'out'}`),
+    el('span', `${direction} connection · ${protocol || 'Unknown protocol'}`, 'nl-bar-text'));
   const reported = e.attribution.reported_wine?.application;
   const sides = fromTo(e, summary);
   const programCell = () => {
@@ -170,7 +158,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     heading.setAttribute('aria-level', o.popup ? '1' : '3');
     heading.firstElementChild?.setAttribute('aria-hidden', 'true');
     if (o.popup) {
-      heading.setAttribute('aria-describedby', 'promptEndpoint');
+      heading.setAttribute('aria-describedby', 'connectionHeader requestPeer');
       heading.tabIndex = -1;
     }
     addClass(heading, 'nl-program');
@@ -188,23 +176,6 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
           : `${summary.owner} opened this connection; ${summary.title} is the game it was launched for`;
       cell.append(owner);
     }
-    if (summary.launchedBy) {
-      // Display only: the program that started this one (e.g. Heroic → nile).
-      const parent = e.attribution.provenance?.parent;
-      const by = el('span', '', 'request-owner nl-owner', 'requestLaunchedBy');
-      const label = el('span', summary.launchedBy, 'nl-owner-name');
-      by.append(el('span', 'launched by ', 'nl-owner-label'), label);
-      by.title = `Started by ${parent?.name} (PID ${parent?.pid}). Rules apply to ${summary.owner || summary.title}.`;
-      if (parent?.application?.key)
-        void window.flowgate
-          .applicationMetadata([JSON.stringify([parent.application.key, parent.application.revision, parent.application.executable])])
-          .then((m) => {
-            const name = Object.values(m)[0]?.name;
-            if (name) label.textContent = name;
-          })
-          .catch(() => {});
-      cell.append(by);
-    }
     if (!reported && summary.note) {
       const note = el('span', summary.note, 'request-owner nl-owner nl-unverified', 'requestHostedNote');
       note.title = e.attribution.application?.hosted?.reason || '';
@@ -212,56 +183,22 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     }
     return cell;
   };
-  const peerCell = (text: string) => {
-    const cell = el('div', '', 'nl-cell');
-    cell.append(el('span', text, 'nl-peer', 'requestDestination'));
-    return cell;
-  };
-  const box = el('div', '', 'nl-box', 'fromToBox');
-  for (const [label, side] of [
-    ['From', sides.from],
-    ['To', sides.to],
-  ] as const) {
-    const r = el('div', '', 'nl-row');
-    if (o.popup) r.id = side.kind === 'program' ? 'requestIdentity' : 'requestPeer';
-    r.append(el('span', label, 'nl-label'), side.kind === 'program' ? programCell() : peerCell(side.text));
-    if (side.kind === 'program') {
-      if (o.popup) box.prepend(r);
-      else {
-        addClass(r, 'request-panel-identity');
-        route.append(r);
-      }
-    } else box.append(r);
-  }
   const f = connectionFields(e);
-  const fields = el('dl', '', 'nl-fields', 'connectionFields');
-  const empty = (label: string, id: string) => {
-    const dd = el('dd', '', '', id);
-    fields.append(el('dt', label), dd);
-    return dd;
-  };
-  if (!reported) {
-    const appField = empty('Application:', 'fieldApplication');
-    appField.append(el('span', f.application, 'nl-link'));
-    appField.title = f.executable;
-    row(fields, 'Process Id:', f.process, 'fieldProcess');
-  }
-  for (const [label, id, ep] of [
-    ['Local Address:', 'fieldLocal', f.local],
-    ['Remote Address:', 'fieldRemote', f.remote],
-  ] as const) {
-    const dd = empty(label, id);
-    dd.append(el('span', ep.address, 'nl-address'));
-    if (ep.port) {
-      const group = el('span', '', 'nl-port-group');
-      group.append(el('span', 'Port:', 'nl-port-label'), el('span', ep.port, 'nl-port'));
-      dd.append(group);
-    }
-  }
+  const incoming = e.flow.direction === 'incoming';
   const peer = sides.from.kind === 'peer' ? sides.from : sides.to;
-  if (o.popup && peer.kind === 'peer' && peer.text === f.remote.address) addClass(box, 'peer-is-address');
-  if (o.popup) route.append(box, bar, fields);
-  else route.append(bar, box, fields);
+  const name = peer.kind === 'peer' && peer.text !== f.remote.address ? peer.text : '';
+  const identityRow = el('div', '', 'request-panel-identity', 'requestIdentity');
+  identityRow.append(programCell(), bar);
+  const endpoint = el('div', '', 'request-endpoint', 'requestPeer');
+  const address = el('div', '', 'peer-address');
+  const destination = el('bdi', name || f.remote.address || 'Unknown address', 'nl-peer', 'requestDestination');
+  destination.title = destination.textContent || '';
+  address.append(destination);
+  if (name) address.append(el('bdi', f.remote.address));
+  const port = incoming ? f.local.port : f.remote.port;
+  endpoint.append(el('span', incoming ? 'From' : 'To', 'nl-label'), address,
+    el('span', (incoming ? 'Local port ' : 'Port ') + (port || 'unknown'), 'service-port'));
+  route.append(identityRow, endpoint);
   const meta = el('div', '', 'request-meta nl-links');
   const status = el('p', '', 'expiry request-status-line', 'requestStatusLine');
   status.setAttribute('role', 'status');
@@ -270,10 +207,16 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   more.setAttribute('aria-expanded', 'false');
   more.setAttribute('aria-controls', 'requestMore');
   meta.append(more);
-  if (!o.popup) meta.append(status);
+  const jump = el('button', 'Rule scope', 'link-button', 'promptReviewJump');
+  jump.type = 'button';
+  jump.hidden = true;
+  jump.setAttribute('aria-controls', 'requestMore');
+  meta.append(jump, o.popup ? el('span', '', '', 'promptCountdown') : status);
+  const notices = el('div', '', 'request-notices');
+  notices.append(el('div', '', '', 'decisionWarning'), el('div', '', '', 'ruleWarning'));
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
-  card.append(route, meta);
+  card.append(route, meta, notices);
   if (reported) {
     card.classList.add('reported-wine-request');
     const note = el('div', '', 'reported-consent-note');
@@ -292,58 +235,21 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       note.append(label);
     }
     note.append(el('p', e.permission), el('p', e.scope_previews[choices[0]] || '', 'reported-scope', 'wineScopeText'));
-    const paths = el('dl', '', 'reported-wine-paths');
-    row(paths, 'Wine prefix', reported.prefix || '');
-    note.append(paths);
-    card.append(note);
+    notices.append(note);
   }
-  // The popup also keeps the application and peer visible when collapsed.
-  chevron.onclick = () => {
-    const collapsed = !fields.hidden;
-    fields.hidden = collapsed;
-    if (o.popup) {
-      meta.hidden = collapsed;
-      o.onDetails?.(false);
-    } else {
-      box.hidden = collapsed;
-      chevron.setAttribute('aria-label', (collapsed ? 'Expand' : 'Collapse') + ' connection details');
-    }
-    chevron.setAttribute('aria-expanded', String(!collapsed));
-  };
 
-  // ---- Details view (separate; hidden until Details is clicked) -------------
   const details = el('section', '', 'request-details-view', 'requestMore');
   details.hidden = true;
   details.setAttribute('aria-label', 'Request details');
-  const back = el('button', '‹ Back', 'link-button details-back', 'detailsBack');
-  back.type = 'button';
-  const head = el('div', '', 'details-head');
-  head.append(back, el('h4', 'Details'));
-  details.append(head);
-
-  const conn = section(details, 'Connection', 'connection', true).list;
-  row(
-    conn,
-    'Direction',
-    e.local_peer
-      ? e.flow.direction === 'incoming'
-        ? 'Local program → this program (same host)'
-        : 'This program → local program (same host)'
-      : p.relation,
-  );
-  row(conn, 'Remote', e.flow.remote);
-  row(conn, 'Local', e.flow.local);
-  row(conn, 'Protocol', protocol);
-  row(conn, 'Network', p.zone);
-  if (e.flow.network_scope?.reason) row(conn, 'Zone basis', e.flow.network_scope.reason);
-  if (e.flow.netns) row(conn, 'Namespace', e.flow.netns);
-  row(conn, 'Deadline', e.deadline);
-
+  details.tabIndex = 0;
   const app = section(details, 'Application', 'application', true).list;
   const identity = reported || e.attribution.application;
   row(app, reported ? 'Reported name' : 'Name', identity?.name || 'Unavailable', 'requestFullName');
   row(app, 'Displayed as', summary.title, 'requestDisplayedName');
   row(app, reported ? 'Executable reported by Wine' : 'Executable', identity?.executable || 'Unavailable', 'requestExecutable');
+  if (identity?.runtime) row(app, 'Runtime', identity.runtime);
+  if (summary.launchedBy) row(app, 'Launched by', summary.launchedBy, 'requestLaunchedBy');
+  if (summary.owner) row(app, 'Socket owner', summary.owner);
   if (identity?.revision) row(app, 'Revision', identity.revision);
   if (identity?.prefix) row(app, 'Wine prefix', identity.prefix);
   const prefix = e.attribution.permission_target?.prefix;
@@ -353,6 +259,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     'Process',
     e.attribution.owners.map((x) => `PID ${x.pid} · start ${x.start_ticks} · ${accountLabel(x.uid)}`).join('\n') || 'Unavailable',
   );
+  if (e.attribution.runtime_table) row(app, 'Process identity', f.process);
   row(app, 'Attribution', e.attribution.status);
   if (e.attribution.reason_code)
     row(app, 'Attribution category', attributionReasonLabel(e.attribution.reason_code)).title = e.attribution.reason_code;
@@ -368,6 +275,26 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     'Coverage',
     e.attribution.visibility_complete ? 'Complete visibility' : 'Limited; hidden owners or races may remain',
   );
+
+  const conn = section(details, 'Connection', 'connection', true).list;
+  row(
+    conn,
+    'Direction',
+    e.local_peer
+      ? e.flow.direction === 'incoming'
+        ? 'Local program → this program (same host)'
+        : 'This program → local program (same host)'
+      : p.relation,
+  );
+  if (name) row(conn, 'Peer', name);
+  row(conn, 'Remote', e.flow.remote, 'fieldRemote');
+  row(conn, 'Local', e.flow.local);
+  row(conn, 'Protocol', protocol);
+  if (e.flow.family) row(conn, 'Family', e.flow.family);
+  row(conn, 'Network', p.zone);
+  if (e.flow.network_scope?.reason) row(conn, 'Zone basis', e.flow.network_scope.reason);
+  if (e.flow.netns) row(conn, 'Namespace', e.flow.netns);
+  row(conn, 'Deadline', e.deadline);
 
   const hosted = e.attribution.application?.hosted;
   if (hosted) {
@@ -393,7 +320,11 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     for (const [label, value] of pairDetailRows(o.pair)) row(l, label, value);
   }
 
-  const rule = section(details, 'Rule', 'rule').list;
+  const effects = section(details, 'Decision effects', 'effects', true);
+  if (e.permission) row(effects.list, 'Permission', e.permission);
+  if (e.scope_previews.once) row(effects.list, 'Once', e.scope_previews.once);
+  const scopeSection = section(details, 'Rule scope', 'rule', true);
+  const rule = scopeSection.list;
   const lines = reported ? [] : targetLines(e.attribution.permission_target);
   if (lines.length) {
     // Scope of the option currently selected; the renderer switches it.
@@ -410,7 +341,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     row(rule, 'Rule key', e.attribution.permission_target.key_basis);
   }
   row(rule, 'Asked by', '', 'askSource');
-  if (o.popup) row(rule, 'Scope', '', 'permissionTarget');
+  row(rule, 'Scope', '', 'permissionTarget');
   addClass(row(rule, 'Preview', '', 'scopePreview'), 'scope-preview');
   row(rule, 'Overlaps', '', 'ruleOverlaps');
   if (e.previous_revision_rules?.length) {
@@ -418,7 +349,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     addClass(notice, 'previous-revision');
   }
 
-  const statusSection = section(details, 'Status', 'status'),
+  const statusSection = section(details, 'Why FlowGate asks', 'status', true),
     state = statusSection.list;
   if (o.popup) statusSection.box.append(status);
   row(state, 'Backend', e.reason, 'requestStatus');
@@ -429,7 +360,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   addClass(failure, 'scope-preview');
   const leases = el('div', '', 'lease-info', 'leaseInfo');
   statusSection.box.append(leases);
-  if (o.popup) card.append(details);
+  card.append(details);
 
   // ---- decision row ----------------------------------------------------------
   const dock = el('div', '', 'decision-dock', 'decisionDock');
@@ -467,18 +398,19 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     if (o.popup) select.append(new Option(e.flow.protocol === 'udp' ? 'Once · UDP' : 'This connection only', 'once'));
     if (o.forAWhile)
       for (const d of o.forAWhileDurations!) select.append(new Option(durationLabel(d), String(d)));
-    wrap.append(select, el('span', '', 'for-a-while-expiry', 'forAWhileExpiry'));
+    wrap.append(select);
+    effects.box.append(el('span', '', 'for-a-while-expiry', 'forAWhileExpiry'));
     wrap.hidden = true;
     options.append(wrap);
   }
   dock.append(controls);
   const onceNote = el('div', '', 'udp-effects', 'udpOnceNote');
   onceNote.hidden = true;
-  dock.append(onceNote);
+  effects.box.append(onceNote);
   if (o.forAWhile) {
     const note = el('p', FOR_A_WHILE_NOTE, 'for-a-while-note', 'forAWhileNote');
     note.hidden = true;
-    dock.append(note);
+    effects.box.append(note);
   }
   if (o.rememberMode) {
     const panel = el('fieldset', '', 'remember-panel', 'rememberPanel');
@@ -523,8 +455,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     refresh.hidden = true;
     panel.append(refresh);
     statusSection.box.append(summary);
-    if (o.popup) dock.prepend(panel);
-    else dock.append(panel);
+    scopeSection.box.append(panel);
   }
   const note = el('p', '', 'decision-note', 'decisionNote'),
     review = el('p', '', 'decision-review', 'decisionReview'),
@@ -536,36 +467,35 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   reconcile.type = future.type = 'button';
   reconcile.hidden = future.hidden = true;
   statusSection.box.append(note, review, result);
-  if (!o.popup) dock.append(el('p', '', 'request-panel-scope', 'permissionTarget'));
   const preview = el('section', '', 'remember-preview', 'rememberPreview');
   preview.setAttribute('aria-label', 'Resulting rule');
   preview.setAttribute('aria-live', 'polite');
   preview.tabIndex = -1;
   preview.hidden = true;
-  dock.append(preview, actions);
-  (o.popup ? statusSection.box : dock).append(reconcile, future);
+  scopeSection.box.append(preview);
+  notices.append(reconcile, future);
+  dock.append(actions);
   card.append(dock);
-  if (!o.popup) card.append(details);
 
-  // The dedicated popup swaps views; the sidebar keeps the request and actions in view.
+  // The disclosure is outside the scrollport, even at the last detail.
   const toggle = (open: boolean) => {
     details.hidden = !open;
-    if (o.popup) route.hidden = meta.hidden = open;
+    endpoint.hidden = open;
     more.setAttribute('aria-expanded', String(open));
+    if (open) details.scrollTop = 0;
   };
   more.onclick = () => {
     const open = details.hidden === true;
     toggle(open);
-    if (open) {
-      back.focus();
-      if (o.popup) details.scrollIntoView({ block: 'start' });
-    }
     o.onDetails?.(open);
   };
-  back.onclick = () => {
-    toggle(false);
-    more.focus({ preventScroll: !!o.popup });
-    o.onDetails?.(false);
+  jump.onclick = () => {
+    toggle(true);
+    o.onDetails?.(true);
+    scopeSection.box.open = true;
+    const target = details.querySelector<HTMLElement>('#rememberPanel:not([hidden])') || preview;
+    details.scrollTop = target.getBoundingClientRect().top - details.getBoundingClientRect().top + details.scrollTop;
+    details.focus({ preventScroll: true });
   };
   if (o.detailsOpen) toggle(true);
   return nodes;

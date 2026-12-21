@@ -155,8 +155,8 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
   assert.equal(byId('requestOwner').textContent, 'socket owner rundll32.exe');
   assert.equal(byId('requestDestination').textContent, 'Local printing service (cupsd)');
   assert.equal(byId('connectionHeader').textContent, 'Outgoing connection · TCP');
-  assert.equal(byId('fieldApplication').textContent, 'rundll32.exe');
-  assert.equal(byId('fieldRemote').textContent, '127.0.0.1Port:631');
+  assert.equal(byId('requestExecutable').textContent, '/c/rundll32.exe');
+  assert.equal(byId('fieldRemote').textContent, '127.0.0.1:631');
   assert.ok(byId('requestStatusLine'));
   assert.equal(byId('detailsToggle').text, 'Details');
   assert.deepEqual(byId('decisionActions').children.map(c => c.id), ['allow', 'block']);
@@ -168,7 +168,7 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
     assert.ok(!text.includes(hidden), 'first view hides ' + hidden);
   // Details: labelled sections; the pair, sockets and rule internals are there.
   const sections = [...details.walk()].filter((n) => n.tagName === 'DETAILS').map((n) => n.dataset.section);
-  assert.deepEqual(sections, ['connection', 'application', 'launch', 'local-pair', 'rule', 'status']);
+  assert.deepEqual(sections, ['application', 'connection', 'launch', 'local-pair', 'effects', 'rule', 'status']);
   const d = details.textContent;
   assert.match(d, /Outgoing side.*rundll32\.exe → 127\.0\.0\.1:631/s);
   assert.match(d, /Incoming side.*Not requested yet/s);
