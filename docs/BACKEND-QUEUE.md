@@ -288,7 +288,18 @@ Under unrelated UDP churn, two consumers of one raw observation both missed a
 live IPv6 socket. An immediate fresh observation saw it. The failing capture
 did not record a kernel cursor, so the exact cause remains open. Missing the
 same competing receiver in both observations could conceal ambiguity. Never
-infer statistical independence from the separate calls. Concrete UDP flows use
-a local-port dump in both families on each pass. This reduces unrelated rows
-while preserving wildcard and shared-port candidates. It gives no atomicity
-guarantee. Exact lookup alone remains insufficient.
+infer statistical independence from the separate calls.
+
+The paths have different exposure to unrelated rows.
+
+- Single-flow UDP resolution with a concrete port filters by local port in the
+  kernel for both families. Outgoing single-flow TCP also has a port filter.
+- Grouped openings request the union of TCP local ports in the kernel. A
+  rejected filter may trigger full discovery. Incoming TCP uses the full
+  census.
+- Generic batch discovery reads a full census. The shaping path that produced
+  the diagnostic miss requests each relevant protocol and family without a
+  kernel port filter, then selects ports while decoding in userspace.
+
+Filtering at the source reduces returned rows. Neither approach guarantees
+atomicity. An exact endpoint lookup alone still misses competitors.
