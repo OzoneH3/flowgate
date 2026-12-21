@@ -70,58 +70,96 @@ func readDiag(req []byte, kind netlink.HeaderType, limit int, keep func([]byte) 
 	defer returnDiagScratch(storage)
 	buffer := storage[:]
 	start := time.Now()
-	total := 0
-	result := []netlink.Message{}
+	if len(req) == 0 {
+		return nil, fmt.Errorf("empty diagnostic request")
+	}
+	d := diagReply{kind: kind, family: req[0], limit: limit, keep: keep}
 	for time.Since(start) < 2*time.Second {
 		n, _, flags, from, err := unix.Recvmsg(fd, buffer, nil, 0)
 		if err != nil {
-			return result, err
+			return d.rows, err
 		}
-		sender, ok := from.(*unix.SockaddrNetlink)
-		if !ok || sender.Pid != 0 || flags&unix.MSG_TRUNC != 0 {
-			return result, fmt.Errorf("incomplete socket diagnostic datagram")
+		if n < 0 || n > len(buffer) {
+			return nil, fmt.Errorf("invalid diagnostic length")
 		}
-		messages, err := syscall.ParseNetlinkMessage(buffer[:n])
-		if err != nil {
-			return result, err
-		}
-		for _, m := range messages {
-			if m.Header.Seq != 1 || m.Header.Flags&unix.NLM_F_DUMP_INTR != 0 {
-				return result, fmt.Errorf("socket diagnostic dump interrupted")
-			}
-			if m.Header.Type == unix.NLMSG_ERROR {
-				if len(m.Data) >= 4 {
-					code := int32(binary.NativeEndian.Uint32(m.Data[:4]))
-					if code < 0 {
-						return result, fmt.Errorf("socket diagnostics: %w", syscall.Errno(-code))
-					}
-				}
-				return result, fmt.Errorf("socket diagnostic netlink error")
-			}
-			if m.Header.Type == unix.NLMSG_DONE {
-				if len(m.Data) >= 4 && int32(binary.NativeEndian.Uint32(m.Data[:4])) != 0 {
-					return result, fmt.Errorf("socket diagnostic dump error")
-				}
-				return result, nil
-			}
-			if kind == tcpDiagGetSock {
-				if m.Header.Type != tcpDiagGetSock || m.Header.Flags&unix.NLM_F_MULTI == 0 || len(m.Data) < 72 {
-					return nil, fmt.Errorf("invalid TCP diagnostic row")
-				}
-			} else if keep != nil {
-				if m.Header.Type != 20 || len(m.Data) < 72 || m.Data[0] != req[0] {
-					return nil, fmt.Errorf("invalid shaping diagnostic row")
-				}
-				if !keep(m.Data) {
-					continue
-				}
-			}
-			if len(result) >= limit || total+len(m.Data) > 3*1024*1024 {
-				return result, ErrSocketCensusCapacity
-			}
-			total += len(m.Data)
-			result = append(result, netlink.Message{Data: append([]byte(nil), m.Data...)})
+		done, err := d.consume(buffer[:n], flags, from)
+		if err != nil || done {
+			return d.rows, err
 		}
 	}
-	return result, fmt.Errorf("socket diagnostic time budget reached")
+	return d.rows, fmt.Errorf("socket diagnostic time budget reached")
+}
+
+// One response, on a fresh socket, for one immutable request. Activity can
+// expose partial rows with the error. A proof must discard any failed dump.
+// Framing checks detect explicit interruption, not silent kernel omissions.
+type diagReply struct {
+	kind         netlink.HeaderType
+	family       byte
+	limit, total int
+	keep         func([]byte) bool
+	rows         []netlink.Message
+	started      bool
+}
+
+func (d *diagReply) consume(b []byte, flags int, from unix.Sockaddr) (bool, error) {
+	sender, ok := from.(*unix.SockaddrNetlink)
+	if !ok || sender.Pid != 0 || sender.Groups != 0 || flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0 || len(b) == 0 {
+		return false, fmt.Errorf("incomplete socket diagnostic datagram")
+	}
+	for len(b) > 0 {
+		// Parse in place. Never silently discard a short tail or stop on a
+		// terminator followed by more data. Only retained rows need a copy.
+		if len(b) < unix.NLMSG_HDRLEN {
+			return false, fmt.Errorf("short diagnostic header")
+		}
+		size := binary.NativeEndian.Uint32(b)
+		if size < unix.NLMSG_HDRLEN || uint64(size) > uint64(len(b)) {
+			return false, fmt.Errorf("invalid diagnostic message length")
+		}
+		end := (int(size) + 3) &^ 3
+		if end > len(b) {
+			return false, fmt.Errorf("incomplete diagnostic padding")
+		}
+		kind := netlink.HeaderType(binary.NativeEndian.Uint16(b[4:]))
+		f := binary.NativeEndian.Uint16(b[6:])
+		if binary.NativeEndian.Uint32(b[8:]) != 1 || f&unix.NLM_F_DUMP_INTR != 0 {
+			return false, fmt.Errorf("socket diagnostic dump interrupted")
+		}
+		data := b[unix.NLMSG_HDRLEN:size]
+		b = b[end:]
+		if kind == unix.NLMSG_ERROR {
+			// A negative response can select a compatibility fallback only
+			// before any data and when it is the entire reply.
+			if !d.started && len(b) == 0 && len(data) >= 4+unix.NLMSG_HDRLEN {
+				code := int32(binary.NativeEndian.Uint32(data))
+				if code < 0 && code >= -4095 {
+					return false, fmt.Errorf("socket diagnostics: %w", syscall.Errno(-code))
+				}
+			}
+			return false, fmt.Errorf("invalid socket diagnostic error")
+		}
+		if f&unix.NLM_F_MULTI == 0 {
+			return false, fmt.Errorf("non-multipart diagnostic response")
+		}
+		if kind == unix.NLMSG_DONE {
+			if len(b) != 0 || len(data) != 4 || binary.NativeEndian.Uint32(data) != 0 {
+				return false, fmt.Errorf("invalid diagnostic terminator")
+			}
+			return true, nil
+		}
+		if kind != d.kind || len(data) < 72 || data[0] != unix.AF_INET && data[0] != unix.AF_INET6 || d.kind != tcpDiagGetSock && data[0] != d.family {
+			return false, fmt.Errorf("invalid socket diagnostic row")
+		}
+		d.started = true
+		if d.keep != nil && !d.keep(data) {
+			continue
+		}
+		if len(d.rows) >= d.limit || len(data) > 3*1024*1024-d.total {
+			return false, ErrSocketCensusCapacity
+		}
+		d.total += len(data)
+		d.rows = append(d.rows, netlink.Message{Data: append([]byte(nil), data...)})
+	}
+	return false, nil
 }
