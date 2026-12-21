@@ -127,3 +127,47 @@ func TestFinishPassesRetryValidityBoundToEpochDeadlineAndContext(t *testing.T) {
 		t.Fatal("queue cancellation must invalidate the retried Allow")
 	}
 }
+
+func TestPublicationRejectsInvalidationBeforeFirstWrite(t *testing.T) {
+	for _, reason := range []string{"policy", "shutdown", "expiration"} {
+		t.Run(reason, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var epoch atomic.Uint64
+			var expired atomic.Bool
+			ready, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			send, sent := scripted(os.ErrDeadlineExceeded)
+			go func() {
+				defer close(done)
+				close(ready)
+				<-resume
+				allowed, err := publishVerdict(send, true, true, func() bool { return ctx.Err() == nil && epoch.Load() == 0 && !expired.Load() }, func() {})
+				if allowed || err != nil {
+					t.Errorf("published invalid verdict: %v %v", allowed, err)
+				}
+			}()
+			<-ready
+			switch reason {
+			case "policy":
+				epoch.Add(1)
+			case "shutdown":
+				cancel()
+			case "expiration":
+				expired.Store(true)
+			}
+			close(resume)
+			<-done
+			if fmt.Sprint(*sent) != "[false false]" {
+				t.Fatal(*sent)
+			}
+		})
+	}
+}
+
+func TestPublicationPreservesRetainedFirstWriteOnly(t *testing.T) {
+	send, sent := scripted(os.ErrDeadlineExceeded)
+	allowed, err := publishVerdict(send, true, false, always(false), func() {})
+	if allowed || err != nil || fmt.Sprint(*sent) != "[true false]" {
+		t.Fatal(allowed, err, *sent)
+	}
+}

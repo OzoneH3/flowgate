@@ -184,7 +184,7 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		keep := func() bool {
 			return ctx.Err() == nil && valid != nil && valid() && (item == nil || item.Issued == 0 || phasea.Live.Valid(item))
 		}
-		allow, err = retryVerdictWrite(send, allow, keep, func() { health.Add(queuehealth.VerdictWriteRetry) })
+		allow, err = publishVerdict(send, allow, valid != nil, keep, func() { health.Add(queuehealth.VerdictWriteRetry) })
 		if item != nil {
 			if err != nil || !allow {
 				phasea.Live.Cancel(item)
@@ -484,6 +484,17 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 
 // verdictWriteAttempts bounds how often one identical verdict is re-sent.
 const verdictWriteAttempts = 4
+
+// Self-connect preparation and phase handling can block after the worker
+// decided. Recheck a worker's decision at the first write too. A retained
+// decision without a validator was checked by Flush and is never retryable
+// as Allow. Neither path can upgrade a Drop.
+func publishVerdict(send func(bool) error, allow, guarded bool, valid func() bool, retried func()) (bool, error) {
+	if allow && guarded && !valid() {
+		allow = false
+	}
+	return retryVerdictWrite(send, allow, valid, retried)
+}
 
 // retryVerdictWrite re-sends the same verdict only when the netlink write
 // deadline expired. The library arms the deadline immediately before the write,
