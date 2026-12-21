@@ -1026,7 +1026,9 @@ export class Backend {
       throw Error('Request changed while its result was checked; nothing recorded');
     if (result.phase === 'acknowledged') {
       this.attempts.set(value.id, result);
+      this.reconcileAfter = this.listIssued;
       this.emit();
+      this.reconcileSoon();
     }
     return result;
   }
@@ -1155,9 +1157,6 @@ export class Backend {
           scope: d.scope,
           leaseUntil: temporary ? r.decision.lease?.until : undefined,
         };
-        // A saved Wine rule may cover other held sockets. Get their current
-        // prompt states before advancing to another card from the old list.
-        if (isWineAllowScope(d.scope)) this.reconcileAfter = this.listIssued;
         this.settle(d.generation, [{ id: d.id, state: r.decision.state, event: r.decision }, ...(r.settled ?? [])], r.server_time, r.snapshot_revision);
       }
     } catch (e) {
@@ -1176,7 +1175,7 @@ export class Backend {
     // A reply from an old connection must never mutate a new session.
     if (this.state.control.generation === d.generation) {
       this.attempts.set(d.id, result);
-      // The queued prompt can advance on this publication while rule context refreshes.
+      // Hide the answered card now. The next popup waits for reconciliation.
       if (result.phase === 'acknowledged' && result.rule) onRuleAcknowledged?.();
     }
     this.emit();
@@ -1311,6 +1310,10 @@ export class Backend {
   // queue at once (only those ids; nothing is inferred).
   settle(generation: string, entries: { id: string; state: string; event?: RequestEvent }[], serverTime: string, snapshotRevision?: string) {
     if (this.reply?.generation !== generation) return;
+    // Acknowledgements describe individual outcomes, not the next queue.
+    // Even an already-running list can predate rule or lease re-evaluation.
+    // Gate automatic presentation until readControl accepts a later read.
+    this.reconcileAfter = this.listIssued;
     if (snapshotRevision !== undefined) {
       if (this.snapshotGeneration !== generation) this.snapshotRevision = 0n;
       this.snapshotGeneration = generation;

@@ -150,6 +150,9 @@ test('acknowledged Allow removes the request at once; settled ids are removed; a
   await until(() => world.held.length === 1);
   const once = await b.decide({ generation: 'g', id: 'first', action: 'allow', scope: 'once' });
   assert.equal(once.phase, 'acknowledged');
+  const prompts = new AutomaticPrompts();
+  assert.equal(b.view().control.reconciling, true);
+  assert.equal(prompts.next(b.view(), false), undefined, 'acknowledgement alone cannot present the next card');
   assert.deepEqual(visible(b), ['other'], 'decided and settled ids removed immediately; nothing guessed');
   release();
   await stale;
@@ -161,6 +164,29 @@ test('acknowledged Allow removes the request at once; settled ids are removed; a
   assert.equal(sent.filter((q) => q.operation === 'decide').length, 1);
 });
 
+for (const action of ['allow', 'block']) {
+  test(action + ' waits for a new list even when the acknowledgement omits other affected requests', async t => {
+    const { b, world, release } = await fixture(t, {
+      handle(q, w) {
+        const state = action === 'allow' ? 'allowed' : 'blocked';
+        w.events = w.events.map(e => e.id === 'next' ? e : { ...e, state });
+        return { decision: w.events[0] };
+      },
+    });
+    world.events = [ev('first'), ev('covered'), ev('next')];
+    await b.pollControl();
+    world.hold = true;
+    const result = await b.decide({ generation: 'g', id: 'first', action, scope: 'once' });
+    assert.equal(result.phase, 'acknowledged');
+    await until(() => world.held.length === 1);
+    const prompts = new AutomaticPrompts();
+    assert.equal(prompts.next(b.view(), false), undefined);
+    assert.deepEqual(visible(b), ['covered', 'next']);
+    release();
+    await until(() => !b.view().control.reconciling);
+    assert.equal(prompts.next(b.view(), false).id, 'next');
+  });
+}
 test('other requests stay until the backend reports them non-awaiting (no guessing by name/endpoint)', async (t) => {
   const { b, world } = await fixture(t, {
     handle: (q, w) => {
