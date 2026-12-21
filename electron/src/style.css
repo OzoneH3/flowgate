@@ -513,6 +513,8 @@ main aside {
   max-width: none;
   /* Wayland can expose the full output as the viewport behind desktop chrome. */
   inset-block: var(--editor-top-inset) var(--editor-bottom-inset);
+  /* Keep the same centered frame for both modes and asynchronous previews. */
+  height: 680px;
   max-height: calc(100dvh - var(--editor-top-inset) - var(--editor-bottom-inset));
   margin: auto;
   padding: 0;
@@ -556,7 +558,9 @@ main aside {
 .editor-network { display: flex; flex-wrap: wrap; gap: 6px; }
 .editor-network select { flex: 1; }
 .editor-body {
+  flex: 1 1 auto;
   overflow: auto;
+  scrollbar-gutter: stable;
   min-height: 0;
   padding: 10px 14px;
 }
@@ -1067,7 +1071,6 @@ td.up { color: #c7daa8; background: #344b20; }
 .activity-quick input[type=checkbox] { min-width:0; }
 .activity-quick-actions button { min-height:24px; padding:2px 8px; }
 .quick-allow { color:var(--fg-allow); }.quick-block { color:var(--fg-block); }
-#ruleEditor.quick-editor { width: min(540px, calc(100vw - 24px)); }
 .quick-editor .advanced-rule-field,.quick-editor #creationScopeFields { display:none !important; }
 .quick-editor .editor-fields { grid-template-columns:110px minmax(0,1fr); }
 .connection-direction { display:inline-flex; width:16px; height:16px; border:2px solid currentColor; border-radius:50%; align-items:center; justify-content:center; margin-right:4px; vertical-align:middle; font-size:12px; line-height:12px; font-weight:600; }
@@ -1697,6 +1700,7 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
   position: fixed;
   z-index: 100;
   display: grid;
+  grid-auto-rows: max-content;
   align-content: start;
   gap: 12px;
   box-sizing: border-box;
@@ -1705,6 +1709,7 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
   max-width: none;
   max-height: calc(100vh - 12px);
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: 14px 16px;
   border: 1px solid var(--fg-border);
   border-top: 2px solid var(--fg-tab);

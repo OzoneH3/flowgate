@@ -112,7 +112,8 @@ try {
     env: { ...process.env, TMPDIR: path.join(root, '.workspace/tmp'), XDG_CACHE_HOME: path.join(dir, 'cache') },
   });
   const page = await wait('main window', () => desktop.windows().find((w) => w.url() === 'flowgate://app/index.html'));
-  await page.setViewportSize({ width: 1280, height: 850 });
+  // At this height the short setter fits below the cell but New rule does not.
+  await page.setViewportSize({ width: 1280, height: 760 });
   const popup = page.locator('.quick-popup');
   const cell = (d) => page.locator('#infoRules [data-focus="cell:application:' + d + '"]');
   const state = (id) => page.locator('#ruleRows tr[data-id="' + id + '"] td:last-child');
@@ -120,6 +121,12 @@ try {
   const label = (locator, text) => wait(text, async () => await locator.count() === 1 && await locator.innerText() === text);
   const snapshot = () => page.evaluate(() => window.flowgate.snapshot());
   const select = () => page.locator('#rows tr[data-id^="app:"] .name').first().click();
+  const origin = (locator) => locator.evaluate((node) => {
+    const { x, y, right, bottom } = node.getBoundingClientRect();
+    if (x < 0 || y < 0 || right > innerWidth || bottom > innerHeight)
+      throw Error('Rule editor outside viewport');
+    return [x, y];
+  });
   // An editor opened on another policy token must close before a fresh edit.
   const reopen = async (direction, token) => {
     await wait('policy token ' + token, async () => (await snapshot()).control.policy?.snapshot?.token === token);
@@ -130,6 +137,34 @@ try {
   await cell('incoming').click();
   await label(popup.locator('.qs-row .rule-enabled-state'), 'Enabled (stored)');
   assert.match(await popup.innerText(), /Ask/);
+  const opened = await origin(popup);
+  await popup.locator('[data-focus=qs-new]').click();
+  assert.deepEqual(await origin(popup), opened);
+  const lifetime = popup.locator('[data-focus=qs-lifetime]');
+  await popup.evaluate((box) => { box.scrollTop = box.scrollHeight; });
+  const scroll = await popup.evaluate((box) => box.scrollTop);
+  assert.ok(scroll > 0);
+  await lifetime.click();
+  await label(lifetime, '1 hour');
+  assert.deepEqual(await origin(popup), opened);
+  assert.equal(await popup.evaluate((box) => box.scrollTop), scroll);
+  await page.setViewportSize({ width: 960, height: 600 });
+  await wait('setter refits after resize', () => popup.evaluate((box) =>
+    box.getBoundingClientRect().right <= innerWidth && box.getBoundingClientRect().bottom <= innerHeight));
+  await origin(popup);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await cell('incoming').click();
+  await popup.locator('[data-focus=qs-advanced]').click();
+  const editor = page.locator('#ruleEditor[open]');
+  await editor.waitFor();
+  const frame = await editor.boundingBox();
+  for (const selector of ['#editorApplication', '#editorMode', '#backendScope summary', '#editorMode']) {
+    await editor.locator(selector).click();
+    assert.deepEqual(await editor.boundingBox(), frame);
+  }
+  await page.click('#closeEditor');
+  console.log('Rule placement stable across New rule, lifetime, identity, modes and preview expansion');
   await cell('outgoing').click();
   await label(popupState(old.id), 'Enabled (stored)');
   assert.doesNotMatch(await popup.innerText(), /Masked by newer rule/);
@@ -145,12 +180,27 @@ try {
   await label(state(old.id), 'Masked by newer rule');
   await label(state(control.id), 'Enabled');
   await page.click('#activityTab');
+  await page.setViewportSize({ width: 1280, height: 670 });
   await select();
+  // Observe the initial checking state before the asynchronous refresh replaces it.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const box = document.querySelector('.quick-popup[aria-busy=true]');
+      if (!box) return;
+      const { x, y } = box.getBoundingClientRect();
+      window.checkingOrigin = [x, y];
+      observer.disconnect();
+    });
+    observer.observe(document.querySelector('#infoRules'), { childList: true });
+  });
   await cell('incoming').click();
   await wait('authoritative Ask', async () => /Enabled Ask/.test(await popup.innerText()));
+  await page.waitForSelector('.quick-popup[aria-busy=false]');
+  assert.deepEqual(await origin(popup), await page.evaluate(() => window.checkingOrigin));
   await cell('outgoing').click();
   await label(popupState(old.id), 'Masked by newer rule');
   await label(popupState(control.id), 'Enabled');
+  await page.setViewportSize({ width: 1280, height: 850 });
   console.log('Before expiry, popup and Rules: Ask / Enabled, older Allow / Masked by newer rule, different scope / Enabled');
 
   expired = true;

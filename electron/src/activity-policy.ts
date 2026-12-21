@@ -215,6 +215,7 @@ export class ActivityPolicy {
   private state?: ClientState;
   private signature = '';
   private popup?: Popup;
+  private popupOrigin?: { left: number; top: number };
   private saved = '';
   private pending?: Pending;
   private seq = 0;
@@ -249,7 +250,10 @@ export class ActivityPolicy {
       if (this.pending && this.pending.phase !== 'error') return;
       this.close(false);
     });
-    window.addEventListener('resize', () => this.place());
+    window.addEventListener('resize', () => {
+      this.popupOrigin = undefined;
+      this.place();
+    });
     document.addEventListener(
       'scroll',
       (event) => {
@@ -300,6 +304,7 @@ export class ActivityPolicy {
     }
     this.pending = undefined;
     this.anchor = anchor;
+    this.popupOrigin = undefined;
     this.returnFocus = anchor;
     this.popupContext = this.context();
     this.checking = true;
@@ -450,6 +455,7 @@ export class ActivityPolicy {
     const focusKey = active && this.host.contains(active) ? active.dataset.focus : undefined;
     const details = this.host.querySelector<HTMLDetailsElement>('.rule-details');
     const detailsOpen = !!details?.open;
+    const scrollTop = this.host.querySelector<HTMLElement>('.quick-popup')?.scrollTop;
     const fragment = document.createDocumentFragment();
     fragment.append(el('h3', 'Rules', 'info-section-title'));
     fragment.append(this.matrix(row, inv));
@@ -458,7 +464,7 @@ export class ActivityPolicy {
     fragment.append(this.underMatrix(row, inv, detailsOpen));
     if (this.popup) fragment.append(this.popupBox(inv));
     this.host.replaceChildren(fragment);
-    this.place();
+    this.place(scrollTop);
     if (focusKey)
       this.host
         .querySelector<HTMLElement>(`[data-focus="${CSS.escape(focusKey)}"]`)
@@ -1347,7 +1353,7 @@ export class ActivityPolicy {
     }
     return row;
   }
-  private place() {
+  private place(scrollTop?: number) {
     const pop = this.host.querySelector<HTMLElement>('.quick-popup');
     if (!pop || !this.popup) return;
     const external = this.anchor?.classList.contains('policy-cell');
@@ -1372,13 +1378,21 @@ export class ActivityPolicy {
       this.close(false);
       return;
     }
-    const { width, height } = pop.getBoundingClientRect();
-    const { left, top } = popupPosition(anchor.getBoundingClientRect(), width, height, {
-      width: innerWidth,
-      height: innerHeight,
-    });
+    // The setter is rebuilt on refresh. Only opening it or resizing the viewport
+    // should choose a side of the anchor, even when a review adds more rows.
+    if (!this.popupOrigin) {
+      pop.style.maxHeight = '';
+      const { width, height } = pop.getBoundingClientRect();
+      this.popupOrigin = popupPosition(anchor.getBoundingClientRect(), width, height, {
+        width: innerWidth,
+        height: innerHeight,
+      });
+    }
+    const { left, top } = this.popupOrigin;
     pop.style.left = Math.round(left) + 'px';
     pop.style.top = Math.round(top) + 'px';
+    pop.style.maxHeight = Math.max(0, innerHeight - Math.round(top) - 6) + 'px';
+    if (scrollTop) pop.scrollTop = scrollTop;
   }
 
   // ---- backend review: preview, compare with the shown scope, then save the identical draft ----
@@ -1541,7 +1555,7 @@ export class ActivityPolicy {
       ? 'The backend verified a different scope than shown. Save only if this is what you want.'
       : 'Review the backend preview before saving.';
     this.refresh();
-    this.host.querySelector<HTMLElement>('.inline-review')?.focus({ preventScroll: true });
+    this.host.querySelector<HTMLElement>('.inline-review')?.focus();
   }
   private fail(p: Pending, e: unknown) {
     if (!this.current(p)) return;
