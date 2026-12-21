@@ -18,16 +18,27 @@ var holderIterator atomic.Pointer[fditer.Reader]
 var holderIteratorReason atomic.Pointer[string]
 var iteratorTableCount, iteratorFallbackCount, procTableCount atomic.Uint64
 
+// Group counts refer to started observations. Dump counts include both
+// bookends and classify fallback attempts independently of their outcome.
+var openingGroups, openingMembers, openingFiltered atomic.Uint64
+var openingInvalid, openingUnsupported, openingCapacity atomic.Uint64
+
 type HolderEnumerationStatus struct {
-	BulkPasses     uint64 `json:"bulk_passes,omitempty"`
-	BulkFailures   uint64 `json:"bulk_failures,omitempty"`
-	BulkNegatives  uint64 `json:"bulk_negatives,omitempty"`
-	BulkChecks     uint64 `json:"bulk_checks,omitempty"`
-	Mechanism      string `json:"mechanism"`
-	Reason         string `json:"reason,omitempty"`
-	IteratorTables uint64 `json:"iterator_tables"`
-	FallbackTables uint64 `json:"fallback_tables"`
-	ProcTables     uint64 `json:"proc_tables"`
+	OpeningGroups      uint64 `json:"opening_groups,omitempty"`
+	OpeningMembers     uint64 `json:"opening_members,omitempty"`
+	OpeningFiltered    uint64 `json:"opening_filtered,omitempty"`
+	OpeningInvalid     uint64 `json:"opening_invalid,omitempty"`
+	OpeningUnsupported uint64 `json:"opening_unsupported,omitempty"`
+	OpeningCapacity    uint64 `json:"opening_capacity,omitempty"`
+	BulkPasses         uint64 `json:"bulk_passes,omitempty"`
+	BulkFailures       uint64 `json:"bulk_failures,omitempty"`
+	BulkNegatives      uint64 `json:"bulk_negatives,omitempty"`
+	BulkChecks         uint64 `json:"bulk_checks,omitempty"`
+	Mechanism          string `json:"mechanism"`
+	Reason             string `json:"reason,omitempty"`
+	IteratorTables     uint64 `json:"iterator_tables"`
+	FallbackTables     uint64 `json:"fallback_tables"`
+	ProcTables         uint64 `json:"proc_tables"`
 }
 
 func HolderEnumeration() HolderEnumerationStatus {
@@ -36,6 +47,12 @@ func HolderEnumeration() HolderEnumerationStatus {
 		s.Mechanism = "task_file_iterator_with_proc_fallback"
 	}
 	s.BulkPasses, s.BulkFailures, s.BulkNegatives, s.BulkChecks = bulkPasses.Load(), bulkFailures.Load(), bulkNegatives.Load(), bulkChecks.Load()
+	s.OpeningGroups = openingGroups.Load()
+	s.OpeningMembers = openingMembers.Load()
+	s.OpeningFiltered = openingFiltered.Load()
+	s.OpeningInvalid = openingInvalid.Load()
+	s.OpeningUnsupported = openingUnsupported.Load()
+	s.OpeningCapacity = openingCapacity.Load()
 	if p := holderIteratorReason.Load(); p != nil {
 		s.Reason = *p
 	}

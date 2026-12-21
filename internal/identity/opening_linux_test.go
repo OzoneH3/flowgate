@@ -8,6 +8,7 @@ import (
 	"os"
 	"reflect"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -173,7 +174,12 @@ func TestOpeningGuestDifferential(t *testing.T) {
 		if len(msgs) != n {
 			t.Fatalf("got %d rows for %d member ports", len(msgs), n)
 		}
+		before := HolderEnumeration()
 		out := resolveOpenings(fs[:n])
+		after := HolderEnumeration()
+		if after.OpeningGroups != before.OpeningGroups+1 || after.OpeningMembers != before.OpeningMembers+uint64(n) || after.OpeningFiltered != before.OpeningFiltered+2 {
+			t.Fatalf("missing filtered dumps for %d: %+v -> %+v", n, before, after)
+		}
 		for i, a := range out {
 			ref := resolveOne(fs[i])
 			if !a.VisibilityComplete || len(a.Sockets) != 1 || len(a.Owners) != 1 || a.Owners[0].PID != os.Getpid() || a.ReasonCode != ref.ReasonCode || a.Fingerprint != ref.Fingerprint || !reflect.DeepEqual(a.Application, ref.Application) {
@@ -207,5 +213,16 @@ func TestOpeningFilterTargets(t *testing.T) {
 				t.Fatalf("invalid skip after %d: %x", j, op)
 			}
 		}
+	}
+}
+
+func TestOpeningFallbackAccounting(t *testing.T) {
+	before := HolderEnumeration()
+	if openingFallback(nil) || openingFallback(syscall.EPERM) || !openingFallback(os.NewSyscallError("recvmsg", syscall.EINVAL)) || !openingFallback(syscall.EOPNOTSUPP) || !openingFallback(ErrSocketCensusCapacity) {
+		t.Fatal("fallback eligibility changed")
+	}
+	after := HolderEnumeration()
+	if after.OpeningInvalid != before.OpeningInvalid+1 || after.OpeningUnsupported != before.OpeningUnsupported+1 || after.OpeningCapacity != before.OpeningCapacity+1 || after.OpeningFiltered != before.OpeningFiltered {
+		t.Fatalf("unexpected accounting %+v -> %+v", before, after)
 	}
 }

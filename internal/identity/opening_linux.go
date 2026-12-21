@@ -116,15 +116,34 @@ func (r *openingRounds) finish(calls []*openingCall) {
 	}
 }
 
+// A rejected filter must never silently look like a fast filtered dump.
+func openingFallback(err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, unix.EINVAL):
+		openingInvalid.Add(1)
+	case errors.Is(err, unix.EOPNOTSUPP):
+		openingUnsupported.Add(1)
+	case errors.Is(err, ErrSocketCensusCapacity):
+		openingCapacity.Add(1)
+	default:
+		return false
+	}
+	return true
+}
+
 func resolveOpenings(flows []Flow) []Attribution {
 	if len(flows) == 1 {
 		return []Attribution{resolveOne(flows[0])}
 	}
+	openingGroups.Add(1)
+	openingMembers.Add(uint64(len(flows)))
 	req := openingRequest(flows)
 	return observeGroup(flows, MaxResolveBatch, func() ([]Socket, error) {
 		defer diagnostics.Begin(diagnostics.SocketCensus).End()
 		msgs, err := readDiag(req, tcpDiagGetSock, 3*1024*1024/72, nil)
-		if errors.Is(err, unix.EINVAL) || errors.Is(err, unix.EOPNOTSUPP) || errors.Is(err, ErrSocketCensusCapacity) {
+		if openingFallback(err) {
 			return Sockets()
 		}
 		if err != nil {
@@ -134,6 +153,7 @@ func resolveOpenings(flows []Flow) []Attribution {
 		if err != nil {
 			return nil, err
 		}
+		openingFiltered.Add(1)
 		slices.SortStableFunc(rows, func(a, b Socket) int { return int(a.Family) - int(b.Family) })
 		return rows, nil
 	}, true)
