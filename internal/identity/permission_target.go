@@ -230,6 +230,10 @@ func (a Attribution) WithPermissionPresentation(target PermissionTarget) Attribu
 // target, derived from the attribution's current fields at serialization, so
 // wrappers that withdraw an application identity can never leave a stale target.
 func (a Attribution) MarshalJSON() ([]byte, error) {
+	return json.Marshal(a.wireProjection())
+}
+
+func (a Attribution) wireProjection() any {
 	type plain Attribution
 	out := struct {
 		plain
@@ -246,5 +250,5 @@ func (a Attribution) MarshalJSON() ([]byte, error) {
 			out.PermissionTarget = &target
 		}
 	}
-	return json.Marshal(out)
+	return out
 }
