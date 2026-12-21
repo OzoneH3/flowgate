@@ -583,3 +583,23 @@ test('hide acknowledgement requires one exact permission window and confirmed co
   assert.throws(() => hidePromptQML(-1, 7, 'a'));
   assert.throws(() => hidePromptQML(42, 0, 'a'));
 });
+
+test('reopening at the same scale keeps a manually positioned and resized KWin frame', () => {
+  const { placementQML } = require('../dist/test/prompt-placement.cjs');
+  const output = { name: 'primary' };
+  const qml = placementQML(42, 7, {x: 0, y: 0, width: 560, height: 340}, output.name, true, true, false, undefined, true);
+  const tick = qml.slice(qml.indexOf('  function tick() {') + '  function tick() {'.length, qml.lastIndexOf('\n  }'));
+  const w = {
+    pid: 42, caption: promptTitle(7), internalId: 'native', output, minimized: true, opacity: 0,
+    get frameGeometry() { return {x: 88, y: 120, width: 620, height: 430}; },
+    set frameGeometry(_) { assert.fail('manual bounds overwritten'); },
+  };
+  const context = vm.createContext({
+    workspace: { screens: [output], stackingOrder: [w], clientArea: () => ({x: 0,y: 0,width: 1024,height: 768}) },
+    KWin: {PlacementArea: 0}, clock: {stop() {}},
+    state: {ticks: 0, nativeID: null, applied: 0, confirmed: 0, output: null},
+  });
+  for (let i=0; i<3; i++) vm.runInContext(`(function(){${tick}})()`, context);
+  assert.equal(w.opacity, 1);
+  assert.equal(w.minimized, false);
+});

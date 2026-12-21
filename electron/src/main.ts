@@ -215,6 +215,7 @@ function preparedPromptRoute(kwin: boolean) {
 }
 const measuredPrompts = new WeakSet<RequestRef>();
 const promptOutputRefresh = new WeakSet<RequestRef>();
+const revealedScale = new WeakMap<BrowserWindow, number>();
 const promptPlacement = new Map<number, Promise<void>>();
 const promptLayouts = new Map<number, Promise<void>>();
 function pacePrompt() {
@@ -1471,8 +1472,11 @@ app.whenReady().then(async () => {
       const bounds = compactPromptBounds(area, false, activePromptScale);
       w.setIgnoreMouseEvents(true);
       try {
-        if (await resizeKDEPrompt(profile, process.pid, w.id, bounds, true, false))
+        const scale = activePromptScale;
+        if (await resizeKDEPrompt(profile, process.pid, w.id, bounds, true, false, revealedScale.get(w) === scale)) {
+          revealedScale.set(w, scale);
           promptOutputRefresh.delete(currentRef);
+        }
       } finally {
         if (!w.isDestroyed()) w.setIgnoreMouseEvents(false);
       }

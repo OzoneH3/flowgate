@@ -68,6 +68,7 @@ export function placementQML(
   warm = false,
   retainOutput = warm,
   registration?: string,
+  preserveFrame = false,
 ) {
   placementScript(pid, windowID, bounds, outputName); // validate fixed numeric input
   const opening = warm && !retainOutput;
@@ -133,6 +134,15 @@ QtObject {
     const desired={x:area.x+area.width-width,y:area.y+area.height-height,width:width,height:height};
     const g=w.frameGeometry, stamp=JSON.stringify(g);
     ${warm ? `
+    ${opening && preserveFrame ? `
+    // Wayland clients cannot read the global position. Keep a user-moved or
+    // resized frame across hide/reveal if the selected work area still fits.
+    if(w.output===output && !s.applied && g.width>0 && g.height>0 &&
+       g.x>=area.x && g.y>=area.y && g.x+g.width<=area.x+area.width && g.y+g.height<=area.y+area.height) {
+      if(++s.confirmed<2) return;
+      w.keepAbove=true; w.opacity=1; w.minimized=false; w.skipTaskbar=false; w.skipSwitcher=false;
+      ${finish} return;
+    }` : ''}
     // KWin can apply a new position before the Wayland client commits the new size.
     // Anchor the resize to a point that fits both the current and requested frame.
     if(w.output!==output) { workspace.sendClientToScreen(w,output); return; }
@@ -433,6 +443,7 @@ export async function resizeKDEPrompt(
   bounds: Rect,
   visible = true,
   retainOutput = true,
+  preserveFrame = false,
 ) {
   if (process.platform !== 'linux') return;
   const dir = await fs.mkdtemp(path.join(profile, 'prompt-resize-'));
@@ -442,7 +453,7 @@ export async function resizeKDEPrompt(
     const output = visible ? await configuredPrimaryOutput() : undefined;
     const registration = await runKWinScript(file, name, (key) =>
       visible
-        ? placementQML(pid, windowID, bounds, output, true, true, retainOutput, key)
+        ? placementQML(pid, windowID, bounds, output, true, true, retainOutput, key, preserveFrame)
         : hidePromptQML(pid, windowID, key),
     );
     if (!visible) return await waitForPlacement(registration, 600, 40);
