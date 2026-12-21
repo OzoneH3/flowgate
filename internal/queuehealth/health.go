@@ -41,7 +41,18 @@ const (
 
 var names = [...]string{"attribution_capacity_rejections", "census_capacity_rejections", "fairness_displacement_rejections", "deadline_rejections", "shutdown_rejections", "retention_capacity_rejections", "retained_deadline_rejections", "retained_shutdown_rejections", "parse_rejections", "missing_payload_rejections", "netlink_overflow_notifications", "receive_failures", "verdict_failures", "self_tracking_failures", "verdict_write_retries", "verdict_target_gone"}
 
+// KernelSample is a single owned NFQUEUE row. Drop fields are raw
+// queue-generation counters (u32, can wrap), not deltas or policy outcomes.
+type KernelSample struct {
+	SampledAt  time.Time `json:"sampled_at"`
+	Packets    uint32    `json:"packets"`
+	QueueDrops uint32    `json:"queue_drops"`
+	UserDrops  uint32    `json:"user_drops"`
+	Sequence   uint32    `json:"sequence"`
+}
+
 type Gauges struct {
+	Kernel *KernelSample `json:"kernel,omitempty"`
 	// The protocol split counts jobs still on the ordering queues. A
 	// detached drop can remain charged until its verdict write completes.
 	AttributionTCP  int `json:"attribution_tcp,omitempty"`

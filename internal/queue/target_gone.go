@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"flowgate/internal/queuehealth"
 	"github.com/mdlayher/netlink"
@@ -35,17 +36,25 @@ func queueStillOwned(number uint16, port uint32) bool {
 // the receive callback. Sample only at a possible switch to acceleration.
 // Equality works across u32 wrap. Unsupported observations stay queued.
 func checkQueueBinding(number uint16, port uint32, head *uint32) bool {
+	row := sampleKernelQueue(number, port)
+	return row != nil && (head == nil || row.Sequence == *head)
+}
+
+func sampleKernelQueue(number uint16, port uint32) *queuehealth.KernelSample {
 	if port == 0 {
-		return false
+		return nil
 	}
 	f, err := os.Open("/proc/net/netfilter/nfnetlink_queue")
 	if err != nil {
-		return false
+		return nil
 	}
 	defer f.Close()
 	const limit = 1 << 20
 	b, err := io.ReadAll(io.LimitReader(f, limit+1))
-	return err == nil && len(b) <= limit && queueBindingAt(string(b), number, port, head)
+	if err != nil || len(b) > limit {
+		return nil
+	}
+	return parseKernelQueue(string(b), number, port)
 }
 
 func queueBindingMatches(text string, number uint16, port uint32) bool {
@@ -53,46 +62,43 @@ func queueBindingMatches(text string, number uint16, port uint32) bool {
 }
 
 func queueBindingAt(text string, number uint16, port uint32, head *uint32) bool {
+	row := parseKernelQueue(text, number, port)
+	return row != nil && (head == nil || row.Sequence == *head)
+}
+
+func parseKernelQueue(text string, number uint16, port uint32) *queuehealth.KernelSample {
 	if port == 0 {
-		return false
+		return nil
 	}
-	found := false
+	var result *queuehealth.KernelSample
 	for _, line := range strings.Split(text, "\n") {
 		f := strings.Fields(line)
 		if len(f) == 0 {
 			continue
 		}
-		if len(f) != 9 {
-			return false
+		var values [9]uint32
+		if len(f) != len(values) {
+			return nil
 		}
-		for _, column := range f {
-			if _, err := strconv.ParseUint(column, 10, 64); err != nil {
-				return false
+		for i, column := range f {
+			v, err := strconv.ParseUint(column, 10, 32)
+			if err != nil {
+				return nil
 			}
+			values[i] = uint32(v)
 		}
-		q, err := strconv.ParseUint(f[0], 10, 16)
-		if err != nil {
-			return false
+		if values[0] > 65535 {
+			return nil
 		}
-		owner, err := strconv.ParseUint(f[1], 10, 32)
-		if err != nil {
-			return false
-		}
-		if uint16(q) != number {
+		if values[0] != uint32(number) {
 			continue
 		}
-		if found || uint32(owner) != port {
-			return false
+		if result != nil || values[1] != port {
+			return nil
 		}
-		if head != nil {
-			last, err := strconv.ParseUint(f[7], 10, 32)
-			if err != nil || uint32(last) != *head {
-				return false
-			}
-		}
-		found = true
+		result = &queuehealth.KernelSample{SampledAt: time.Now().UTC(), Packets: values[2], QueueDrops: values[5], UserDrops: values[6], Sequence: values[7]}
 	}
-	return found
+	return result
 }
 
 func receiveBoundQueueError(ctx context.Context, err error, overflow *atomic.Uint64, fail func(error), stillOwned func() bool, report func(queuehealth.Cause)) int {

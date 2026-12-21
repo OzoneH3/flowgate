@@ -286,8 +286,11 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		lastAdmissionMask = mask & 31
 		admissionLimits[lastAdmissionMask].Add(1)
 	}
+	// Sample outside both the status reader and the admission lock.
+	var kernel atomic.Pointer[queuehealth.KernelSample]
 	health.GaugeSource(func() queuehealth.Gauges {
 		g := workers.healthGauges()
+		g.Kernel = kernel.Load()
 		g.RetainedPackets, g.RetainedBytes = retained.gauges()
 		return g
 	})
@@ -344,7 +347,13 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		}
 		report()
 	}()
+	var previousCallback time.Time // owned by the serial notification receiver
 	err = nf.RegisterWithErrorFunc(ctx, func(a nfqueue.Attribute) int {
+		defer diagnostics.Begin(diagnostics.QueueCallback).End()
+		if at := diagnostics.ObservationTime(); !at.IsZero() {
+			diagnostics.Since(diagnostics.CallbackInterval, previousCallback)
+			previousCallback = at
+		}
 		diagnostics.Count(diagnostics.Offered, 1)
 		if a.PacketID == nil {
 			return 0
@@ -362,7 +371,9 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 					}
 				}
 			}
+			parse := diagnostics.Begin(diagnostics.PacketParse)
 			f, token, err := Parse(*a.Payload, packetDirection)
+			parse.End()
 			if packetDirection != "incoming" && packetDirection != "outgoing" {
 				err = fmt.Errorf("unsupported queue hook")
 			}
@@ -473,6 +484,7 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		case err := <-queueErrors:
 			return err
 		case <-reporting.C:
+			kernel.Store(sampleKernelQueue(number, nf.Con.PID()))
 			report()
 		case now := <-ticker.C:
 			if err := retained.Flush(now, e.RetainedState, verdictPacket, false); err != nil {

@@ -90,3 +90,19 @@ func TestMissingVerdictTargetBurstAndOverflow(t *testing.T) {
 		t.Fatal("cancel return")
 	}
 }
+
+func TestKernelSampleRequiresCompleteOwnedRow(t *testing.T) {
+	const line = "101 71 48 2 65531 123 7 4294967295 1\n"
+	s := parseKernelQueue(line, 101, 71)
+	if s == nil || s.Packets != 48 || s.QueueDrops != 123 || s.UserDrops != 7 || s.Sequence != ^uint32(0) || s.SampledAt.IsZero() {
+		t.Fatal(s)
+	}
+	for _, bad := range []string{"", line + line, line + "2 3", "101 71 48 2 65531 4294967296 0 0 1", "101 71 48 2 65531 0 0 4294967296 1"} {
+		if parseKernelQueue(bad, 101, 71) != nil {
+			t.Fatal(bad)
+		}
+	}
+	if parseKernelQueue(line, 101, 72) != nil || parseKernelQueue(line, 102, 71) != nil {
+		t.Fatal("unowned queue")
+	}
+}

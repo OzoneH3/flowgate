@@ -342,6 +342,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		case <-w.capacity:
 			resume = true
 		}
+		diagnostics.Since(diagnostics.AdmissionBlocked, waitStart)
 		if burst {
 			// Only the single receive callback spends this budget. Count actual
 			// blocked time, including scheduler delay, on every exit path.
@@ -422,7 +423,9 @@ func (w *packetWorkers) submit(p packetJob) bool {
 }
 
 func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
+	lock := diagnostics.Begin(diagnostics.AdmissionLock)
 	w.mu.Lock()
+	lock.End()
 	key := p.key()
 	q := w.jobs[key]
 	p.firstProof = w.firstEligibleLocked(p)
