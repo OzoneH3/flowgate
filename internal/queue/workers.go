@@ -76,6 +76,7 @@ const (
 )
 
 type packetWorkers struct {
+	handoff                             handoffPressure
 	openingProgress                     time.Time // first worker start or actual completion, never probe dispatch
 	coldWorkers                         int
 	synWorkers                          int
@@ -237,8 +238,13 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		}
 		grace := started.Add(synTurnWait)
 		spare := p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing" && time.Now().Before(grace)
-		if w.trySubmit(p, spare) {
+		var refused bool
+		if w.tryAdmit(p, spare, &refused) {
 			return true
+		}
+		if refused {
+			mask = 2
+			return false
 		}
 		w.mu.Lock()
 		key := p.key()
@@ -423,14 +429,31 @@ func (w *packetWorkers) submit(p packetJob) bool {
 }
 
 func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
+	return w.tryAdmit(p, spare, nil)
+}
+
+func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
 	lock := diagnostics.Begin(diagnostics.AdmissionLock)
 	w.mu.Lock()
 	lock.End()
 	key := p.key()
 	q := w.jobs[key]
 	p.firstProof = w.firstEligibleLocked(p)
-	if w.stopped || p.size < 0 || p.size > MaxAttributionBytes || w.endpointFullForLocked(p) ||
-		spare && w.count >= openingWatermark && w.paceOpeningAdmissionLocked(key, time.Now()) {
+	if w.stopped || p.size < 0 || p.size > MaxAttributionBytes || w.endpointFullForLocked(p) {
+		w.mu.Unlock()
+		return false
+	}
+	// During a saturated handoff, spend the free headroom immediately.
+	// When completely full, reject this opening rather than stalling the
+	// receiver or displacing work already ordered behind a UDP proof.
+	if refused != nil && spare && w.handoff.draining(p.id, time.Now()) {
+		if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
+			*refused = true
+			w.handoff.refused++
+			w.mu.Unlock()
+			return false
+		}
+	} else if spare && w.count >= openingWatermark && w.paceOpeningAdmissionLocked(key, time.Now()) {
 		w.mu.Unlock()
 		return false
 	}
@@ -1048,6 +1071,7 @@ func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 		}
 	}
 	return queuehealth.Gauges{
+		HandoffRecoveries: fmt.Sprint(w.handoff.rounds), HandoffRefusals: fmt.Sprint(w.handoff.refused),
 		AttributionTCP: tcp, AttributionUDP: udp, AttributionPeak: w.peak,
 		OpeningWorkers: w.synWorkers, ReadyEndpoints: len(w.ready[0]) + len(w.ready[1]),
 		AdmissionWaits: fmt.Sprint(w.waits), AdmittedAfterWait: fmt.Sprint(w.afterWait),

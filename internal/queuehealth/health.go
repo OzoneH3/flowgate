@@ -61,6 +61,8 @@ type Gauges struct {
 	ReadyEndpoints  int `json:"ready_endpoints,omitempty"`
 	OpeningWorkers  int `json:"opening_workers,omitempty"`
 	// Lifetime counts for this queue generation. Waiting is not a drop.
+	HandoffRecoveries string `json:"handoff_recoveries,omitempty"`
+	HandoffRefusals   string `json:"handoff_refusals,omitempty"`
 	AdmissionWaits    string `json:"admission_waits,omitempty"`
 	AdmittedAfterWait string `json:"admitted_after_wait,omitempty"`
 	EndpointRefusals  string `json:"endpoint_refusals,omitempty"`

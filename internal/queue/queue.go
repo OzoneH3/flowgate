@@ -92,19 +92,12 @@ func Run(ctx context.Context, e *daemon.Engine, direction string, ready func() e
 func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, number uint16, labMark bool, ready func() error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: 128, MaxPacketLen: 65535, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
+	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: 65535, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
 	if err != nil {
 		return err
 	}
 	defer nf.Close()
 	order := socketgrant.OrderFrom(ctx)
-	if order != nil {
-		port := nf.Con.PID()
-		order.Bind(func(head uint32) bool {
-			return ctx.Err() == nil && checkQueueBinding(number, port, &head)
-		})
-		defer order.Close()
-	}
 	health := e.QueueHealth.Start(number, direction)
 	defer health.End()
 	retained := &Retainer{diagnostic: health.Add}
@@ -279,6 +272,24 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		verdictPacket(p.id, false)
 	})
 	workers.enableFirstProofHolding(e.QueuePolicyEpoch)
+	if order != nil {
+		port := nf.Con.PID()
+		if os.Getenv("FLOWGATE_EXPERIMENTAL_HANDOFF") == "1" {
+			order.BindPressure(func(head uint32) bool {
+				if ctx.Err() != nil {
+					return false
+				}
+				row := sampleKernelQueue(number, port)
+				workers.observeHandoff(head, row, time.Now())
+				return row != nil && row.Sequence == head && ctx.Err() == nil
+			})
+		} else {
+			order.Bind(func(head uint32) bool {
+				return ctx.Err() == nil && checkQueueBinding(number, port, &head)
+			})
+		}
+		defer order.Close()
+	}
 	processor.decisionObserved = workers.noteInitialDecision
 	// Only the single receive callback calls submitWait and reads this mask.
 	var lastAdmissionMask uint8

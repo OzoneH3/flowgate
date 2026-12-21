@@ -178,3 +178,26 @@ func TestQueueOrderConcurrentCompletion(t *testing.T) {
 		t.Fatal("inconsistent drain")
 	}
 }
+
+func TestBusyRouteSampleCannotLiftBarrier(t *testing.T) {
+	f, k := orderedRoute()
+	q := OrderFrom(WithQueueOrder(context.Background()))
+	q.watch(k, func(Key) {})
+	q.Enqueue(12, f)
+	q.Bind(func(uint32) bool { t.Fatal("default sampled while busy"); return true })
+	if q.drained(k) {
+		t.Fatal("busy route")
+	}
+	sampled := false
+	q.BindPressure(func(id uint32) bool {
+		if id != 12 {
+			t.Fatal(id)
+		}
+		sampled = true
+		q.Verdict(12, false)
+		return true
+	})
+	if q.drained(k) || !sampled {
+		t.Fatal("busy at the start of the sample")
+	}
+}

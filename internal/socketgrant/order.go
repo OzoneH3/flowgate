@@ -12,14 +12,15 @@ import (
 // tuple contains no trusted cookie. It can delay acceleration for a grant
 // on that route, never select a socket or authorize a packet.
 type QueueOrder struct {
-	mu       sync.Mutex
-	closed   bool
-	head     uint32
-	caughtUp func(uint32) bool
-	packets  map[uint32]Key
-	counts   map[Key]int
-	grants   map[Key]Key
-	drain    func(Key)
+	mu         sync.Mutex
+	closed     bool
+	sampleBusy bool
+	head       uint32
+	caughtUp   func(uint32) bool
+	packets    map[uint32]Key
+	counts     map[Key]int
+	grants     map[Key]Key
+	drain      func(Key)
 }
 
 type queueOrderKey struct{}
@@ -44,9 +45,20 @@ func OrderFrom(ctx context.Context) *QueueOrder {
 // Bind runs before the first callback. The watermark includes packets
 // already queued by the kernel that have yet to reach the receive loop.
 func (q *QueueOrder) Bind(caughtUp func(uint32) bool) {
+	q.bind(caughtUp, false)
+}
+
+// BindPressure also samples backlog while a route is busy. The result
+// of such a sample can never establish that the route drained.
+func (q *QueueOrder) BindPressure(caughtUp func(uint32) bool) {
+	q.bind(caughtUp, true)
+}
+
+func (q *QueueOrder) bind(caughtUp func(uint32) bool, sampleBusy bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.caughtUp = caughtUp
+	q.sampleBusy = sampleBusy
 }
 
 func (q *QueueOrder) Close() {
@@ -140,14 +152,21 @@ func (q *QueueOrder) forget(k Key) {
 func (q *QueueOrder) drained(k Key) bool {
 	q.mu.Lock()
 	routeKey := route(k)
-	if q.closed || q.grants[routeKey] != k || q.counts[routeKey] != 0 || q.caughtUp == nil {
+	if q.closed || q.grants[routeKey] != k || q.caughtUp == nil {
+		q.mu.Unlock()
+		return false
+	}
+	// Even while a route is busy, the observer can signal admission
+	// pressure. A positive sample cannot waive this initial order barrier.
+	busy := q.counts[routeKey] != 0
+	if busy && !q.sampleBusy {
 		q.mu.Unlock()
 		return false
 	}
 	check, head := q.caughtUp, q.head
 	q.mu.Unlock()
 	// Do not block the receive callback on procfs.
-	if !check(head) {
+	if !check(head) || busy {
 		return false
 	}
 	q.mu.Lock()
