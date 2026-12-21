@@ -26,6 +26,32 @@ import (
 
 const Mark = 0x4647
 
+// Parse reads at most an IPv4 header with options and the fixed TCP
+// header. IPv6 extension headers are unsupported. Conntrack and Phase A
+// evidence are separate netlink attributes.
+const queueHeaderBytes = 60 + 20
+
+// packetCharge runs after Parse. NFQA_CAP_LEN is the original skb length
+// whenever Linux trims NFQA_PAYLOAD. Never account just the copied prefix.
+// Refuse inconsistent metadata, including a missing length on truncated IP.
+func packetCharge(b []byte, original *uint32) (int, error) {
+	n := len(b)
+	if original != nil {
+		if *original <= uint32(n) || *original > MaxAttributionBytes {
+			return 0, fmt.Errorf("invalid queue packet length")
+		}
+		n = int(*original)
+	}
+	declared := int(binary.BigEndian.Uint16(b[2:4]))
+	if b[0]>>4 == 6 {
+		declared = 40 + int(binary.BigEndian.Uint16(b[4:6]))
+	}
+	if declared > n {
+		return 0, fmt.Errorf("incomplete queue packet length")
+	}
+	return n, nil
+}
+
 func Parse(b []byte, direction string) (identity.Flow, string, error) {
 	f := identity.Flow{Direction: direction, NetNS: identity.NetNS()}
 	var src, dst netip.Addr
@@ -92,7 +118,11 @@ func Run(ctx context.Context, e *daemon.Engine, direction string, ready func() e
 func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, number uint16, labMark bool, ready func() error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: 65535, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
+	copyRange := uint32(65535)
+	if os.Getenv("FLOWGATE_EXPERIMENTAL_RECEIVER") == "1" {
+		copyRange = queueHeaderBytes
+	}
+	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: copyRange, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
 	if err != nil {
 		return err
 	}
@@ -384,6 +414,10 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			}
 			parse := diagnostics.Begin(diagnostics.PacketParse)
 			f, token, err := Parse(*a.Payload, packetDirection)
+			size := len(*a.Payload)
+			if err == nil && copyRange == queueHeaderBytes {
+				size, err = packetCharge(*a.Payload, a.CapLen)
+			}
 			parse.End()
 			if packetDirection != "incoming" && packetDirection != "outgoing" {
 				err = fmt.Errorf("unsupported queue hook")
@@ -432,7 +466,7 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 						selfUpdates.Store(*a.PacketID, update)
 					}
 				}
-				if workers.submitWait(ctx, packetJob{id: *a.PacketID, size: len(*a.Payload), flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
+				if workers.submitWait(ctx, packetJob{id: *a.PacketID, size: size, flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
 					diagnostics.Count(diagnostics.Admitted, 1)
 					return 0
 				}
