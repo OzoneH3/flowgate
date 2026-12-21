@@ -312,105 +312,87 @@ body.hide-chart #activityView > #trafficGraph {
   color: var(--fg-text);
 }
 #requestsView #requestCard {
-  display: grid;
-  align-content: start;
-  gap: 10px;
-}
-#requestsView :is(.request-panel-identity, .nl-box, .nl-fields, .decision-dock, .request-details-view) {
-  min-width: 0;
-  border: 1px solid var(--fg-border);
-  border-radius: 6px;
-  background: var(--desktop-raised);
-}
-#requestsView .request-panel-identity {
   display: flex;
-  align-items: start;
-  flex-direction: row-reverse;
-  justify-content: space-between;
+  flex-direction: column;
+  height: 100%;
   gap: 8px;
-  padding: 9px 10px;
+  overflow-wrap: anywhere;
 }
-#requestsView .request-panel-identity > .nl-label {
-  padding: 3px 7px;
-  border-radius: 4px;
-  background: var(--desktop-control);
+#requestsView #requestCard > * { min-width: 0; flex: none; }
+#requestsView #requestCard [hidden] { display: none; }
+#requestsView #requestCard #requestMore {
+  flex: 1 1 auto;
+  min-height: 76px;
+  overflow: auto;
+  user-select: text;
+  font-size: 13px;
 }
-#requestsView .nl-cell { min-width: 0; overflow-wrap: anywhere; }
-#requestsView .request-panel-identity .compact-application { margin: 0; gap: 8px; }
-#requestsView .request-panel-identity .nl-cell { flex: 1; }
-#requestsView .request-panel-identity .compact-application strong {
+#requestsView #requestMore dd { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+#requestsView #requestApplication { margin: 0; gap: 8px; }
+#requestsView #requestApplication strong {
   flex: 1;
   min-width: 0;
   line-height: 1.25;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
   overflow: hidden;
   unicode-bidi: isolate;
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
-#requestsView #requestMore dd { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
 #requestsView .request-panel-identity .application-icon {
-  --fg-icon-size: 24px;
-  flex: 0 0 24px;
-  width: 24px;
-  height: 24px;
+  --fg-icon-size: 28px;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
   margin: 0;
 }
 #requestsView .request-panel-identity .request-owner {
   display: block;
-  margin: 2px 0 0 32px;
+  margin: 2px 0 0 36px;
   white-space: normal;
-  color: var(--fg-muted);
+  color: #ffd180;
 }
 #requestsView .connection-banner {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0;
-  padding: 2px 0;
+  display: block;
+  margin: 0 0 0 36px;
+  padding: 0;
   background: transparent;
   color: var(--fg-muted);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 500;
 }
-#requestsView .nl-chevron {
-  width: 24px;
-  height: 24px;
-  margin: 0;
-  background: var(--desktop-control);
-  border: 1px solid var(--fg-border);
-  border-radius: 5px;
-}
-#requestsView .nl-chevron::before {
-  left: 8px;
-  top: 6px;
-  width: 6px;
-  height: 6px;
-  border-color: var(--fg-text);
-  border-width: 0 2px 2px 0;
-}
-#requestsView .nl-chevron[aria-expanded='false']::before { left: 7px; top: 7px; }
 #requestsView .nl-direction { display: none; }
-#requestsView .nl-box > .nl-row,
-#requestsView .nl-fields {
+#requestsView #requestPeer {
   display: grid;
-  grid-template-columns: 90px minmax(0, 1fr);
-  gap: 5px 8px;
-  margin: 0;
-  padding: 7px 9px;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 10px;
+  padding: 8px 10px;
+  background: var(--desktop-raised);
+  border-left: 3px solid var(--desktop-accent);
 }
-#requestsView .nl-fields { overflow: visible; }
-#requestsView .nl-fields :is(dt, dd) { margin: 0; }
-#requestsView :is(.nl-fields dt, .nl-label, .nl-port-label, .request-meta .expiry) { color: var(--fg-muted); }
-#requestsView .nl-port-group { display: inline-block; margin-inline-start: .65em; }
-#requestsView .nl-port-label { margin-inline-end: 4px; }
-#requestsView .request-meta { margin: 0; align-items: center; }
-#requestsView :is(.decision-dock, .request-details-view) { padding: 9px; }
-#requestsView .decision-dock { display: grid; gap: 7px; }
+#requestsView .peer-address bdi { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#requestsView .service-port { grid-column: 2; color: var(--desktop-accent); }
+#requestsView :is(.nl-label, .request-meta .expiry) { color: var(--fg-muted); }
+#requestsView .request-meta { margin: 0; align-items: center; flex-wrap: wrap; justify-content: start; }
+#requestsView .request-meta .expiry { margin-left: auto; font-size: 12px; }
+#requestsView .request-meta :is(.ended, .expiry.ended), #requestsView .request-notices { color: #ffd180; }
+#requestsView .request-notices { font-size: 12px; }
+#requestsView .request-notices:not(:has(:not([hidden]):not(:empty))) { display: none; }
+#requestsView #detailsToggle { font-size: 13px; }
+#requestsView #detailsToggle::before { content: '▸ '; }
+#requestsView #detailsToggle[aria-expanded=true]::before { content: '▾ '; }
+#requestsView .decision-dock {
+  display: grid;
+  margin-top: auto;
+  gap: 8px;
+  padding: 10px 0 0;
+  border-top: 1px solid var(--fg-border);
+  background: var(--desktop-content);
+}
+#requestsView .decision-controls { min-width: 0; }
+#requestsView #decisionOptions { min-width: 0; }
+#requestsView #decisionOptions select { max-width: 100%; }
 #requestsView .udp-decision {
   border-block: 1px solid var(--fg-border);
   padding-block: 7px;
@@ -856,4 +838,6 @@ button.udp-allow:enabled, button.udp-stop, button.udp-attention {
     height: auto;
   }
   #requestsView #requestDetails { flex: auto; overflow: visible; }
+  #requestsView #requestCard { height: auto; }
+  #requestsView #requestMore { max-height: 45vh; }
 }
