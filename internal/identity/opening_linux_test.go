@@ -1,8 +1,10 @@
 package identity
 
 import (
+	"encoding/binary"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"reflect"
 	"runtime"
@@ -161,12 +163,48 @@ func TestOpeningGuestDifferential(t *testing.T) {
 		defer peer.Close()
 		fs = append(fs, WithQueueOutputInterface(batchFlow("tcp", c.LocalAddr().String(), c.RemoteAddr().String()), 1))
 	}
-	for _, n := range []int{2, 4, 8} {
+	for n := 2; n <= len(fs); n++ {
+		// A comparison with solo results alone would also pass when a
+		// malformed filter falls back to a complete unfiltered dump.
+		msgs, err := readDiag(openingRequest(fs[:n]), tcpDiagGetSock, 1024, nil)
+		if err != nil {
+			t.Fatalf("group of %d rejected: %v", n, err)
+		}
+		if len(msgs) != n {
+			t.Fatalf("got %d rows for %d member ports", len(msgs), n)
+		}
 		out := resolveOpenings(fs[:n])
 		for i, a := range out {
 			ref := resolveOne(fs[i])
 			if !a.VisibilityComplete || len(a.Sockets) != 1 || len(a.Owners) != 1 || a.Owners[0].PID != os.Getpid() || a.ReasonCode != ref.ReasonCode || a.Fingerprint != ref.Fingerprint || !reflect.DeepEqual(a.Application, ref.Application) {
 				t.Fatalf("item %d/%d grouped %s %v %v solo %s %v %v", i, n, a.ReasonCode, a.diagnosticIssues, a.Sockets, ref.ReasonCode, ref.diagnosticIssues, ref.Sockets)
+			}
+		}
+	}
+}
+
+// Follow the yes chain like Linux valid_cc. Every internal branch must
+// land on that chain, even if a test interpreter would accept other jumps.
+func TestOpeningFilterTargets(t *testing.T) {
+	var flows []Flow
+	for i := range MaxResolveBatch {
+		flows = append(flows, Flow{Local: netip.AddrPortFrom(netip.IPv4Unspecified(), uint16(31000+i))})
+		req := openingRequest(flows)
+		if int(binary.NativeEndian.Uint16(req[60:])) != len(req)-60 {
+			t.Fatal("length")
+		}
+		ops := req[64:]
+		for j, f := range flows {
+			op := ops[12*j:]
+			if op[0] != 11 || op[1] != 8 || binary.NativeEndian.Uint16(op[2:]) != 12 || binary.NativeEndian.Uint16(op[6:]) != f.Local.Port() {
+				t.Fatalf("comparison %d: %x", j, op)
+			}
+			if j == i {
+				if len(op) != 8 {
+					t.Fatal("last branch must end at accept")
+				}
+			} else if op[8] != 1 || op[9] != 4 || int(binary.NativeEndian.Uint16(op[10:])) != len(op)-8 {
+				t.Fatalf("invalid skip after %d: %x", j, op)
 			}
 		}
 	}

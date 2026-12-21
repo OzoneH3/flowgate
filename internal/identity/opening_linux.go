@@ -139,22 +139,29 @@ func resolveOpenings(flows []Flow) []Attribution {
 	}, true)
 }
 
-// OR of local ports only. The common request covers both families and all
-// states. Every true branch jumps to the end and only the last miss rejects.
-// The caller bounds this to eight operations, so the byte jump cannot wrap.
+// The Linux bytecode auditor walks the "yes" edges to identify valid
+// branch targets. Each comparison must fall through to a JMP on match.
+// A miss skips that JMP to reach the next comparison. The last comparison
+// accepts at the end of the program and rejects one word beyond it.
 func openingRequest(flows []Flow) []byte {
-	req := append(tcpPortRequest(0), make([]byte, 4+8*len(flows))...)
+	const (
+		jump        = 1  // INET_DIAG_BC_JMP
+		sourceEqual = 11 // INET_DIAG_BC_S_EQ
+	)
+	// Each non-final port needs twelve bytes. The last needs eight.
+	req := append(tcpPortRequest(0), make([]byte, 12*len(flows))...)
 	binary.NativeEndian.PutUint16(req[60:], uint16(len(req)-60))
 	binary.NativeEndian.PutUint16(req[62:], 1) // INET_DIAG_REQ_BYTECODE
 	for i, f := range flows {
-		op := req[64+8*i:]
-		op[0], op[1] = 11, byte(len(op)) // INET_DIAG_BC_S_EQ
-		no := uint16(8)
-		if len(op) == 8 {
-			no = 12
-		}
-		binary.NativeEndian.PutUint16(op[2:], no)
+		op := req[64+12*i:]
+		op[0], op[1] = sourceEqual, 8
+		binary.NativeEndian.PutUint16(op[2:], 12)
 		binary.NativeEndian.PutUint16(op[6:], f.Local.Port())
+		if len(op) > 8 {
+			// JMP always takes the "no" edge, relative to the JMP itself.
+			op[8], op[9] = jump, 4
+			binary.NativeEndian.PutUint16(op[10:], uint16(len(op)-8))
+		}
 	}
 	return req
 }
