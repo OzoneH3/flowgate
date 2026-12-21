@@ -51,6 +51,10 @@ test('application-wide scope makes each wildcard explicit, including local vs re
   assert.equal(fields(out).Network, 'Any');
   assert.equal(out.impact, '2 pending requests match');
   assert.equal(out.broad, true);
+  const single = describeRemember(event, ...pair(broad, 1));
+  assert.equal(single.matches, 1);
+  assert.equal(out.matches, 2);
+  assert.equal(single.notice, out.notice, 'live totals do not reflow the scope and TCP warning');
   assert.match(out.effects[1][1], /disconnect verified TCP/);
   for (const [port, expected] of [[0,'Any'], [3721,'3721']]) {
     const incoming = describeRemember({ ...event, flow: { direction: 'incoming', protocol: 'udp' } },

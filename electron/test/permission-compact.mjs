@@ -201,7 +201,7 @@ export async function verifyCompact({
           await popup.locator('#decisionWarning').innerText(),
           /future sends only.*discarded.*retry required.*held packets only/,
         );
-      if (n === 8) assert.match(await popup.locator('#ruleWarning').innerText(), /4 pending/);
+      if (n === 8) assert.match(await popup.locator('#promptReviewJump').innerText(), /4 matches/);
       if (n === 9) assert.match(await popup.locator('#requestApplication strong').innerText(), /…/);
       if (n === 10) assert.match(await popup.locator('#requestPeer').innerText(), /8622/);
       if (n === 13) assert((await popup.locator('#requestExecutable').innerText()).includes('Library.exe'));

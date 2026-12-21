@@ -141,7 +141,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; f
 #promptCountdown { margin-left: auto; font-size: 14px; font-variant-numeric: tabular-nums; color: #ffd77e; }
 .request-notices { font-size: 13px; line-height: 1.3; color: #ffd180; }
 #ruleWarning { color: var(--muted); }
-#ruleWarning[data-important] { color: #ffd180; }
+#promptReviewJump[data-multiple], #ruleWarning[data-important] { color: #ffd180; }
 #requestMore dd { min-width: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
 .connection-fields {
   display: grid;
@@ -215,6 +215,9 @@ footer {
 #decisionActions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; line-height: 1.1; }
 #decisionActions button { font-weight: 650; }
+/* Native disabled and token checks take effect synchronously. Avoid a
+   one-frame opacity flash while the same scope is being rechecked. */
+#decisionActions[data-refreshing] :is(#allow, #block):disabled { opacity: 1; cursor: progress; }
 #promptLeaseDuration :is(span, select) { width: 100%; height: 100%; }
 #allow, #allowForAWhile { color: #a7efba; border-color: #52a478; background: #142a23; }
 #block, #blockForAWhile { color: #ffd1d4; border-color: #bf6472; background: #332027; }

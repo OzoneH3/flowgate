@@ -4,7 +4,17 @@ The popup starts at **560 × 340 logical pixels** at the default scale,
 subject to the available work area. Each request uses the same footer.
 Moving through the queue, changing duration and opening Details leave the
 window in place. The pending count includes grouped requests. **Next request**
-defers the current group without deciding it.
+defers the current group without deciding it. When a request expires or is
+resolved elsewhere, the popup keeps its identity visible and locks the
+decision controls. Next can then reach a new retry in the same group.
+
+New requests never replace the displayed one automatically. The countdown,
+pending total and reviewed match count can change. If the matching set
+changes, FlowGate immediately requests a fresh review for both rule actions.
+A stale review cannot submit a rule. If the change interrupts a click,
+review the scope and confirm again. FlowGate never retries the decision on
+its own. After acknowledgement the next automatic popup waits for a new
+request list fetched from the daemon.
 
 For outgoing traffic, **To** shows the destination and its port. For incoming
 traffic, **From** shows the remote source and **Local port** identifies the
@@ -53,6 +63,8 @@ npm test
 node --test inventory/inventory.test.mjs
 node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=wayland node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=burst node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=refusal node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=compact node test/permission-popup-layout.mjs
 node test/connection-compact.mjs
 ```
@@ -66,7 +78,10 @@ decisions. Wayland global coordinates are compositor-owned. Independently
 check KWin frame geometry when qualifying desktop placement.
 
 At 100%, the test also holds a mouse press across external resolution and
-advances through 12 further requests by changing the synthetic daemon queue.
+uses explicit Next clicks for 12 additional arrivals. The burst test samples
+rendered frames as 24 retries arrive for the same application, then checks
+that one Allow click submits exactly one decision. The refusal test requires
+a second explicit click after a change in the reviewed impact.
 Set `FLOWGATE_CAPTURE_FRAMES` to an empty directory for native PNG frames and
 timing data. The optional `FLOWGATE_CAPTURE_BASELINE=1` mode collects reference
 images from an older build without applying compact-layout assertions.

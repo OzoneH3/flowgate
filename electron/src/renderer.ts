@@ -187,7 +187,7 @@ const queuedDuration = REMEMBER_DURATIONS.find(
 )?.seconds;
 const queuedAddress = queuedDuration !== undefined && (queuedField === 'address' || queuedField === 'endpoint');
 const queuedPort = queuedDuration !== undefined && (queuedField === 'port' || queuedField === 'endpoint');
-// Only an intentional rule edit keeps an ended request open for rule review.
+// Report explicit scope edits independently of the default rule preview.
 let popupRuleEdited = queuedAddress || queuedPort;
 let rememberOn = Boolean(promptID),
   rememberFields: RememberFields = { ...DEFAULT_REMEMBER, address: queuedAddress, port: queuedPort },
@@ -324,11 +324,11 @@ function needsDecisionReview() {
     ? rememberOn
     : chosenScope !== 'once' && !!state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY);
 }
-function reviewKey() {
+function reviewKey(includeRevision = true) {
   return JSON.stringify([
     state.control.generation,
     selectedRequest,
-    currentEvent()?.reviewRevision,
+    includeRevision ? currentEvent()?.reviewRevision : undefined,
     chosenScope,
     decisionZone,
     requestZoneRevision(),
@@ -417,6 +417,12 @@ function validReviews(now: number) {
     return preview && Date.parse(preview.expires_at) > now;
   });
 }
+// A queue publication invalidates tokens immediately. Keep the last painted
+// scope for a fast replacement of the same draft. A slow check must visibly
+// report that the old review cannot be confirmed.
+let refreshingSince: number | undefined;
+let refreshNotice: ReturnType<typeof setTimeout> | undefined;
+const refreshGrace = 120;
 async function prepareDecisions() {
   clearTimeout(reviewTimer);
   syncRememberScope();
@@ -933,6 +939,10 @@ if (promptID) {
       pressedWhileBlocked = !promptLayoutReady ||
         (event.target instanceof Element && !!event.target.closest('button:disabled'));
       pointerDown = true;
+      if (event.target instanceof Element && event.target.closest('#decisionActions[data-refreshing] button:disabled')) {
+        const e = currentEvent();
+        if (e && !cardLock(e)) note(e, 'Review changed · confirm again');
+      }
       measurePrompt();
     },
     true,
@@ -2355,7 +2365,15 @@ function syncCardLock(e: ViewEvent | undefined) {
   if ($('decisionNote')) $('decisionNote').hidden = true;
   if ($('udpOnceNote')) $('udpOnceNote').hidden = true;
   if ($('forAWhileNote')) $('forAWhileNote').hidden = true;
-  if ($('rememberPreview')) paintRemember($('rememberPreview'));
+  if ($('rememberPreview')) {
+    delete $('rememberPreview').dataset.reviewed;
+    paintRemember($('rememberPreview'));
+  }
+  $('decisionActions')?.removeAttribute('data-refreshing');
+  if ($('promptReviewJump')) {
+    $('promptReviewJump').textContent = 'Rule scope';
+    $('promptReviewJump').removeAttribute('data-multiple');
+  }
   if ($('pairWarning')) $('pairWarning').hidden = true;
   if ($('ruleWarning')) $('ruleWarning').textContent = '';
   if ($('decisionWarning')) $('decisionWarning').textContent = '';
@@ -2621,7 +2639,10 @@ function renderRequests() {
       button.onclick = () => {
         const pressed = pressedToken;
         pressedToken = undefined;
-        if (pressed && pressed !== decisionReviews[action]?.token) return;
+        if (pressed && pressed !== decisionReviews[action]?.token) {
+          if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
+          return;
+        }
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
         void decideFromCard(e.id, action, false, action === 'allow' && isWineAllowScope(scope) ? scope : undefined);
       };
@@ -2925,12 +2946,10 @@ async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAc
       currentEvent()?.id === e.id &&
       preview && (!decisionReviews[action] || decisionReviews[action]?.token === preview.token)
     ) {
-      ++reviewSequence;
-      clearTimeout(reviewTimer);
-      decisionReviews = {};
-      reviewFor = reviewKey();
-      reviewChecking = false;
-      reviewMessage = message.slice(REMEMBER_REVIEW_CHANGED.length);
+      // Explicit pre-write refusal. Renew the preview only. A second click
+      // on the reviewed rule is always required to submit another decision.
+      cardNote = { id: e.id, text: 'Review changed · confirm again', detail: message.slice(REMEMBER_REVIEW_CHANGED.length) };
+      void prepareDecisions();
     } else {
       note(e, directLease && message.startsWith('process_scope_unavailable:')
         ? 'For a while needs one verified running process.'
@@ -3000,17 +3019,38 @@ function renderRuleSummary(e: ViewEvent | undefined, now: number, ruleMode: bool
     ? ruleMode ? ruleMessage : rememberBlockReason(e, now)
     : '';
   // Keep the scroll position during renewal of an unchanged draft.
+  const draft = reviewKey(false);
   const renewing = !!message && !ruleMode && !reviewMessage && !!reviewFor &&
-    panel.dataset.reviewed === reviewFor && actionable(e);
-  panel.toggleAttribute('data-renewing', renewing);
+    panel.dataset.reviewed === draft && actionable(e);
   if (jump) jump.hidden = !$('rememberPanel') || $('rememberPanel').hidden;
+  if (renewing && refreshingSince === undefined) {
+    refreshingSince = performance.now();
+    refreshNotice = setTimeout(updateDecisions, refreshGrace + 1);
+  } else if (!renewing) {
+    refreshingSince = undefined;
+    clearTimeout(refreshNotice);
+  }
+  const quick = refreshingSince !== undefined && performance.now() - refreshingSince < refreshGrace;
+  panel.setAttribute('aria-busy', String(renewing));
+  $('decisionActions')?.toggleAttribute('data-refreshing', quick);
+  if (quick) return;
+  panel.toggleAttribute('data-renewing', renewing);
+  // Keep the verified rule count beside its scope, separate from the
+  // whole queue. Neither the scope text nor the packet warning reflows.
+  const showCount = promptID && jump && !jump.hidden && summary?.matches !== undefined;
+  if (jump) {
+    const label = showCount && summary ? 'Rule scope · ' + summary.matches + (summary.matches === 1 ? ' match' : ' matches') : 'Rule scope';
+    if (jump.textContent !== label) jump.textContent = label;
+    jump.toggleAttribute('data-multiple', !!showCount && !!summary?.broad);
+  }
   const warning = $('ruleWarning');
   if (warning) {
-    warning.toggleAttribute('data-important', !!message || !!summary?.broad);
-    warning.textContent = summary?.notice || message || '';
+    warning.toggleAttribute('data-important', !!message || (!showCount && !!summary?.broad));
+    const notice = summary ? [summary.notice, !showCount && summary.broad && summary.impact].filter(Boolean).join(' · ') : message;
+    if (warning.textContent !== notice) warning.textContent = notice;
   }
   if (renewing) return;
-  panel.dataset.reviewed = summary && !ruleMode ? reviewFor : '';
+  panel.dataset.reviewed = summary && !ruleMode ? draft : '';
   paintRemember(panel, summary, message);
 }
 function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | undefined)[]) {
@@ -3094,10 +3134,12 @@ function updateDecisions() {
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
   if (reviewFor && reviewFor !== reviewKey()) {
     clearCardReviews();
-    // Coalesce a burst of queue changes before asking for both actions.
+    // A daemon list is already a snapshot. Don't debounce queue updates like
+    // user edits. Start both requests now and render their result together.
     if (!ended && needsDecisionReview() && actionable(e)) {
       autoReviewAt = performance.now();
-      reviewTimer = setTimeout(() => void prepareDecisions(), 200);
+      void prepareDecisions();
+      return;
     }
   }
   const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;

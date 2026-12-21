@@ -16,6 +16,7 @@ export interface RuleSummary {
   changes: string[];
   effects: Field[];
   impact: string;
+  matches?: number;
   broad: boolean;
   notice: string;
 }
@@ -112,13 +113,13 @@ export function describeRemember(event: RequestEvent, allow: Preview, block: Pre
   const notice = [
     scope.length && 'Rule · ' + scope.join(', '),
     ...changes,
-    count !== 1 && impact,
     tcp && 'Block may disconnect TCP',
     !future && event.flow.protocol === 'udp' &&
       (!event.decision_effects?.allow_remember || !event.decision_effects?.block_remember) &&
       'Rule packet effect unavailable',
+    count === undefined && impact,
   ].filter(Boolean).join(' · ');
-  return { title, duration, fields, changes, effects, impact, broad: (count ?? 0) > 1, notice };
+  return { title, duration, fields, changes, effects, impact, matches: count, broad: (count ?? 0) > 1, notice };
 }
 
 export function paintRemember(panel: HTMLElement, summary?: RuleSummary, message = '') {

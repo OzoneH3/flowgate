@@ -149,6 +149,8 @@ function reply(q) {
   }
   if (q.operation === 'decide') {
     decisions.push(q);
+    if (polish === 'refusal' && decisions.length === 1)
+      return { ...r, error_code: 'impact_changed', error: 'Matching requests changed' };
     const event = events.find((e) => e.id === q.id);
     events = events.filter((e) => e.id !== q.id);
     return {
@@ -319,7 +321,69 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'compact') {
+  if (polish === 'refusal') {
+    events = [first];
+    const prompt = await requestWindow(first.id);
+    prompt.setDefaultTimeout(6000);
+    const allow = prompt.locator('#allow');
+    await allow.click();
+    await prompt.waitForFunction(() => document.querySelector('#decisionWarning')?.textContent.includes('confirm again') &&
+      document.querySelector('#allow')?.disabled === false);
+    await prompt.waitForTimeout(1000);
+    assert.equal(decisions.length, 1, 'a refusal refreshes the preview without re-submitting');
+    await allow.click();
+    for (let i = 0; i < 100 && decisions.length < 2; ++i) await prompt.waitForTimeout(20);
+    assert.equal(decisions.length, 2);
+    assert.notEqual(decisions[0].preview_token, decisions[1].preview_token);
+    assert(decisions.every(d => d.id === first.id && d.action === 'allow'));
+    console.log('PASS changed impact requires explicit confirmation on a fresh token');
+  } else if (polish === 'burst') {
+    first.request_group = 'burst';
+    events = [first];
+    const prompt = await requestWindow(first.id);
+    prompt.setDefaultTimeout(6000);
+    const allow = prompt.locator('#allow');
+    const ready = count => prompt.waitForFunction(n =>
+      document.querySelector('#promptReviewJump')?.textContent.includes(n + ' matches') &&
+      !document.querySelector('#allow')?.disabled, count);
+    await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
+    await prompt.evaluate(() => {
+      const firstAction = document.querySelector('#allow');
+      window.churn = new Set();
+      const check = () => {
+        if (document.querySelector('#allow') !== firstAction) window.churn.add('replaced');
+        if (document.querySelector('#allowForAWhile')?.disabled) window.churn.add('once unavailable');
+        const text = document.querySelector('#ruleWarning').textContent;
+        if (!text.includes('Rule ·')) window.churn.add(text || 'blank');
+        if (getComputedStyle(firstAction).opacity !== '1') window.churn.add('dimmed');
+        window.sample = requestAnimationFrame(check);
+      };
+      check();
+    });
+    const batch = [first];
+    for (let n = 1; n <= 24; n++) {
+      const retry = structuredClone(first);
+      retry.id = 'retry-' + n;
+      retry.first_seen = new Date(start + n).toISOString();
+      retry.flow.local = '[2001:db8::1]:' + (50123 + n);
+      batch.push(retry);
+      if (n % 3 === 0) {
+        events = [...batch];
+        await ready(n + 1);
+        assert.equal(await prompt.locator('#requestDetails').getAttribute('data-event-id'), first.id);
+      }
+    }
+    const churn = await prompt.evaluate(() => {
+      cancelAnimationFrame(window.sample);
+      return [...window.churn];
+    });
+    assert.deepEqual(churn, []);
+    assert.equal(decisions.length, 0);
+    await allow.click();
+    for (let i = 0; i < 100 && !decisions.length; ++i) await prompt.waitForTimeout(20);
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[first.id, 'allow', 'persistent']]);
+    console.log('PASS 25 requests, stable warning and actions, one explicit Allow on first request');
+  } else if (polish === 'compact') {
     const { verifyCompact } = await import('./permission-compact.mjs');
     await verifyCompact({ app, requestWindow, request, decisions, delayedPreviews, run,
       publish: batch => { events = batch; } });
