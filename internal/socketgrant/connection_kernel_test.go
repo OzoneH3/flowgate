@@ -38,6 +38,103 @@ func (k *erroringRoute) Delete(key Key) error {
 	return k.RoutedKernel.Delete(key)
 }
 func TestConnectionKernelReceiver(t *testing.T) {
+	testConnectionReceiver(t, false)
+}
+
+// Use a second executable and a distinct user in the disposable VM. A
+// successful bind is essential here. SO_REUSEPORT alone can reject the
+// other user before a packet ever reaches the socket grant check.
+func TestConnectionKernelReceiverOtherUser(t *testing.T) {
+	if os.Getenv("FLOWGATE_DISPOSABLE_VM") != "1" {
+		t.Skip("requires disposable VM with Python 3")
+	}
+	testConnectionReceiver(t, true)
+}
+
+func testForeignSender(t *testing.T, sender, receiver *net.UDPConn, store *Store, key Key) {
+	t.Helper()
+	const uid = 20001
+	const script = `
+import errno, os, socket, sys
+uid, source, dest, cookie_opt = map(int, sys.argv[1:])
+assert os.geteuid() == uid
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", source))
+    own = int.from_bytes(s.getsockopt(socket.SOL_SOCKET, cookie_opt, 8), sys.byteorder)
+    try:
+        sent = s.sendto(b"foreign", ("127.0.0.1", dest))
+        assert sent == 7
+    except PermissionError as e:
+        if e.errno != errno.EPERM:
+            raise
+    print(own, flush=True)
+    if input() != "granted":
+        raise RuntimeError("missing grant")
+    sent = s.sendto(b"own-grant", ("127.0.0.1", dest))
+    assert sent == 9
+`
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python3", "-I", "-B", "-c", script,
+		fmt.Sprint(uid), fmt.Sprint(sender.LocalAddr().(*net.UDPAddr).Port),
+		fmt.Sprint(receiver.LocalAddr().(*net.UDPAddr).Port), fmt.Sprint(unix.SO_COOKIE))
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uid, Gid: uid}}
+	cmd.Stderr = os.Stderr
+	toChild, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer toChild.Close()
+	fromChild, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cancel()
+		if cmd.ProcessState == nil {
+			_ = cmd.Wait()
+		}
+	}()
+	var other uint64
+	if _, err := fmt.Fscanln(fromChild, &other); err != nil || other == 0 || other == key.Cookie {
+		t.Fatalf("foreign sender cookie %d: %v", other, err)
+	}
+	if err := receiver.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var data [64]byte
+	if n, _, err := receiver.ReadFromUDP(data[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("expected timeout after foreign send, got %q, %v", data[:n], err)
+	}
+	// Kernel-only positive control. Use exactly the same foreign descriptor
+	// and tuple after installing its own synthetic grant.
+	key.Cookie = other
+	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
+		t.Fatalf("publish control grant: %v %v", ok, err)
+	}
+	if _, err := fmt.Fprintln(toChild, "granted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiver.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := receiver.ReadFromUDP(data[:]); err != nil || string(data[:n]) != "own-grant" {
+		t.Fatalf("foreign positive control: %q, %v", data[:n], err)
+	}
+	if err := store.Forget(key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testConnectionReceiver(t *testing.T, otherUser bool) {
+	t.Helper()
 	if os.Geteuid() != 0 || os.Getenv("FLOWGATE_PARENT_NETNS") == "" {
 		t.Skip("private root fixture required")
 	}
@@ -83,7 +180,11 @@ func TestConnectionKernelReceiver(t *testing.T) {
 	defer receiver.Close()
 	lc := net.ListenConfig{Control: func(network, address string, raw syscall.RawConn) error {
 		var setErr error
-		err := raw.Control(func(fd uintptr) { setErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1) })
+		opt := unix.SO_REUSEPORT
+		if otherUser {
+			opt = unix.SO_REUSEADDR
+		}
+		err := raw.Control(func(fd uintptr) { setErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, opt, 1) })
 		if err != nil {
 			return err
 		}
@@ -157,6 +258,10 @@ func TestConnectionKernelReceiver(t *testing.T) {
 	order.Enqueue(3, f)
 	order.Verdict(3, true)
 	send(true, "initial")
+	if otherUser {
+		testForeignSender(t, sender, receiver, store, key)
+		send(true, "original-after-foreign-send")
+	}
 	secondPacket, err := lc.ListenPacket(context.Background(), "udp4", sender.LocalAddr().String())
 	if err != nil {
 		t.Fatal(err)
