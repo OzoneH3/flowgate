@@ -77,7 +77,7 @@ func shapingDump(flows []Flow) func() ([]Socket, error) {
 		keep := func(row []byte) bool {
 			return ports[binary.BigEndian.Uint16(row[4:6])]
 		}
-		return socketRows(protocols, 0, 0, keep)
+		return shapingSocketRows(protocols, keep, filteredDiag)
 	}
 }
 
