@@ -24,6 +24,13 @@ var openingGroups, openingMembers, openingFiltered atomic.Uint64
 var openingInvalid, openingUnsupported, openingCapacity atomic.Uint64
 
 type HolderEnumerationStatus struct {
+	CensusEnabled      bool   `json:"census_enabled"`
+	CensusRequests     uint64 `json:"census_requests,omitempty"`
+	CensusFailures     uint64 `json:"census_failures,omitempty"`
+	PrimeFailures      uint64 `json:"census_prime_failures,omitempty"`
+	CapacityFailures   uint64 `json:"census_capacity_failures,omitempty"`
+	DuplicateFailures  uint64 `json:"census_duplicate_failures,omitempty"`
+	FilterFailures     uint64 `json:"census_filter_failures,omitempty"`
 	CensusPrimed       uint64 `json:"census_primed,omitempty"`
 	CensusMultipart    uint64 `json:"census_multipart,omitempty"`
 	CensusFiltered     uint64 `json:"census_filtered,omitempty"`
@@ -51,6 +58,10 @@ func HolderEnumeration() HolderEnumerationStatus {
 		s.Mechanism = "task_file_iterator_with_proc_fallback"
 	}
 	s.BulkPasses, s.BulkFailures, s.BulkNegatives, s.BulkChecks = bulkPasses.Load(), bulkFailures.Load(), bulkNegatives.Load(), bulkChecks.Load()
+	s.CensusEnabled = censusExperiment()
+	s.CensusRequests, s.CensusFailures = censusRequests.Load(), censusFailures.Load()
+	s.PrimeFailures, s.CapacityFailures = primeFailures.Load(), capacityFailures.Load()
+	s.DuplicateFailures, s.FilterFailures = duplicateFailures.Load(), filterFailures.Load()
 	s.CensusPrimed, s.CensusMultipart = primedDumps.Load(), multipartDumps.Load()
 	s.CensusFiltered, s.CensusFallback = unionDumps.Load(), unionFallback.Load()
 	s.OpeningGroups = openingGroups.Load()

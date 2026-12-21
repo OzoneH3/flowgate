@@ -154,7 +154,11 @@ func TestCensusGuest(t *testing.T) {
 						expected = append(expected, s)
 					}
 				}
+				multi := multipartDumps.Load()
 				rows, err := proofCensus([]byte{p}, 0, plan)
+				if n <= 64 && multipartDumps.Load() != multi {
+					t.Fatal("small filter resumed across multiple data batches")
+				}
 				if err != nil || len(rows) != 2*n || !reflect.DeepEqual(rows, expected) {
 					t.Fatalf("n=%d proto=%d expected=%d got=%d err=%v", n, p, len(expected), len(rows), err)
 				}
@@ -163,5 +167,45 @@ func TestCensusGuest(t *testing.T) {
 				t.Fatal("filter did not execute for both families and bookends")
 			}
 		}
+	}
+}
+
+func TestCensusPrimeRejectsUntrustedAcknowledgement(t *testing.T) {
+	var ack [16]byte
+	b := diagTestMessage(unix.NLMSG_ERROR, 20)
+	binary.NativeEndian.PutUint32(b[8:], 77)
+	for _, peer := range []*unix.SockaddrNetlink{{Pid: 1}, {Groups: 1}} {
+		if validateDiagAck(b, 0, peer, ack) == nil {
+			t.Fatal("foreign ACK accepted")
+		}
+	}
+	binary.NativeEndian.PutUint16(b[6:], 0)
+	if validateDiagAck(b, unix.MSG_TRUNC, &unix.SockaddrNetlink{}, ack) == nil ||
+		validateDiagAck(b[:35], 0, &unix.SockaddrNetlink{}, ack) == nil {
+		t.Fatal("truncated ACK accepted")
+	}
+	binary.NativeEndian.PutUint16(b[6:], unix.NLM_F_MULTI)
+	if validateDiagAck(b, 0, &unix.SockaddrNetlink{}, ack) == nil {
+		t.Fatal("multipart ACK accepted")
+	}
+	scratch := diagScratch()
+	defer returnDiagScratch(scratch)
+	if len(scratch) < 32768 {
+		t.Fatal("short diagnostic buffer")
+	}
+}
+
+func TestCensusMode(t *testing.T) {
+	for _, mode := range []string{"", "0", "1"} {
+		t.Setenv("FLOWGATE_EXPERIMENTAL_CENSUS", mode)
+		if HolderEnumeration().CensusEnabled != (mode == "1") {
+			t.Fatal("incorrect mode")
+		}
+	}
+	if _, err := socketRows(nil, 0, 0, func([]byte) bool { return false }); err == nil {
+		t.Fatal("unexpected proof narrowing")
+	}
+	if _, err := uniqueProofRows([]Socket{{State: 6, Cookie: "ffffffffffffffff"}, {State: 3, Cookie: "ffffffffffffffff"}}); err != nil {
+		t.Fatal(err)
 	}
 }

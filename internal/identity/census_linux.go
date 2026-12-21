@@ -14,6 +14,10 @@ import (
 
 var primedDumps, multipartDumps, unionDumps, unionFallback atomic.Uint64
 
+// Requests and failures count whole observations. Primed and multipart
+// count successful family/protocol dumps within them.
+var censusRequests, censusFailures, primeFailures, capacityFailures, duplicateFailures, filterFailures atomic.Uint64
+
 func censusExperiment() bool { return os.Getenv("FLOWGATE_EXPERIMENTAL_CENSUS") == "1" }
 
 // Only ports travel between bookends. No observation, including a negative
@@ -54,6 +58,7 @@ func (p *proofPlan) query(req []byte, limit int, keep func([]byte) bool, until t
 			return keep(b)
 		}, until, true)
 		if unexpected {
+			filterFailures.Add(1)
 			return nil, fmt.Errorf("unexpected diagnostic filter result")
 		}
 		if err == nil {
@@ -76,6 +81,7 @@ func uniqueProofRows(rows []Socket) ([]Socket, error) {
 	cookies := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		if inodes[r.Inode] || cookies[r.Cookie] {
+			duplicateFailures.Add(1)
 			return nil, fmt.Errorf("repeated socket in diagnostic census")
 		}
 		if r.Inode != 0 {
@@ -88,7 +94,16 @@ func uniqueProofRows(rows []Socket) ([]Socket, error) {
 	return rows, nil
 }
 
-func proofCensus(protocols []byte, port uint16, plan *proofPlan) ([]Socket, error) {
+func proofCensus(protocols []byte, port uint16, plan *proofPlan) (result []Socket, failure error) {
+	censusRequests.Add(1)
+	defer func() {
+		if failure != nil {
+			censusFailures.Add(1)
+			if errors.Is(failure, ErrSocketCensusCapacity) {
+				capacityFailures.Add(1)
+			}
+		}
+	}()
 	until := time.Now().Add(2 * time.Second)
 	keep := func(b []byte) bool { return plan == nil || plan.ports[binary.BigEndian.Uint16(b[4:6])] }
 	rows, err := shapingSocketRows(protocols, keep, func(req []byte, limit int, selectRow func([]byte) bool) ([]netlink.Message, error) {

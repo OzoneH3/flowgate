@@ -77,6 +77,7 @@ func readDiagUntil(req []byte, kind netlink.HeaderType, limit int, keep func([]b
 	}
 	if prime {
 		if err = primeDiag(fd, buffer); err != nil {
+			primeFailures.Add(1)
 			return nil, err
 		}
 	}
