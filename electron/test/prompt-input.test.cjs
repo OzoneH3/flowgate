@@ -10,7 +10,7 @@ const { transformSync } = require('esbuild');
 function renderer() {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer.ts'), 'utf8');
   const { code } = transformSync(
-    source.slice(source.indexOf('let pointerDown = false;'), source.indexOf('  new ResizeObserver(measurePrompt)')) + '\n}',
+    source.slice(source.indexOf('let pointerDown = false;'), source.indexOf("  $('dismiss').onclick")) + '\n}',
     { loader: 'ts' },
   );
   const handlers = {}, reports = [], timers = new Map();

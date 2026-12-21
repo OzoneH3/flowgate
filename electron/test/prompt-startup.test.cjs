@@ -23,8 +23,6 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   const bounds = { x: 535, y: 151, width: 745, height: 590 };
   const ref = { id: 'early', generation: 'session', group: 'g:early' };
   let finishStartup;
-  let releaseResize;
-  let holdResize = false;
   let resizeSucceeds = true;
   const startup = new Promise((resolve) => {
     finishStartup = resolve;
@@ -99,7 +97,6 @@ test('an early request waits for native startup cleanup without ready-to-show', 
     promptOutputRefresh: new WeakSet(),
     promptLayouts: new Map(),
     promptPlacement: new Map(),
-    promptContentHeights: new Map(),
     promptTitle: (id) => 'Permission ' + id,
     promptURL: ({ id, generation }) =>
       `flowgate://app/prompt.html?request=${id}&generation=${generation}`,
@@ -128,7 +125,6 @@ test('an early request waits for native startup cleanup without ready-to-show', 
     resizeKDEPrompt: async (_profile, pid, id, requested, visible, retainOutput) => {
       assert.equal(visible, true);
       calls.push(['reveal', pid, id, requested.height, retainOutput]);
-      if (holdResize) await new Promise(resolve => { releaseResize = resolve; });
       return resizeSucceeds;
     },
     ref,
@@ -159,25 +155,21 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   assert.equal(await layout, true);
   assert.equal(context.measuredPrompts.has(ref), true, 'Can decide as soon as native layout is acknowledged');
   assert.deepEqual(ignoreMouse, [true, false], 'Ignore pointer input only through the invisible restore');
-  assert.deepEqual(calls.slice(-2), [['cleanup'], ['reveal', 42, 2, 730, false]]);
+  assert.deepEqual(calls.slice(-2), [['cleanup'], ['reveal', 42, 2, PROMPT_HEIGHT, false]]);
 
-  holdResize = true;
-  const oldLayout = report('early', 740);
-  await new Promise(setImmediate);
-  assert.deepEqual(calls.at(-1), ['reveal', 42, 2, 740, true]);
-  assert.deepEqual(ignoreMouse, [true, false], 'A visible resize never disables pointer input');
+  const count = calls.length;
+  assert.equal(await report('early', 740), true);
+  assert.equal(calls.length, count, 'Content changes must not reconfigure a mapped window');
   const next = { ...ref, id: 'next' };
+  const oldLayout = report('early', 741);
   context.retarget(next);
-  assert.equal(context.measuredPrompts.has(next), false);
-  releaseResize();
-  assert.equal(await oldLayout, false, 'An earlier native completion cannot acknowledge a replacement card');
+  assert.equal(await oldLayout, false, 'An earlier completion cannot acknowledge a replacement card');
   assert.equal(await report('early', 740), false, 'Layout from a superseded renderer is refused');
   assert.equal(context.measuredPrompts.has(next), false);
-
-  holdResize = false;
   assert.equal(await report('next', 740), true);
   assert.equal(context.measuredPrompts.has(next), true);
-  assert.deepEqual(calls.at(-1), ['reveal', 42, 2, 740, true]);
+  assert.deepEqual(calls.slice(count).map(c => c[0]), ['load']);
+  assert.deepEqual(ignoreMouse, [true, false]);
 
   const reopened = { ...ref, id: 'reopened' };
   context.retarget(reopened, true);
@@ -186,7 +178,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   assert.equal(context.measuredPrompts.has(reopened), false, 'A failed reveal cannot enable hidden actions');
   resizeSucceeds = true;
   assert.equal(await report('reopened', 740), true);
-  assert.deepEqual(calls.at(-1), ['reveal', 42, 2, 740, false]);
+  assert.deepEqual(calls.at(-1), ['reveal', 42, 2, PROMPT_HEIGHT, false]);
   assert.deepEqual(ignoreMouse, [true, false, true, false, true, false]);
 });
 

@@ -15,7 +15,7 @@ import { Essential } from './essential';
 import { Protection } from './protection';
 import { placeKDEPrompt, resizeKDEPrompt, PROMPT_TITLE, promptTitle } from './prompt-placement';
 import { activateKDEMain } from './kwin';
-import { AutomaticPrompts, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, edgePosition, boundDecision, groupOf, inputSettled, queuedRemember, type QueuedRememberSelection } from './automatic-prompts';
+import { AutomaticPrompts, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, boundDecision, groupOf, inputSettled, queuedRemember, type QueuedRememberSelection } from './automatic-prompts';
 import {
   app,
   BrowserWindow,
@@ -217,7 +217,6 @@ const measuredPrompts = new WeakSet<RequestRef>();
 const promptOutputRefresh = new WeakSet<RequestRef>();
 const promptPlacement = new Map<number, Promise<void>>();
 const promptLayouts = new Map<number, Promise<void>>();
-const promptContentHeights = new Map<number, number>();
 function pacePrompt() {
   transitionUntil = Date.now() + TRANSITION_MS;
   clearTimeout(transitionTimer);
@@ -249,9 +248,8 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
   promptRemember = !!remember;
   promptRefs.set(w.webContents.id, ref);
   if (reload) promptOutputRefresh.add(ref);
-  promptContentHeights.delete(w.webContents.id);
-  // Keep the mapped window at its current size until the new document
-  // reports its real layout. A compact resize between cards visibly jumps.
+  // A mapped surface belongs to the user. Rebinding a request never
+  // repositions it or discards manual resizing.
   if (!reload) {
     void w.loadURL(promptURL(ref, remember, focusHeading));
     return;
@@ -278,11 +276,7 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
       nativeWayland,
       scale,
     );
-    // Leave a compositor-constrained frame alone between cards. A redundant
-    // grow can shift the footer while the user is aiming at it. A new scale
-    // is applied here while reopening a hidden card.
-    if (!nativeWayland || scale !== previousScale ||
-        currentBounds.width > compact.width || currentBounds.height > compact.height)
+    if (scale !== previousScale)
       w.setBounds(compact);
     if (!w.isVisible()) {
       if (nativeWayland) w.show(); // Explicit review on the notification route.
@@ -692,7 +686,6 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
       if (prompt === w) promptAutoClosing = false;
       promptRefs.delete(senderID);
       promptLayouts.delete(senderID);
-      promptContentHeights.delete(senderID);
       promptPlacement.delete(senderID);
       pressedPromptKeys.clear();
       rendererPromptKeys.clear();
@@ -1468,47 +1461,24 @@ app.whenReady().then(async () => {
     promptPointerDown = value.pointerDown;
     if (released && transitionUntil) pacePrompt();
     if (value.height === null) return false;
-    const height = Math.ceil(value.height);
-    const contentChanged = promptContentHeights.get(e.sender.id) !== height;
-    promptContentHeights.set(e.sender.id, height);
-    const frame = w.getBounds();
-    const area = screen.getDisplayMatching(frame).workArea;
-    const compact = compactPromptBounds(area, false, activePromptScale);
-    const width = promptOutputRefresh.has(currentRef) ? compact.width : frame.width;
-    // A smaller setting should leave desktop space even when the body needs to scroll.
-    const heightLimit = Math.round(area.height * Math.min(activePromptScale, 100) / 100);
-    const bounds = edgePosition(area, width, Math.min(heightLimit, Math.max(compact.height, height)));
-    // Serialize native resizes after the startup handshake; no stale configure
-    // may restore compact geometry over a just-expanded Remember panel.
-    const ref = promptRefs.get(e.sender.id);
-    const prior =
-      promptLayouts.get(e.sender.id) || promptPlacement.get(e.sender.id) || Promise.resolve();
-    const resize = prior.then(async () => {
-      if (w.isDestroyed() || w !== prompt || promptRefs.get(e.sender.id) !== ref) return;
-      // Without compositor placement, Wayland can grow the window in place
-      // while ignoring the requested move. Keep the opening size and let the
-      // body scroll so the fixed footer stays inside the original frame.
-      const opening = promptKDEReady && promptOutputRefresh.has(currentRef);
-      if (!promptIdle && !background?.reviewingQuit && (contentChanged || opening) && (!nativeWayland || promptKDEReady)) {
-        // KWin owns the combined move and resize. An Electron resize first
-        // would grow the popup at its old origin, temporarily below the edge.
-        if (promptKDEReady) {
-          // A transparent restore is still a native input surface. Leave the
-          // pointer with the underlying window until the first visible frame.
-          if (opening) w.setIgnoreMouseEvents(true);
-          try {
-            const placed = await resizeKDEPrompt(profile, process.pid, w.id, bounds, true, !opening);
-            // A failed reveal must be retried even when the height is unchanged.
-            if (placed && opening) promptOutputRefresh.delete(currentRef);
-          } finally {
-            if (opening && !w.isDestroyed()) w.setIgnoreMouseEvents(false);
-          }
-        } else if (w.getBounds().height !== bounds.height || w.getBounds().width !== bounds.width)
-          w.setBounds(bounds);
+    // Layout IPC acknowledges a live document and tracks input. The renderer
+    // cannot size the window. Only a hidden KWin surface needs a native reveal.
+    const prior = promptLayouts.get(e.sender.id) ?? promptPlacement.get(e.sender.id) ?? Promise.resolve();
+    const reveal = prior.then(async () => {
+      if (w.isDestroyed() || w !== prompt || promptRefs.get(e.sender.id) !== currentRef ||
+          promptIdle || background?.reviewingQuit || !promptKDEReady || !promptOutputRefresh.has(currentRef)) return;
+      const area = screen.getDisplayMatching(w.getBounds()).workArea;
+      const bounds = compactPromptBounds(area, false, activePromptScale);
+      w.setIgnoreMouseEvents(true);
+      try {
+        if (await resizeKDEPrompt(profile, process.pid, w.id, bounds, true, false))
+          promptOutputRefresh.delete(currentRef);
+      } finally {
+        if (!w.isDestroyed()) w.setIgnoreMouseEvents(false);
       }
     });
-    promptLayouts.set(e.sender.id, resize);
-    await resize;
+    promptLayouts.set(e.sender.id, reveal);
+    await reveal;
     if (w.isDestroyed() || w !== prompt || promptIdle || promptDismissed ||
         (promptKDEReady && promptOutputRefresh.has(currentRef)) ||
         promptRefs.get(e.sender.id) !== currentRef) return false;

@@ -12,18 +12,18 @@ const {
 } = require('../dist/test/automatic-prompts.cjs');
 
 test('short unanchored Wayland outputs leave room for desktop chrome', () => {
-  const short = { x: 0, y: 0, width: 848, height: 480 };
-  assert.equal(compactPromptBounds(short, true).height, 416);
-  assert.equal(compactPromptBounds(short, false).height, 480);
+  const short = { x: 0, y: 0, width: 848, height: 380 };
+  assert.equal(compactPromptBounds(short, true).height, 316);
+  assert.equal(compactPromptBounds(short, false).height, 340);
   const normal = { x: 0, y: 32, width: 1280, height: 736 };
   assert.deepEqual(compactPromptBounds(normal, true), compactPromptBounds(normal, false));
 });
 test('permission popup scale sizes the frame within the usable area', () => {
   const short = { x: 0, y: 0, width: 848, height: 480 };
-  assert.deepEqual(compactPromptBounds(short, true, 75), { x: 289, y: 168, width: 559, height: 312 });
-  assert.deepEqual(compactPromptBounds(short, false, 125), short);
+  assert.deepEqual(compactPromptBounds(short, true, 75), { x: 428, y: 225, width: 420, height: 255 });
+  assert.deepEqual(compactPromptBounds(short, false, 125), { x: 148, y: 55, width: 700, height: 425 });
   const normal = { x: 0, y: 32, width: 1280, height: 736 };
-  assert.deepEqual(compactPromptBounds(normal, true, 125), { x: 349, y: 96, width: 931, height: 672 });
+  assert.deepEqual(compactPromptBounds(normal, true, 125), { x: 580, y: 343, width: 700, height: 425 });
   assert.equal(isPromptScale(125), true);
   assert.equal(isPromptScale(150), false);
   assert.equal(isPromptScale('75'), false);

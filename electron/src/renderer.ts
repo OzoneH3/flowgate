@@ -838,7 +838,6 @@ let promptLayoutReady = false;
 let layoutFrame: number | undefined;
 let layoutFallback: ReturnType<typeof setTimeout> | undefined;
 let lastPromptLayout = '';
-let lastNaturalHeight: number | undefined;
 let layoutSequence = 0;
 let layoutRetry: ReturnType<typeof setTimeout> | undefined;
 let layoutRetryMs = 100;
@@ -850,20 +849,10 @@ function measurePrompt() {
     layoutFrame = undefined;
     clearTimeout(layoutFallback);
     const shell = document.querySelector<HTMLElement>('.prompt-shell');
-    const body = $('promptBody');
-    if (!shell || !body) return;
-    // Natural rendered content, independent of the constrained scrolling viewport.
-    const padding = getComputedStyle(body);
-    // Keep reporting input releases during handoff, but a placeholder with
-    // no request has no useful geometry for the native window.
-    // At very high zoom the entire shell scrolls. Its viewport height is
-    // then a user constraint, not a new preferred height for the compositor.
-    const scrolling = getComputedStyle(shell).display === 'block';
-    const height = !currentEvent() ? null : scrolling ? lastNaturalHeight ?? shell.clientHeight
-      : Math.ceil(shell.getBoundingClientRect().height - body.getBoundingClientRect().height +
-        $('requestDetails').getBoundingClientRect().height +
-        (parseFloat(padding.paddingTop) + parseFloat(padding.paddingBottom)) * promptZoom);
-    if (!scrolling && height) lastNaturalHeight = height;
+    if (!shell) return;
+    // Keep the existing layout handshake and placeholder sentinel, but
+    // report the viewport independently of the card's natural content.
+    const height = currentEvent() ? shell.getBoundingClientRect().height : null;
     const keysDown = [...promptKeysDown].sort();
     const reviewingRule = rememberOn && popupRuleEdited;
     const signature = height + ':' + pointerDown + ':' + keysDown.join(',') + ':' + reviewingRule;
@@ -957,8 +946,6 @@ if (promptID) {
       },
       true,
     );
-  new ResizeObserver(measurePrompt).observe($('requestDetails'));
-  document.addEventListener('toggle', measurePrompt, true);
   $('dismiss').onclick = (event) => {
     const next = $('dismiss').dataset.nextRequest === 'true';
     void window.flowgate.dismissPrompt(next && (event.detail === 0 ? true : 'pointer'));

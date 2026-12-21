@@ -225,8 +225,8 @@ export function isPromptScale(value: unknown): value is PromptScale {
   return PROMPT_SCALES.some(scale => scale === value);
 }
 // Initial permission window size in desktop logical pixels at 100%.
-export const PROMPT_WIDTH = 745,
-  PROMPT_HEIGHT = 590,
+export const PROMPT_WIDTH = 560,
+  PROMPT_HEIGHT = 340,
   PROMPT_MIN_HEIGHT = 240;
 export function compactPromptBounds(
   area: Parameters<typeof edgePosition>[0],
