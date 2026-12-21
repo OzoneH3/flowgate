@@ -1,9 +1,9 @@
-import { matchesRetainedRule } from './request-rule';
 import { acknowledgedRetryGrant, attemptResult, eventLabel, pushResult, type PermissionResult } from './permission-results';
 import { inventoryStamp } from './inventory-coherence';
 import {
   REMEMBER_ZONE_CAPABILITY,
   REMEMBER_FIELDS_CAPABILITY,
+  REVIEW_BUSY,
   REMEMBER_REVIEW_CHANGED,
   DECISION_IMPACT_CAPABILITY,
   parseDecisionPreview,
@@ -35,6 +35,7 @@ import {
   canManageRules,
 } from './protocol';
 import {
+  matchesRetainedRule,
   parseRequestRulePreview,
   requestRuleAvailable,
   requestRuleKey,
@@ -809,6 +810,7 @@ export class Backend {
     if (this.reviewRevisions.get(d.id) !== revision || this.stopped)
       throw Error(REMEMBER_REVIEW_CHANGED + 'The request list changed. Review again.');
     if (r.error) {
+      if (r.error_code === 'capacity') throw Error(REVIEW_BUSY);
       const reported = r.events.find(event => event.id === d.id);
       const failure = reviewFailureOf(reported) ?? terminalReviewFailure(r.error_code, r.error);
       if (failure && r.generation === d.generation && this.state.control.generation === d.generation) {

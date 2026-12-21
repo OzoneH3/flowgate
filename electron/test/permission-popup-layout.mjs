@@ -55,6 +55,7 @@ let nextReview = 0;
 const delayedPreviews = [];
 let reviewLifetime = 30000;
 let delayRenewal = false;
+let fullReviewSlots = false;
 let savedRules = [];
 function request(id, name, direction, seconds = 180) {
   const application = {
@@ -168,7 +169,7 @@ function reply(q) {
     };
   }
   if (q.operation === 'decision-preview' || q.operation === 'request-rule-preview') {
-    if (polish === 'burst' && nextReview >= 16)
+    if (fullReviewSlots || (polish === 'burst' && nextReview >= 16))
       return { ...r, error_code: 'capacity', error: 'Decision preview capacity reached; wait for expiry' };
     const e = events.find((e) => e.id === q.id);
     if (!e) return { ...r, error: 'Request no longer pending' };
@@ -332,7 +333,25 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'retained') {
+  if (polish === 'capacity') {
+    fullReviewSlots = true;
+    events = [first];
+    const prompt = await requestWindow(first.id);
+    prompt.setDefaultTimeout(5000);
+    await prompt.waitForFunction(() => document.getElementById('ruleWarning')?.textContent.includes('review busy') &&
+      document.getElementById('allowForAWhile')?.disabled === false);
+    const allow = prompt.locator('#allow');
+    assert(await allow.isEnabled());
+    assert(await prompt.locator('#allowForAWhile').isEnabled());
+    fullReviewSlots = false;
+    await allow.click();
+    await prompt.waitForFunction(() => document.getElementById('promptReviewJump')?.textContent.includes('1 match'));
+    assert.equal(decisions.length, 0);
+    await allow.click();
+    for (let i=0; i<100 && !decisions.length; ++i) await prompt.waitForTimeout(20);
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[first.id, 'allow', 'persistent']]);
+    console.log('PASS full preview slots recover via fresh review and explicit confirmation');
+  } else if (polish === 'retained') {
     events = [first];
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(5000);

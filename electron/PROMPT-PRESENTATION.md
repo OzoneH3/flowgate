@@ -10,11 +10,16 @@ decision controls. Next can then reach a new retry in the same group.
 
 New requests never replace the displayed one automatically. The countdown,
 pending total and reviewed match count can change. If the matching set
-changes, FlowGate immediately requests a fresh review for both rule actions.
-A stale review cannot submit a rule. If the change interrupts a click,
-review the scope and confirm again. FlowGate never retries the decision on
-its own. After acknowledgement the next automatic popup waits for a new
+changes repeatedly, FlowGate pauses automatic rule reviews. **Allow always…** and **Block always…** then fetch a fresh rule
+preview. Check the verified scope and match count, then click again to
+confirm. **Allow once** and **Block once** remain independent. FlowGate
+never submits a stale review or retries a decision on its own. After acknowledgement the next automatic popup waits for a new
 request list fetched from the daemon.
+
+When the daemon retains verified evidence after expiry, **Review future rule…**
+opens a separate review on the card. Only the daemon can verify the retained
+executable. The ended connection stays closed. A saved rule can also affect
+other matching requests that are still pending. Escape cancels the review.
 
 For outgoing traffic, **To** shows the destination and its port. For incoming
 traffic, **From** shows the remote source and **Local port** identifies the
@@ -64,6 +69,8 @@ node --test inventory/inventory.test.mjs
 node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=wayland node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=burst node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=capacity node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=retained node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=refusal node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=compact node test/permission-popup-layout.mjs
 node test/connection-compact.mjs
@@ -79,9 +86,12 @@ check KWin frame geometry when qualifying desktop placement.
 
 At 100%, the test also holds a mouse press across external resolution and
 uses explicit Next clicks for 12 additional arrivals. The burst test samples
-rendered frames as 24 retries arrive for the same application, then checks
-that one Allow click submits exactly one decision. The refusal test requires
-a second explicit click after a change in the reviewed impact.
+rendered frames as 36 retries arrive and enforces the daemon's 16-slot
+limit. It exercises review during the burst and checks that only explicit
+confirmation submits a decision. The capacity test starts with all slots
+occupied. The retained test checks cancellation, identity loss and saving
+a separate rule without sending a verdict for an expired request. The
+refusal test requires a second click after a change in the reviewed impact.
 Set `FLOWGATE_CAPTURE_FRAMES` to an empty directory for native PNG frames and
 timing data. The optional `FLOWGATE_CAPTURE_BASELINE=1` mode collects reference
 images from an older build without applying compact-layout assertions.

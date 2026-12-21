@@ -1,7 +1,7 @@
 import { groupKey, requestGroups, promptCandidates, MIN_PROMPT_TIME_MS } from './automatic-prompts';
 import { iconKey } from './icons';
 import { counterpart, LOCAL_PAIR_CAPABILITY } from './local-pair';
-import { REMEMBER_FIELDS_CAPABILITY, REMEMBER_ZONE_CAPABILITY } from './decision-remember';
+import { DECISION_IMPACT_CAPABILITY, REMEMBER_FIELDS_CAPABILITY, REMEMBER_ZONE_CAPABILITY } from './decision-remember';
 import { FOR_A_WHILE_CAPABILITY, FOR_A_WHILE_DURATIONS_CAPABILITY } from './process-lease';
 import { REQUEST_FOR_A_WHILE_CAPABILITY } from './prompt-decision';
 import { REQUEST_RULE_CAPABILITY } from './request-rule';
@@ -11,6 +11,7 @@ import type { Application, ClientState } from './protocol';
 
 const requestCapabilities = new Set([
   LOCAL_PAIR_CAPABILITY,
+  DECISION_IMPACT_CAPABILITY,
   REMEMBER_FIELDS_CAPABILITY,
   REMEMBER_ZONE_CAPABILITY,
   FOR_A_WHILE_CAPABILITY,

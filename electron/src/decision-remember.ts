@@ -4,6 +4,7 @@ import { canManageRules, parseRule, type ClientState, type Decision, type Observ
 import { authoritativePolicy } from './policy';
 import type { Row } from './model';
 export const REMEMBER_ZONE_CAPABILITY = 'decision-zone-remember-v1';
+export const REVIEW_BUSY = 'Rule review busy. Select Allow or Block again to recheck.';
 export const DECISION_IMPACT_CAPABILITY = 'decision-impact-v1';
 // Remember: application always; protocol, process, remote address and remote
 // (incoming: local) port optional; optional expiry duration.

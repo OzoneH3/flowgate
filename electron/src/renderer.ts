@@ -19,6 +19,8 @@ import { advanceClock } from './state-clock';
 import {
   REMEMBER_ZONE_CAPABILITY,
   REMEMBER_DURATIONS,
+  DECISION_IMPACT_CAPABILITY,
+  REVIEW_BUSY,
   REMEMBER_REVIEW_CHANGED,
   DEFAULT_REMEMBER,
   rememberDecision,
@@ -416,7 +418,7 @@ function rememberBlockReason(e: ViewEvent | undefined, now: number): string {
     return chosenScope === 'persistent'
       ? promptID ? 'A permanent rule is not available for this request.' : 'A permanent rule is not offered for this request; choose an expiry duration.'
       : 'This expiry duration is not offered for this request.';
-  if (reviewRequested) return 'Rule · select Allow or Block to review the current scope before confirming.';
+  if (reviewRequested) return reviewMessage || 'Rule · select Allow or Block to review the current scope before confirming.';
   if (reviewMessage) return 'Rule not available: ' + shortError(reviewMessage);
   if (reviewChecking || reviewFor !== reviewKey() || !decisionReviews.allow) return 'Checking rule…';
   if (!validReviews(now)) return 'Rule review expired · checking again…';
@@ -466,6 +468,7 @@ async function prepareDecisions() {
   } catch (error) {
     if (seq === reviewSequence && key === reviewKey()) {
       reviewMessage = errorText(error).replace(REMEMBER_REVIEW_CHANGED, '');
+      reviewRequested = reviewMessage === REVIEW_BUSY;
       reviewFor = key;
     }
   } finally {
@@ -3236,7 +3239,7 @@ function updateDecisions() {
     : IDENTITY_UNVERIFIABLE_TEXT;
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
   if (reviewFor && reviewFor !== reviewKey()) {
-    const tracksMatches = decisionReviews.allow?.matching_pending !== undefined;
+    const tracksMatches = state.control.capabilities?.includes(DECISION_IMPACT_CAPABILITY);
     clearCardReviews();
     if (!ended && needsDecisionReview() && actionable(e)) {
       autoReviewAt = performance.now();
