@@ -303,3 +303,112 @@ The paths have different exposure to unrelated rows.
 
 Filtering at the source reduces returned rows. Neither approach guarantees
 atomicity. An exact endpoint lookup alone still misses competitors.
+
+## Phase 7 development gates
+
+Ordinary protection still selects Phase 4 admission. The bounded socket
+diagnostic decoder now validates the sender, truncation flags, sequence,
+message framing, family, interruption flag and final multipart terminator.
+A proof caller must discard partial rows on any error. Activity may report
+an incomplete sample with an error. The unrestricted legacy socket census
+and the Unix broker query use different readers. On Go 1.27 with jsonv2,
+nested attribution JSON can stream the same projection used by MarshalJSON.
+Permission-target binding still takes place in that shared projection.
+
+| Switch in an isolated guest | Requirements and effect |
+| --- | --- |
+| `FLOWGATE_EXPERIMENTAL_LANES=1` | Requires the Phase 6 receiver and effective grouped openings in the initial PID namespace. Changes read pacing and selection among ready endpoints. |
+| `FLOWGATE_EXPERIMENTAL_CENSUS=1` | Independent of the queue switches. Changes generic Internet socket discovery and shaping batch discovery. |
+
+Omit both switches to roll back the experiments. A requested flag alone
+does not demonstrate activation. Check the running executable and helper
+hashes, the PID namespace, queue copy range, the session's `mixed_lanes`
+gauge, `holder_enumeration.census_enabled`, and the counter deltas below.
+A fresh daemon resets its counters.
+
+### Worker selection and read pacing
+
+```text
+default      receive -> callback admission wait if needed -> charge or refuse
+Phase 6      before read, pace opening bursts from 32 -> immediate submission
+Phase 7      before read, borrow to 46                 -> immediate submission
+                           |
+              full or low byte headroom can still pause the next read
+                           |
+              handoff pressure, stop, capacity hint or 20 ms timer
+
+charged work -> endpoint FIFO -> choose a ready head -> general worker
+                   |                     |                    |
+                   |          up to two overtakes             +-> proof lane
+                   |          then take oldest head           |
+                   +---------- completion or transfer <-------+
+```
+
+The two slots at 46 are a pacing threshold. A pressure wake or elapsed
+timer can still permit admission through 48. The byte limit, endpoint
+limits, census lane and original packet deadlines remain binding. A
+pause owns no job, credit, copy or extension of a decision. A train of
+pauses may exceed one timer. Notifications still share a kernel FIFO.
+The kernel retains at most 128 packets, including those charged to
+attribution (48 packets and 1 MiB) and Ask (64 packets and 1 MiB).
+A read never releases a packet. There is no second queue or verdict path.
+
+With seven general workers on outgoing TCP and only more openings ready,
+the eighth waits even during a stall. A completion, a ready mixed key or
+shutdown wakes it. A cold proof still reduces the opening target to five
+with timed probes at five and six. A ready UDP head can use the existing
+priority turn without a prior completion. Two consecutive overtakes force
+a FIFO pick. That pick can occupy the eighth worker with TCP. The reserve
+therefore cannot guarantee service time. Dispatch changes neither order
+within an endpoint nor the route watch, queue head, idle and under-lock
+checks. Policy, generation, guard, retained verdict and retry checks are
+unchanged.
+
+`lane_holds` counts evaluations of the hold predicate, including repeat
+wakes. `lane_udp_overtakes` counts non-head UDP picks. `lane_fifo_turns`
+includes uncontested returns to FIFO after exhausting the allowance.
+Zero counters can be absent. Use the activation gauge before interpreting
+an omitted counter.
+
+### Independent Internet socket observations
+
+The experimental generic discovery path opens a fresh diagnostic socket
+for each family and protocol. A request with no port constraint first
+receives a strictly checked NOOP acknowledgement into a 64 KiB buffer.
+This can increase the first data batch on the tested guest kernel. A
+different kernel may size it differently. An invalid acknowledgement
+fails the observation. Concrete single-port requests need no priming.
+Outgoing TCP and grouped TCP keep their existing specialized readers.
+
+The shaping batch path shares only a query plan between its two observations.
+Up to 64 distinct local ports use a kernel bytecode union. Both families,
+all states, wildcard addresses and every eligible holder still matter.
+Rows suppressed by the kernel cannot be validated in userspace. Every
+returned row must name a requested port. Larger sets select ports during
+decoding, validating unrelated rows too. A clean initial EINVAL or
+EOPNOTSUPP on the filter can select that same full query with the remaining
+time. Malformed replies, partial results and unexpected ports fail closed.
+Each observation has one two-second budget across requests and fallback.
+Each dump caps retained row data at 3 MiB and rows at floor(3 MiB / 72).
+An observed repeat of a known inode or usable cookie invalidates the
+observation. Distinct sockets on the same tuple remain distinct.
+
+A successful multipart dump remains eligible under the existing two-pass
+contract. The experiment counts it and makes no stronger completeness
+claim. Even one data batch can span concurrent changes in separate
+buckets. No enumeration proves socket death by absence. In particular
+the same competitor could be missed twice. A query plan supplies no
+permission, lease or historical owner. Holder discovery, process checks,
+the fresh receiver recheck and publication validation still apply.
+The binding API and the [Windows UDP limitation](WINE-UDP-SHAPING.md)
+remain unchanged.
+
+Use `census_requests` as denominator for `census_failures`. Prime,
+capacity, duplicate and filter failures are diagnostic subsets. Never sum
+them into the total. `census_primed`, `census_multipart` and
+`census_filtered` count successful component dumps, so several can occur
+per request. Multipart counts each primed dump with more than one
+data-bearing datagram once, before userspace selection. A separate DONE
+does not contribute. `census_fallback` counts a switch
+from rejected bytecode to a full dump. These counters do not measure silent
+omissions. Correlate them with the independent opening and holder counters.
