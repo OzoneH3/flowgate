@@ -56,6 +56,14 @@ stores a second copy of the original packet payload.
   Retained decisions keep their original deadlines. Queue teardown also
   resolves packets whose notifications never reached the callback.
 
+The worker guard compares the event's policy epoch to the current
+`QueuePolicyEpoch`. Rule edits, network reclassification and decisions that
+save policy can invalidate an unwritten Allow on an unrelated endpoint.
+The epoch can veto publication but cannot authorize it. A simple one-time
+decision does not itself advance this epoch. The first-write check has no
+separate rejection counter, so avoid attributing individual retries to a
+concurrent edit from the time of the edit alone.
+
 ## Experimental pressure feedback
 
 Default admission still uses the Phase 4 opening scheduler. In an isolated
@@ -92,9 +100,18 @@ sequence boundary. It retains no packets and starts no goroutines. The
 window spans at most the sampled head and 127 following sequence positions,
 with unsigned rollover, and expires after 250 ms. Subsequent samples cannot
 extend it during that period. Observed catch-up or a missing sample clears
-active recovery. Stop prevents admission. There is no promise of continuous nonblocking reception.
+active recovery. Stop prevents admission. There is no promise of continuous
+nonblocking reception.
 Ordinary endpoint waits, worker stalls and synchronous verdict I/O remain
 possible. One worker wakeup cannot make the kernel release a packet.
+
+The sampler runs under the routed kernel mutex and can also run under the
+grant store mutex on installation or restriction. Reading procfs can delay
+other grant operations. A full retainer and full attribution together
+account for 112 kernel packets even before a large unread burst arrives.
+The threshold alone cannot distinguish that case from a stalled reader.
+Recovery may also outlast a burst if there is no further drain check.
+These are reasons to keep the experiment disabled in ordinary builds.
 
 ## Reading the evidence
 
@@ -124,6 +141,10 @@ batch resolver streams unrelated rows through validation before dropping
 their payloads. Both families, all relevant states, independent holder and
 socket observations, and current application checks remain required. An
 invalid unrelated attribute, interrupted dump or missing family invalidates
-the result. This reduces allocation in a proof operation. It provides no
+the result. Each family and protocol query has its own read deadline.
+A dump is subject to concurrent socket changes, including changes behind
+the traversal cursor. It is not an atomic system snapshot. The independent
+second pass remains essential. Streaming reduces allocation in a proof
+operation. It provides no
 authority over a subsequent socket generation, no guaranteed first-byte
 classification and no renewable [Windows UDP proof](WINE-UDP-SHAPING.md).
