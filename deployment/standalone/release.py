@@ -576,17 +576,42 @@ def wait_for(host, generation, predicate):
         time.sleep(.25)
 
 
-def settled_shaping(shape, pid):
+def retiring_idle_controller(shape):
+    return shape.get('status') == 'Unsupported' and shape.get('idle_ifindex') is not None
+
+
+def idle_shaping_interface(interface):
+    # A failed controller can leave its lock file, but must have finished
+    # cleanup. Never adopt a journal or invoke cleanup without a live owner.
+    directory = DATA / 'upload-experiment'
+    check_directory(directory, directory.lstat())
+    verify_idle_controller()
+    if owned_journal() or existing(directory / 'owner.new'):
+        raise RuntimeError('Failed shaping controller left ownership state; verified reconciliation required')
+    return socket.if_nametoindex(interface)
+
+
+def settled_shaping(shape, pid, *, retiring=False):
     """Wait for controller evidence, not for individual connections to rebind."""
     interface = shape.get('interface')
     if (shape.get('deployment_mode') not in ('host-trial', 'automatic')
             or not isinstance(interface, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', interface)
-            or shape.get('status') == 'Unsupported' or type(shape.get('enabled')) is not bool
+            or type(shape.get('enabled')) is not bool
             or not isinstance(shape.get('configured_caps'), list)
             or any(not isinstance(cap, dict) for cap in shape['configured_caps'])
             or any(type(shape.get(key)) is not int for key in SHAPING_BUDGETS)
             or type(shape.get('version')) is not int or shape['version'] < 1):
         raise RuntimeError('Configured shaping requires a working controller on the selected interface')
+    if shape.get('status') == 'Unsupported':
+        # Only an already applied, explicitly selected predecessor can be
+        # retired this way. Startup and rollback still require a live proof.
+        if (not retiring or not pid or shape['deployment_mode'] != 'host-trial'
+                or not shape['enabled'] or shape.get('interface_pending') or shape.get('recovering')
+                or type(shape.get('applied_version')) is not int or shape['applied_version'] != shape['version']
+                or shape.get('kernel') is not None or shape.get('verification') or shape.get('owner_token')
+                or not isinstance(shape.get('last_error'), str) or not shape['last_error']):
+            raise RuntimeError('Configured shaping requires a working controller on the selected interface')
+        return dict(shape, idle_ifindex=idle_shaping_interface(interface))
     if shape.get('applied_version') != shape['version']:
         return None
     if not shape['enabled']:
@@ -605,7 +630,7 @@ def settled_shaping(shape, pid):
     return None
 
 
-def shaping_status(host, generation, *, starting=False):
+def shaping_status(host, generation, *, starting=False, retiring=False):
     deadline = time.monotonic() + (30 if starting else 5)
     while True:
         pid, response = host.api('upload-status', generation=generation, allow_error=True)
@@ -619,7 +644,7 @@ def shaping_status(host, generation, *, starting=False):
                 raise RuntimeError('Shaping is not settled')
             return shape
         if not (starting and shape.get('interface_pending')):
-            settled = settled_shaping(shape, pid)
+            settled = settled_shaping(shape, pid, retiring=retiring and not starting and not response.get('error'))
             if settled is not None:
                 return settled
         if time.monotonic() >= deadline:
@@ -627,7 +652,7 @@ def shaping_status(host, generation, *, starting=False):
         time.sleep(.2)
 
 
-def preflight(api, backend_dir, backend, desktop_config):
+def preflight(api, backend_dir, backend, desktop_config, *, updating=False):
     host = standalone_host(api)
     former = current_release()
     old = None
@@ -674,7 +699,8 @@ def preflight(api, backend_dir, backend, desktop_config):
             raise RuntimeError('Running backend does not match the current release')
         if 'version' in old[1] and live.get('version') != old[1]['version']:
             raise RuntimeError('Running backend version differs from the current release manifest')
-        shape = shaping_status(host, response['generation'])
+        shape = shaping_status(host, response['generation'],
+                               retiring=updating and backend['source'] != live['source'])
         if configured_shaping(shape):
             for package in (old[1], backend):
                 if (package.get('state_compatibility') != 'flowgate-rules-and-settings-v1'
@@ -684,7 +710,8 @@ def preflight(api, backend_dir, backend, desktop_config):
             check_shaping_interface(shape)
         if shape.get('deployment_mode') == 'host-trial':
             interface = shape.get('interface')
-            if (shape.get('status') not in ('Disabled', 'Active', 'Partial') or not isinstance(interface, str)
+            if ((shape.get('status') not in ('Disabled', 'Active', 'Partial') and not retiring_idle_controller(shape))
+                    or not isinstance(interface, str)
                     or not re.fullmatch(r'[A-Za-z0-9_.-]{1,15}', interface)):
                 raise RuntimeError('Host shaping interface or state cannot be preserved')
             if not existing(SHAPING):
@@ -756,12 +783,19 @@ def immutable_tree(source, target, expected):
         raise RuntimeError(f'Incomplete payload: {target}')
 
 
+def shaping_restart_notice(settings):
+    if 'idle_ifindex' in settings['shaping']:
+        return 'Shaping controller already stopped. A fresh controller and saved policy must verify on startup.'
+    return 'Shaping will pause during the restart. Saved limits and priorities will be verified on startup.'
+
+
 def install(options, payload, manifest, backend):
     api = module(payload / 'backend/install-monitoring.py')
     if (DATA / 'standalone-pending.json').exists():
         raise RuntimeError('An interrupted update requires local recovery')
     host, old, before, selected, collector, config, uid, xdg, settings = preflight(
         api, payload / 'backend', backend, options.desktop_config,
+        updating=options.operation in ('update', 'preflight'),
     )
     parser = electron_profile_parser()
     if parser is not None:
@@ -773,7 +807,7 @@ def install(options, payload, manifest, backend):
     if options.operation == 'preflight':
         print(f"Preflight passed for {release_label(manifest['version'], manifest['release'])}. Current protection: {selected}.")
         if settings and settings['shaping'].get('enabled'):
-            print('Shaping will pause during the restart. Saved limits and priorities will be verified on startup.')
+            print(shaping_restart_notice(settings))
         if ((before or {}).get('traffic_monitor') or {}).get('state') == 'failed':
             print('Verified legacy UDP helper on a noexec mount. Install requires active UDP collection before restoring protection.')
         return
@@ -838,10 +872,9 @@ def install(options, payload, manifest, backend):
     atomic(TOOLS / 'rescue-release.py', (rescue / 'release.py').read_bytes(), 0o755)
 
     def verify_extra(response):
-        if settings is not None:
-            verify_saved_settings(host, settings, response)
+        verified_owner = verify_saved_settings(host, settings, response) if settings is not None else None
         restore_collector(host, collector, response)
-        if not (settings and settings['shaping'].get('owner_token')) and owned_journal():
+        if not verified_owner and owned_journal():
             raise RuntimeError('Shaping journal appeared during install')
 
     try:
@@ -895,6 +928,8 @@ def saved_settings(host, response, *, shape=None, starting=False):
     policy = {key: shape.get(key) for key in SHAPE_SETTINGS}
     if configured_shaping(shape):
         policy.update(version=shape['version'], owner_token=shape.get('owner_token'))
+        if retiring_idle_controller(shape):
+            policy['idle_ifindex'] = shape['idle_ifindex']
         if shape['enabled']:
             # Active/Partial describe individual socket coverage.
             del policy['status']
@@ -908,8 +943,13 @@ def saved_settings(host, response, *, shape=None, starting=False):
 def verify_saved_settings(host, expected, response):
     actual = saved_settings(host, response, starting=True)
     old_owner = expected['shaping'].get('owner_token')
-    if old_owner and actual['shaping'].get('owner_token') in (None, old_owner):
+    requires_owner = old_owner or 'idle_ifindex' in expected['shaping']
+    new_owner = actual['shaping'].get('owner_token')
+    if requires_owner and (not new_owner or new_owner == old_owner):
         raise RuntimeError('New daemon did not establish a fresh shaping controller')
+    if ('idle_ifindex' in expected['shaping']
+            and socket.if_nametoindex(expected['shaping']['interface']) != expected['shaping']['idle_ifindex']):
+        raise RuntimeError('Selected shaping interface changed during startup')
     for name, value in expected.items():
         # Revision numbers and ownership tokens are local to each daemon.
         if name == 'shaping':
@@ -918,6 +958,7 @@ def verify_saved_settings(host, expected, response):
             matches = actual[name] == value
         if not matches:
             raise RuntimeError(f'Saved {name} differs after switching the executable')
+    return new_owner if requires_owner else None
 
 
 def legacy_udp_noexec(manifest, observed):
@@ -991,7 +1032,7 @@ def verify_before_switch(api, host, before, settings, protection, manifest):
                 not legacy_udp_noexec(manifest, new_collector)):
                 raise RuntimeError('legacy collector evidence changed')
         try:
-            shape = shaping_status(host, fresh['generation'])
+            shape = shaping_status(host, fresh['generation'], retiring='idle_ifindex' in settings['shaping'])
             if configured_shaping(shape):
                 check_shaping_interface(shape)
         except RuntimeError as exc:
@@ -1111,6 +1152,8 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
             if configured_shaping(shape):
                 check_shaping_interface(shape)
                 verify_shaping_preferences(recovery_backup(record) / 'rules.db', shape)
+            if 'idle_ifindex' in shape and idle_shaping_interface(shape['interface']) != shape['idle_ifindex']:
+                raise RuntimeError('Selected shaping interface changed during shutdown')
             release_shaping(host, manifest, shape)
             record['phase'] = 'snapshot-ready'
             write_record(pending, record)
@@ -1119,7 +1162,7 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
             if before is not None:
                 verify_before_switch(api, host, before, settings, expected, manifest)
                 if settings['shaping'].get('enabled'):
-                    print('Shaping will pause during the restart. Saved limits and priorities will be verified on startup.')
+                    print(shaping_restart_notice(settings))
             if intent is not None:
                 stop_attempted = True
                 _, stopped = host.api('protection-stop', generation=before['generation'],

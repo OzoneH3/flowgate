@@ -123,6 +123,14 @@ traffic controls. The new daemon loads your limits, priorities and budgets
 from the database and verifies socket ownership again. Coverage may show
 **Partial** while applications reconnect.
 
+If the controller exited after applying a saved policy on an explicitly
+selected interface, a source update to a different build can recover it.
+The updater checks that the controller lock is free, that no ownership
+journal or pending journal remains, and that the interface and saved
+policy stay unchanged. The new controller must prove fresh ownership
+and restore the same settings. If any check fails, keep the state files
+intact for recovery. Do not remove the lock or journal manually.
+
 The original RC26 installer stops if it finds a shaping ownership journal.
 Use `make update` from the updated source checkout for this upgrade. If the
 updater cannot verify ownership, leave the journal and queue settings intact.

@@ -140,12 +140,13 @@ class StateFreshness(unittest.TestCase):
             self.state['traffic_monitor'] = {'state': 'active', 'generation': 'restarted'}
         return 1, deepcopy(self.state)
 
-    def preflight(self, *_):
+    def preflight(self, *_, updating=False):
         collector = self.before['traffic_monitor']['state']
         data = (self.host, (self.old, self.old_manifest), deepcopy(self.before),
                 self.before['protection']['desired_mode'], collector, {}, 1000, '/home/test/.config')
         if 'verify_before_switch' in scope:
-            return (*data, release['saved_settings'](self.host, self.before))
+            shape = release['shaping_status'](self.host, self.before['generation'], retiring=updating)
+            return (*data, release['saved_settings'](self.host, self.before, shape=shape))
         return data
 
     def install_backend(self, host, path, stamp, *, verify_extra, before_quiesce=None, snapshot_ready, **kwargs):
@@ -315,6 +316,102 @@ class StateFreshness(unittest.TestCase):
         self.assertEqual(self.state['protection']['desired_mode'], 'both')
         self.assertNotIn('upload-configure', self.operations)
         self.assertFalse(self.pending.exists())
+
+    def failed_controller(self):
+        self.active_shaping()
+        self.owner = None
+        self.shape.pop('kernel')
+        self.shape.pop('verification')
+        self.shape.update(status='Unsupported', last_error='controller exited')
+        directory = self.data / 'upload-experiment'
+        directory.mkdir(mode=0o700)
+        lock = directory / 'lock'
+        lock.touch(mode=0o600)
+        return lock
+
+    def test_update_retired_controller_needs_verified_successor(self):
+        self.failed_controller()
+        def replace(host, path, stamp, *, verify_extra, before_quiesce, snapshot_ready, **kwargs):
+            before_quiesce()
+            self.running = False
+            backup = release['recovery_backup'](json.loads(self.pending.read_text()))
+            self.write_preferences(backup / 'rules.db')
+            snapshot_ready()
+            self.running = True
+            self.owner = 'c' * 32
+            self.state['generation'] = 'new-release'
+            self.shape.update(version=1, applied_version=1, verification='fresh',
+                              status='Partial', kernel={'status': 'Active'})
+            verify_extra(deepcopy(self.state))
+        self.host_installer.side_effect = replace
+        with patch.object(scope['socket'], 'if_nametoindex', return_value=6):
+            self.install('update')
+        self.host.run.assert_not_called()
+        self.assertNotIn('upload-configure', self.operations)
+        self.assertEqual(self.state['protection']['desired_mode'], 'both')
+        self.assertFalse(self.pending.exists())
+
+    def test_no_idle_exception_for_startup_or_unsettled_ownership(self):
+        lock = self.failed_controller()
+        status = release['shaping_status']
+        with self.assertRaisesRegex(RuntimeError, 'working controller'):
+            status(self.host, 'new', retiring=True, starting=True)
+        with self.assertRaisesRegex(RuntimeError, 'working controller'):
+            status(self.host, 'old')
+        for change in (dict(applied_version=0), dict(enabled=False), dict(interface_pending=True),
+                       dict(recovering=True), dict(kernel={}), dict(deployment_mode='automatic'),
+                       dict(verification='stale'), dict(last_error='')):
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, 'working controller'):
+                release['settled_shaping']({**self.shape, **change}, 1, retiring=True)
+        with lock.open('rb') as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(RuntimeError, 'still holds'):
+                status(self.host, 'old', retiring=True)
+        self.owner = 'b' * 32
+        with self.assertRaisesRegex(RuntimeError, 'ownership state'):
+            status(self.host, 'old', retiring=True)
+        self.owner = None
+        lock.with_name('owner.new').touch()
+        with self.assertRaisesRegex(RuntimeError, 'ownership state'):
+            status(self.host, 'old', retiring=True)
+        self.assertNotIn('protection-stop', self.operations)
+
+    def test_idle_controller_cannot_adopt_journal_after_shutdown(self):
+        self.failed_controller()
+        def unexpected(host, path, stamp, *, before_quiesce, snapshot_ready, **kwargs):
+            before_quiesce()
+            self.running = False
+            backup = release['recovery_backup'](json.loads(self.pending.read_text()))
+            self.write_preferences(backup / 'rules.db')
+            self.owner = 'b' * 32
+            snapshot_ready()
+        self.host_installer.side_effect = unexpected
+        with patch.object(scope['socket'], 'if_nametoindex', return_value=6):
+            with self.assertRaisesRegex(RuntimeError, 'ownership state'):
+                self.install('update')
+        self.host.run.assert_not_called()
+        self.assertEqual(self.owner, 'b' * 32)
+
+    def test_replacement_must_restore_failed_controllers_exact_policy(self):
+        self.failed_controller()
+        with patch.object(scope['socket'], 'if_nametoindex', return_value=6):
+            shape = release['shaping_status'](self.host, 'old', retiring=True)
+            saved = release['saved_settings'](self.host, self.before, shape=shape)
+            with self.assertRaisesRegex(RuntimeError, 'working controller'):
+                release['verify_saved_settings'](self.host, saved, self.state)
+            self.owner = 'c' * 32
+            self.shape.update(status='Active', kernel={'status': 'Active'}, verification='fresh')
+            self.shape['configured_caps'][0]['traffic_priority'] = 'low'
+            with self.assertRaisesRegex(RuntimeError, 'Saved shaping differs'):
+                release['verify_saved_settings'](self.host, saved, self.state)
+
+    def test_idle_controller_adapter_replacement_refuses_before_stop(self):
+        self.failed_controller()
+        with patch.object(scope['socket'], 'if_nametoindex', side_effect=[6, 9]):
+            with self.assertRaisesRegex(RuntimeError, 'shaping changed'):
+                self.install('update')
+        self.assertNotIn('protection-stop', self.operations)
+        self.assertNotIn('systemctl-stop', self.operations)
 
     def test_shaping_version_change_and_replaced_controller_refuse_before_stop(self):
         self.active_shaping()
