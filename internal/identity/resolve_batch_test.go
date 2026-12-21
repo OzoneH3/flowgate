@@ -529,3 +529,53 @@ func TestShapingDumpCoversAllRequestedPortsAndRefreshes(t *testing.T) {
 		t.Fatal("stale descriptor", rows, err)
 	}
 }
+
+// A multipart socket dump is not atomic. A sibling absent from just one
+// observation must invalidate the result in either direction. A second
+// traversal of the first observation would silently accept the stale set.
+func TestGroupRequiresFreshReceiverSetAfterHolderCensus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		socket  Socket
+		opening bool
+	}{
+		{"udp", batchSockets()[2], false},
+		{"tcp", batchSockets()[0], false},
+		{"queued-tcp", batchSockets()[0], true},
+	} {
+		for _, appear := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/appear=%t", tc.name, appear), func(t *testing.T) {
+				batchHolderModel(t)
+				original := holderSource
+				dumps := 0
+				census := false
+				holderSource = func(wanted map[string]bool) holderProc {
+					if dumps != 1 {
+						t.Fatalf("holder census after %d dumps", dumps)
+					}
+					census = true
+					return original(wanted)
+				}
+				s := tc.socket
+				sibling := s
+				sibling.Inode = 2
+				sibling.Cookie = "0000000000000002"
+				flow := batchFlow(s.Protocol, s.Local.String(), s.Remote.String())
+				out := observeGroup([]Flow{flow}, MaxResolveBatch, func() ([]Socket, error) {
+					dumps++
+					if dumps == 2 && !census {
+						t.Fatal("socket recheck preceded the holder census")
+					}
+					if (dumps == 2) == appear {
+						return []Socket{s, sibling}, nil
+					}
+					return []Socket{s}, nil
+				}, tc.opening)
+				a := out[0]
+				if dumps != 2 || a.ReasonCode != ReasonSocketChanged || a.Status != "unidentified" || a.Application != nil || a.FreshConnectionProof() {
+					t.Fatalf("changed receiver set after %d dumps: %+v", dumps, a)
+				}
+			})
+		}
+	}
+}

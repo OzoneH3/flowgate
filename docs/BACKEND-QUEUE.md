@@ -273,3 +273,22 @@ Other diagnostic and decoding errors can end a group without increasing
 these dump counts. The fields cannot reconstruct every attempt. For a
 quiescent comparison expect at most two filtered dumps per started group.
 Record actual activity and reader fallbacks alongside the selected gates.
+
+### Completeness under socket churn
+
+A single-owner result requires agreement across two independently started
+receiver observations around the holder census. This applies to grouped
+openings and each shaping resolution too. The native proof helper requires a
+further independent resolution. A changed candidate fingerprint yields
+`socket_changed` and cannot provide fresh proof. A missing required socket
+cannot establish ownership or prove that a socket died.
+
+A successful multipart diagnostic dump does not guarantee an atomic snapshot.
+Under unrelated UDP churn, two consumers of one raw observation both missed a
+live IPv6 socket. An immediate fresh observation saw it. The failing capture
+did not record a kernel cursor, so the exact cause remains open. Missing the
+same competing receiver in both observations could conceal ambiguity. Never
+infer statistical independence from the separate calls. Concrete UDP flows use
+a local-port dump in both families on each pass. This reduces unrelated rows
+while preserving wildcard and shared-port candidates. It gives no atomicity
+guarantee. Exact lookup alone remains insufficient.
