@@ -71,7 +71,8 @@ the permission popup keep their usual behavior. See the
    for a saved rule or **For a while** for a temporary process decision.
    Available choices depend on the daemon and identity evidence.
    On UDP requests the decision deadline tells you how long you have to
-   answer. The Allow and Block rows show what happens to held packets and
+   answer. Open **Details → Decision effects** for the Allow and Block
+   explanations of what happens to held packets and
    how long the selected permission lasts. An application-wide Ask can
    require a new send after Allow Once or ask again after Block Once.
    Where a daemon omits an effect, open **Daemon explanation** for any

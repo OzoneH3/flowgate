@@ -263,6 +263,9 @@ try {
     assert.equal(await prompt.locator('#block').innerText(), 'Block always');
     assert.equal(await prompt.locator('#blockForAWhile').innerText(), 'Block once');
     for (const window of [page, prompt]) {
+      assert(await window.locator('#udpOnceNote').isHidden());
+      assert.match(await window.locator('#decisionWarning').innerText(), /held packets only/);
+      await window.locator('#detailsToggle').click();
       const once = await window.locator('#udpOnceNote').innerText();
       assert.match(once, /47 s .*may proceed after checks/);
       assert.match(once, /Held packets only.*may prompt again/);
@@ -272,9 +275,8 @@ try {
     await prompt.keyboard.press('Enter');
     await prompt.keyboard.press('Enter');
     assert.equal(mutations, 0);
-    await prompt.locator('#detailsToggle').click();
     assert.match(await details.innerText(), /Local Network/);
-    await rule.locator('summary').click();
+    assert(await rule.evaluate(el => el.open));
     await scope.check();
     await enabled();
     assert(await scope.isChecked());

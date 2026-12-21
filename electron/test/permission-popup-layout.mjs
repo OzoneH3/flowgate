@@ -159,6 +159,7 @@ function reply(q) {
   }
   if (q.operation === 'decision-preview' || q.operation === 'request-rule-preview') {
     const e = events.find((e) => e.id === q.id);
+    if (!e) return { ...r, error: 'Request no longer pending' };
     const result = {
       ...r,
       decision_preview: {
@@ -198,7 +199,7 @@ function reply(q) {
       const f = result.decision_preview.rule.filter;
       result.decision_preview.matching_pending = events.filter(other =>
         other.state === 'awaiting-decision' && Date.parse(other.deadline) > Date.now() &&
-        other.attribution.application.key === f.application && other.flow.direction === f.direction &&
+        other.attribution.application?.key === f.application && other.flow.direction === f.direction &&
         (f.protocol === '*' || other.flow.protocol === f.protocol) &&
         (f.remote_address === '*' || other.remembered_filter.remote_address === f.remote_address) &&
         (!f.remote_port || f.remote_port === other.remembered_filter.remote_port) &&
@@ -318,7 +319,11 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish) {
+  if (polish === 'compact') {
+    const { verifyCompact } = await import('./permission-compact.mjs');
+    await verifyCompact({ app, requestWindow, request, decisions, delayedPreviews, run,
+      publish: batch => { events = batch; } });
+  } else if (polish) {
     await verifyPolish(app, requestWindow);
   } else {
   const prompt = await requestWindow(first.id);
@@ -360,8 +365,8 @@ try {
   await main.locator('#decisionTimeoutRefresh').click();
   await main.waitForFunction(() => !document.querySelector('#decisionTimeoutSeconds')?.disabled);
   assert.equal(await timeout.inputValue(), '45');
-  const deadline = await prompt.locator('footer #promptCountdown').innerText();
-  assert(Number(deadline.match(/^Respond in (\d+) s/)?.[1]) > 60, 'an active request retains its own deadline');
+  const deadline = await prompt.locator('#promptCountdown').innerText();
+  assert(Number(deadline.match(/^(\d+) s left/)?.[1]) > 60, 'an active request retains its own deadline');
   assert(await prompt.locator('#requestMore #requestStatusLine').isHidden());
   assert.equal(await prompt.locator('footer #requestStatusLine, #controlStatus, #feedback').count(), 0);
   await main.screenshot({ path: path.join(run, 'permission-timeout.png') });
@@ -630,7 +635,7 @@ try {
   await permissionTooltip.waitFor();
   assert.equal(await permissionTooltip.innerText(), 'Allow this connection only.');
   const tooltipBounds = await permissionTooltip.boundingBox();
-  for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'promptLocalAddress', 'promptPeerAddress']) {
+  for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'requestApplication', 'requestPeer']) {
     const rect = await bounds('#' + id);
     assert(tooltipBounds.y + tooltipBounds.height <= rect.y || tooltipBounds.y >= rect.y + rect.height ||
       tooltipBounds.x + tooltipBounds.width <= rect.x || tooltipBounds.x >= rect.x + rect.width,
@@ -640,7 +645,7 @@ try {
   await permissionTooltip.waitFor({ state: 'hidden' });
   assert.equal(await prompt.locator('#rememberToggle, #forAWhileToggle').count(), 0);
   assert.equal(await leaseDuration.inputValue(), 'once');
-  assert(await prompt.locator('#rememberPanel').isVisible());
+  assert(await prompt.locator('#rememberPanel').isHidden());
   assert((await bounds('#allowForAWhile')).y >= (await bounds('#allow')).y + (await bounds('#allow')).height);
   assert((await bounds('#blockForAWhile')).y >= (await bounds('#block')).y + (await bounds('#block')).height);
   assert((await bounds('#forAWhileDuration')).y >= (await bounds('#dismiss')).y + (await bounds('#dismiss')).height);
@@ -649,7 +654,7 @@ try {
   const identity = await bounds('#requestIdentity'),
     peer = await bounds('#requestPeer');
   assert(peer.y >= identity.y + identity.height - 1);
-  assert.equal(peer.y, (await bounds('#connectionHeader')).y);
+  assert(peer.y > (await bounds('#connectionHeader')).y);
   await visibleActions();
   await shot('default');
   const theme = path.join(config, 'flowgate', 'popup-theme.css');
@@ -682,62 +687,36 @@ try {
   const originalAllow = await allow.elementHandle();
   await shot('compact');
 
-  await tabTo('cardCollapse');
-  await prompt.keyboard.press('Enter');
-  assert(await heading.isVisible());
-  assert(await prompt.locator('#connectionFields').isHidden());
-  await visibleActions();
-  await prompt.keyboard.press('Enter');
   await tabTo('detailsToggle');
   await prompt.keyboard.press('Enter');
-  assert.equal(await active(), 'detailsBack');
+  assert.equal(await active(), 'detailsToggle');
+  assert(await heading.isVisible());
   assert(await prompt.getByRole('region', { name: 'Request details' }).isVisible());
   assert.match(await prompt.locator('#scopePreview').textContent(), /This application/);
   await prompt.keyboard.press('Enter');
   assert.equal(await active(), 'detailsToggle');
 
+  await prompt.locator('#promptReviewJump').click();
   await ruleField.check();
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
-  await prompt.waitForFunction(() => innerHeight > 590);
+  assert.equal(await prompt.evaluate(() => innerHeight), 340);
   assert.match(await prompt.locator('#scopePreview').textContent(), /This application/);
   assert(await originalAllow.evaluate((node) => node === document.querySelector('#allow')));
   await visibleActions();
   await shot('expanded');
 
   // Only CSS enters the running popup. No reload or renderer/markup changes.
-  // Exercise independently placed sections, including the expanded fieldset.
+  // Exercise a live style override while an edited scope is open.
   const alternate = path.join(run, 'alternate.css');
-  await fs.writeFile(
-    alternate,
-    `
-    #promptBody #requestCard {
-      grid-template-areas:
-        "options     decisions"
-        "remember    remember"
-        "status      status"
-        "connection  connection"
-        "direction   destination"
-        "identity    identity"
-        "details     details"
-        "network     network"
-        "leaseNote   onceNote"
-        "reconcile   future";
-    }
-  `,
-  );
+  await fs.writeFile(alternate, '#requestMore { --review-override: active; }');
   const key = await native.evaluate(
     (w, css) => w.webContents.insertCSS(css),
     await fs.readFile(alternate, 'utf8'),
   );
   try {
-    const actions = await bounds('#decisionActions'),
-      options = await bounds('#decisionOptions');
-    const panel = await bounds('#rememberPanel'),
-      status = await bounds('.request-meta');
-    assert(actions.x > options.x && actions.y === options.y);
-    assert(panel.y >= actions.y + actions.height - 1 && panel.y + panel.height <= status.y + 1);
-    assert(status.y < (await bounds('#connectionFields')).y);
-    assert((await bounds('#requestPeer')).y < (await bounds('#requestIdentity')).y);
+    assert.equal(await prompt.locator('#requestMore').evaluate(el =>
+      getComputedStyle(el).getPropertyValue('--review-override').trim()), 'active');
+    await visibleActions();
     assert(await originalAllow.evaluate((node) => node === document.querySelector('#allow')));
     assert(await ruleField.isChecked());
     await shot('alternate');
@@ -767,18 +746,20 @@ try {
   await leaseDuration.selectOption('once');
   await prompt.setViewportSize({ width: 360, height: 400 });
   await prompt.waitForFunction(() => innerWidth === 360 && innerHeight === 400);
+  await prompt.waitForFunction(() => { const name = document.querySelector('#requestApplication strong'); return name.scrollWidth <= name.clientWidth + 1; });
   assert(
     await prompt
       .locator('#requestApplication strong')
       .evaluate(
         (label) =>
-          label.scrollWidth <= label.clientWidth &&
-          label.getBoundingClientRect().height > parseFloat(getComputedStyle(label).lineHeight),
+          label.scrollWidth <= label.clientWidth + 1 &&
+          label.getBoundingClientRect().height <= parseFloat(getComputedStyle(label).lineHeight) + 1,
       ),
   );
   assert(await prompt.locator('#promptBody').evaluate((el) => el.scrollWidth <= el.clientWidth));
   await visibleActions();
   await shot('long-compact');
+  await prompt.locator('#promptReviewJump').click();
   await ruleField.check();
   await prompt.waitForFunction(() => !document.querySelector('#allow').disabled);
   await ruleField.scrollIntoViewIfNeeded();
@@ -798,7 +779,7 @@ try {
   assert.equal(decisions[1].duration_seconds, 60);
   assert.equal(await requestWindow(third.id), prompt);
   await prompt.getByRole('heading', { level: 1, name: third.attribution.application.name }).waitFor();
-  const nextCountdown = Number((await prompt.locator('footer #promptCountdown').innerText()).match(/^Respond in (\d+) s/)?.[1]);
+  const nextCountdown = Number((await prompt.locator('#promptCountdown').innerText()).match(/^(\d+) s left/)?.[1]);
   assert(nextCountdown > 0 && nextCountdown <= 45);
   await denyTemporary.waitFor();
   await prompt.waitForFunction(() => !document.querySelector('#blockForAWhile').disabled);
@@ -854,8 +835,8 @@ try {
   await prompt.locator('#allow').click();
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled);
   assert(await prompt.locator('#requestMore #rememberSummary').isHidden());
-  assert(await prompt.locator('#requestMore #decisionReconcile').isHidden());
-  assert.match(await prompt.locator('footer #promptCountdown').innerText(), /waiting for acknowledgement/);
+  assert(await prompt.locator('#decisionReconcile').isHidden());
+  assert.match(await prompt.locator('#promptCountdown').innerText(), /waiting for acknowledgement/);
   for (let i = 0; i < 40 && !finishLastDecision; i++)
     await new Promise((resolve) => setTimeout(resolve, 50));
   assert(finishLastDecision, 'the popup must submit the last decision');
@@ -965,20 +946,22 @@ async function verifyPolish(app, requestWindow) {
   assert.equal(await label('blockForAWhile'), 'Block once');
 
   async function verifyDurations(flow) {
+    await prompt.locator('#promptReviewJump').click();
     await prompt.locator('#rememberPanel input[data-field=address]').check();
     await duration.selectOption('60');
     await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
     await prompt.locator('#promptBody').evaluate((body) => { body.scrollTop = 0; });
-    assert.equal(await prompt.locator('#promptLocalAddress').innerText(), flow.local);
-    assert.equal(await prompt.locator('#promptPeerAddress').innerText(), flow.remote);
-    assert.match(await prompt.locator('footer #promptCountdown').innerText(), /^Respond in \d+ s$/);
+    assert((await prompt.locator('#requestMore').innerText()).includes(flow.local));
+    assert.equal(await prompt.locator('#fieldRemote').innerText(), flow.remote);
+    await prompt.locator('#detailsToggle').click();
+    assert.match(await prompt.locator('#promptCountdown').innerText(), /^\d+ s left$/);
     assert(await prompt.locator('#requestStatusLine').isHidden());
     for (const [id, text] of [
       ['allow', 'Allow always'], ['block', 'Block always'],
       ['allowForAWhile', 'Allow process · 1 min'], ['blockForAWhile', 'Block process · 1 min'],
     ]) assert.equal(await label(id), text);
     const visible = await prompt.evaluate(() => Object.fromEntries([
-      'promptLocalAddress', 'promptPeerAddress', 'promptCountdown', 'dismiss', 'forAWhileDuration',
+      'requestApplication', 'requestPeer', 'promptCountdown', 'dismiss', 'forAWhileDuration',
       'allow', 'block', 'allowForAWhile', 'blockForAWhile',
     ].map((id) => {
       const el = document.getElementById(id);
@@ -1021,11 +1004,11 @@ async function verifyPolish(app, requestWindow) {
     text: label.textContent, title: label.title, width: label.scrollWidth - label.clientWidth,
     lines: label.clientHeight / parseFloat(getComputedStyle(label).lineHeight),
   }));
-  assert(fitted.text.includes('…') && fitted.text.endsWith('Synchronization'));
+  assert(fitted.text.includes('…') && fitted.text.endsWith(name.slice(-10)));
   assert(fitted.title.includes(name) && fitted.title.includes(second.attribution.application.executable));
   assert(fitted.width <= 1 && fitted.lines <= 2.05);
-  assert.equal(await heading.getAttribute('aria-describedby'), 'promptEndpoint');
-  assert.equal(await prompt.locator('#promptPeerAddress').innerText(), second.flow.remote);
+  assert.equal(await heading.getAttribute('aria-describedby'), 'connectionHeader requestPeer');
+  assert.equal(await prompt.locator('#fieldRemote').textContent(), second.flow.remote);
   assert.equal(await duration.inputValue(), 'once');
   assert.equal(decisions.length, 0);
   assert(events.some((event) => event.id === second.id && event.state === 'awaiting-decision'));
@@ -1037,7 +1020,7 @@ async function verifyPolish(app, requestWindow) {
   await prompt.locator('#requestFullName').scrollIntoViewIfNeeded();
   assert(await prompt.locator('#requestFullName').isVisible());
   assert(await prompt.locator('#promptBody').evaluate((el) => el.scrollWidth <= el.clientWidth));
-  await prompt.locator('#detailsBack').focus();
+  await prompt.locator('#detailsToggle').focus();
   await prompt.keyboard.press('Enter');
   assert(await heading.isVisible());
   await verifyDurations(second.flow);
@@ -1105,6 +1088,7 @@ async function verifyPolish(app, requestWindow) {
   // Expire during edits on both surfaces. A running process and a retained
   // rule offer used to keep all four buttons active on the expired card.
   await main.locator('#rememberToggle').check();
+  await main.locator('#promptReviewJump').click();
   await main.locator('#rememberDuration').selectOption('3600');
   await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
   const waitSummary = (page, text) => page.waitForFunction(expected =>
@@ -1123,7 +1107,7 @@ async function verifyPolish(app, requestWindow) {
   assert.equal(await prompt.locator('#decisionZone').inputValue(), 'any');
   await activate(native);
   await prompt.locator('#promptReviewJump').press('Enter');
-  assert.equal(await prompt.evaluate(() => document.activeElement?.id), 'rememberPreview');
+  assert.equal(await prompt.evaluate(() => document.activeElement?.id), 'requestMore');
   const duplicate = structuredClone(second);
   duplicate.id = 'same-app';
   duplicate.first_seen = new Date(Date.now() + 1).toISOString();
@@ -1156,7 +1140,7 @@ async function verifyPolish(app, requestWindow) {
   assert.match(await allow.innerText(), /5 min/);
   // Let that preview expire with Space held on the confirmation button.
   const panel = prompt.locator('#rememberPreview');
-  const height = (await panel.boundingBox()).height;
+  const height = await panel.evaluate(el => el.offsetHeight);
   delayRenewal = true;
   await allow.focus();
   await prompt.keyboard.down('Space');
@@ -1166,7 +1150,7 @@ async function verifyPolish(app, requestWindow) {
   assert(await prompt.locator('#block').isDisabled());
   assert(await panel.locator('.review-renewal').isVisible());
   assert(!await panel.locator('.review-impact').isVisible());
-  assert.equal((await panel.boundingBox()).height, height);
+  assert.equal(await panel.evaluate(el => el.offsetHeight), height);
   delayRenewal = false;
   for (const finish of delayedPreviews.splice(0)) finish();
   await waitSummary(prompt, '5 min');
@@ -1223,9 +1207,9 @@ async function verifyPolish(app, requestWindow) {
       await page.keyboard.press('Space');
       assert.notEqual(await page.evaluate(() => document.activeElement?.id), id);
     }
-    await page.locator('#detailsToggle').click();
     assert(await page.locator('#requestMore').isVisible());
-    await page.locator('#detailsBack').click();
+    await page.locator('#detailsToggle').click();
+    assert(await page.locator('#requestMore').isHidden());
   }
   second.request_rule.process_state = 'ended';
   second.request_rule.process_lease_available = false;
@@ -1246,6 +1230,7 @@ async function verifyPolish(app, requestWindow) {
   await activate(mainNative);
   await main.locator(`#requestRows tr[data-id="${first.id}"]`).click();
   await main.locator('#rememberToggle').check();
+  await main.locator('#promptReviewJump').click();
   await main.locator('#rememberPanel input[data-field=address]').check();
   await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
   disconnected = true;
@@ -1268,6 +1253,7 @@ async function verifyPolish(app, requestWindow) {
     await mainNative.evaluate(w => w.webContents.setZoomFactor(2));
     await main.waitForFunction(() => devicePixelRatio === 2 && innerWidth <= 520);
     await main.locator('#rememberToggle').check();
+    await main.locator('#promptReviewJump').click();
     await waitSummary(main, 'Permanent rule');
     for (const selector of ['.request-list', '#rememberPreview', '#decisionActions']) {
       const bounds = await main.locator(selector).evaluate(node => {

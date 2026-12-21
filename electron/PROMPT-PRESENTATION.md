@@ -1,8 +1,26 @@
 # Reviewing a permission popup
 
-Check the application, account, connection direction, protocol and both
-endpoints. A group can contain several pending requests. The next request
-can look identical. An explicitly paired local request identifies both sides.
+The popup starts at **560 × 340 logical pixels** at the default scale,
+subject to the available work area. Each request uses the same footer.
+Moving through the queue, changing duration and opening Details leave the
+window in place. The pending count includes grouped requests. **Next request**
+defers the current group without deciding it.
+
+For outgoing traffic, **To** shows the destination and its port. For incoming
+traffic, **From** shows the remote source and **Local port** identifies the
+listening service. A known local service can appear alongside its address.
+The popup does no name resolution. Hover over a shortened application name
+or open **Details** for its full identity.
+
+Use **Details** again to collapse the review, even when scrolled to the end.
+The same review is available in the Pending inspector. It includes the owner,
+account, executable and runtime evidence, complete endpoints, reason for
+prompting, packet effects and rule preview. **Rule scope** jumps directly
+to the editable fields. In Pending, check **Remember** to enable the editor.
+Check the scope before saving. An unrestricted field can apply beyond the
+displayed endpoint. A warning identifies shared targets, additional matching
+requests or a paired local decision. An expired or stale review cannot be used
+to confirm a permission.
 
 | Choice | Effect |
 | --- | --- |
@@ -22,3 +40,35 @@ Native Wayland placement depends on compositor support. Without the KWin
 placement integration, use the notification when available or open
 **Pending requests** directly. A hidden popup or dismissed notification
 does not grant access.
+
+## Checking the compact layout
+
+From an isolated Electron build on a private KWin Wayland desktop, run the
+following commands in the Electron directory. The native tests use synthetic
+requests on private Unix sockets.
+
+```sh
+npm run build
+npm test
+node --test inventory/inventory.test.mjs
+node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=wayland node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=compact node test/permission-popup-layout.mjs
+node test/connection-compact.mjs
+```
+
+Run the compact scenario at each compositor scale with
+`FLOWGATE_EXPECT_SCALE` set to 1, 1.25, 1.5, 1.75 or 2. Use a fresh output
+directory per scale with `FLOWGATE_CAPTURE_DIR`. The test records BrowserWindow
+bounds and the rectangles of all six footer controls before and after 100
+changes, checks native move and resize notifications, and rejects unintended
+decisions. Wayland global coordinates are compositor-owned. Independently
+check KWin frame geometry when qualifying desktop placement.
+
+At 100%, the test also holds a mouse press across external resolution and
+advances through 12 further requests by changing the synthetic daemon queue.
+Set `FLOWGATE_CAPTURE_FRAMES` to an empty directory for native PNG frames and
+timing data. The optional `FLOWGATE_CAPTURE_BASELINE=1` mode collects reference
+images from an older build without applying compact-layout assertions.
+These tests exercise the UI and fixture protocol. They do not measure packet
+delivery, firewall enforcement, or live application attribution.

@@ -25,7 +25,7 @@ test('active UDP menu focuses the live badge and captures its keyboard descripti
 test('protocol capture waits for both persistent actions on the selected request', () => {
   const state = capture('requests', 'outgoing-rule-protocol-checked');
   const box = '#rememberPanel input[data-field="protocol"]';
-  assert.deepEqual(state.steps, [{ wait: { selector: box, enabled: true } }, { press: box, key: ' ' }]);
+  assert.deepEqual(state.steps, [{ press: '#promptReviewJump' }, { wait: { selector: box, enabled: true } }, { press: box, key: ' ' }]);
   assert.equal(
     state.ready.selector,
     'body:has(#requestDetails[data-event-id="inventory-request-atlas"]):has(' +
