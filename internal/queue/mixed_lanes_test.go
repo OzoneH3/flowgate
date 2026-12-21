@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 )
@@ -22,8 +23,10 @@ func TestLaneCreditMatchesReference(t *testing.T) {
 					w.stopped = stop
 					for _, drain := range []bool{false, true} {
 						w.handoff = handoffPressure{active: drain, through: 20, until: now.Add(time.Second)}
-						// Master f314b2e2 used the existing homogeneous pacing watermark.
-						pace := w.paceOpeningAdmissionLocked("", now)
+						// f314b2e2: pause := !w.stopped && !w.handoff.draining(s.last+1, now) && (full || w.paceOpeningAdmissionLocked("", now))
+						// Every job in this fixture is a distinct outgoing opening.
+						// Pin the old result independently of the live pacing helper.
+						pace := count >= 32 && count < 48
 						if lanes && count < MaxAttributionPackets-CensusWorkers {
 							pace = false
 						}
@@ -60,17 +63,33 @@ func TestLaneTurnBound(t *testing.T) {
 		t.Fatal("unexpected default priority")
 	}
 	w.mixedLanes = true
+	w.synWidth, w.synWorkers = 7, 7
 	if !w.healthGauges().MixedLanes {
 		t.Fatal("missing gauge")
 	}
 	for _, want := range []int{1, 1, 0} {
+		if w.paceSYNLocked(now) {
+			t.Fatal("mixed work blocked")
+		}
 		got := w.generalTurnLocked(now)
 		if got != want {
 			t.Fatalf("got %d want %d", got, want)
 		}
+		if want == 0 {
+			w.openSYNLocked(now)
+			if w.synWorkers != AttributionWorkers {
+				t.Fatal("FIFO cannot borrow the eighth worker")
+			}
+			w.synWorkers = 0
+		}
 		w.ready[0] = append(w.ready[0][:got], w.ready[0][got+1:]...)
 	}
 	g := w.healthGauges()
+	b, err := json.Marshal(g)
+	var fields map[string]any
+	if err != nil || json.Unmarshal(b, &fields) != nil || fields["mixed_lanes"] != true || fields["lane_udp_overtakes"] != float64(2) || fields["lane_fifo_turns"] != float64(1) {
+		t.Fatalf("missing lane evidence: %s (%v)", b, err)
+	}
 	if g.LaneUDP != 2 || g.LaneFIFO != 1 {
 		t.Fatal("turn counters", g)
 	}
@@ -95,7 +114,7 @@ func TestLaneStallProgress(t *testing.T) {
 	defer func() {
 		close(unblock)
 		w.stop()
-		if w.count != 0 || w.bytes != 0 || w.synWorkers != 0 || w.coldWorkers != 0 || w.censusCount != 0 || len(w.ready[0]) != 0 {
+		if w.count != 0 || w.bytes != 0 || w.synWorkers != 0 || w.coldWorkers != 0 || w.censusCount != 0 || len(w.ready[0]) != 0 || len(w.jobs) != 0 || len(w.active) != 0 {
 			t.Fatal("incomplete cleanup")
 		}
 	}()
@@ -115,10 +134,36 @@ func TestLaneStallProgress(t *testing.T) {
 	if !reserved {
 		t.Fatal("homogeneous burst took last worker")
 	}
+	// Release a single worker without adding a key. The next queued
+	// opening must start even though the TCP-only reserve is still active.
+	unblock <- struct{}{}
+	if next := receiveID(t, started); next < 8 || next > 27 {
+		t.Fatalf("unexpected opening after completion: %d", next)
+	}
 	if !w.submitNow(context.Background(), job(28, 2200)) {
 		t.Fatal("udp rejected")
 	}
 	if got := receiveID(t, started); got != 28 {
 		t.Fatalf("got %d, wanted datagram", got)
 	}
+}
+
+func TestLaneColdProofEscape(t *testing.T) {
+	w := newPacketLanes(0, 0, nil, nil)
+	defer w.stop()
+	now := time.Now()
+	w.mixedLanes = true
+	w.synWidth = AttributionWorkers - 1
+	w.coldWorkers = 1
+	w.synProgress = now
+	for n := 0; n < AttributionWorkers; n++ {
+		w.synWorkers = n
+		if w.paceSYNLocked(now.Add(synTurnWait)) != (n == 7) {
+			t.Fatalf("wrong reservation at %d after cold timer", n)
+		}
+		if n < 7 && w.laneHolds != 0 {
+			t.Fatal("reserved below seven")
+		}
+	}
+	w.synWorkers, w.coldWorkers = 0, 0
 }
