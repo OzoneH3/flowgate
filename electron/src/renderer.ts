@@ -380,6 +380,7 @@ function decisionFor(action: 'allow' | 'block', e: ViewEvent, preview?: Decision
 // Any change invalidates the shown preview immediately; the fresh review follows
 // shortly so rapid checkbox changes do not exhaust the backend's preview capacity.
 function invalidateReview(delay = 250) {
+  reviewRequested = false;
   ++reviewSequence;
   reviewChecking = false;
   decisionReviews = {};
@@ -392,6 +393,14 @@ function invalidateReview(delay = 250) {
   reviewTimer = setTimeout(() => void prepareDecisions(), delay);
 }
 let autoReviewAt = -Infinity;
+// Each daemon preview occupies a slot until expiry, even if a newer
+// publication invalidates its local token. Bound unsolicited replacements
+// per window. A busy queue must leave room for an explicit review.
+let lastReplacement = -Infinity;
+let reviewRequested = false;
+function reviewOnClick(e: ViewEvent | undefined) {
+  return reviewRequested && !reviewChecking && actionable(e) && needsDecisionReview();
+}
 /**
  * Why Allow/Block are unavailable with Remember on a live request ('' when the
  * reviewed rule is ready). Never leaves disabled buttons unexplained.
@@ -406,6 +415,7 @@ function rememberBlockReason(e: ViewEvent | undefined, now: number): string {
     return chosenScope === 'persistent'
       ? promptID ? 'A permanent rule is not available for this request.' : 'A permanent rule is not offered for this request; choose an expiry duration.'
       : 'This expiry duration is not offered for this request.';
+  if (reviewRequested) return 'Rule · select Allow or Block to review the current scope before confirming.';
   if (reviewMessage) return 'Rule not available: ' + shortError(reviewMessage);
   if (reviewChecking || reviewFor !== reviewKey() || !decisionReviews.allow) return 'Checking rule…';
   if (!validReviews(now)) return 'Rule review expired · checking again…';
@@ -424,6 +434,7 @@ let refreshingSince: number | undefined;
 let refreshNotice: ReturnType<typeof setTimeout> | undefined;
 const refreshGrace = 120;
 async function prepareDecisions() {
+  reviewRequested = false;
   clearTimeout(reviewTimer);
   syncRememberScope();
   const e = currentEvent();
@@ -2416,6 +2427,7 @@ function selectRequest(id: string) {
   detailSignature = '';
 }
 function clearCardReviews() {
+  reviewRequested = false;
   clearTimeout(reviewTimer);
   clearTimeout(ruleTimer);
   decisionReviews = {};
@@ -2641,6 +2653,11 @@ function renderRequests() {
         pressedToken = undefined;
         if (pressed && pressed !== decisionReviews[action]?.token) {
           if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
+          return;
+        }
+        if (reviewOnClick(currentEvent())) {
+          cardNote = undefined;
+          void prepareDecisions();
           return;
         }
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
@@ -3134,12 +3151,16 @@ function updateDecisions() {
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
   if (reviewFor && reviewFor !== reviewKey()) {
     clearCardReviews();
-    // A daemon list is already a snapshot. Don't debounce queue updates like
-    // user edits. Start both requests now and render their result together.
     if (!ended && needsDecisionReview() && actionable(e)) {
       autoReviewAt = performance.now();
-      void prepareDecisions();
-      return;
+      if (autoReviewAt - lastReplacement >= 30_000) {
+        lastReplacement = autoReviewAt;
+        void prepareDecisions();
+        return;
+      }
+      // Never use a stale pair, including same-count replacements. Leave the
+      // persistent buttons usable as review actions until explicitly selected.
+      reviewRequested = true;
     }
   }
   const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;
@@ -3151,7 +3172,7 @@ function updateDecisions() {
   if (onceNote && !keepPresentation) showUDPEffects(onceNote, onceCopy);
   // Live Remember: a review that no longer matches (zones, fields, expiry duration
   // changed) or that expired is renewed automatically, at most every 2 s.
-  if (!ended && !e?.attribution.reported_wine && needsDecisionReview() && actionable(e) && !reviewChecking && !reviewMessage) {
+  if (!ended && !e?.attribution.reported_wine && needsDecisionReview() && actionable(e) && !reviewChecking && !reviewMessage && !reviewRequested) {
     const fresh = validReviews(now);
     if (!fresh && performance.now() - autoReviewAt > 2000) {
       autoReviewAt = performance.now();
@@ -3220,6 +3241,12 @@ function updateDecisions() {
       else if (!keepPresentation)
         b.title = !remembering ? ENDED_NEEDS_REMEMBER : unverifiable ? unverifiableHint
           : [ruleHint, 'This request has ended.', effect].filter(Boolean).join(' ');
+      continue;
+    }
+    if (reviewOnClick(e)) {
+      b.textContent += '…';
+      b.title = 'Review the current rule. Confirm separately to save it.';
+      b.disabled = pacing;
       continue;
     }
     b.disabled =

@@ -160,6 +160,8 @@ function reply(q) {
     };
   }
   if (q.operation === 'decision-preview' || q.operation === 'request-rule-preview') {
+    if (polish === 'burst' && nextReview >= 16)
+      return { ...r, error_code: 'capacity', error: 'Decision preview capacity reached; wait for expiry' };
     const e = events.find((e) => e.id === q.id);
     if (!e) return { ...r, error: 'Request no longer pending' };
     const result = {
@@ -361,7 +363,7 @@ try {
       check();
     });
     const batch = [first];
-    for (let n = 1; n <= 24; n++) {
+    for (let n = 1; n <= 36; n++) {
       const retry = structuredClone(first);
       retry.id = 'retry-' + n;
       retry.first_seen = new Date(start + n).toISOString();
@@ -369,7 +371,14 @@ try {
       batch.push(retry);
       if (n % 3 === 0) {
         events = [...batch];
-        await ready(n + 1);
+        await prompt.waitForFunction(count =>
+          document.querySelector('#promptPending')?.textContent === 'Pending requests (' + count + ')', n + 1);
+        if (n === 3) await ready(4);
+        if (n === 15) {
+          await allow.click();
+          await ready(16);
+          assert.equal(decisions.length, 0, 'a click during churn can review but cannot submit stale scope');
+        }
         assert.equal(await prompt.locator('#requestDetails').getAttribute('data-event-id'), first.id);
       }
     }
@@ -379,10 +388,14 @@ try {
     });
     assert.deepEqual(churn, []);
     assert.equal(decisions.length, 0);
+    assert(nextReview <= 6, 'unattended updates must leave preview capacity free');
+    await allow.click();
+    await ready(37);
+    assert.equal(decisions.length, 0);
     await allow.click();
     for (let i = 0; i < 100 && !decisions.length; ++i) await prompt.waitForTimeout(20);
     assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[first.id, 'allow', 'persistent']]);
-    console.log('PASS 25 requests, stable warning and actions, one explicit Allow on first request');
+    console.log('PASS 37 requests, review during burst, one explicit confirmation on first request');
   } else if (polish === 'compact') {
     const { verifyCompact } = await import('./permission-compact.mjs');
     await verifyCompact({ app, requestWindow, request, decisions, delayedPreviews, run,
@@ -1189,6 +1202,8 @@ async function verifyPolish(app, requestWindow) {
   assert.match(await prompt.locator('.review-impact').innerText(), /Includes this request/);
   assert.equal(decisions.length, 0, 'old press must not confirm a renewed preview');
   events = events.filter(e => e.id !== duplicate.id);
+  await prompt.waitForFunction(() => document.getElementById('allow')?.textContent.endsWith('…'));
+  await allow.click();
   await waitSummary(prompt, '1 pending request matches');
   // Return both ten-minute reviews after a newer five-minute choice.
   await prompt.locator('#rememberDuration').selectOption('600');
