@@ -38,7 +38,7 @@ type openingCall struct {
 
 func Resolve(f Flow) Attribution {
 	if groupOpenings && queuedOpening(f) {
-		return openingScans.resolve(f, resolveOpenings, 6*time.Millisecond)
+		return openingScans.resolve(f, resolveOpenings, 20*time.Millisecond)
 	}
 	return resolveOne(f)
 }
