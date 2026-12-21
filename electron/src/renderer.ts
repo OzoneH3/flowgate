@@ -2356,6 +2356,7 @@ function syncCardLock(e: ViewEvent | undefined) {
   if ($('udpOnceNote')) $('udpOnceNote').hidden = true;
   if ($('forAWhileNote')) $('forAWhileNote').hidden = true;
   if ($('rememberPreview')) paintRemember($('rememberPreview'));
+  if ($('pairWarning')) $('pairWarning').hidden = true;
   if ($('ruleWarning')) $('ruleWarning').textContent = '';
   if ($('decisionWarning')) $('decisionWarning').textContent = '';
   if (reviewChecking || ruleChecking || (reviewFor && !localSubmitted.has(state.control.generation + ':' + e?.id)))
@@ -3457,6 +3458,8 @@ function updateDecisions() {
               : permissionTarget(chosenScope, e?.flow.protocol || '', needsDecisionReview() ? decisionZone : 'any');
   }
   renderRuleSummary(e, now, ruleMode);
+  if ($('pairWarning'))
+    $('pairWarning').hidden = !!cardLock(e) || !(promptID ? popupTemporaryOnce : !temporary && chosenScope === 'once');
   if ($('decisionWarning') && e) {
     const effects = e.decision_effects;
     const warnings: string[] = [];

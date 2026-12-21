@@ -157,6 +157,8 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
   assert.equal(byId('connectionHeader').textContent, 'Outgoing connection · TCP');
   assert.equal(byId('requestExecutable').textContent, '/c/rundll32.exe');
   assert.equal(byId('fieldRemote').textContent, '127.0.0.1:631');
+  assert.match(byId('pairWarning').textContent, /includes the incoming side/);
+  assert(!inside.has(byId('pairWarning')));
   assert.ok(byId('requestStatusLine'));
   assert.equal(byId('detailsToggle').text, 'Details');
   assert.deepEqual(byId('decisionActions').children.map(c => c.id), ['allow', 'block']);

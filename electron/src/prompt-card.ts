@@ -213,6 +213,13 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   jump.setAttribute('aria-controls', 'requestMore');
   meta.append(jump, o.popup ? el('span', '', '', 'promptCountdown') : status);
   const notices = el('div', '', 'request-notices');
+  if (o.pair?.pairIds?.length) {
+    const waiting = o.pair.sides.filter(side => side.phase === 'pending').length;
+    const label = waiting > 1 ? 'Once · both pending directions of this local connection'
+      : o.pair.pairIds.length === 1 ? 'Once · includes the incoming side of this local connection'
+      : 'Once · only the waiting side of this local connection';
+    notices.append(el('div', label, '', 'pairWarning'));
+  }
   notices.append(el('div', '', '', 'decisionWarning'), el('div', '', '', 'ruleWarning'));
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
