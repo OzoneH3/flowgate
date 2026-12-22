@@ -202,7 +202,7 @@ func TestBusyRouteSampleCannotLiftBarrier(t *testing.T) {
 	}
 }
 
-func TestQueueOrderTCPHeadCatchupNeedsAnotherRouteTrigger(t *testing.T) {
+func TestQueueOrderRetryDisabledTCPHeadCatchupNeedsAnotherRouteTrigger(t *testing.T) {
 	udp, key := orderedRoute()
 	tcp := udp
 	tcp.Protocol = "tcp"
@@ -242,4 +242,10 @@ func TestQueueOrderTCPHeadCatchupNeedsAnotherRouteTrigger(t *testing.T) {
 	if attempts != 2 || ready != 1 {
 		t.Fatalf("next route Allow: attempts=%d ready=%d", attempts, ready)
 	}
+}
+
+func (q *QueueOrder) drained(k Key) bool { return q.publish(k, nil, func() bool { return true }) }
+
+func (q *QueueOrder) watch(k Key, drain func(Key)) {
+	q.track(k, func(g *publication) { drain(g.key) })
 }

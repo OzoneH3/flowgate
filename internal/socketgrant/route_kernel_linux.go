@@ -68,6 +68,9 @@ func (k *RoutedKernel) OrderedBy(order *QueueOrder) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.order = order
+	if order != nil {
+		order.setRetry(k.reconsider)
+	}
 }
 
 func (k *RoutedKernel) Put(key Key, v Value) error {
@@ -84,37 +87,51 @@ func (k *RoutedKernel) Put(key Key, v Value) error {
 		return err
 	}
 	if k.order != nil {
-		k.order.watch(key, k.drain)
-		k.drainLocked(key)
+		k.order.track(key, k.drain)
+		k.drainLocked(key, nil)
 	}
 	return nil
 }
 
 // A late completion can only lift a scheduling barrier on the current
 // kernel grant. It cannot issue, renew or recreate a permission.
-func (k *RoutedKernel) drain(key Key) {
+func (k *RoutedKernel) drain(g *publication) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.p != nil {
-		k.drainLocked(key)
+	if k.p != nil && k.order.current(g) {
+		k.drainLocked(g.key, nil)
 	}
 }
 
-func (k *RoutedKernel) drainLocked(key Key) {
+func (k *RoutedKernel) reconsider(g *publication) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.p != nil {
+		k.drainLocked(g.key, g)
+	}
+}
+
+func (k *RoutedKernel) drainLocked(key Key, expected *publication) {
 	// Read the kernel's slow counter BEFORE proving drain. Another packet
 	// choosing the queue in between keeps the counters unequal in BPF.
 	var slow C.uint64_t
 	if err := code(C.fg_route_slow(k.p, unsafe.Pointer(&key), &slow)); err != nil {
 		// A completion can race deletion. Absence is an ordinary outcome.
-		if !errors.Is(err, syscall.ENOENT) {
+		if errors.Is(err, syscall.ENOENT) {
+			k.order.forget(key)
+		} else {
 			k.reportOrderError(err)
 		}
 		return
 	}
-	if !k.order.drained(key) {
-		return
-	}
-	if err := code(C.fg_route_drained(k.p, unsafe.Pointer(&key), slow)); err != nil {
+	var err error
+	k.order.publish(key, expected, func() bool {
+		err = code(C.fg_route_drained(k.p, unsafe.Pointer(&key), slow))
+		return err == nil
+	})
+	if errors.Is(err, syscall.ESTALE) || errors.Is(err, syscall.ENOENT) {
+		k.order.forget(key)
+	} else if err != nil {
 		k.reportOrderError(err)
 	}
 }
@@ -141,6 +158,9 @@ func (k *RoutedKernel) Epoch(n uint64) error {
 	defer k.mu.Unlock()
 	if k.p == nil {
 		return errors.New("route gate closed")
+	}
+	if k.order != nil {
+		k.order.invalidate(0)
 	}
 	return code(C.fg_route_epoch(k.p, C.uint64_t(n)))
 }
@@ -170,6 +190,9 @@ func (k *RoutedKernel) Close() error {
 	if k.p == nil {
 		return nil
 	}
+	if k.order != nil {
+		k.order.invalidate(0)
+	}
 	if err := code(C.fg_route_close(k.p)); err != nil {
 		return err
 	}
@@ -185,6 +208,9 @@ func (k *RoutedKernel) CloseAfterTableDeletion() error {
 	if k.p == nil {
 		return nil
 	}
+	if k.order != nil {
+		k.order.invalidate(0)
+	}
 	if err := code(C.fg_route_release_removed(k.p)); err != nil {
 		return err
 	}
@@ -198,6 +224,9 @@ func (k *RoutedKernel) EmergencyDisable() error {
 	if k.p == nil {
 		return nil
 	}
+	if k.order != nil {
+		k.order.invalidate(0)
+	}
 	return code(C.fg_route_detach(k.p))
 }
 
@@ -208,6 +237,9 @@ func (k *RoutedKernel) RetireInterface(index uint32) error {
 	defer k.mu.Unlock()
 	if k.p == nil {
 		return errors.New("route gate closed")
+	}
+	if k.order != nil {
+		k.order.invalidate(index)
 	}
 	return code(C.fg_route_retire(k.p, C.uint32_t(index)))
 }

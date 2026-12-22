@@ -6,6 +6,7 @@ import (
 	"flowgate/internal/identity"
 	"log"
 	"sync"
+	"time"
 )
 
 // QueueOrder belongs to one OUTPUT queue and its routed gates. A queued
@@ -19,8 +20,11 @@ type QueueOrder struct {
 	caughtUp   func(uint32) bool
 	packets    map[uint32]Key
 	counts     map[Key]int
-	grants     map[Key]Key
-	drain      func(Key)
+	grants     map[Key]*publication
+	retry      *retryWorker
+	reconsider func(*publication)
+	stats      HandoffStats
+	drain      func(*publication)
 }
 
 type queueOrderKey struct{}
@@ -33,7 +37,7 @@ const maxOrderPackets = 256
 // first) and the gate factory in this protection session only.
 func WithQueueOrder(ctx context.Context) context.Context {
 	return context.WithValue(ctx, queueOrderKey{}, &QueueOrder{
-		packets: make(map[uint32]Key), counts: make(map[Key]int), grants: make(map[Key]Key),
+		packets: make(map[uint32]Key), counts: make(map[Key]int), grants: make(map[Key]*publication),
 	})
 }
 
@@ -61,11 +65,38 @@ func (q *QueueOrder) bind(caughtUp func(uint32) bool, sampleBusy bool) {
 	q.sampleBusy = sampleBusy
 }
 
-func (q *QueueOrder) Close() {
+// Abort prevents publication without waiting for scheduler or kernel locks.
+// The queue owner joins the worker in Close after unwinding the verdict path.
+func (q *QueueOrder) Abort() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	q.stopLocked()
+}
+
+func (q *QueueOrder) Close() {
+	q.mu.Lock()
+	q.stopLocked()
+	w := q.retry
+	q.mu.Unlock()
+	if w != nil {
+		<-w.done
+	}
+}
+
+func (q *QueueOrder) stopLocked() {
+	if q.closed {
+		return
+	}
 	q.closed = true
 	q.drain = nil
+	q.reconsider = nil
+	q.caughtUp = nil
+	if q.retry != nil {
+		q.retry.cancel()
+	}
+	q.invalidateLocked(0)
+	clear(q.packets)
+	clear(q.counts)
 }
 
 func route(k Key) Key { k.Cookie = 0; return k }
@@ -87,13 +118,14 @@ func (q *QueueOrder) Enqueue(id uint32, f identity.Flow) {
 		return
 	}
 	q.head = id
+	q.signalLocked()
 	if k.Interface == 0 {
 		return
 	}
 	// Normally bounded by the kernel queue. Account for completed writes
 	// racing new callbacks and device flushes. On ambiguity stay queued.
 	if _, ok := q.packets[id]; ok || len(q.packets) >= maxOrderPackets {
-		q.closed = true
+		q.stopLocked()
 		log.Print("cannot track UDP startup order, keeping new connections on ordinary inspection for this session")
 		return
 	}
@@ -102,7 +134,7 @@ func (q *QueueOrder) Enqueue(id uint32, f identity.Flow) {
 }
 
 // Verdict runs only after the terminal netlink write, including for a
-// retained request. No notification is sent for a failed or refused Allow.
+// retained request. A Drop can release a barrier on an existing pending grant only.
 func (q *QueueOrder) Verdict(id uint32, allowed bool) {
 	q.mu.Lock()
 	k, ok := q.packets[id]
@@ -113,12 +145,18 @@ func (q *QueueOrder) Verdict(id uint32, allowed bool) {
 	delete(q.packets, id)
 	q.counts[k]--
 	if q.counts[k] != 0 {
+		if allowed {
+			q.deferLocked(q.grants[k])
+		}
 		q.mu.Unlock()
 		return
 	}
 	delete(q.counts, k)
 	grant, tracked := q.grants[k]
 	drain := q.drain
+	if !allowed && tracked && !grant.since.IsZero() {
+		q.signalLocked()
+	}
 	q.mu.Unlock()
 	// Never call a kernel backend while holding the callback lock.
 	if allowed && tracked && drain != nil {
@@ -126,7 +164,7 @@ func (q *QueueOrder) Verdict(id uint32, allowed bool) {
 	}
 }
 
-func (q *QueueOrder) watch(k Key, drain func(Key)) {
+func (q *QueueOrder) track(k Key, drain func(*publication)) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
@@ -138,38 +176,123 @@ func (q *QueueOrder) watch(k Key, drain func(Key)) {
 		return
 	}
 	q.drain = drain
-	q.grants[route(k)] = k
+	q.removeLocked(route(k))
+	q.grants[route(k)] = &publication{key: k}
 }
 
 func (q *QueueOrder) forget(k Key) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.grants[route(k)] == k {
-		delete(q.grants, route(k))
+	if g := q.grants[route(k)]; g != nil && g.key == k {
+		q.removeLocked(route(k))
 	}
 }
 
-func (q *QueueOrder) drained(k Key) bool {
-	q.mu.Lock()
-	routeKey := route(k)
-	if q.closed || q.grants[routeKey] != k || q.caughtUp == nil {
-		q.mu.Unlock()
-		return false
+func (q *QueueOrder) invalidateLocked(dev uint32) {
+	for r := range q.grants {
+		if dev == 0 || r.Interface == dev {
+			q.removeLocked(r)
+		}
 	}
-	// Even while a route is busy, the observer can signal admission
-	// pressure. A positive sample cannot waive this initial order barrier.
-	busy := q.counts[routeKey] != 0
-	if busy && !q.sampleBusy {
-		q.mu.Unlock()
-		return false
+}
+
+func (q *QueueOrder) removeLocked(r Key) {
+	if g := q.grants[r]; g != nil && !g.since.IsZero() {
+		q.stats.Invalidated++
+		q.stats.Pending--
+		if q.stats.Pending == 0 {
+			q.retry.waiting = false
+		}
 	}
-	check, head := q.caughtUp, q.head
-	q.mu.Unlock()
-	// Do not block the receive callback on procfs.
-	if !check(head) || busy {
-		return false
+	delete(q.grants, r)
+}
+
+// A fresh object also distinguishes successive publications of the same key.
+type publication struct {
+	key   Key
+	since time.Time
+}
+
+func (q *QueueOrder) deferLocked(g *publication) {
+	if q.retry != nil && g != nil && g.since.IsZero() {
+		g.since = time.Now()
+		q.stats.Pending++
 	}
+}
+
+func (q *QueueOrder) current(g *publication) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	return !q.closed && q.grants[routeKey] == k && q.counts[routeKey] == 0
+	return !q.closed && q.grants[route(g.key)] == g
+}
+
+// Caller serializes the slow-counter read and map update with grant changes.
+// Only the final bounded map operation runs under the callback lock.
+func (q *QueueOrder) publish(k Key, expected *publication, commit func() bool) bool {
+	q.mu.Lock()
+	r := route(k)
+	g := q.grants[r]
+	if q.closed || g == nil || g.key != k || q.caughtUp == nil || (expected != nil && (expected != g || g.since.IsZero())) {
+		q.mu.Unlock()
+		return false
+	}
+	q.stats.Attempts++
+	busy := q.counts[r] != 0
+	check, head := q.caughtUp, q.head
+	if expected != nil && q.retry.read != nil {
+		read := q.retry.read
+		check = func(h uint32) bool { seq, ok := read(); return ok && seq == h }
+	}
+	sample := !busy || (expected == nil && q.sampleBusy)
+	q.mu.Unlock()
+	ok := sample && check(head)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || q.grants[r] != g || (q.retry != nil && q.retry.ctx.Err() != nil) {
+		return false
+	}
+	if busy || q.counts[r] != 0 {
+		q.stats.Busy++
+		q.deferLocked(g)
+		if q.counts[r] == 0 {
+			q.signalLocked()
+		}
+		return false
+	}
+	if !ok || (q.retry != nil && q.head != head) {
+		q.stats.Watermark++
+		if q.retry != nil {
+			q.deferLocked(g)
+			// Do not lose progress that raced the unlocked observation.
+			if q.head != head {
+				q.signalLocked()
+			}
+		}
+		return false
+	}
+	// Keep the ordinary path free of kernel work under the callback lock.
+	if q.retry == nil {
+		q.mu.Unlock()
+		ok = commit()
+		q.mu.Lock()
+	} else {
+		ok = commit()
+	}
+	if !ok {
+		q.stats.Failed++
+		return false
+	}
+	q.stats.Published++
+	if expected != nil {
+		q.stats.RetryPublished++
+	}
+	if !g.since.IsZero() {
+		q.stats.Pending--
+		d := time.Since(g.since)
+		q.stats.MaxDelay = max(q.stats.MaxDelay, d)
+		q.stats.TotalDelay += d
+		q.stats.Recovered++
+		g.since = time.Time{}
+	}
+	return true
 }

@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #define FG_ROUTE_INTERFACES 32
 struct fg_route_instance {
  uint32_t ifindex;
@@ -140,6 +141,14 @@ int fg_route_drained(struct fg_route_gate *g,void *key,uint64_t slow) {
  int grants=bpf_map__fd(g->base->maps.grants);
  struct route_value v;
  if(bpf_map_lookup_elem(grants,key,&v))return -errno;
+ uint32_t zero=0;uint64_t epoch=0;
+ if(bpf_map_lookup_elem(bpf_map__fd(g->base->maps.epoch),&zero,&epoch))return -errno;
+ if(!epoch || v.grant.generation!=epoch)return -ESTALE;
+ if(v.grant.deadline_ns){
+  struct timespec now;
+  if(clock_gettime(CLOCK_BOOTTIME,&now))return -errno;
+  if((uint64_t)now.tv_sec*1000000000ULL+now.tv_nsec>=v.grant.deadline_ns)return -ESTALE;
+ }
  if(v.drained==slow)return 0;
  v.drained=slow;
  return bpf_map_update_elem(grants,key,&v,BPF_EXIST)?-errno:0;

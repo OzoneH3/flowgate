@@ -229,7 +229,7 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		}
 		if order != nil {
 			if err != nil {
-				order.Close()
+				order.Abort()
 			} else {
 				order.Verdict(id, allow)
 			}
@@ -319,6 +319,21 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 	}
 	if order != nil {
 		port := nf.Con.PID()
+		if os.Getenv("FLOWGATE_EXPERIMENTAL_UDP_RETRY") == "1" {
+			order.EnableRetry(ctx, func() (uint32, bool) {
+				row := sampleKernelQueue(number, port)
+				if row == nil || ctx.Err() != nil {
+					return 0, false
+				}
+				return row.Sequence, true
+			})
+			defer func() {
+				order.Close()
+				log.Printf("queue %d UDP handoff barriers %+v", number, order.Handoffs())
+			}()
+		} else {
+			defer order.Close()
+		}
 		if receiver != nil || os.Getenv("FLOWGATE_EXPERIMENTAL_HANDOFF") == "1" {
 			order.BindPressure(func(head uint32) bool {
 				if ctx.Err() != nil {
@@ -333,7 +348,6 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 				return ctx.Err() == nil && checkQueueBinding(number, port, &head)
 			})
 		}
-		defer order.Close()
 	}
 	processor.decisionObserved = workers.noteInitialDecision
 	// Only the single receive callback calls submit and reads this mask.
@@ -547,7 +561,11 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		case err := <-queueErrors:
 			return err
 		case <-reporting.C:
-			kernel.Store(sampleKernelQueue(number, nf.Con.PID()))
+			row := sampleKernelQueue(number, nf.Con.PID())
+			kernel.Store(row)
+			if row != nil && order != nil {
+				order.ObserveHead(row.Sequence)
+			}
 			report()
 		case now := <-ticker.C:
 			if err := retained.Flush(now, e.RetainedState, verdictPacket, false); err != nil {

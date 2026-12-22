@@ -273,6 +273,31 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	order.Enqueue(3, f)
 	order.Verdict(3, true)
 	send(true, "initial")
+	// Real gate and receiver, scripted queue watermark. Republish closed
+	// and require progress without any intervening application send.
+	order.EnableRetry(t.Context(), nil)
+	order.Bind(func(head uint32) bool { return head == 4 })
+	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
+		t.Fatal(err)
+	}
+	if s := order.Handoffs(); s.Pending != 1 {
+		t.Fatal(s)
+	}
+	tcp := f
+	tcp.Protocol = "tcp"
+	order.Enqueue(4, tcp)
+	order.Verdict(4, true)
+	until := time.Now().Add(time.Second)
+	for order.Handoffs().Recovered == 0 && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	if s := order.Handoffs(); s.Recovered != 1 || s.Pending != 0 {
+		t.Fatal(s)
+	} else {
+		t.Logf("TCP catch-up: %+v", s)
+	}
+	send(true, "after-tcp-catchup")
+	order.Bind(func(uint32) bool { return true })
 	if otherUser {
 		testForeignSender(t, sender, receiver, store, key)
 		send(true, "original-after-foreign-send")
@@ -311,7 +336,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	send(false, "policy-revoked")
 	// Epoch revocation keeps old map slots. The previous handoff must
 	// not open a new generation early, even with the very same cookie.
-	order.Enqueue(4, f)
+	order.Enqueue(5, f)
 	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
 		t.Fatal(err)
 	}
@@ -319,7 +344,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if err = store.Forget(key); err != nil {
 		t.Fatal(err)
 	}
-	order.Verdict(4, true)
+	order.Verdict(5, true)
 	send(false, "late-verdict-after-forget")
 	horizon := BootNow() + uint64(150*time.Millisecond)
 	if ok, err := store.Publish(store.Begin(), key, horizon); err != nil || !ok {
