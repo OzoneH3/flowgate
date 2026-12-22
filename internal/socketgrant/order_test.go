@@ -201,3 +201,45 @@ func TestBusyRouteSampleCannotLiftBarrier(t *testing.T) {
 		t.Fatal("busy at the start of the sample")
 	}
 }
+
+func TestQueueOrderTCPHeadCatchupNeedsAnotherRouteTrigger(t *testing.T) {
+	udp, key := orderedRoute()
+	tcp := udp
+	tcp.Protocol = "tcp"
+	q := OrderFrom(WithQueueOrder(context.Background()))
+	defer q.Close()
+	var kernelHead uint32 = 2
+	q.BindPressure(func(head uint32) bool { return head == kernelHead })
+	q.Enqueue(1, udp)
+	attempts, ready := 0, 0
+	q.watch(key, func(k Key) {
+		attempts++
+		if q.drained(k) {
+			ready++
+		}
+	})
+
+	// The route is idle after this Allow, but the next notification is unread.
+	q.Verdict(1, true)
+	if attempts != 1 || ready != 0 {
+		t.Fatalf("unread TCP head: attempts=%d ready=%d", attempts, ready)
+	}
+	q.Enqueue(2, tcp)
+	q.Verdict(2, true)
+	if attempts != 1 || !q.drained(key) {
+		t.Fatal("TCP catch-up should satisfy the probe without triggering it")
+	}
+
+	kernelHead = 3
+	q.Enqueue(3, udp)
+	q.Verdict(3, false)
+	if attempts != 1 {
+		t.Fatal("refusal retried the handoff")
+	}
+	kernelHead = 4
+	q.Enqueue(4, udp)
+	q.Verdict(4, true)
+	if attempts != 2 || ready != 1 {
+		t.Fatalf("next route Allow: attempts=%d ready=%d", attempts, ready)
+	}
+}
