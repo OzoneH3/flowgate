@@ -15,7 +15,7 @@ func retryFixture(t *testing.T, check func(uint32) bool) (*QueueOrder, <-chan Ke
 	t.Cleanup(q.Close)
 	activated := make(chan Key, MaxEntries+1)
 	q.setRetry(func(g *publication) {
-		if q.publish(g.key, g, func() bool { return true }) {
+		if q.publish(g.key, g, func() barrierResult { return barrierWritten }) {
 			activated <- g.key
 		}
 	})
@@ -139,7 +139,22 @@ func TestQueueOrderRetryFinalRecheck(t *testing.T) {
 			case "newUDP":
 				q.Enqueue(3, udp)
 			}
+			before := q.Handoffs()
 			close(resume)
+			switch op {
+			case "newUDP":
+				if before.Pending != 1 || before.Outstanding != 1 {
+					t.Fatal(before)
+				}
+			case "observation", "cancel":
+				if before.Pending != 1 {
+					t.Fatal(before)
+				}
+			default:
+				if before.Pending != 0 || before.Invalidated != 1 {
+					t.Fatal(before)
+				}
+			}
 			q.Close()
 			if len(c) != 0 || q.Handoffs().Pending != 0 || q.Handoffs().Outstanding != 0 {
 				t.Fatal(q.Handoffs())
@@ -165,7 +180,7 @@ func TestQueueOrderRetryProgressDuringProbe(t *testing.T) {
 	})
 	c := make(chan Key, 1)
 	q.setRetry(func(g *publication) {
-		if q.publish(g.key, g, func() bool { return true }) {
+		if q.publish(g.key, g, func() barrierResult { return barrierWritten }) {
 			c <- g.key
 		}
 	})
@@ -185,7 +200,7 @@ func TestQueueOrderRetryPureProbeAfterTrailingDrop(t *testing.T) {
 	defer q.Close()
 	c := make(chan Key, 1)
 	q.setRetry(func(g *publication) {
-		if q.publish(g.key, g, func() bool { return true }) {
+		if q.publish(g.key, g, func() barrierResult { return barrierWritten }) {
 			c <- g.key
 		}
 	})
@@ -199,5 +214,84 @@ func TestQueueOrderRetryPureProbeAfterTrailingDrop(t *testing.T) {
 	q.Verdict(2, false)
 	if activatedRoute(t, c) != k || pressure.Load() != 0 {
 		t.Fatal("retry changed scheduler pressure")
+	}
+}
+
+func TestQueueOrderRetryWakeSuppression(t *testing.T) {
+	for _, base := range []uint32{10, ^uint32(0) - 2} {
+		_, k := orderedRoute()
+		q := OrderFrom(WithQueueOrder(t.Context()))
+		udp, _ := orderedRoute()
+		tcp := udp
+		tcp.Protocol = "tcp"
+		q.Bind(func(uint32) bool { return false })
+		var reads atomic.Int32
+		q.EnableRetry(t.Context(), func() (uint32, bool) {
+			return base + 4, reads.Add(1) != 2
+		})
+		t.Cleanup(q.Close)
+		c := make(chan Key, 1)
+		q.setRetry(func(g *publication) {
+			if q.publish(g.key, g, func() barrierResult { return barrierWritten }) {
+				c <- g.key
+			}
+		})
+		q.watch(k, func(Key) {})
+		q.Enqueue(base, tcp)
+		if q.drained(k) {
+			t.Fatal("unread notifications")
+		}
+		q.Enqueue(base+1, tcp)
+		deadline := time.Now().Add(time.Second)
+		for {
+			q.mu.Lock()
+			waiting := q.retry.waiting
+			q.mu.Unlock()
+			if waiting {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("no suppression")
+			}
+			time.Sleep(time.Microsecond)
+		}
+		q.Enqueue(base+2, tcp)
+		q.Enqueue(base+3, tcp)
+		q.ObserveHead(base + 4)
+		if s := q.Handoffs(); s.Signals != 1 || s.Published != 0 {
+			t.Fatal(s)
+		}
+		q.Enqueue(base+4, tcp)
+		for reads.Load() < 2 {
+			if time.Now().After(deadline) {
+				t.Fatal("no probe at target")
+			}
+			time.Sleep(time.Microsecond)
+		}
+		q.ObserveHead(base + 4)
+		if activatedRoute(t, c) != k || reads.Load() != 4 {
+			t.Fatal(reads.Load())
+		}
+		q.Close()
+	}
+}
+
+func TestQueueOrderRetryNoOp(t *testing.T) {
+	_, k := orderedRoute()
+	var ready atomic.Bool
+	q := OrderFrom(WithQueueOrder(t.Context()))
+	q.Bind(func(uint32) bool { return ready.Load() })
+	q.EnableRetry(t.Context(), nil)
+	defer q.Close()
+	q.watch(k, func(Key) {})
+	if q.drained(k) {
+		t.Fatal("premature")
+	}
+	ready.Store(true)
+	if q.publish(k, nil, func() barrierResult { return barrierUnchanged }) {
+		t.Fatal("reported a new publication")
+	}
+	if s := q.Handoffs(); s.Pending != 0 || s.Unchanged != 1 || s.Published != 0 || s.Recovered != 0 {
+		t.Fatal(s)
 	}
 }

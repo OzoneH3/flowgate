@@ -244,7 +244,9 @@ func TestQueueOrderRetryDisabledTCPHeadCatchupNeedsAnotherRouteTrigger(t *testin
 	}
 }
 
-func (q *QueueOrder) drained(k Key) bool { return q.publish(k, nil, func() bool { return true }) }
+func (q *QueueOrder) drained(k Key) bool {
+	return q.publish(k, nil, func() barrierResult { return barrierWritten })
+}
 
 func (q *QueueOrder) watch(k Key, drain func(Key)) {
 	q.track(k, func(g *publication) { drain(g.key) })

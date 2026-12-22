@@ -297,6 +297,38 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 		t.Logf("TCP catch-up: %+v", s)
 	}
 	send(true, "after-tcp-catchup")
+	// A second drain of the same counter is a no-op, not another activation.
+	kernel.drain(keyPublication(order, key))
+	if s := order.Handoffs(); s.Unchanged != 1 || s.RetryPublished != 1 {
+		t.Fatal(s)
+	}
+	// A stale inline completion and a queued retry must both ignore a
+	// same-key replacement. Let the new grant expire before head catch-up.
+	stale := keyPublication(order, key)
+	order.Bind(func(head uint32) bool { return head == 5 })
+	if ok, err := store.Publish(store.Begin(), key, BootNow()+uint64(100*time.Millisecond)); err != nil || !ok {
+		t.Fatal(err)
+	}
+	before := order.Handoffs()
+	kernel.drain(stale)
+	kernel.reconsider(stale)
+	if s := order.Handoffs(); s != before {
+		t.Fatal("old completion reached replacement", s)
+	}
+	time.Sleep(120 * time.Millisecond)
+	order.Enqueue(5, tcp)
+	until = time.Now().Add(time.Second)
+	for order.Handoffs().Pending != 0 && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	if s := order.Handoffs(); s.Pending != 0 || s.Failed != before.Failed+1 || s.Invalidated != before.Invalidated+1 || s.Published != before.Published {
+		t.Fatal(s)
+	}
+	send(false, "expired-before-catchup")
+	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
+		t.Fatal(err)
+	}
+	send(true, "fresh-after-expiry")
 	order.Bind(func(uint32) bool { return true })
 	if otherUser {
 		testForeignSender(t, sender, receiver, store, key)
@@ -336,7 +368,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	send(false, "policy-revoked")
 	// Epoch revocation keeps old map slots. The previous handoff must
 	// not open a new generation early, even with the very same cookie.
-	order.Enqueue(5, f)
+	order.Enqueue(6, f)
 	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
 		t.Fatal(err)
 	}
@@ -344,7 +376,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if err = store.Forget(key); err != nil {
 		t.Fatal(err)
 	}
-	order.Verdict(5, true)
+	order.Verdict(6, true)
 	send(false, "late-verdict-after-forget")
 	horizon := BootNow() + uint64(150*time.Millisecond)
 	if ok, err := store.Publish(store.Begin(), key, horizon); err != nil || !ok {
@@ -417,4 +449,10 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	}
 
 	fmt.Println("CONNECTION_RECEIVER_PASS initial/live-after-250ms/policy/temp-expiry/destination/emergency-detach")
+}
+
+func keyPublication(q *QueueOrder, k Key) *publication {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.grants[route(k)]
 }

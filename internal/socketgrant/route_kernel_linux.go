@@ -125,9 +125,16 @@ func (k *RoutedKernel) drainLocked(key Key, expected *publication) {
 		return
 	}
 	var err error
-	k.order.publish(key, expected, func() bool {
-		err = code(C.fg_route_drained(k.p, unsafe.Pointer(&key), slow))
-		return err == nil
+	k.order.publish(key, expected, func() barrierResult {
+		rc := C.fg_route_drained(k.p, unsafe.Pointer(&key), slow)
+		if rc == 1 {
+			return barrierUnchanged
+		}
+		err = code(rc)
+		if err != nil {
+			return barrierFailed
+		}
+		return barrierWritten
 	})
 	if errors.Is(err, syscall.ESTALE) || errors.Is(err, syscall.ENOENT) {
 		k.order.forget(key)

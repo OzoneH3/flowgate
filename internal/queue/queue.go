@@ -317,9 +317,11 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			workers.mu.Unlock()
 		}
 	}
+	retryEnabled := order != nil && os.Getenv("FLOWGATE_EXPERIMENTAL_UDP_RETRY") == "1"
+	var lastHandoff socketgrant.HandoffStats
 	if order != nil {
 		port := nf.Con.PID()
-		if os.Getenv("FLOWGATE_EXPERIMENTAL_UDP_RETRY") == "1" {
+		if retryEnabled {
 			order.EnableRetry(ctx, func() (uint32, bool) {
 				row := sampleKernelQueue(number, port)
 				if row == nil || ctx.Err() != nil {
@@ -563,8 +565,14 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		case <-reporting.C:
 			row := sampleKernelQueue(number, nf.Con.PID())
 			kernel.Store(row)
-			if row != nil && order != nil {
-				order.ObserveHead(row.Sequence)
+			if retryEnabled {
+				if row != nil {
+					order.ObserveHead(row.Sequence)
+				}
+				if s := order.Handoffs(); s != lastHandoff {
+					log.Printf("queue %d UDP barrier sample %+v", number, s)
+					lastHandoff = s
+				}
 			}
 			report()
 		case now := <-ticker.C:

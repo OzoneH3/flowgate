@@ -8,7 +8,7 @@ import (
 // HandoffStats counts barrier operations, never datagrams or accelerated hits.
 // Delay spans the first busy or watermark deferral of this publication to commit.
 type HandoffStats struct {
-	Attempts, Busy, Watermark, Failed, Published                       uint64
+	Attempts, Busy, Watermark, Failed, Unchanged, Published            uint64
 	Signals, Probes, Resamples, Recovered, RetryPublished, Invalidated uint64
 	Pending, Outstanding                                               int
 	TotalDelay, MaxDelay                                               time.Duration
@@ -146,7 +146,7 @@ func (q *QueueOrder) runRetry(w *retryWorker) {
 func (q *QueueOrder) ObserveHead(seq uint32) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if seq == q.head && !q.closed {
+	if seq == q.head && !q.closed && q.retry != nil {
 		q.signalLocked()
 	}
 }

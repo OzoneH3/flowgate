@@ -226,9 +226,17 @@ func (q *QueueOrder) current(g *publication) bool {
 	return !q.closed && q.grants[route(g.key)] == g
 }
 
+type barrierResult uint8
+
+const (
+	barrierFailed barrierResult = iota
+	barrierUnchanged
+	barrierWritten
+)
+
 // Caller serializes the slow-counter read and map update with grant changes.
 // Only the final bounded map operation runs under the callback lock.
-func (q *QueueOrder) publish(k Key, expected *publication, commit func() bool) bool {
+func (q *QueueOrder) publish(k Key, expected *publication, commit func() barrierResult) bool {
 	q.mu.Lock()
 	r := route(k)
 	g := q.grants[r]
@@ -270,15 +278,24 @@ func (q *QueueOrder) publish(k Key, expected *publication, commit func() bool) b
 		}
 		return false
 	}
+	var result barrierResult
 	// Keep the ordinary path free of kernel work under the callback lock.
 	if q.retry == nil {
 		q.mu.Unlock()
-		ok = commit()
+		result = commit()
 		q.mu.Lock()
 	} else {
-		ok = commit()
+		result = commit()
 	}
-	if !ok {
+	if result == barrierUnchanged {
+		q.stats.Unchanged++
+		if !g.since.IsZero() {
+			q.stats.Pending--
+			g.since = time.Time{}
+		}
+		return false
+	}
+	if result == barrierFailed {
 		q.stats.Failed++
 		return false
 	}

@@ -149,7 +149,7 @@ int fg_route_drained(struct fg_route_gate *g,void *key,uint64_t slow) {
   if(clock_gettime(CLOCK_BOOTTIME,&now))return -errno;
   if((uint64_t)now.tv_sec*1000000000ULL+now.tv_nsec>=v.grant.deadline_ns)return -ESTALE;
  }
- if(v.drained==slow)return 0;
+ if(v.drained==slow)return 1; /* No barrier write. */
  v.drained=slow;
  return bpf_map_update_elem(grants,key,&v,BPF_EXIST)?-errno:0;
 }
