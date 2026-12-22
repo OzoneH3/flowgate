@@ -77,21 +77,31 @@ func (p *proofPlan) query(req []byte, limit int, keep func([]byte) bool, until t
 // atomic. Reject direct evidence of instability. Never deduplicate peers
 // by tuple or treat a missing row as affirmative evidence.
 func uniqueProofRows(rows []Socket) ([]Socket, error) {
+	if repeatedSocket(rows) {
+		duplicateFailures.Add(1)
+		return nil, fmt.Errorf("repeated socket in diagnostic census")
+	}
+	return rows, nil
+}
+
+func repeatedSocket(rows []Socket) bool {
+	if len(rows) < 2 {
+		return false
+	}
 	inodes := make(map[uint32]bool, len(rows))
 	cookies := make(map[string]bool, len(rows))
 	for _, r := range rows {
 		if inodes[r.Inode] || cookies[r.Cookie] {
-			duplicateFailures.Add(1)
-			return nil, fmt.Errorf("repeated socket in diagnostic census")
+			return true
 		}
 		if r.Inode != 0 {
 			inodes[r.Inode] = true
 		}
-		if r.Cookie != "" && r.Cookie != "ffffffffffffffff" && r.Cookie != "0000000000000000" {
+		if usableCookie(r.Cookie) {
 			cookies[r.Cookie] = true
 		}
 	}
-	return rows, nil
+	return false
 }
 
 func proofCensus(protocols []byte, port uint16, plan *proofPlan) (result []Socket, failure error) {

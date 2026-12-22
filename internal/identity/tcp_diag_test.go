@@ -64,7 +64,7 @@ func TestTCPPortRechecksSocket(t *testing.T) {
 	saved := socketDumps
 	defer func() { socketDumps = saved }()
 	f := batchFlow("tcp", "192.0.2.10:40001", "203.0.113.9:443")
-	for _, test := range []string{"replacement", "additional", "closed", "error"} {
+	for _, test := range []string{"replacement", "additional", "conflict", "closed", "error"} {
 		calls := 0
 		socketDumps.tcpPort = func(port uint16) ([]Socket, error) {
 			calls++
@@ -81,6 +81,9 @@ func TestTCPPortRechecksSocket(t *testing.T) {
 			case "replacement":
 				return []Socket{other}, nil
 			case "additional":
+				other.Inode++
+				return []Socket{s, other}, nil
+			case "conflict":
 				return []Socket{s, other}, nil
 			case "closed":
 				return nil, nil
@@ -90,7 +93,7 @@ func TestTCPPortRechecksSocket(t *testing.T) {
 		}
 		a := Resolve(f)
 		want := ReasonSocketChanged
-		if test == "error" {
+		if test == "error" || test == "conflict" {
 			want = ReasonSocketCensusUnavailable
 		}
 		if calls != 2 || a.ReasonCode != want || a.Application != nil {

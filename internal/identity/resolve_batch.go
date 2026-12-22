@@ -121,7 +121,7 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 	if len(local) == 0 {
 		return out
 	}
-	sockets, e := dump()
+	sockets, e := candidateDump(dump)
 	if opening && !begin.IsZero() {
 		end := diagnostics.ObservationTime()
 		defer func() {
@@ -213,7 +213,7 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 		}
 	}
 	recheck := diagnostics.ObservationTime()
-	again, err := dump()
+	again, err := candidateDump(dump)
 	finish := diagnostics.ObservationTime()
 	for _, i := range pending {
 		if opening && !begin.IsZero() {
@@ -226,7 +226,7 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 			continue
 		}
 		out[i].udpReviewObserved = flows[i].Protocol == "udp" && reviewObservation(census, resolved, wanted[i])
-		finalizeAttribution(&out[i], wanted[i], covered[i], !resolved.Complete, receivers(again, flows[i]))
+		finalizeAttribution(&out[i], wanted[i], covered[i], !resolved.Complete, receivers(again, flows[i]), sockets, again)
 	}
 	return out
 }

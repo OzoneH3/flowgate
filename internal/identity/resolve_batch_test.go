@@ -182,12 +182,12 @@ func TestFinalizeAttributionRestrictsOwnersToWantedSockets(t *testing.T) {
 		"socket:[2]": {{PID: 20, ThreadGroup: 20, Start: "200", Application: Application{Kind: "native", Key: "b"}}},
 	}
 	wa := map[string]bool{"socket:[1]": true}
-	finalizeAttribution(&a, wa, collectOwners(&a, wa, owners), false, a.Sockets)
+	finalizeAttribution(&a, wa, collectOwners(&a, wa, owners), false, a.Sockets, a.Sockets, a.Sockets)
 	if len(a.Owners) != 1 || a.Owners[0].PID != 10 || a.Status != "directly-associated" || a.Application == nil || a.Application.Key != "a" {
 		t.Fatalf("restriction failed: %+v", a)
 	}
 	b := Attribution{Status: "unidentified", Sockets: []Socket{{Protocol: "tcp", Inode: 1, Cookie: "0000000000000001"}}}
-	finalizeAttribution(&b, wa, collectOwners(&b, wa, owners), true, b.Sockets)
+	finalizeAttribution(&b, wa, collectOwners(&b, wa, owners), true, b.Sockets, b.Sockets, b.Sockets)
 	if b.VisibilityComplete || b.Status == "directly-associated" {
 		t.Fatalf("incomplete census must stay conservative: %+v", b)
 	}
@@ -277,9 +277,9 @@ func TestCollectAndFinalizeTwoDistinctApplicationsFromSharedOwners(t *testing.T)
 	a, b, c := mk(1), mk(2), mk(3)
 	wa, wb, wc := map[string]bool{"socket:[1]": true}, map[string]bool{"socket:[2]": true}, map[string]bool{"socket:[3]": true}
 	ca, cb, cc := collectOwners(&a, wa, shared), collectOwners(&b, wb, shared), collectOwners(&c, wc, shared)
-	finalizeAttribution(&a, wa, ca, false, a.Sockets)
-	finalizeAttribution(&b, wb, cb, false, b.Sockets)
-	finalizeAttribution(&c, wc, cc, false, c.Sockets)
+	finalizeAttribution(&a, wa, ca, false, a.Sockets, a.Sockets, a.Sockets)
+	finalizeAttribution(&b, wb, cb, false, b.Sockets, b.Sockets, b.Sockets)
+	finalizeAttribution(&c, wc, cc, false, c.Sockets, c.Sockets, c.Sockets)
 	if a.Status != "directly-associated" || a.Application.Key != "alpha" || len(a.Owners) != 1 || a.Owners[0].PID != 10 {
 		t.Fatalf("alpha flow wrong: %+v", a)
 	}

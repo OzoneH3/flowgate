@@ -349,7 +349,7 @@ func resolveOne(f Flow) (result Attribution) {
 		return a
 	}
 	dump, _ := resolveDump(f)
-	sockets, e := dump()
+	sockets, e := candidateDump(dump)
 	a.diagnosticDumpEnd = diagnostics.ObservationTime()
 	if e != nil {
 		a.setReason(ReasonSocketCensusUnavailable, "socket diagnostics unavailable: "+e.Error())
@@ -381,7 +381,7 @@ func resolveOne(f Flow) (result Attribution) {
 	// visible process, then verify the socket snapshot did not change mid-scan,
 	// using the same census provider as the first pass.
 	a.diagnosticRecheckBegin = diagnostics.ObservationTime()
-	again, err := dump()
+	again, err := candidateDump(dump)
 	a.diagnosticRecheckEnd = diagnostics.ObservationTime()
 	if err != nil {
 		a.setReason(ReasonSocketCensusUnavailable, "socket recheck unavailable")
@@ -392,7 +392,7 @@ func resolveOne(f Flow) (result Attribution) {
 		a.diagnosticRecheck = current
 	}
 	a.udpReviewObserved = f.Protocol == "udp" && reviewObservation(census, resolved, wanted)
-	finalizeAttribution(&a, wanted, covered, !resolved.Complete, current)
+	finalizeAttribution(&a, wanted, covered, !resolved.Complete, current, sockets, again)
 	return a
 }
 
@@ -430,8 +430,14 @@ func collectOwners(a *Attribution, wanted map[string]bool, owners map[string][]P
 // ResolveBatch to ONE flow whose owners were already collected for its own
 // wanted sockets (covered = wanted sockets with a holder). current is the
 // flow's receiver set from the recheck dump.
-func finalizeAttribution(a *Attribution, wanted map[string]bool, covered int, incomplete bool, current []Socket) {
-	if fingerprint(nil, current) != fingerprint(nil, a.Sockets) {
+func finalizeAttribution(a *Attribution, wanted map[string]bool, covered int, incomplete bool, current, first, last []Socket) {
+	if !sameBindings(a.Sockets, current) {
+		if bindingConflict(a.Sockets, last) || bindingConflict(current, first) {
+			candidateConflicts.Add(1)
+			a.udpReviewObserved = false
+			a.setReason(ReasonSocketCensusUnavailable, "socket binding or state changed during attribution")
+			return
+		}
 		a.setReason(ReasonSocketChanged, "listener changed during attribution")
 		return
 	}
