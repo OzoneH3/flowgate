@@ -77,7 +77,8 @@ const (
 
 type packetWorkers struct {
 	// Enabled only for a queue with immediate admission and grouped openings.
-	mixedLanes                          bool
+	mixedLanes, reserveMixed            bool
+	reservedTurns                       uint64
 	laneHolds, laneUDP, laneFIFO        uint64
 	readPauses                          uint64
 	readTotal, readMax                  time.Duration
@@ -755,6 +756,25 @@ func (w *packetWorkers) releaseProofTurnLocked() {
 // Share the existing bounded priority turns with recent completions.
 // FIFO is mandatory after two overtakes, irrespective of traffic class.
 func (w *packetWorkers) generalTurnLocked(now time.Time) int {
+	// When the opening allocation is exhausted the remaining general
+	// worker can only serve other protocols or directions. Pick the oldest
+	// eligible head. Preserve FIFO debt for the next eligible opening turn.
+	if w.mixedLanes && w.reserveMixed && !w.stopped && w.synWorkers >= AttributionWorkers-1 {
+		for i, key := range w.ready[0] {
+			f := w.jobs[key][0].flow
+			if f.Protocol == "tcp" && f.Direction == "outgoing" {
+				continue
+			}
+			w.reservedTurns++
+			if i != 0 {
+				w.recentPreferredTurns = MaxRecentPreferredTurns
+				if f.Protocol == "udp" {
+					w.laneUDP++
+				}
+			}
+			return i
+		}
+	}
 	next := 0
 	if w.recentPreferredTurns < MaxRecentPreferredTurns {
 		mixed := !w.stopped && w.synWidth > 0 && w.synWorkers >= w.openingTargetLocked()
@@ -811,8 +831,8 @@ func (w *packetWorkers) paceSYNLocked(now time.Time) bool {
 	}
 	// Do not dispatch the last worker as a speculative probe when
 	// every ready endpoint is another opening. A mixed arrival wakes
-	// this worker above. It still owes the oldest endpoint a turn
-	// after two overtakes, so this is not a permanent TCP concurrency cap.
+	// this worker above. Ordinary LANES allows FIFO borrowing. The
+	// reserved mode keeps the cap until an opening worker is released.
 	if w.mixedLanes && w.synWorkers >= AttributionWorkers-1 {
 		w.laneHolds++
 		return true
@@ -1122,7 +1142,7 @@ func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 		}
 	}
 	return queuehealth.Gauges{
-		MixedLanes: w.mixedLanes, LaneHolds: w.laneHolds, LaneUDP: w.laneUDP, LaneFIFO: w.laneFIFO,
+		ReservedMixed: w.reserveMixed, ReservedTurns: w.reservedTurns, MixedLanes: w.mixedLanes, LaneHolds: w.laneHolds, LaneUDP: w.laneUDP, LaneFIFO: w.laneFIFO,
 		HandoffRecoveries: fmt.Sprint(w.handoff.rounds), HandoffRefusals: fmt.Sprint(w.handoff.refused),
 		AttributionTCP: tcp, AttributionUDP: udp, AttributionPeak: w.peak,
 		OpeningWorkers: w.synWorkers, ReadyEndpoints: len(w.ready[0]) + len(w.ready[1]),

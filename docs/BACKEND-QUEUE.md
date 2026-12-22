@@ -412,3 +412,21 @@ data-bearing datagram once, before userspace selection. A separate DONE
 does not contribute. `census_fallback` counts a switch
 from rejected bytecode to a full dump. These counters do not measure silent
 omissions. Correlate them with the independent opening and holder counters.
+
+### Reserved mixed dispatch experiment
+
+With the experimental receiver and grouped openings active, setting
+`FLOWGATE_EXPERIMENTAL_LANES=reserved` applies the Phase 7 read pacing
+and limits outgoing TCP to seven general workers during normal operation.
+The remaining worker takes the oldest ready non-opening, including incoming
+TCP. An overtake leaves the oldest ready head due for the next unrestricted
+turn. Serving the head while restricted does not consume that obligation.
+A cold proof target of five does not lower the threshold of seven.
+
+The cost is explicit. Seven stalled openings prevent another opening
+from starting until one worker completes or transfers to census.
+`lane_reserved_turns` counts restricted dispatches, including a pick
+at index zero. It does not measure packet delivery. This mode cannot
+bypass unread notifications, create admission credit or release a retained
+Ask packet. Shutdown drains without a reservation. The value `1` keeps
+the Phase 7 borrowing behavior. Omit the variable to disable both modes.

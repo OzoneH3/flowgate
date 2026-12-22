@@ -313,7 +313,9 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			// outside the normal opening target. The lane experiment also reserves that turn during stalls.
 			workers.mu.Lock()
 			workers.synWidth = AttributionWorkers - 1
-			workers.mixedLanes = os.Getenv("FLOWGATE_EXPERIMENTAL_LANES") == "1"
+			mode := os.Getenv("FLOWGATE_EXPERIMENTAL_LANES")
+			workers.reserveMixed = mode == "reserved"
+			workers.mixedLanes = mode == "1" || workers.reserveMixed
 			workers.mu.Unlock()
 		}
 	}
