@@ -10,7 +10,12 @@ source_map="-ffile-prefix-map=$root=/usr/src/flowgate"
 . ./scripts/go-env.sh
 export GOMAXPROCS=2 GOTOOLCHAIN=local
 export GOCACHE="$root/build/backend-go/cache"
-CGO_ENABLED=0 go build -p=1 -trimpath -o "$out/probe" ./experimental/upload-shaper/probe
+pin=
+if [ -n "${2:-}" ]; then
+    digest=$(sha256sum -- "$2")
+    pin="-X main.holderIteratorSHA256=${digest%% *}"
+fi
+CGO_ENABLED=0 go build -p=1 -trimpath -ldflags "$pin" -o "$out/probe" ./experimental/upload-shaper/probe
 CGO_ENABLED=0 go build -p=1 -trimpath -o "$out/inspect" ./experimental/upload-shaper/tests/inspect
 clang "$source_map" -O2 -g -target bpf -c experimental/upload-shaper/shaping.bpf.c -o "$out/classify.bpf.o"
 cc "$source_map" -O2 -Wall -Wextra -Werror experimental/upload-shaper/kernel.c -o "$out/kernel" -lbpf

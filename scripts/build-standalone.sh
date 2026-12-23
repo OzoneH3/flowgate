@@ -42,7 +42,7 @@ scripts/ensure-electron.sh "$stage/electron"
 npm --prefix "$stage/electron" run build
 scripts/build-socket-authorization.sh
 scripts/build.sh holder-iterator tcp-initiation udp wine-table
-experimental/upload-shaper/build.sh "$stage/shaping"
+experimental/upload-shaper/build.sh "$stage/shaping" build/holder-iterator
 # A cgo work directory inside the module can retain a random go-build ID
 # in DWARF even with -trimpath. Use the private parent of the export and
 # avoid reusing cgo objects compiled with the checkout's temporary paths.

@@ -98,3 +98,12 @@ func TestNativeProofRejectsChangedEndpointPerRow(t *testing.T) {
 		}
 	}
 }
+
+func TestIteratorRequiresHandshakeAndMatchedLoader(t *testing.T) {
+	for _, input := range []string{"", "start 0\n", "prove 00\n", "start 1\nprove 00\n"} {
+		var out bytes.Buffer
+		if err := serveIterator(strings.NewReader(input), &out); err == nil || out.Len() != 0 {
+			t.Fatalf("unmatched worker accepted %q: %v %q", input, err, out.String())
+		}
+	}
+}

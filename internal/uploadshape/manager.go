@@ -149,16 +149,18 @@ type Binding struct {
 	DownloadClass bool `json:"download_class"`
 }
 type KernelStatus struct {
-	UploadDeferred  bool                           `json:"upload_deferred,omitempty"`
-	TCX             bool                           `json:"tcx,omitempty"`
-	DirectLinks     bool                           `json:"direct_link_queries,omitempty"`
-	Quiesce         bool                           `json:"quiesce,omitempty"`
-	WineGroup       int                            `json:"wine_group,omitempty"`
-	Ceilings        map[string]map[string][]uint64 `json:"ceilings,omitempty"`
-	BindingCapacity int                            `json:"binding_capacity,omitempty"`
-	PerAppCapacity  int                            `json:"per_app_capacity,omitempty"`
-	ReservedPerApp  int                            `json:"reserved_per_app,omitempty"`
-	ProofBatch      int                            `json:"proof_batch,omitempty"`
+	UploadDeferred    bool                           `json:"upload_deferred,omitempty"`
+	TCX               bool                           `json:"tcx,omitempty"`
+	DirectLinks       bool                           `json:"direct_link_queries,omitempty"`
+	Quiesce           bool                           `json:"quiesce,omitempty"`
+	WineGroup         int                            `json:"wine_group,omitempty"`
+	Ceilings          map[string]map[string][]uint64 `json:"ceilings,omitempty"`
+	BindingCapacity   int                            `json:"binding_capacity,omitempty"`
+	PerAppCapacity    int                            `json:"per_app_capacity,omitempty"`
+	ReservedPerApp    int                            `json:"reserved_per_app,omitempty"`
+	NativeProofSource string                         `json:"native_proof_source,omitempty"`
+	NativeProofTables map[string]uint64              `json:"native_proof_tables,omitempty"`
+	ProofBatch        int                            `json:"proof_batch,omitempty"`
 
 	Compatibility json.RawMessage `json:"compatibility,omitempty"`
 	Download      json.RawMessage `json:"download,omitempty"`
@@ -201,6 +203,7 @@ func (k *KernelStatus) clone() *KernelStatus {
 	out.Bindings = slices.Clone(k.Bindings)
 	out.Limitations = slices.Clone(k.Limitations)
 	out.Counters = slices.Clone(k.Counters)
+	out.NativeProofTables = maps.Clone(k.NativeProofTables)
 	out.Compatibility = slices.Clone(k.Compatibility)
 	out.Download = slices.Clone(k.Download)
 	out.Segmentation = slices.Clone(k.Segmentation)

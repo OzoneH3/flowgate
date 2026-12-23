@@ -65,6 +65,10 @@ func batchInspector(inspect func(int) (identity.Process, error)) func(int) (iden
 // between commands. Every element has two independent, complete socket and
 // holder observations around a fresh process-generation check.
 func serveProof(in io.Reader, out io.Writer) error {
+	return serveProofMode(in, out, false)
+}
+
+func serveProofMode(in io.Reader, out io.Writer, report bool) error {
 	scan := bufio.NewScanner(in)
 	scan.Buffer(make([]byte, 4096), 65536)
 	for scan.Scan() {
@@ -91,7 +95,13 @@ func serveProof(in io.Reader, out io.Writer) error {
 			flows[i] = f
 		}
 		results := proveBatch(flows, identity.ResolveShapingBatch, identity.Inspect)
-		answer, err := json.Marshal(results)
+		var response any = results
+		if report {
+			// Diagnostics only. Counters do not participate in proof acceptance.
+			h := identity.HolderEnumeration()
+			response = map[string]any{"rows": results, "iterator": h.IteratorTables, "fallback": h.FallbackTables, "proc": h.ProcTables}
+		}
+		answer, err := json.Marshal(response)
 		if err != nil || len(answer) > 1<<20 {
 			return fmt.Errorf("proof output bound")
 		}

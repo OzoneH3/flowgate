@@ -13,6 +13,12 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "serve-proof-iterator" {
+		if err := serveIterator(os.Stdin, os.Stdout); err != nil {
+			fail(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "serve-proof" {
 		if err := serveProof(os.Stdin, os.Stdout); err != nil {
 			fail(err)

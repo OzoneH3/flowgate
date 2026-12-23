@@ -330,7 +330,8 @@ def rtnetlink_classes(dev, stats=False):
 
 class KernelWorker:
     """Private bounded RPC; completion is an explicit native success ACK."""
-    def __init__(self, command, timeout=3):
+    def __init__(self, command, timeout=3, *, private_session=False):
+        self.private_session = private_session
         self.timeout = timeout
         self.command = command
         self.process = None
@@ -343,7 +344,16 @@ class KernelWorker:
         try:
             p.wait(timeout=.2)
         except subprocess.TimeoutExpired:
-            p.kill(); p.wait()
+            # A stalled optional startup can have a loader child. The
+            # unreaped session leader keeps its process group ID reserved.
+            if self.private_session:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            else:
+                p.kill()
+            p.wait()
         p.stdout.close()
 
     def call(self, op, pin, *args):
@@ -370,7 +380,8 @@ class KernelWorker:
         try:
             if self.process is None:
                 self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+                    start_new_session=self.private_session)
             p = self.process
             if len(wire) > 4096 or len(frames) > 1:
                 # Larger than PIPE_BUF. Bound writing by the same RPC deadline.
@@ -827,6 +838,9 @@ class Controller:
             self.direct_links = self.supports_link_reader()
             self.applying = False
             self.last_tick = 0.0
+            if (os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_ITERATOR') == '1'
+                    and not getattr(args, 'host_trial', False)):
+                self.proof_worker = self.start_proof_worker(iterator=True)
         except BaseException:
             # Reconciliation only removes objects matching the durable identity.
             # An interrupted mutation not represented in the journal refuses takeover.
@@ -2065,6 +2079,26 @@ class Controller:
         return {'reclassified': True}
 
 
+    def start_proof_worker(self, iterator=False):
+        probe = str(self.base / 'probe')
+        self.proof_source = 'proc'
+        if iterator:
+            # An optional loader may take longer than a proof. Send no
+            # nominations during negotiation. Never retry a failed proof
+            # with a different provider.
+            candidate = KernelWorker([probe, 'serve-proof-iterator'], timeout=.25, private_session=True)
+            try:
+                if candidate.call('start', 1) != 'ready\n':
+                    raise RuntimeError('invalid proof worker readiness')
+            except (OSError, RuntimeError, UnicodeError) as exc:
+                candidate.close()
+                self.proof_source = 'proc_after_timeout' if 'timed out' in str(exc) else 'proc_after_startup_failure'
+            else:
+                self.proof_source = 'iterator_with_proc_fallback'
+                candidate.timeout = 3
+                return candidate
+        return KernelWorker([probe, 'serve-proof'])
+
     def native_proofs(self, rows):
         # Each route gets its own lookup, including duplicate address pairs.
         # Canonical numeric addresses only, no command text from the request.
@@ -2081,7 +2115,7 @@ class Controller:
             commands.append(f'route get {remote} from {local}\n')
             queries.append(q)
         if getattr(self, 'proof_worker', None) is None:
-            self.proof_worker = KernelWorker([str(self.base / 'probe'), 'serve-proof'])
+            self.proof_worker = self.start_proof_worker()
         if getattr(self, 'route_worker', None) is None:
             self.route_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='shaping-route')
         # Overlap two independent read-only operations within this request.
@@ -2090,6 +2124,13 @@ class Controller:
         data = json.dumps(queries, separators=(',', ':')).encode().hex()
         def prove():
             answers = json.loads(self.proof_worker.call('prove', data))
+            if getattr(self, 'proof_source', '') == 'iterator_with_proc_fallback':
+                keys = ('iterator', 'fallback', 'proc')
+                if (not isinstance(answers, dict) or
+                        not all(type(answers.get(k)) is int and 0 <= answers[k] < 2**64 for k in keys)):
+                    raise RuntimeError('invalid proof worker counters')
+                self.proof_tables = {k: answers[k] for k in keys}
+                answers = answers.get('rows')
             if not isinstance(answers, list) or len(answers) != len(rows):
                 raise RuntimeError('invalid native proof count')
             for q, result in zip(queries, answers):
@@ -2419,6 +2460,8 @@ class Controller:
         return {'status': state, 'coverage': 'observed socket bindings on selected interface only',
                 'verified_age_ms': verified_age_ms, 'verification': verification,
                 'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'upload_deferred': getattr(self, 'defer_upload', False), 'direct_link_queries': getattr(self, 'direct_links', False),
+                'native_proof_source': getattr(self, 'proof_source', ''),
+                'native_proof_tables': getattr(self, 'proof_tables', None),
                 'existence_pass_ms': getattr(self, 'existence_pass_ms', None),
                 'maintenance_pass_ms': getattr(self, 'maintenance_pass_ms', None),
                 'maintenance_cycles': getattr(self, 'maintenance_cycles', 0),
