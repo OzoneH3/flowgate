@@ -105,7 +105,12 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, gro
 			}
 		}
 		if _, v, closed := m.current(); closed || v != version {
-			return len(bindings), nil
+			// Only legacy single-row calls have acknowledged a prefix.
+			// A grouped request is still entirely local at this point.
+			if group == identity.MaxRuntimeObservationFlows {
+				return 0, nil
+			}
+			return i, nil
 		}
 		if proof == nil {
 			// Removing a binding also removes the old kernel observation.
@@ -137,6 +142,34 @@ func (m *Manager) renewWine(t transport, bindings []Binding, version uint64, gro
 	}
 	_, err := call(t, map[string]any{"op": "renew_wine_group", "rows": rows})
 	return len(rows), err
+}
+
+// A cursor is a scheduling position only. An edit discards the old round
+// and every proof. Resume from the successor in the new kernel observation
+// even if the previous socket has since disappeared.
+type renewalCursor struct{ app, cookie string }
+
+func renewalKey(b Binding) renewalCursor { return renewalCursor{b.App, b.Cookie} }
+
+func (k renewalCursor) compare(other renewalCursor) int {
+	if n := strings.Compare(k.app, other.app); n != 0 {
+		return n
+	}
+	return strings.Compare(k.cookie, other.cookie)
+}
+
+func (k renewalCursor) order(rows []Binding) {
+	slices.SortFunc(rows, func(a, b Binding) int { return renewalKey(a).compare(renewalKey(b)) })
+	for i, b := range rows {
+		if renewalKey(b).compare(k) > 0 {
+			if i > 0 {
+				slices.Reverse(rows[:i])
+				slices.Reverse(rows[i:])
+				slices.Reverse(rows)
+			}
+			return
+		}
+	}
 }
 
 // Keep each application's sockets together in a finite renewal round. The

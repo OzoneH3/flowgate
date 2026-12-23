@@ -878,6 +878,8 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 	var nextCensus time.Time
 	var nextWine time.Time
 	var renewals []Binding
+	var cursor renewalCursor
+	fair := os.Getenv("FLOWGATE_EXPERIMENTAL_SHAPING_QUEUE") == "1"
 	var windows wineDiscovery
 	defer tick.Stop()
 	var t transport
@@ -934,6 +936,7 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 					applied, previousConfig, previousCaps = 0, Config{}, nil
 					bound = map[string]bool{}
 					priority, windows, renewals = priorityQueue{}, nil, nil
+					cursor = renewalCursor{}
 					nextCensus = time.Time{}
 					continue
 				}
@@ -1055,6 +1058,7 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 				return
 			}
 			t = nil
+			cursor = renewalCursor{}
 			canPause = false
 			scaled = false
 			applied = 0
@@ -1148,7 +1152,9 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 						renewals = append(renewals, b)
 					}
 				}
-				if ks.WineGroup == identity.MaxRuntimeObservationFlows && m.opts.WineBatch != nil {
+				if fair {
+					cursor.order(renewals)
+				} else if ks.WineGroup == identity.MaxRuntimeObservationFlows && m.opts.WineBatch != nil {
 					groupRenewals(renewals)
 				}
 				nextWine = time.Now().Add(time.Second)
@@ -1158,6 +1164,9 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 				if err != nil {
 					m.fail(err)
 					return
+				}
+				if fair && n > 0 {
+					cursor = renewalKey(renewals[n-1])
 				}
 				renewals = renewals[n:]
 				// One expensive discovery per renewal doubles the revisit time
