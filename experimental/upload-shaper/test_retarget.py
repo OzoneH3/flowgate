@@ -43,3 +43,23 @@ class ClassEditTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'incomplete class change'):
             self.c.update_class_ids()
         self.c.kernel_worker.exchange.assert_called_once()
+
+    def test_zone_conversion_withdraws_only_changed_direction_before_delete(self):
+        c = self.c
+        c.bindings = {'wine': {'app': 'a', 'wine_until_ns': 123},
+                      'native': {'app': 'a'}, 'other': {'app': 'b'}}
+        c.apps = {'a': {'minor': 7}}
+        c.policy_apps = {'a': {}}
+        c.class_state = {'dl': {7: {}}, 'ul': {5: {}}}
+        c.next_minor = 8
+        c.zone_direction = lambda e, d: d == 'dl'
+        c.direction_device = lambda d: ('device', str)
+        events = []
+        c.k = lambda *args: events.append(args)
+        c.mutate = lambda *args: events.append(args)
+        c.prepare_zone_directions()
+        self.assertEqual(events[:2], [('retarget', 'wine', '5', '0'),
+                                      ('retarget', 'native', '5', '0')])
+        self.assertEqual(events[2][:2], ('qdisc', 'del'))
+        self.assertEqual(len(events), 3)
+        self.assertEqual(c.bindings['wine']['wine_until_ns'], 123)

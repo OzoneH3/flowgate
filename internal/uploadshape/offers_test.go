@@ -13,6 +13,10 @@ func TestCoveredOfferAfterConcurrentDiscovery(t *testing.T) {
 	if !m.coalesce || newManager(Options{HostTrial: true}).coalesce {
 		t.Fatal("wrong deployment gate")
 	}
+	t.Setenv("FLOWGATE_EXPERIMENTAL_SHAPING_QUEUE", "")
+	if newManager(Options{}).coalesce {
+		t.Fatal("experimental queue active by default")
+	}
 	m.cfg = Config{Enabled: true, Caps: []Cap{{Application: "app", DownloadBitsPerSecond: 33554432}}}
 	s := censusRows(1)[0]
 	h := hint{nominated: 1, app: "0:app", cookie: s.Cookie, flow: identity.Flow{Protocol: s.Protocol, Local: s.Local, Remote: s.Remote, NetNS: s.NetNS}}
@@ -49,6 +53,37 @@ func TestCoveredOfferAfterConcurrentDiscovery(t *testing.T) {
 		}
 	}
 	k.Bindings[0] = b
+	for _, status := range []string{"Applying", "Disabled", "Error"} {
+		m.snap.Status = status
+		if m.alreadyPublished(h, 1) {
+			t.Fatalf("reused coverage during %s", status)
+		}
+	}
+	m.snap.Status = "Partial"
+	k.Fault = "lost kernel worker"
+	if m.alreadyPublished(h, 1) {
+		t.Fatal("reused faulted sample")
+	}
+	k.Fault = ""
+	m.cfg.Caps[0].Scope = "internet"
+	if m.alreadyPublished(h, 1) {
+		t.Fatal("reused zoned sample")
+	}
+	m.cfg.Caps[0] = Cap{Application: "app", TrafficPriority: "high"}
+	m.cfg.UploadBudget = 8388608
+	if m.alreadyPublished(h, 1) {
+		t.Fatal("missing priority class")
+	}
+	k.Bindings[0].UploadClass = true
+	if !m.alreadyPublished(h, 1) {
+		t.Fatal("budgeted priority class was present")
+	}
+	windows, udp := h, h
+	windows.wine = &wineProof{}
+	udp.flow.Protocol = "udp"
+	if got := m.filterPublished([]hint{windows, udp}, 1, bound); len(got) != 2 {
+		t.Fatal("dropped a Windows or UDP nomination")
+	}
 	h.nominated = 2
 	if len(m.filterPublished([]hint{h}, 1, bound)) != 1 {
 		t.Fatal("generation mismatch")

@@ -67,3 +67,31 @@ func TestRenewalCursorInterruptedProof(t *testing.T) {
 		}
 	}
 }
+
+func TestRenewalCursorInterruptedBatch(t *testing.T) {
+	m := newManager(Options{})
+	tr := &directionTransport{}
+	const width = identity.MaxRuntimeObservationFlows
+	rows := make([]Binding, width+1)
+	for i := range rows {
+		b := &rows[i]
+		b.Wine, b.App, b.Cookie = true, "1:a", fmt.Sprintf("%02x00000000000000", i+1)
+		b.Descriptor.Local = fmt.Sprintf("192.0.2.1:%d", 3000+i)
+		b.Descriptor.Remote = "192.0.2.2:443"
+	}
+	calls := 0
+	m.opts.WineBatch = func(flows []identity.Flow) []identity.Attribution {
+		calls++
+		if len(flows) != width {
+			t.Fatalf("renewal group size %d", len(flows))
+		}
+		m.mu.Lock()
+		m.snap.Version++
+		m.mu.Unlock()
+		return make([]identity.Attribution, len(flows))
+	}
+	n, err := m.renewWine(tr, rows, m.snap.Version, width)
+	if calls != 1 || n != 0 || err != nil || len(tr.calls) != 0 {
+		t.Fatalf("proof calls=%d advanced=%d err=%v controller calls=%d", calls, n, err, len(tr.calls))
+	}
+}
