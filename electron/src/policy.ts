@@ -4,6 +4,8 @@ import { parseNetworkZones, type NetworkZones, type NetworkZone } from './networ
 import { parseProcessTarget, type ProcessTarget } from './process-rules';
 import type { ClientState, RuleFilter } from './protocol';
 import type { Row } from './model';
+// Defensive parser bound above the number of minimum-size documents in 4 MiB.
+export const MAX_RULE_ENTRIES = 32768;
 export const POLICY_CAPABILITY = 'policy-explanations-v1';
 // Application/process quick setter sets the ONE canonical whole-target rule (create or update in
 // place); never a scoped rule. Without it the direction summary carries no application_rule.
@@ -226,7 +228,7 @@ function direction(v: unknown, expected: string, processUnverified = false): Dir
     configured_default: def(d.configured_default),
     runtime_default: def(d.runtime_default),
     enforcement: { state: str(e.state), covered: bool(e.covered), reason: str(e.reason) },
-    rules: list(d.rules, 8192).map((v) => ruleRef(v)),
+    rules: list(d.rules, MAX_RULE_ENTRIES).map((v) => ruleRef(v)),
     application_rule:
       d.application_rule === undefined
         ? undefined
@@ -240,13 +242,13 @@ export function parsePolicyView(raw: unknown): PolicyView {
   const v = obj(raw),
     s = obj(v.snapshot);
   const eligibility = v.rule_eligibility === undefined ? undefined : Object.entries(obj(v.rule_eligibility));
-  if (eligibility && eligibility.length > 8192) throw Error('Invalid rule eligibility batch');
+  if (eligibility && eligibility.length > MAX_RULE_ENTRIES) throw Error('Invalid rule eligibility batch');
   const view: PolicyView = {
     rule_eligibility: eligibility && Object.fromEntries(eligibility.map(([id, raw]) => {
       const entry = obj(raw);
       return [id, { version: decimal(entry.version), masked: bool(entry.masked) }];
     })),
-    network_endpoints: v.network_endpoints === undefined ? undefined : list(v.network_endpoints,8192).map(ruleRef),
+    network_endpoints: v.network_endpoints === undefined ? undefined : list(v.network_endpoints, MAX_RULE_ENTRIES).map(ruleRef),
     network_zones: parseNetworkZones(v.network_zones),
     zones:
       v.zones === undefined
@@ -285,7 +287,7 @@ export function parsePolicyView(raw: unknown): PolicyView {
               zone_fallback_rule_ids:
                 p.zone_fallback_rule_ids === undefined
                   ? undefined
-                  : list(p.zone_fallback_rule_ids, 8192).map((v) => str(v)),
+                  : list(p.zone_fallback_rule_ids, MAX_RULE_ENTRIES).map((v) => str(v)),
               ref: str(p.ref),
               process_id: str(p.process_id),
               application_ref: str(p.application_ref, true),
@@ -306,7 +308,7 @@ export function parsePolicyView(raw: unknown): PolicyView {
         zone_fallback_rule_ids:
           a.zone_fallback_rule_ids === undefined
             ? undefined
-            : list(a.zone_fallback_rule_ids, 8192).map((v) => str(v)),
+            : list(a.zone_fallback_rule_ids, MAX_RULE_ENTRIES).map((v) => str(v)),
         ref: str(a.ref),
         identity: { key: str(i.key), revision: str(i.revision), uid: num(i.uid) },
         process_ids: list(a.process_ids, 2048).map((v) => str(v)),

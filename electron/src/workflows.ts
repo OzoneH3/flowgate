@@ -12,7 +12,7 @@ import { ZONE_CAPABILITY, zoneLabel, zoneRuleLabel } from './network-zones';
 import { ANY_PROTOCOL_CAPABILITY, PROCESS_CAPABILITY, targetLabel } from './process-rules';
 import { renderDaemonEvaluation } from './evaluation-view';
 import { canManageRules, isWineConsentSchema, STORED_ASK_CAPABILITY } from './protocol';
-import { reviewedScope, previewSeconds } from './editor-presentation';
+import { reviewedScope, previewSeconds, ruleErrorText } from './editor-presentation';
 import { revisionScope, savedRuleState } from './rule-status';
 import type {
   ClientState,
@@ -527,13 +527,14 @@ async function previewRule() {
     updateButtons();
   } catch (e) {
     if (!current()) return;
+    const message = ruleErrorText(e);
     editorMessage(
       /stale_target|unsupported_target|unsupported_process|target_inactive|immutable_target/.test(
-        String(e),
+        message,
       )
-        ? String(e) +
+        ? message +
             ' Close this editor and select a live supported application again; your draft has not been rebound.'
-        : String(e),
+        : message,
     );
   } finally {
     previewing = false;

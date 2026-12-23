@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const net = require('node:net');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Backend } = require('../dist/test/backend.cjs');
+const { Backend, call } = require('../dist/test/backend.cjs');
 async function fixture(t, handler) {
   const dir = socketDirectory();
   const endpoint = path.join(dir, 'api');
@@ -436,3 +436,24 @@ for (const mode of ['saved', 'read-only', 'not offered', 'lost reply', 'old gene
     assert.equal(sends,1);
   });
 }
+
+test('large inventories include every rule and state while other replies stay bounded', async t => {
+  const rules = Array.from({ length: 8300 }, (_, i) => ({
+    id: 'entry-' + i, schema: 2, version: 1, action: 'block', executable: '/' + 'x'.repeat(150),
+    priority: 100, disabled: false, created: '2026-01-01T00:00:00Z', expires: '0001-01-01T00:00:00Z',
+    filter: { application: 'fixture', revision: 'v1', uid: 1000, direction: 'outgoing', protocol: 'tcp', remote_port: i + 1 },
+  }));
+  const rule_states = Object.fromEntries(rules.map(({ id }) =>
+    [id, { target_scope: 'application', state: 'active', reason: 'fixture' }]));
+  const payload = JSON.stringify({ ...response(event()), rules, rule_states }) + '\n';
+  assert.ok(Buffer.byteLength(payload) > 4 * 1024 * 1024);
+  assert.ok(Buffer.byteLength(JSON.stringify(rules)) < 4 * 1024 * 1024);
+  const api = await fixture(t, socket => {
+    socket.on('error', () => {}); // The oversized unrelated reply closes early.
+    socket.end(payload);
+  });
+  const result = await call(api, { operation: 'list' });
+  assert.equal(result.rules.length, rules.length);
+  assert.equal(result.rule_states['entry-8299'].state, 'active');
+  await assert.rejects(call(api, { operation: 'rule-preview' }), /exceeds 4 MiB/);
+});

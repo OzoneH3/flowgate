@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { reviewedScope, previewSeconds } = require('../dist/test/editor-presentation.cjs');
+const { reviewedScope, previewSeconds, ruleErrorText } = require('../dist/test/editor-presentation.cjs');
 const { policyLabel } = require('../dist/test/policy.cjs');
 test('reviewed structured scope preserves direction, protocol and any endpoints', () => {
   const rule = {
@@ -56,4 +56,12 @@ test('concise configured labels do not infer default or enforcement', () => {
     ['uniform', 'Block'],
   ])
     assert.equal(policyLabel({ configured, action: 'block', rules: [{}, {}] }), label);
+});
+
+test('rule previews explain legacy capacity and storage errors without IPC wrapping', () => {
+  const wrapped = (text) => new Error("Error invoking remote method 'rule:preview': Error: " + text);
+  assert.match(ruleErrorText(wrapped('rule capacity reached')), /^This daemon has reached its saved rule limit/);
+  assert.match(ruleErrorText(wrapped('saved rules exceed the 4 MiB storage budget')), /^This change would exceed the 4 MiB/);
+  assert.equal(ruleErrorText(wrapped('Endpoint preview capacity reached')), 'Endpoint preview capacity reached');
+  assert.equal(ruleErrorText(wrapped('policy_conflict: scope changed')), 'policy_conflict: scope changed');
 });

@@ -26,7 +26,7 @@ import {
 } from './evaluation-model';
 import type { DecisionLogState } from './decision-log-client';
 import type { LogFilter, LogRecord } from './decision-log';
-import { parsePolicyView, type PolicyView } from './policy';
+import { MAX_RULE_ENTRIES, parsePolicyView, type PolicyView } from './policy';
 // Additive v1 API projection. Backend values are data, never renderer markup.
 export interface Application {
   prefix?: string;
@@ -987,13 +987,13 @@ export function parseReply(raw: unknown, operation?: string): Reply {
         }
       : undefined,
     events: array(r.events, 256).map(event),
-    rules: array(r.rules, 8192)
+    rules: array(r.rules, MAX_RULE_ENTRIES)
       .map(parseRule)
       .sort((a, b) => a.id.localeCompare(b.id)),
     rule_states: r.rule_states
       ? Object.fromEntries(
           Object.entries(object(r.rule_states))
-            .slice(0, 8192)
+            .slice(0, MAX_RULE_ENTRIES)
             .map(([id, value]) => {
               const v = object(value);
               if (

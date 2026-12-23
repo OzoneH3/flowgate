@@ -44,7 +44,7 @@ import {
   type RuleChip,
   endpointWide,
 } from './rule-chip';
-import { reviewedScope, previewSeconds, tcpBlockWarning } from './editor-presentation';
+import { reviewedScope, previewSeconds, tcpBlockWarning, ruleErrorText } from './editor-presentation';
 import { initiationPresentation } from './initiation';
 import { openRule, confirmRuleDelete, confirmAppRuleDelete } from './workflows';
 // Backend capability letting one observed rule cover TCP and UDP (NetLimiter's Blocker cell is
@@ -1561,7 +1561,7 @@ export class ActivityPolicy {
     if (!this.current(p)) return;
     p.phase = 'error';
     p.receipt = undefined;
-    const text = String(e).replace(/^Error: /, '');
+    const text = ruleErrorText(e);
     p.message = /stale_target|unsupported|target_inactive|immutable_target|changed/.test(text)
       ? `${text} Nothing was saved; select the target again to retry.`
       : `${text} Nothing was saved.`;

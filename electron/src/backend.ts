@@ -72,6 +72,9 @@ export function call(
     throw Error('Invalid backend timeout');
   return new Promise((resolve, reject) => {
     const socket = net.createConnection({ path, signal });
+    // These replies can include the complete stored inventory plus rule states,
+    // policy references and activity. Keep the smaller limit on other operations.
+    const maxMiB = ['list', 'policy-view', 'policy-explain'].includes(request.operation) ? 16 : 4;
     let chunks: Buffer[] = [];
     let size = 0;
     let finished = false;
@@ -95,7 +98,7 @@ export function call(
     socket.on('data', (dataChunk) => {
       const chunk = Buffer.isBuffer(dataChunk) ? dataChunk : Buffer.from(dataChunk);
       size += chunk.length;
-      if (size > 4 * 1024 * 1024) return done(Error('Backend response exceeds 4 MiB'));
+      if (size > maxMiB * 1024 * 1024) return done(Error(`Backend response exceeds ${maxMiB} MiB`));
       chunks.push(chunk);
       if (chunk.includes(10)) {
         try {

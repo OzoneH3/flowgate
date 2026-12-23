@@ -26,7 +26,12 @@ const old = makeRule('older-allow', 'allow', 'outgoing', 3389);
 const control = makeRule('different-scope', 'allow', 'outgoing', 3390);
 const temporary = { ...old, id: 'temporary-deny', action: 'block', disabled: true,
   created: iso(start - 10_000), expires: expiry, filter: { ...old.filter, revision: 'previous' } };
-const rules = [ask, old, temporary, control];
+// Keep unrelated saved rules in the inventory through every editor refresh.
+const otherRules = Array.from({ length: 300 }, (_, i) => {
+  const r = makeRule('other-' + i, 'block', 'incoming', 10000 + i);
+  return { ...r, executable: '/fixture/other', filter: { ...r.filter, application: 'other-app' } };
+});
+const rules = [ask, old, temporary, control, ...otherRules];
 const remembered = { ...makeRule('remembered-choice', 'block', 'incoming', 0), disabled: true };
 const scopedIncoming = makeRule('scoped-incoming-control', 'allow', 'incoming', 443);
 let retainedAsk = false;
@@ -172,6 +177,8 @@ try {
   await label(state(ask.id), 'Enabled (stored)');
   await label(state(old.id), 'Enabled (stored)');
   await label(state(temporary.id), 'Disabled');
+  await label(state('other-299'), 'Enabled (stored)');
+  assert.equal(await page.locator('#ruleRows tr[data-id]').count(), rules.length);
   console.log('Compatibility popup and Rules: Ask / Enabled (stored), older Allow / Enabled (stored), temporary Block / Disabled');
 
   compatibility = false;
