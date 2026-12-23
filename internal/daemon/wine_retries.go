@@ -174,13 +174,10 @@ func (e *Engine) withWineConsentLocked(r policy.Rule) ([]policy.Rule, policy.Rul
 			}
 			r.ID, r.Created, r.Version = old.ID, old.Created, old.Version+1
 			next[i] = r
-			return next, r, nil
+			return next, r, e.checkRuleBudgetLocked(r)
 		}
 	}
-	if len(next) >= 256 {
-		return nil, r, mutationError("capacity", "Rule capacity reached")
-	}
-	return append(next, r), r, nil
+	return append(next, r), r, e.checkRuleBudgetLocked(r)
 }
 
 // rememberWineRetries records consent for fresh, independently verified admissions.

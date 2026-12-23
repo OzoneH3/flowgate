@@ -287,9 +287,6 @@ func (e *Engine) PreviewObservedRule(generation string, target ObservedTarget, d
 			replaces = &RuleVersionRef{old.ID, old.Version}
 		}
 	}
-	if replaces == nil && len(e.rules) >= 256 {
-		return ObservedPreview{}, eligibility, mutationError("limit_exceeded", "Rule capacity reached")
-	}
 	candidate, sentence, err := e.reviewRuleLocked(candidate, now, false)
 	if err != nil {
 		return ObservedPreview{}, eligibility, mutationError("invalid_rule", err.Error())
@@ -419,8 +416,6 @@ func (e *Engine) SaveObservedRule(generation, token string, draft ObservedDraft,
 		if at < 0 {
 			return policy.Rule{}, "", false, mutationError("policy_conflict", "The application rule changed or was removed since preview; refresh")
 		}
-	} else if len(e.rules) >= 256 {
-		return policy.Rule{}, "", false, mutationError("limit_exceeded", "Rule capacity reached")
 	}
 	if p.View.Replaces == nil && candidate.Version == 1 && p.Draft != "" {
 		var d ObservedDraft

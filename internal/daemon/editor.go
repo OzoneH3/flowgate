@@ -182,9 +182,6 @@ func (e *Engine) EditRule(id, eventID string, expected *uint64, candidate policy
 			return policy.Rule{}, "", fmt.Errorf("changed expiry must be in the future; unchanged expired rules remain expired")
 		}
 	} else {
-		if len(e.rules) >= 256 {
-			return policy.Rule{}, "", fmt.Errorf("rule capacity reached")
-		}
 		var found *Event
 		for _, v := range e.events {
 			if v.ID == eventID {
@@ -326,9 +323,6 @@ func (e *Engine) CreateRuleFromBasis(basisID string, candidate policy.Rule, uid 
 	}
 	now := e.Now()
 	e.expire(now)
-	if len(e.rules) >= 256 {
-		return policy.Rule{}, "", fmt.Errorf("rule capacity reached")
-	}
 	var basis *policy.Rule
 	for i := range e.rules {
 		if e.rules[i].ID == basisID {
@@ -413,6 +407,9 @@ func (e *Engine) reviewRuleLocked(candidate policy.Rule, now time.Time, expiryUn
 	}
 	candidate.Filter = canonicalFilter(candidate.Filter)
 	if err := candidate.Validate(); err != nil {
+		return policy.Rule{}, "", err
+	}
+	if err := e.checkRuleBudgetLocked(candidate); err != nil {
 		return policy.Rule{}, "", err
 	}
 	if other := duplicate(e.rules, candidate, now); other != "" {

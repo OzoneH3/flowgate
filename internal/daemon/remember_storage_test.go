@@ -1,12 +1,12 @@
 package daemon
 
 import (
-	"errors"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"flowgate/internal/store"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -198,17 +198,25 @@ func TestRepeatedTemporaryRememberReusesOneSlotAcrossReloads(t *testing.T) {
 	permanent := RememberOptions{Fields: &RememberFields{}}
 	for _, action := range []string{"allow", "block"} {
 		p, err := e.PreviewDecision(e.Generation, v.ID, action, "persistent", "any", e.Zones.Revision, 1000, false, permanent)
-		var refusal *RuleMutationError
-		if !errors.As(err, &refusal) || refusal.Code != "capacity" || p.Token != "" || len(e.Rules(1000, false)) != 256 {
-			t.Fatalf("new permanent choice must refuse at preview when full: %v", err)
+		if err != nil || p.Token == "" || len(e.Rules(1000, false)) != 256 {
+			t.Fatalf("preview at the former limit: %v", err)
 		}
-		if got := e.ruleLocked(ask.ID); got == nil || *got != ask {
-			t.Fatalf("refusal changed the original Ask: %+v", got)
+		if action == "block" {
+			if _, _, _, err := e.DecideReviewed(e.Generation, v.ID, action, "persistent", "any", e.Zones.Revision, p.Token, 1000, false, permanent); err != nil {
+				t.Fatal(err)
+			}
 		}
+	}
+	stored, err := db.Load()
+	if err != nil || len(stored) != 257 {
+		t.Fatalf("persistent rule beyond former limit: %d %v", len(stored), err)
+	}
+	if got := e.ruleLocked(ask.ID); got == nil || *got != ask {
+		t.Fatalf("changed the original Ask: %+v", got)
 	}
 }
 
-func TestRememberReplacesOrdinaryRuleAtCapacity(t *testing.T) {
+func TestRememberReplacesOrdinaryRuleAtLegacyLimit(t *testing.T) {
 	for _, status := range []string{"expired", "disabled"} {
 		t.Run(status, func(t *testing.T) {
 			e, flow, old, now, db := rememberStorageFixture(t, "user:replace")
@@ -237,7 +245,7 @@ func TestRememberReplacesOrdinaryRuleAtCapacity(t *testing.T) {
 			}
 			_, saved, replay, err := e.DecideReviewed(e.Generation, v.ID, p.Action, p.Scope, "any", e.Zones.Revision, p.Token, 1000, false, appOnly())
 			if err != nil || replay || saved.ID != old.ID || saved.Version != old.Version+1 || saved.Action != "allow" || saved.Disabled || !saved.Expires.IsZero() {
-				t.Fatalf("replacement failed at full inventory: %+v %v", saved, err)
+				t.Fatalf("replacement failed at legacy limit: %+v %v", saved, err)
 			}
 			reloaded, err := db.Load()
 			if err != nil || len(reloaded) != 256 {
@@ -257,7 +265,7 @@ func TestRememberReplacesOrdinaryRuleAtCapacity(t *testing.T) {
 }
 
 func TestRememberRechecksInventoryAfterPreview(t *testing.T) {
-	for _, change := range []string{"last slot filled", "replacement changed", "replacement removed"} {
+	for _, change := range []string{"storage filled", "replacement changed", "replacement removed"} {
 		t.Run(change, func(t *testing.T) {
 			e, flow, old, _, db := rememberStorageFixture(t, "user:reviewed")
 			old.Action, old.Disabled = "block", true
@@ -267,7 +275,7 @@ func TestRememberRechecksInventoryAfterPreview(t *testing.T) {
 				r.ID, r.Filter.RemotePort = fmt.Sprintf("other-%03d", i), uint16(10000+i)
 				rules = append(rules, r)
 			}
-			if change != "last slot filled" {
+			if change != "storage filled" {
 				rules = append(rules, old)
 			}
 			if err := e.SetRules(rules); err != nil {
@@ -280,10 +288,29 @@ func TestRememberRechecksInventoryAfterPreview(t *testing.T) {
 			}
 			want := "policy_conflict"
 			switch change {
-			case "last slot filled":
+			case "storage filled":
 				want = "capacity"
-				old.ID, old.Filter.RemotePort = "last", 9091
-				rules = append(rules, old)
+				// Add unrelated documents until less than one rule fits.
+				used, err := policy.InventoryBytes(rules)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i := 0; ; i++ {
+					r := old
+					r.ID, r.Filter.RemotePort = fmt.Sprintf("large-%04d", i), uint16(20000+i)
+					r.Executable = "/"
+					doc, err := policy.RuleDocument(r)
+					if err != nil {
+						t.Fatal(err)
+					}
+					room := policy.MaxInventoryBytes - used - len(doc)
+					if room < 0 {
+						break
+					}
+					r.Executable += strings.Repeat("z", min(4095, room))
+					used += len(doc) + len(r.Executable) - 1
+					rules = append(rules, r)
+				}
 			case "replacement changed":
 				rules[255].Version++
 			case "replacement removed":
@@ -311,5 +338,49 @@ func TestRememberRechecksInventoryAfterPreview(t *testing.T) {
 				t.Fatal("a refused save decided the held request", err, receipt.State)
 			}
 		})
+	}
+}
+
+func TestNewAllowFromEventAndSavedBasisBeyondLegacyLimit(t *testing.T) {
+	e, flow, seed, _, db := rememberStorageFixture(t, "basis")
+	rules := make([]policy.Rule, 256)
+	for i := range rules {
+		rules[i] = seed
+		rules[i].ID = fmt.Sprintf("basis-%03d", i)
+		rules[i].Filter.RemotePort = uint16(10000 + i)
+	}
+	if err := db.Replace(rules); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.SetRules(rules); err != nil {
+		t.Fatal(err)
+	}
+	v := e.Observe(flow, "udp")
+	if v.RememberedFilter == nil {
+		t.Fatal("expected a pending decision")
+	}
+	candidate := policy.Rule{Priority: 100, Action: "allow", Filter: *v.RememberedFilter}
+	for _, commit := range []bool{false, true} {
+		if _, _, err := e.EditRule("", v.ID, nil, candidate, 1000, false, commit); err != nil {
+			t.Fatalf("event commit=%t: %v", commit, err)
+		}
+	}
+	candidate.Filter.Direction = "outgoing"
+	for _, commit := range []bool{false, true} {
+		if _, _, err := e.CreateRuleFromBasis(rules[0].ID, candidate, 1000, false, commit); err != nil {
+			t.Fatalf("basis commit=%t: %v", commit, err)
+		}
+	}
+	stored, err := db.Load()
+	if err != nil || len(stored) != 258 {
+		t.Fatalf("saved %d rules: %v", len(stored), err)
+	}
+	if err := e.SetRules(stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rules {
+		if got := e.ruleLocked(r.ID); got == nil || *got != r {
+			t.Fatalf("earlier rule changed: %s", r.ID)
+		}
 	}
 }

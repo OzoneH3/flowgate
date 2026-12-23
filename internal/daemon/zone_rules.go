@@ -76,8 +76,8 @@ func (e *Engine) PreviewZoneRule(generation, revision string, target ZoneTarget,
 			own++
 		}
 	}
-	if len(e.zonePreviews) >= 256 || own >= 16 || len(e.rules) >= 256 {
-		return ZonePreview{}, mutationError("limit_exceeded", "Rule/preview capacity reached")
+	if len(e.zonePreviews) >= 256 || own >= 16 {
+		return ZonePreview{}, mutationError("limit_exceeded", "Zone preview capacity reached")
 	}
 	r := policy.Rule{ID: "user:" + randomID(), Version: 1, Created: now, Schema: 4, Priority: 100, Action: d.Action, Disabled: d.Disabled, Expires: *d.Expires, Filter: policy.Filter{AllPrograms: true, AllUIDs: target.Scope == "machine", UID: uid, NetworkZone: target.Zone, Direction: d.Direction, Protocol: d.Protocol, RemoteAddress: d.RemoteAddress, LocalPort: *d.LocalPort, RemotePort: *d.RemotePort}}
 	if r.Filter.AllUIDs {
@@ -119,9 +119,6 @@ func (e *Engine) SaveZoneRule(generation, revision, token string, target ZoneTar
 			}
 		}
 		return policy.Rule{}, "", false, mutationError("replay_conflict", "Previously created rule changed/deleted; inspect inventory")
-	}
-	if len(e.rules) >= 256 {
-		return policy.Rule{}, "", false, mutationError("limit_exceeded", "Rule capacity reached")
 	}
 	_, sentence, err := e.reviewRuleLocked(p.View.Rule, now, false)
 	if err != nil {

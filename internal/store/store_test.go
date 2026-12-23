@@ -1,10 +1,14 @@
 package store
 
 import (
+	"errors"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,4 +91,51 @@ func TestAuthoritativeWriterExclusive(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.Close()
+}
+
+func TestLargerInventoryReloadRollbackAndArchive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rules.db")
+	s, err := OpenExclusive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	rules := make([]policy.Rule, 1200)
+	for i := range rules {
+		rules[i] = policy.Rule{Schema: 2, ID: fmt.Sprintf("test-%04d", i), Version: 1, Action: "block",
+			Created: now.Add(-2 * expiryArchiveGrace), Expires: now.Add(-expiryArchiveGrace),
+			Filter: policy.Filter{Application: "app", Revision: "rev", UID: 1000, Direction: "outgoing",
+				Protocol: "tcp", RemoteAddress: "*", RemotePort: uint16(i + 1)}}
+	}
+	if err := s.Replace(rules); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ReadRules(path); err != nil || !slices.Equal(got, rules) {
+		t.Fatalf("boot read: %d rules, %v", len(got), err)
+	}
+	s, err = OpenExclusive(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	oversized := slices.Clone(rules)
+	for i := range oversized {
+		oversized[i].Executable = "/" + strings.Repeat("x", 4095)
+	}
+	if err := s.Replace(oversized); !errors.Is(err, policy.ErrInventorySize) {
+		t.Fatalf("expected size refusal, got %v", err)
+	}
+	if got, err := s.Load(); err != nil || !slices.Equal(got, rules) {
+		t.Fatalf("rollback: %d rules, %v", len(got), err)
+	}
+	if kept, err := s.loadCurrent(now, func(string, string, string, uint32) bool { return false }); err != nil || len(kept) != 0 {
+		t.Fatalf("archive: %d remaining, %v", len(kept), err)
+	}
+	var count int
+	if err := s.db.QueryRow("SELECT count(*) FROM archived_rules").Scan(&count); err != nil || count != len(rules) {
+		t.Fatal("incomplete recovery batch", count, err)
+	}
 }

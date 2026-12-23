@@ -96,19 +96,24 @@ func (s *Store) Close() error {
 	return err
 }
 func (s *Store) Load() ([]policy.Rule, error) {
-	rows, err := s.db.Query("SELECT id, document FROM rules ORDER BY id LIMIT 257")
+	rows, err := s.db.Query("SELECT id, document FROM rules ORDER BY id")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []policy.Rule{}
+	total := 0
 	for rows.Next() {
 		var id, doc string
 		if err = rows.Scan(&id, &doc); err != nil {
 			return nil, err
 		}
-		if len(doc) > 16384 {
+		if len(doc) > policy.MaxRuleBytes {
 			return nil, fmt.Errorf("oversized stored rule")
+		}
+		total += len(doc)
+		if total > policy.MaxInventoryBytes {
+			return nil, policy.ErrInventorySize
 		}
 		var r policy.Rule
 		decoder := json.NewDecoder(strings.NewReader(doc))
@@ -129,18 +134,12 @@ func (s *Store) Load() ([]policy.Rule, error) {
 		}
 		out = append(out, r)
 	}
-	if len(out) > 256 {
-		return nil, fmt.Errorf("too many stored rules")
-	}
 	return out, rows.Err()
 }
 
-// Replace commits the complete small rule set atomically, before a verdict may
+// Replace commits the complete rule set atomically, before a verdict may
 // depend on it. A failed transaction leaves both policy and disk unchanged.
 func (s *Store) Replace(rules []policy.Rule) error {
-	if len(rules) > 256 {
-		return fmt.Errorf("too many rules")
-	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -149,18 +148,28 @@ func (s *Store) Replace(rules []policy.Rule) error {
 	if _, err = tx.Exec("DELETE FROM rules"); err != nil {
 		return err
 	}
+	insert, err := tx.Prepare("INSERT INTO rules VALUES(?,?)")
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	total := 0
 	for _, r := range rules {
 		if err = r.Validate(); err != nil {
 			return err
 		}
-		b, err := json.Marshal(r)
+		b, err := policy.RuleDocument(r)
 		if err != nil {
 			return err
 		}
-		if len(b) > 16384 || r.Created.IsZero() {
+		total += len(b)
+		if total > policy.MaxInventoryBytes {
+			return policy.ErrInventorySize
+		}
+		if r.Created.IsZero() {
 			return fmt.Errorf("invalid stored rule")
 		}
-		if _, err = tx.Exec("INSERT INTO rules VALUES(?,?)", r.ID, string(b)); err != nil {
+		if _, err = insert.Exec(r.ID, string(b)); err != nil {
 			return err
 		}
 	}

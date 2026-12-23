@@ -431,10 +431,10 @@ func TestPolicyMetadataFailureDoesNotChangeSnapshot(t *testing.T) {
 func TestPolicyMetadataBounds(t *testing.T) {
 	e, _, _, _ := summaryFixture(t)
 	r := policy.Rule{ID: strings.Repeat("x", 260*1024), Action: "block", Filter: policy.Filter{Application: "app", Revision: "rev", UID: 1000, Direction: "incoming", Protocol: "tcp"}}
-	if err := e.SetRules([]policy.Rule{r}); err != nil {
-		t.Fatal(err)
+	if err := e.SetRules([]policy.Rule{r}); err == nil {
+		t.Fatal("oversized document admitted to active policy")
 	}
-	if _, err := e.PolicyView(e.Generation, "", 1000, false, nil); err == nil {
+	if err := boundedPolicyResponse(strings.Repeat("x", 3*policy.MaxInventoryBytes)); err == nil {
 		t.Fatal("unbounded policy metadata accepted")
 	}
 	if _, err := e.PolicyExplain(e.Generation, "", []string{"x", "x"}, 1000, false, nil); err == nil {

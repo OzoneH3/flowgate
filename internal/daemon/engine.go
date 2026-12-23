@@ -226,6 +226,7 @@ type Engine struct {
 	mu                 sync.Mutex
 	events             map[string]*Event
 	rules              []policy.Rule
+	ruleBytes          int
 	Resolve            func(identity.Flow) identity.Attribution
 	// TryResolve, when set, reports false instead of waiting for a busy runtime census.
 	TryResolve func(identity.Flow) (identity.Attribution, bool)
@@ -971,9 +972,6 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 	return Event{}, fmt.Errorf("unknown or expired request")
 }
 func (e *Engine) SetRules(rules []policy.Rule) error {
-	if len(rules) > 256 {
-		return fmt.Errorf("too many rules")
-	}
 	seen := map[string]bool{}
 	for _, r := range rules {
 		if err := r.Validate(); err != nil {
@@ -999,6 +997,10 @@ func (e *Engine) SetRules(rules []policy.Rule) error {
 		}
 		rules[i] = next
 	}
+	size, err := policy.InventoryBytes(rules)
+	if err != nil {
+		return err
+	}
 	if err := e.revokeSocketGrantsLocked(); err != nil {
 		return err
 	}
@@ -1008,6 +1010,7 @@ func (e *Engine) SetRules(rules []policy.Rule) error {
 		}
 	}
 	e.rules = rules
+	e.ruleBytes = size
 	e.pruneHandlesLocked()
 	e.resetCachedLocked("policy replaced")
 	// Wholesale replacement (startup load) also drops explicit Once/lease
@@ -1221,6 +1224,11 @@ func (e *Engine) timedChangeRule(generation, id, action string, expected *uint64
 	}
 	if changed.ID == "" {
 		return policy.Rule{}, mutationError("not_found", "rule no longer exists; reload authoritative state")
+	}
+	if action != "delete" {
+		if err := e.checkRuleBudgetLocked(changed); err != nil {
+			return policy.Rule{}, err
+		}
 	}
 	if err := e.reconcileSocketPolicyLocked(next); err != nil {
 		return policy.Rule{}, err

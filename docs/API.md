@@ -126,10 +126,23 @@ the competing reviews of the same filter. Each operation separately keeps
 up to 256 completed tokens for up to five minutes. The oldest completed
 receipts can be evicted first. A decision still settling counts as open.
 
-At 256 stored rules a new rule needs a free slot. An exact reviewed
-replacement can still update the existing ID in place. Save rechecks the
-version and scope. Preserving an Ask by adding a separate rule needs a slot
-unless a suitable temporary rule can be reused.
+The daemon budgets saved rules by the size of their JSON documents. Each
+document may use up to 16 KiB and all documents together may use up to
+4 MiB, including disabled and retained expired rules. This preserves the
+previous worst-case storage budget while allowing more than 256 rules.
+An exact reviewed replacement counts only the updated document. Save
+rechecks version and scope. A failed transaction leaves the previous
+inventory intact. The daemon never evicts rules to make space for a save.
+
+Clients reading larger inventories should allow for target states and
+other metadata in addition to the stored documents. Electron accepts
+up to 16 MiB for `list`, `policy-view` and `policy-explain`. Policy
+explanations themselves are bounded to 12 MiB. The limits on pending
+requests, open reviews and individual mutation batches are independent.
+
+Older daemons refuse to load databases containing more than 256 rules.
+Keep a backup before upgrading and use a compatible daemon for recovery
+once the inventory crosses that threshold.
 
 ## Process targets
 

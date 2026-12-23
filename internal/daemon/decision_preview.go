@@ -412,8 +412,8 @@ func (e *Engine) previewDecision(generation, id, action, scope, zone, revision s
 // version change can reuse a slot. Preserve the order of every other rule.
 func (e *Engine) rememberedRulesLocked(r policy.Rule, replace *RuleVersionRef, app identity.Application) ([]policy.Rule, error) {
 	if replace == nil {
-		if len(e.rules) >= 256 {
-			return nil, mutationError("capacity", "Rule capacity reached")
+		if err := e.checkRuleBudgetLocked(r); err != nil {
+			return nil, err
 		}
 		return append(append([]policy.Rule{}, e.rules...), r), nil
 	}
@@ -422,7 +422,7 @@ func (e *Engine) rememberedRulesLocked(r policy.Rule, replace *RuleVersionRef, a
 			canonicalRuleFilter(old, app) == canonicalRuleFilter(r, app) {
 			next := append([]policy.Rule{}, e.rules...)
 			next[i] = r
-			return next, nil
+			return next, e.checkRuleBudgetLocked(r)
 		}
 	}
 	return nil, mutationError("policy_conflict", "The remembered rule changed since review; review again")

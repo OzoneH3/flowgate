@@ -92,8 +92,8 @@ func (e *Engine) PreviewEndpointRule(generation string, d EndpointDraft, uid uin
 			own++
 		}
 	}
-	if len(e.endpointPreviews) >= 256 || own >= 16 || len(e.rules) >= 256 {
-		return EndpointPreview{}, mutationError("limit_exceeded", "Endpoint preview/rule capacity reached")
+	if len(e.endpointPreviews) >= 256 || own >= 16 {
+		return EndpointPreview{}, mutationError("limit_exceeded", "Endpoint preview capacity reached")
 	}
 	for _, r := range e.rules {
 		if r.NetworkEndpoint && r.Filter.RemoteAddress == d.RemoteAddress && r.Filter.RemotePort == d.RemotePort {
@@ -103,6 +103,9 @@ func (e *Engine) PreviewEndpointRule(generation string, d EndpointDraft, uid uin
 	r := policy.Rule{NetworkEndpoint: true, Schema: policy.NetworkEndpointSchema, ID: "endpoint:" + randomID(), Version: 1, Created: now, Priority: 100, Action: d.Action, Expires: *d.Expires, Filter: policy.Filter{AllPrograms: true, AllUIDs: true, Direction: "outgoing", Protocol: "tcp", RemoteAddress: d.RemoteAddress, RemotePort: d.RemotePort}}
 	if err := r.Validate(); err != nil {
 		return EndpointPreview{}, mutationError("invalid_rule", err.Error())
+	}
+	if err := e.checkRuleBudgetLocked(r); err != nil {
+		return EndpointPreview{}, err
 	}
 	c, _ := coverage(e.Mode, "outgoing", h)
 	v := EndpointPreview{randomID(), now.Add(30 * time.Second), r, endpointSentence(r), c}
@@ -147,8 +150,8 @@ func (e *Engine) SaveEndpointRule(generation, token string, d EndpointDraft, uid
 	if e.endpointPolicyLocked() != p.Policy {
 		return fail(mutationError("policy_conflict", "Configured policy changed; obtain a new endpoint preview"))
 	}
-	if len(e.rules) >= 256 {
-		return fail(mutationError("limit_exceeded", "Rule capacity reached"))
+	if err := e.checkRuleBudgetLocked(p.View.Rule); err != nil {
+		return fail(err)
 	}
 	if err := p.View.Rule.Validate(); err != nil {
 		return fail(mutationError("invalid_rule", err.Error()))

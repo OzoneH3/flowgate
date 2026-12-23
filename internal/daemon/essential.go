@@ -180,21 +180,10 @@ func (e *Engine) PreviewEssential(gen, operation string, o essential.Options, ui
 			v.Rules = append(v.Rules, r)
 		}
 	}
-	size := len(e.rules)
-	for _, r := range v.Rules {
-		found := false
-		for _, old := range e.rules {
-			if old.ID == r.ID {
-				found = true
-				break
-			}
+	if operation == "apply" {
+		if err := e.checkRuleBudgetLocked(v.Rules...); err != nil {
+			return EssentialPreview{}, err
 		}
-		if !found {
-			size++
-		}
-	}
-	if size > 256 && operation == "apply" {
-		return EssentialPreview{}, mutationError("limit_exceeded", "Rule inventory capacity")
 	}
 	e.essentialPreviews[v.Token] = &essentialPreview{View: v, Inventory: essential.Hash(e.rules), UID: uid, Until: v.ExpiresAt}
 	return v, nil

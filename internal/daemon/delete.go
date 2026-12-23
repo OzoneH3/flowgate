@@ -140,6 +140,7 @@ func (e *Engine) deleteRulesLocked(next []policy.Rule) error {
 		return mutationError("persistence_failed", fmt.Sprintf("delete transaction failed; old policy retained: %v", err))
 	}
 	e.rules = next
+	e.ruleBytes = 0
 	e.pruneHandlesLocked()
 	// Existing explicit Once/For-a-while answers remain. Pending requests are
 	// re-evaluated asynchronously with fresh identity checks.

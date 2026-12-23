@@ -315,7 +315,7 @@ func (e *Engine) snapshotLocked(uid uint32, admin bool, h *EnforcementStatus, ex
 		Admin                                          bool
 		Rules                                          []PolicyRuleRef
 	}{e.Generation, e.Mode, state, profile, e.Zones.Revision, uid, admin, refs})
-	if len(encoded) > 256*1024 {
+	if len(encoded) > 2*policy.MaxInventoryBytes {
 		return PolicySnapshot{}, nil, mutationError("limit_exceeded", "Policy metadata exceeds bounded explanation size")
 	}
 	sum := sha256.Sum256(encoded)
@@ -519,8 +519,8 @@ func boundedPolicyResponse(v any) error {
 	if err != nil {
 		return err
 	}
-	if len(b) > 2*1024*1024 {
-		return fmt.Errorf("explanation response exceeds 2 MiB")
+	if len(b) > 3*policy.MaxInventoryBytes {
+		return fmt.Errorf("explanation response exceeds 12 MiB")
 	}
 	return nil
 }

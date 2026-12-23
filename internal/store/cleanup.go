@@ -102,9 +102,9 @@ func (s *Store) loadCurrent(now time.Time, obsolete func(string, string, string,
 			return nil, err
 		}
 	}
-	// Preserve at least the latest complete startup batch (at most 256
-	// rules, 16 KiB each). Older recovery history is bounded to 512 entries.
-	pruned, err := tx.Exec("DELETE FROM archived_rules WHERE id NOT IN (SELECT id FROM archived_rules ORDER BY id DESC LIMIT 512)")
+	// Never prune part of the batch just archived. A large startup batch
+	// can exceed the normal 512-entry recovery history.
+	pruned, err := tx.Exec("DELETE FROM archived_rules WHERE id NOT IN (SELECT id FROM archived_rules ORDER BY id DESC LIMIT ?)", max(512, len(archived)))
 	if err != nil {
 		return nil, err
 	}

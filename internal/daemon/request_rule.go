@@ -417,9 +417,6 @@ func (e *Engine) PreviewRequestRule(generation, id, action, scope, zone, revisio
 			break
 		}
 	}
-	if replaces == nil && len(e.rules) >= 256 {
-		return RequestRulePreview{}, mutationError("capacity", "Rule capacity reached")
-	}
 	rule, sentence, err := e.reviewRuleLocked(rule, now, false)
 	if err != nil {
 		return RequestRulePreview{}, mutationError("invalid_rule", err.Error())
@@ -514,9 +511,6 @@ func (e *Engine) saveRequestRuleLocked(generation, token, id, action, scope, zon
 	}
 	if v.Replaces != nil && at < 0 {
 		return policy.Rule{}, "", false, mutationError("policy_conflict", "The existing rule changed or was removed since review; review again")
-	}
-	if v.Replaces == nil && len(e.rules) >= 256 {
-		return policy.Rule{}, "", false, mutationError("capacity", "Rule capacity reached")
 	}
 	if !candidate.Expires.IsZero() && !now.Before(candidate.Expires) {
 		return policy.Rule{}, "", false, mutationError("preview_expired", "Reviewed rule expiry elapsed")

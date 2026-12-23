@@ -15,8 +15,8 @@ func appPolicyDraft(direction, action string) ObservedDraft {
 	return ObservedDraft{Direction: direction, Protocol: "*", Action: action, RemoteAddress: "*", LocalPort: &zero, RemotePort: &zero, Expires: &expiry, ApplicationPolicy: true}
 }
 
-func TestApplicationSetterRuleCapacity(t *testing.T) {
-	for _, count := range []int{255, 256} {
+func TestApplicationSetterBeyondLegacyRuleLimit(t *testing.T) {
+	for _, count := range []int{255, 256, 1024} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			a, _, _, _ := observedAPI(t)
 			old := requirePreview(t, a, appPolicyDraft("outgoing", "allow")).Rule
@@ -60,23 +60,34 @@ func TestApplicationSetterRuleCapacity(t *testing.T) {
 				}
 			}
 
-			// A new direction needs a slot. Saving it must also prevent
-			// another previously reviewed creation from exceeding the limit.
-			in := appPolicyDraft("incoming", "allow")
-			scoped := observedDraft("incoming")
-			if count == 255 {
-				pending := requirePreview(t, a, scoped)
-				create := requirePreview(t, a, in)
-				if r := callResponse(a.path, saveRequest(a, create, in)); create.Replaces != nil || r.Error != "" || r.SavedRule == nil {
-					t.Fatalf("last slot: %+v", r)
+			// A new direction and a separately reviewed scoped rule can cross
+			// the former ceiling without overwriting the earlier entries.
+			for _, draft := range []ObservedDraft{appPolicyDraft("incoming", "allow"), observedDraft("incoming")} {
+				create := requirePreview(t, a, draft)
+				r := callResponse(a.path, saveRequest(a, create, draft))
+				if create.Replaces != nil || r.Error != "" || r.SavedRule == nil {
+					t.Fatalf("new rule: %s", r.Error)
 				}
-				assertCode(t, callResponse(a.path, saveRequest(a, pending, scoped)), "limit_exceeded")
-			} else {
-				assertCode(t, callResponse(a.path, previewRequest(a, in)), "limit_exceeded")
+				expected[r.SavedRule.ID] = *r.SavedRule
 			}
-			assertCode(t, callResponse(a.path, previewRequest(a, scoped)), "limit_exceeded")
-			if got, err := a.s.Load(); err != nil || len(got) != 256 {
+			got, err := a.s.Load()
+			if err != nil || len(got) != count+2 {
 				t.Fatalf("final inventory: %d rules, %v", len(got), err)
+			}
+			for _, r := range got {
+				if r != expected[r.ID] {
+					t.Fatalf("unexpected stored rule: %+v", r)
+				}
+			}
+			if err := a.e.SetRules(got); err != nil {
+				t.Fatal(err)
+			}
+			view, err := a.e.PolicyView(a.e.Generation, "", uint32(os.Getuid()), true, nil)
+			if err != nil || len(view.RuleEligibility) != len(got) {
+				t.Fatalf("policy metadata for %d rules: %d, %v", len(got), len(view.RuleEligibility), err)
+			}
+			if err := boundedPolicyResponse(view); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
