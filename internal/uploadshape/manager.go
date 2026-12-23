@@ -307,6 +307,7 @@ type transport interface {
 	Close() error
 }
 type hint struct {
+	nominated   uint64 // configuration at enqueue, never ownership evidence
 	flow        identity.Flow
 	app, cookie string
 	wine        *wineProof
@@ -324,6 +325,7 @@ type Manager struct {
 	wake            chan struct{}
 	done            chan struct{}
 	hints           chan hint
+	coalesce        bool
 	pending         map[string]bool
 	boundCookies    map[string]bool
 	start           func() (transport, error)
@@ -386,6 +388,7 @@ func (m *Manager) Resume() {
 }
 func newManager(o Options) *Manager {
 	m := &Manager{opts: o, wake: make(chan struct{}, 1), hints: make(chan hint, 4*identity.MaxShapingBatch), pending: map[string]bool{}, sockets: func() ([]identity.Socket, error) { return identity.ShapingCandidates(DiscoveryCapacity, nil) }, resolve: identity.Resolve, resolveBatch: identity.ResolveBatch, priorityHints: nativePriorityHints}
+	m.coalesce = !o.HostTrial && os.Getenv("FLOWGATE_EXPERIMENTAL_SHAPING_QUEUE") == "1"
 	mode := "isolated"
 	if o.HostTrial {
 		mode = "host-trial"
@@ -748,7 +751,7 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 		return
 	}
 	select {
-	case m.hints <- hint{flow: f, app: app, cookie: cookie, wine: proof}:
+	case m.hints <- hint{nominated: m.snap.Version, flow: f, app: app, cookie: cookie, wine: proof}:
 		if proof != nil {
 			m.snap.Discovery.WineDecisionQueued++
 		}
@@ -882,7 +885,7 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 	var nextWine time.Time
 	var renewals []Binding
 	var cursor renewalCursor
-	fair := os.Getenv("FLOWGATE_EXPERIMENTAL_SHAPING_QUEUE") == "1"
+	fair := m.coalesce
 	var windows wineDiscovery
 	defer tick.Stop()
 	var t transport
@@ -1376,7 +1379,11 @@ func (m *Manager) publishOffers(t transport, h hint, version uint64, width int, 
 			}
 		}
 		if scaled {
-			m.bindGroup(t, group, version, width)
+			requests := group
+			if m.coalesce && len(bound) > 0 {
+				requests = m.filterPublished(group, version, bound)
+			}
+			m.bindGroup(t, requests, version, width)
 		} else if !bound[h.cookie] {
 			m.bind(t, h, version)
 		}
