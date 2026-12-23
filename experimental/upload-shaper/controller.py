@@ -369,7 +369,7 @@ class KernelWorker:
             words = list(map(str, request))
             if any(not re.fullmatch(r'[A-Za-z0-9_./:-]+', w) for w in words):
                 raise RuntimeError('invalid kernel worker argument')
-            if len(requests) > 1 and words[0] not in ('exists', 'bind'):
+            if len(requests) > 1 and words[0] not in ('exists', 'bind', 'retarget'):
                 raise RuntimeError('unsupported worker group')
             frame = (' '.join(words) + '\n').encode()
             if len(frame) >= (65536 if words[0] == 'prove' else 1024):
@@ -838,6 +838,13 @@ class Controller:
             self.direct_links = self.supports_link_reader()
             self.applying = False
             self.last_tick = 0.0
+            self.retarget = False
+            if (os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_RETARGET') == '1'
+                    and not getattr(args, 'host_trial', False)):
+                try:
+                    self.retarget = self.k('retarget-version').strip() == 'retarget-v1'
+                except RuntimeError:
+                    pass  # Older helper. Never switch modes during a live edit.
             if (os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_ITERATOR') == '1'
                     and not getattr(args, 'host_trial', False)):
                 self.proof_worker = self.start_proof_worker(iterator=True)
@@ -939,7 +946,7 @@ class Controller:
                 self.tcx = False
 
     def k(self, op, *args):
-        if op not in ('tcx-start', 'tcx-check', 'tcx-stop', 'ids', 'beat', 'health', 'stats', 'bind', 'bind-until', 'del'):
+        if op not in ('tcx-start', 'tcx-check', 'tcx-stop', 'ids', 'beat', 'health', 'stats', 'bind', 'bind-until', 'retarget', 'del'):
             return self.call(self.base / 'kernel', op, self.pin, *args)
         if getattr(self, 'kernel_worker', None) is None:
             self.kernel_worker = KernelWorker([str(self.base / 'kernel'), 'serve'])
@@ -1840,7 +1847,10 @@ class Controller:
                     if b['app'] != app: continue
                     ids = list(self.class_ids(app, b.get('zone', '')))
                     ids[0 if d == 'ul' else 1] = '0'
-                    self.publish_binding(cookie, b, ids)
+                    if getattr(self, 'retarget', False):
+                        self.k('retarget', cookie, *ids)
+                    else:
+                        self.publish_binding(cookie, b, ids)
                 dev, root = self.direction_device(d)
                 state = self.class_state[d]
                 if d in previous:
@@ -1877,13 +1887,32 @@ class Controller:
                 self.apps[app].pop('transition_dirs', None)
                 self.apps[app]['ul'] = self.class_state['ul'].get(self.apps[app]['minor'])
                 self.apps[app]['dl'] = self.class_state['dl'].get(self.apps[app]['minor'])
-            for c, bnd in list(self.bindings.items()):
-                self.refresh_during_apply()
-                if c not in self.bindings:
-                    continue
-                self.publish_binding(c, bnd, self.class_ids(bnd['app'], bnd.get('zone', '')))
+            self.update_class_ids()
         finally:
             self.applying = False
+
+    def update_class_ids(self):
+        if not getattr(self, 'retarget', False):
+            for c, bnd in list(self.bindings.items()):
+                self.refresh_during_apply()
+                if c in self.bindings:
+                    self.publish_binding(c, bnd, self.class_ids(bnd['app'], bnd.get('zone', '')))
+            return
+
+        # Do not cache previous targets. A maintenance pass during a zone
+        # conversion can temporarily publish zero in one direction. Resolve
+        # membership after each refresh and compare against the real map.
+        cookies = list(self.bindings)
+        for offset in range(0, len(cookies), 64):
+            self.refresh_during_apply()
+            changes = []
+            for cookie in cookies[offset:offset+64]:
+                b = self.bindings.get(cookie)
+                if b is not None:
+                    ids = self.class_ids(b['app'], b.get('zone', ''))
+                    changes.append(('retarget', self.pin, cookie, *ids))
+            if changes and self.kernel_worker.exchange(changes) != [''] * len(changes):
+                raise RuntimeError('incomplete class change group')
 
     def quiesce(self):
         # The shared heartbeat gates both directions, including budgets.
@@ -2460,6 +2489,7 @@ class Controller:
         return {'status': state, 'coverage': 'observed socket bindings on selected interface only',
                 'verified_age_ms': verified_age_ms, 'verification': verification,
                 'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'upload_deferred': getattr(self, 'defer_upload', False), 'direct_link_queries': getattr(self, 'direct_links', False),
+                'retarget': getattr(self, 'retarget', False),
                 'native_proof_source': getattr(self, 'proof_source', ''),
                 'native_proof_tables': getattr(self, 'proof_tables', None),
                 'existence_pass_ms': getattr(self, 'existence_pass_ms', None),

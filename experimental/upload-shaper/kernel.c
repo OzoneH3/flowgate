@@ -59,6 +59,10 @@ static int dispatch(int argc, char **argv) {
     return 2;
   const char *op = argv[1], *pin = argv[2];
   uint32_t z = 0;
+  if (!strcmp(op, "retarget-version") && argc == 3) {
+    puts("retarget-v1");
+    return 0;
+  }
   if (!strcmp(op, "load")) {
     if (argc != 4)
       return 2;
@@ -247,6 +251,30 @@ static int dispatch(int argc, char **argv) {
   if (!strcmp(op, "del")) {
     if (bpf_map_delete_elem(fd, &key) && errno != ENOENT)
       die("delete");
+  } else if (!strcmp(op, "retarget")) {
+    // Only the serial controller writes this private map. A policy edit
+    // neither creates membership nor changes its absolute expiration.
+    if (argc != 6 || strspn(argv[3], "0123456789abcdef") != 16)
+      return 2;
+    uint32_t ids[2];
+    for (int i = 0; i < 2; i++) {
+      const char *s = argv[i+4];
+      if (!*s || strlen(s) > 5 || strspn(s, "0123456789") != strlen(s))
+        return 2;
+      unsigned long id = strtoul(s, NULL, 10);
+      if (id > MAX_APP_MINOR)
+        return 2;
+      ids[i] = id;
+    }
+    struct value v;
+    if (bpf_map_lookup_elem(fd, &key, &v))
+      die("missing binding during class change");
+    if (v.id != ids[0] || v.download != ids[1]) {
+      v.id = ids[0];
+      v.download = ids[1];
+      if (bpf_map_update_elem(fd, &key, &v, BPF_EXIST))
+        die("binding class change");
+    }
   } else if (!strcmp(op, "bind") || !strcmp(op, "bind-until")) {
     bool bounded = !strcmp(op, "bind-until");
     if (argc != (bounded ? 7 : 6))
@@ -385,9 +413,9 @@ int main(int argc, char **argv) {
         return 2;
     } else {
       if (strcmp(op,"ids") && strcmp(op,"beat") && strcmp(op,"health") &&
-          strcmp(op,"stats") && strcmp(op,"bind") && strcmp(op,"bind-until") &&
+          strcmp(op,"stats") && strcmp(op,"retarget") && strcmp(op,"bind") && strcmp(op,"bind-until") &&
           strcmp(op,"del")) return 2;
-      if (count != (!strcmp(op,"bind-until") ? 7 : !strcmp(op,"bind") ? 6 : !strcmp(op,"del") ? 4 : 3))
+      if (count != (!strcmp(op,"bind-until") ? 7 : (!strcmp(op,"bind") || !strcmp(op,"retarget")) ? 6 : !strcmp(op,"del") ? 4 : 3))
         return 2;
       if (dispatch(count,args)) return 2;
     }

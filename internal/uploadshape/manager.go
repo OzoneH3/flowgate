@@ -158,6 +158,7 @@ type KernelStatus struct {
 	BindingCapacity   int                            `json:"binding_capacity,omitempty"`
 	PerAppCapacity    int                            `json:"per_app_capacity,omitempty"`
 	ReservedPerApp    int                            `json:"reserved_per_app,omitempty"`
+	Retarget          bool                           `json:"retarget,omitempty"`
 	NativeProofSource string                         `json:"native_proof_source,omitempty"`
 	NativeProofTables map[string]uint64              `json:"native_proof_tables,omitempty"`
 	ProofBatch        int                            `json:"proof_batch,omitempty"`
