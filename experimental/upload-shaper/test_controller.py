@@ -1068,6 +1068,49 @@ class CompatibilityTests(unittest.TestCase):
                          {'tcp-segmentation-offload':'off','generic-segmentation-offload':'on'})
 
 class DownloadOwnershipTests(unittest.TestCase):
+    def test_full_sparse_tree_inspects_all_parents_and_rejects_overflow(self):
+        c = object.__new__(m1.Controller)
+        c.ifb = 'owned'
+        minor_ids = [m1.BUDGET_MINOR, m1.BYPASS_MINOR, m1.DEFAULT_MINOR, m1.SPARSE_MINOR]
+        minor_ids.extend(range(1, m1.MAX_APPS + 1))
+        classes = [{'class': 'htb', 'handle': f'303:{minor:x}'} for minor in minor_ids]
+        root = [{'kind': 'htb', 'root': True, 'handle': '303:'}]
+        last = classes[-1]['handle']
+        seen = []
+
+        def query(commands):
+            out = []
+            for q in commands:
+                if q[0] == 'class':
+                    out.append(classes)
+                elif q[0] == 'qdisc':
+                    out.append(root)
+                else:
+                    if q[-2] == 'parent':
+                        seen.append(q[-1])
+                    out.append([{'kind': 'matchall'}] if q[-1] == last else [])
+            return out
+        c.query_tc = query
+        got = c.ifb_topology()
+        self.assertEqual(seen, [x['handle'] for x in classes] + ['303:'])
+        self.assertEqual(got['class_filters'], [{'parent': last, 'filters': [{'kind': 'matchall'}]}])
+        self.assertEqual(c.ifb_topology(got), got)
+        c.dev, c.link = 'nic', {}
+        c.ifb_link = lambda: {'ifindex': 42}
+        nic = c.topology()
+        self.assertEqual(nic['class_filters'], got['class_filters'])
+        self.assertEqual(c.topology(nic), nic)
+        with self.assertRaises(RuntimeError):
+            m1.parents_for(classes, [dict(root[0], kind='hfsc')])
+        extra = {'class': 'htb', 'handle': '303:80'}
+        for bad in (classes + [extra], classes[:3] + [extra] + classes[4:],
+                    classes[:-1] + classes[:1], classes[:-1] + [dict(extra, handle='303:fffd')],
+                    classes[:-1] + [dict(extra, handle='404:80')],
+                    classes[:-1] + [dict(extra, **{'class': 'hfsc'})]):
+            with self.assertRaises(RuntimeError):
+                m1.parents_for(bad, root)
+        self.assertEqual(len(m1.parents_for(classes[1:], root)), m1.MAX_APPS + 4)
+
     def test_htb_major_filter_parents_are_inspected_on_nic_and_ifb(self):
         c=object.__new__(m1.Controller);c.dev='nic';c.ifb='owned';c.link={}
         c.ifb_link=lambda: {'ifindex':2}
@@ -1274,6 +1317,29 @@ class TrafficPriorityTests(unittest.TestCase):
             if o[0] == 'tc' and o[1] == 'class' and 'rate' in o and 'bit' in o[o.index('rate') + 1] and 'gbit' not in o[o.index('rate') + 1]:
                 out.append((int(o[o.index('rate') + 1][:-3]), int(o[o.index('ceil') + 1][:-3])))
         return out
+
+    def test_admitted_flat_and_zoned_capacity_fits_both_sparse_trees(self):
+        for count in (16, 4):
+            c = self.fake()
+            c.sparse_upload = True
+            entry = {'rate': 24_000_000, 'download_rate': 24_000_000}
+            if count == 4:
+                entry['zones'] = {'local': dict(entry)}
+            apps = {f'0:app{i}': entry for i in range(count)}
+            policy = dict(upload_budget=200_000_000, download_budget=200_000_000, apps=apps)
+            c.set_policy(policy)
+            for app in apps:
+                c.set_cap(app, 24_000_000, 24_000_000)
+            for d, handle in [('ul', c.handle), ('dl', c.dl_handle)]:
+                minors = set(c.class_state[d]) | {m1.BUDGET_MINOR, m1.BYPASS_MINOR}
+                self.assertEqual(len(minors), 20)
+                classes = [{'class': 'htb', 'handle': handle(m)} for m in minors]
+                root = [{'kind': 'htb', 'root': True, 'handle': handle()}]
+                self.assertEqual(len(m1.parents_for(classes, root)), 21)
+            before = copy.deepcopy(c.class_state)
+            with self.assertRaises(ValueError):
+                c.set_policy(dict(policy, apps={**apps, '0:extra': entry}))
+            self.assertEqual(c.class_state, before)
 
     def test_backlogged_reversal_keeps_band_and_reweights_both_directions(self):
         c = self.fake()

@@ -581,12 +581,25 @@ def owner_record(raw):
 
 
 def parents_for(classes, qdiscs):
-    if len(classes) > MAX_APPS + 3:
+    # The optional sparse queue has its own class alongside the budget,
+    # bypass and default. It does not consume an application class slot.
+    reserved = (BUDGET_MINOR, BYPASS_MINOR, DEFAULT_MINOR, SPARSE_MINOR)
+    if len(classes) > MAX_APPS + len(reserved):
         raise RuntimeError('Unsupported: class inspection bound exceeded')
     parents = [c.get('handle', '') for c in classes]
     roots = [q.get('handle', '') for q in qdiscs if q.get('root') and q.get('kind') == 'htb']
     if len(roots) > 1:
         raise RuntimeError('Unsupported: multiple classful roots')
+    if len(classes) == MAX_APPS + len(reserved):
+        # Only extend the previous inspection bound for the full sparse
+        # layout. Still query every filter and verify the actual topology.
+        root = roots[0] if roots else ''
+        required = {f'{root}{minor:x}' for minor in reserved}
+        if (not re.fullmatch(r'[0-9a-f]{1,4}:', root) or not required.issubset(parents) or
+                any(c.get('class') != 'htb' for c in classes) or
+                any(not re.fullmatch(root + r'[1-9a-f][0-9a-f]{0,3}', h) or
+                    int(h.split(':')[1], 16) > MAX_APP_MINOR for h in parents if h not in required)):
+            raise RuntimeError('Unsupported: unexpected full class layout')
     # TC_H_ROOT and an HTB major parent are distinct filter hooks.
     # Inspect both; a filter at major: is not reported by `show root`.
     parents += [p for p in roots if p not in parents]
