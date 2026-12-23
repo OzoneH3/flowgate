@@ -158,3 +158,31 @@ would also need an independently validated inbound socket match through
 peer changes and address reuse. Unconnected and multi-peer sockets require
 a destination-specific classifier and zone proof. An upload observation
 cannot establish that every future datagram has the same owner or peer.
+
+## Isolated bandwidth experiments
+
+The following switches default to off. They are for disposable guests and
+are excluded from host trials. None changes firewall admission, the socket
+ownership contract, or the five-second maximum lease.
+
+| Switch | Effect when set to 1 | Evidence and limits |
+| --- | --- | --- |
+| `FLOWGATE_EXPERIMENTAL_SHAPING_ITERATOR` | Negotiate an independent holder iterator for the native proof worker before accepting nominations. | Check `kernel.native_proof_source` and the deltas in `kernel.native_proof_tables`. Readiness alone cannot demonstrate iterator use. |
+| `FLOWGATE_EXPERIMENTAL_SHAPING_QUEUE` | Preserve a Wine renewal scheduling cursor through edits. Skip a queued duplicate when fresh native TCP coverage for the same version, endpoints and required classes is already present. | The cursor contains only the last acknowledged application key and cookie. The next group needs current evidence. Zoned, uncertain and Windows nominations still require processing. |
+| `FLOWGATE_EXPERIMENTAL_SHAPING_RETARGET` | Change class selections in the existing map without creating bindings or replacing their deadlines. | `kernel.retarget` reports negotiated support. Inspect actual map entries across an edit to verify use. |
+
+The standalone build embeds the digest of the packaged loader in the
+probe. The loader must be the trusted sibling of the probe in the flat
+backend directory. A separate 250 ms startup exchange carries no socket
+evidence. Failure there discards that process and selects the ordinary
+proof worker. The existing provider may use its own conservative fallback
+during enumeration. A failed proof is never retried with weaker checks.
+
+The class edit helper reads the current value under the controller's
+single writer, retains its absolute deadline, and updates only an existing
+key. Maintenance and fresh admission have separate publication paths.
+An unexpected missing key is a fatal consistency error. Losing the kernel
+worker can detach its TCX links immediately. Stop relying on shaping and
+inspect the controller error and ownership journal before recovery.
+Firewall protection runs independently. No automatic takeover of unknown
+objects is permitted.

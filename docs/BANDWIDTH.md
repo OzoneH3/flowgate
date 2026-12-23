@@ -244,3 +244,36 @@ than one minute between crashes resets the counter. Protocol faults,
 controller refusals, ambiguous setup and changed ownership require inspection.
 Keep the journal, confirm the adapter and other traffic-control owners,
 and use verified cleanup before retrying. Never remove a pin by name.
+
+## Interpreting a replacement wave
+
+A rate belongs to an application and user on the selected interface. Each
+verified socket selects the same application class for its direction and
+scope. Opening a connection does not allocate another rate bucket. New
+sockets can still receive data before the independent established-socket
+checks finish. A firewall nomination can start work, but cannot select a
+class. Existing connections after a disable need discovery again. While
+coverage is incomplete the unbound portion can use the configured shared
+budget, or the ordinary path when there is no such budget.
+
+To investigate a reported excess, keep these observations separate.
+
+* Measure the receiving application's payload over the entire interval.
+  Keep reading during connection establishment. Reads can catch up after
+  a pause even if the network rate has been steady.
+* Compare TCP receive counters across the same socket generations. Preserve
+  the final count of each closed socket. Sender writes can wait in a buffer.
+  Retransmissions consume network service without delivering new payload.
+* Track the application's actual traffic-control class, its parent and the
+  default class independently. A parent counts its children too. The default
+  class can contain unrelated traffic. Do not join across a counter reset
+  or a recreated device.
+* Record the last absent and first present map samples for each new socket.
+  A visible entry alone does not establish a classifier hit. Coverage of
+  every currently known connection cannot account for earlier bytes.
+
+A cap or priority edit can reuse an existing class. A topology change such
+as splitting a class into zones requires withdrawing the affected direction
+before changing its queues. Traffic can escape that cap during the change.
+TCP retransmission, an expired reporting snapshot and an expired map entry
+are three distinct events.
