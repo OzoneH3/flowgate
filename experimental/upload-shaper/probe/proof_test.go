@@ -107,3 +107,9 @@ func TestIteratorRequiresHandshakeAndMatchedLoader(t *testing.T) {
 		}
 	}
 }
+
+func TestPackagedIteratorIsProbeSibling(t *testing.T) {
+	if got := packagedIterator("/bundle/backend/probe"); got != "/bundle/backend/holder-iterator" {
+		t.Fatal(got)
+	}
+}

@@ -25,7 +25,9 @@ func serveIterator(in io.Reader, out io.Writer) error {
 	if err != nil || holderIteratorSHA256 == "" {
 		return fmt.Errorf("unavailable matched loader")
 	}
-	cleanup, err := identity.EnableHolderIterator(filepath.Join(filepath.Dir(exe), "..", "holder-iterator"), holderIteratorSHA256)
+	// The standalone packager flattens the shaping directory into backend/.
+	// Never search PATH, a parent directory or a client-supplied location.
+	cleanup, err := identity.EnableHolderIterator(packagedIterator(exe), holderIteratorSHA256)
 	if err != nil {
 		return err
 	}
@@ -35,3 +37,5 @@ func serveIterator(in io.Reader, out io.Writer) error {
 	}
 	return serveProofMode(in, out, true)
 }
+
+func packagedIterator(exe string) string { return filepath.Join(filepath.Dir(exe), "holder-iterator") }
