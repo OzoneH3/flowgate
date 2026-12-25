@@ -135,14 +135,34 @@ while True:
 		t.Fatal("shared descriptor", shared[0].ReasonCode, shared[1].ReasonCode)
 	}
 	passes := 0
+	var closing []Socket
 	changed := observeGroup(flows, MaxResolveBatch, func() ([]Socket, error) {
 		passes++
 		if passes == 2 {
 			command("c")
 		}
-		return Sockets()
+		rows, e := Sockets()
+		if passes == 2 {
+			closing = rows
+		}
+		return rows, e
 	}, true)
-	if changed[0].ReasonCode != ReasonSocketChanged || changed[0].Application != nil || changed[1].ReasonCode != shared[1].ReasonCode {
+	// Closing a connected client can leave its generation visible in
+	// FIN_WAIT with changed state or without an attached file. That is a
+	// binding conflict under the two-pass check. Require the precise reason
+	// from the observed transition and deny authority in either case.
+	if passes != 2 || len(changed[0].Sockets) != 1 || !usableCookie(changed[0].Sockets[0].Cookie) {
+		t.Fatal("missing initial generation")
+	}
+	first := changed[0].Sockets[0]
+	want := ReasonSocketChanged
+	for _, row := range closing {
+		if row.Cookie == first.Cookie && (row.State != first.State || row.Inode != first.Inode) {
+			want = ReasonSocketCensusUnavailable
+			t.Logf("closing same generation state %d to %d, inode changed %t", first.State, row.State, row.Inode != first.Inode)
+		}
+	}
+	if changed[0].ReasonCode != want || changed[0].Application != nil || changed[0].VisibilityComplete || changed[0].FreshConnectionProof() || changed[0].UDPReviewObserved() || changed[1].ReasonCode != shared[1].ReasonCode || !changed[1].VisibilityComplete || changed[1].Application == nil || !changed[1].FreshConnectionProof() {
 		t.Fatal("socket replacement", changed[0].ReasonCode, changed[1].ReasonCode)
 	}
 }
