@@ -229,3 +229,49 @@ func TestLostWineRenewalNeedsAnotherCensus(t *testing.T) {
 		check("Active")
 	}
 }
+
+func TestScopedCoverageRequiresResolvedBindingZones(t *testing.T) {
+	m := newManager(Options{})
+	now := time.Now()
+	age := int64(0)
+	k := &KernelStatus{
+		Verification: "fresh", VerifiedAgeMillis: &age, ProofBatch: 128, BindingCapacity: 2048,
+		Ceilings: map[string]map[string][]uint64{"1:a": {"internet": {8000000, 8000000}}},
+	}
+	m.snap = Snapshot{Kernel: k, Version: 2, AppliedVersion: 2, Enabled: true,
+		VerifiedUntil: now.Add(4 * time.Second), Status: "Partial",
+		Caps: []Cap{{UID: 1, Application: "a", Scope: "internet", BitsPerSecond: 8000000, DownloadBitsPerSecond: 8000000}}}
+	m.sampleStart, m.sampleReceived, m.tracking.completed = now, now, now
+	check := func(want string, known int) {
+		t.Helper()
+		rows := m.Snapshot().Enforcement.Rows
+		if len(rows) != 2 {
+			t.Fatalf("expected both directions, got %+v", rows)
+		}
+		for _, row := range rows {
+			if row.State != want || row.Eligible != known || row.Covered != known {
+				t.Fatalf("want %s, %d known, got %+v", want, known, row)
+			}
+			if want == "Unknown" && (row.Percent != nil || row.Effective != 0 || row.Reason == "") {
+				t.Fatalf("unresolved zone reported as verified: %+v", row)
+			}
+		}
+	}
+	m.remember("aa", observation{app: "1:a", protocol: "tcp"})
+	check("Unknown", 0)
+	b := Binding{App: "1:a", Cookie: "aa", Protocol: "tcp", Covered: true, UploadClass: true, Download: true, DownloadClass: true}
+	k.Bindings = []Binding{b}
+	k.Covered = 1
+	m.settleBindings(k.Bindings)
+	check("Unknown", 0)
+	b.Cookie, b.Zone = "bb", "internet"
+	k.Bindings = append(k.Bindings, b)
+	k.Covered = 2
+	check("Unknown", 1)
+	k.Bindings[0].Zone = "local"
+	check("Active", 1)
+	k.Bindings[0].Zone = "internet"
+	check("Active", 2)
+	k.Bindings[0].App, k.Bindings[0].Zone = "2:a", ""
+	check("Active", 1)
+}

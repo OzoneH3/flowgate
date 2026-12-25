@@ -179,7 +179,16 @@ func (m *Manager) report(s *Snapshot, now time.Time) *CoverageReport {
 			unknownZone := false
 			if k != nil && !c.StoredOnly {
 				for _, b := range k.Bindings {
-					if b.App != app || c.Scope != "" && c.Scope != b.Zone {
+					if b.App != app {
+						continue
+					}
+					// A covered binding replaces the pending observation. Its
+					// application can be verified before its scope is known.
+					if c.Scope != "" && b.Zone == "" {
+						unknownZone = true
+						continue
+					}
+					if c.Scope != "" && c.Scope != b.Zone {
 						continue
 					}
 					if down && b.Protocol != "tcp" {
