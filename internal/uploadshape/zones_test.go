@@ -149,3 +149,40 @@ func TestManagerReclassificationUsesAuthoritativeRevision(t *testing.T) {
 		t.Fatal("missing/duplicate reclassifications", tr.changes)
 	}
 }
+
+type scopeTransport struct {
+	model
+	snapshot KernelStatus
+	changes  map[string]string
+}
+
+func (s *scopeTransport) Call(q map[string]any) (json.RawMessage, error) {
+	if q["op"] == "observe" {
+		return json.Marshal(s.snapshot)
+	}
+	if q["op"] != "rezone" {
+		panic("unexpected controller command")
+	}
+	s.changes = q["bindings"].(map[string]string)
+	return nil, nil
+}
+
+func TestExpansionReadsCurrentScopes(t *testing.T) {
+	z, err := identity.NewNetworkZones([]string{"10.0.0.0/8"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := newManager(Options{Zones: func() identity.NetworkZones { return z }})
+	b := Binding{Cookie: "new", Zone: "internet"}
+	b.Descriptor.Local = "10.1.1.2:234"
+	b.Descriptor.Remote = "10.2.2.2:345"
+	tr := &scopeTransport{snapshot: KernelStatus{StableLeaves: true, Bindings: []Binding{b, {Cookie: "missing", Zone: "local"}}}}
+	if err := m.refreshScopes(tr); err != nil || len(tr.changes) != 2 || tr.changes["new"] != "local" || tr.changes["missing"] != "" {
+		t.Fatal(err, tr.changes)
+	}
+	tr.changes = nil
+	tr.snapshot.Fault = "lost"
+	if err := m.refreshScopes(tr); err == nil || tr.changes != nil {
+		t.Fatal("applied after failed read")
+	}
+}

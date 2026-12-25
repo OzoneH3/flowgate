@@ -577,3 +577,17 @@ class ServiceLeafTests(unittest.TestCase):
                 tc.Controller.mutate(c, 'qdisc','del','dev',c.ifb,'parent',parent,'handle','20:')
             c.call.assert_called_once_with('tc','-s','-j','qdisc','show','dev',c.ifb)
             c.save.assert_not_called()
+
+class FlatScopeTests(unittest.TestCase):
+    def test_flat_refresh_cannot_grant_a_lease(self):
+        c = ServiceLeafTests().controller()
+        c.apps = {'a': {'zone_dirs': []}}
+        c.k = Mock()
+        c.exists = Mock(side_effect=[True, False])
+        c.bindings = {key: dict(app='a', zone='local', descriptor={'cookie': key})
+                      for key in ('retained', 'retired')}
+        c.rezone_bindings({'bindings': {'retained': 'internet', 'retired': ''}})
+        self.assertEqual(list(c.bindings), ['retained'])
+        self.assertEqual(c.bindings['retained']['zone'], 'internet')
+        c.k.assert_called_once_with('del', 'retired')
+        c.publish_binding.assert_not_called()

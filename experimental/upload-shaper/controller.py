@@ -2414,6 +2414,16 @@ class Controller:
         for cookie, zone in changes.items():
             b = self.bindings.get(cookie)
             if b is None: continue
+            if self.stable_leaves and not self.apps[b['app']].get('zone_dirs'):
+                # Both selectors are independent of scope. Nothing is
+                # published or renewed until the normal policy transaction.
+                if self.exists(b['descriptor']):
+                    b['zone'] = zone
+                else:
+                    self.k('del', cookie)
+                    del self.bindings[cookie]
+                self.refresh_during_apply()
+                continue
             # Withdraw first, so a failed reclassification never renews the old zone.
             self.k('del', cookie)
             del self.bindings[cookie]

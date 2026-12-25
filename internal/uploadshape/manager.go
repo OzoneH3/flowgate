@@ -1052,6 +1052,17 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 			// One full desired policy: configured population, budgets and
 			// priorities. The controller removes instantiated applications that
 			// are no longer configured and applies an ordered class batch.
+			// A flat policy need not observe changing scopes. Refresh the
+			// actual descriptor set before selecting any scoped leaves.
+			if applied != 0 && scaled && m.opts.Zones != nil && zoned(cfg) && m.stableLayout() {
+				if err := m.refreshScopes(t); err != nil {
+					m.fail(err)
+					return
+				}
+				if _, v, closed := m.current(); closed || v != version {
+					continue
+				}
+			}
 			apps := zonePolicy(cfg.Caps)
 			if _, err := call(t, map[string]any{"op": "policy", "upload_budget": cfg.UploadBudget, "download_budget": cfg.DownloadBudget, "apps": apps}); err != nil {
 				m.fail(err)
@@ -1123,23 +1134,7 @@ func (m *Manager) session(resume string, attemptedVersion *uint64) (restartOnEna
 			continue
 		}
 		if m.opts.Zones != nil && zoned(cfg) {
-			z := m.opts.Zones()
-			changes := map[string]string{}
-			for _, b := range ks.Bindings {
-				f, ok := bindingFlow(b)
-				if !ok {
-					if b.Zone != "" {
-						changes[b.Cookie] = ""
-					}
-					m.gap("zone_descriptor_unavailable")
-					continue
-				}
-				scope := z.ClassifyFlow(f)
-				zone := knownZone(scope)
-				if zone != b.Zone {
-					changes[b.Cookie] = zone
-				}
-			}
+			changes := m.zoneChanges(ks.Bindings)
 			if len(changes) > 0 {
 				if _, err := call(t, map[string]any{"op": "rezone", "bindings": changes}); err != nil {
 					m.fail(err)
@@ -1603,4 +1598,54 @@ func (m *Manager) recordPublication(issued, failed int, err error) {
 	}
 	m.snap.Discovery.Published += uint64(issued - failed)
 	m.snap.Discovery.FailedRows += uint64(failed)
+}
+
+func (m *Manager) zoneChanges(bindings []Binding) map[string]string {
+	z := m.opts.Zones()
+	changes := map[string]string{}
+	for _, b := range bindings {
+		f, ok := bindingFlow(b)
+		if !ok {
+			if b.Zone != "" {
+				changes[b.Cookie] = ""
+			}
+			m.gap("zone_descriptor_unavailable")
+			continue
+		}
+		scope := z.ClassifyFlow(f)
+		zone := knownZone(scope)
+		if zone != b.Zone {
+			changes[b.Cookie] = zone
+		}
+	}
+
+	return changes
+}
+
+// Only the session goroutine can publish between these calls. Observe
+// again because the last status may predate an entire wave of openings.
+func (m *Manager) refreshScopes(t transport) error {
+	raw, err := call(t, map[string]any{"op": "observe"})
+	if err != nil {
+		return err
+	}
+	var ks KernelStatus
+	if err = json.Unmarshal(raw, &ks); err != nil {
+		return err
+	}
+	if ks.Status == "Unsupported" || ks.Fault != "" {
+		return fmt.Errorf("controller scope refresh failed: %s", ks.Fault)
+	}
+	if ks.StableLeaves {
+		if changes := m.zoneChanges(ks.Bindings); len(changes) > 0 {
+			_, err = call(t, map[string]any{"op": "rezone", "bindings": changes})
+		}
+	}
+	return err
+}
+
+func (m *Manager) stableLayout() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.snap.Kernel != nil && m.snap.Kernel.StableLeaves
 }
