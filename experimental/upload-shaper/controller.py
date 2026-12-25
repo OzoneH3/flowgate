@@ -328,7 +328,32 @@ def rtnetlink_classes(dev, stats=False):
                 return list(rows.values())
 
 
+def reader_identity(st):
+    if (not stat.S_ISREG(st.st_mode) or st.st_uid or st.st_mode & 0o022
+            or not st.st_mode & 0o100):
+        raise RuntimeError('invalid shaping reader file')
+    return st.st_dev, st.st_ino, st.st_ctime_ns, st.st_size
+
+
 class KernelWorker:
+    reader_pin = None
+
+    def spawn(self):
+        opts = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    bufsize=0, start_new_session=self.private_session)
+        if self.reader_pin is None:
+            return subprocess.Popen(self.command, **opts)
+        # Compare the opened object and execute that very object. A package
+        # replacement requires a new controller generation, never a retry.
+        fd = os.open(self.command[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if reader_identity(os.fstat(fd)) != self.reader_pin:
+                raise RuntimeError('shaping reader changed')
+            return subprocess.Popen(self.command, executable=f'/proc/self/fd/{fd}',
+                                    pass_fds=(fd,), **opts)
+        finally:
+            os.close(fd)
+
     """Private bounded RPC; completion is an explicit native success ACK."""
     def __init__(self, command, timeout=3, *, private_session=False):
         self.private_session = private_session
@@ -340,7 +365,10 @@ class KernelWorker:
         p, self.process = self.process, None
         if p is None:
             return
-        p.stdin.close()
+        try:
+            p.stdin.close()
+        except BrokenPipeError:
+            pass
         try:
             p.wait(timeout=.2)
         except subprocess.TimeoutExpired:
@@ -379,9 +407,7 @@ class KernelWorker:
         deadline = time.monotonic() + self.timeout
         try:
             if self.process is None:
-                self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
-                    start_new_session=self.private_session)
+                self.process = self.spawn()
             p = self.process
             if len(wire) > 4096 or len(frames) > 1:
                 # Larger than PIPE_BUF. Bound writing by the same RPC deadline.
@@ -935,6 +961,11 @@ class Controller:
                     self.retarget = self.k('retarget-version').strip() == 'retarget-v1'
                 except RuntimeError:
                     pass  # Older helper. Never switch modes during a live edit.
+            self.recover_readers = (
+                os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_READERS') == '1'
+                and not getattr(args, 'host_trial', False))
+            if self.recover_readers:
+                self.reader_pin = reader_identity(os.lstat(self.base / 'probe'))
             self.stable_leaves = self.service_inspection and self.retarget
             if (os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_ITERATOR') == '1'
                     and not getattr(args, 'host_trial', False)):
@@ -1058,10 +1089,43 @@ class Controller:
         except RuntimeError as err:
             raise AdapterUnavailable(f'Adapter {self.dev} unavailable: {err}') from err
 
+    def new_reader(self, command, **opts):
+        worker = KernelWorker(command, **opts)
+        worker.reader_pin = getattr(self, 'reader_pin', None)
+        return worker
+
+    def check_reader(self, name):
+        # Only replace an *idle* read-only helper killed between commands.
+        # A partial response, timeout, protocol error or a kernel worker
+        # death still aborts the transaction. No command is ever replayed.
+        if not getattr(self, 'recover_readers', False):
+            return
+        if name not in ('proof_worker', 'socket_worker'):
+            raise RuntimeError('invalid reader')
+        worker = getattr(self, name, None)
+        if worker is None or worker.process is None or worker.process.poll() != -signal.SIGKILL:
+            return
+        now = time.monotonic()
+        if now - getattr(self, 'last_reader_restart', -60) < 60:
+            raise RuntimeError('read worker restart limit')
+        self.last_reader_restart = now
+        worker.close()
+        if name == 'proof_worker':
+            iterator = self.proof_source == 'iterator_with_proc_fallback'
+            self.proof_tables = None
+            self.proof_worker = self.start_proof_worker(iterator)
+            if iterator and self.proof_source != 'iterator_with_proc_fallback':
+                raise RuntimeError('proof worker restart readiness failed')
+        else:
+            self.socket_worker = self.new_reader([str(self.base / 'probe'), 'serve-sockets'])
+        self.reader_restarts = getattr(self, 'reader_restarts', 0) + 1
+        self.last_reader = name
+
     def exists(self, descriptor):
         # Fresh generation existence, never ownership/permission authority.
+        self.check_reader('socket_worker')
         if getattr(self, 'socket_worker', None) is None:
-            self.socket_worker = KernelWorker([str(self.base / 'probe'), 'serve-sockets'])
+            self.socket_worker = self.new_reader([str(self.base / 'probe'), 'serve-sockets'])
         data = json.dumps(descriptor, separators=(',', ':')).encode().hex()
         result = json.loads(self.socket_worker.call('exists', data))
         if type(result) is not bool:
@@ -2442,7 +2506,7 @@ class Controller:
             # An optional loader may take longer than a proof. Send no
             # nominations during negotiation. Never retry a failed proof
             # with a different provider.
-            candidate = KernelWorker([probe, 'serve-proof-iterator'], timeout=.25, private_session=True)
+            candidate = self.new_reader([probe, 'serve-proof-iterator'], timeout=.25, private_session=True)
             try:
                 if candidate.call('start', 1) != 'ready\n':
                     raise RuntimeError('invalid proof worker readiness')
@@ -2453,7 +2517,7 @@ class Controller:
                 self.proof_source = 'iterator_with_proc_fallback'
                 candidate.timeout = 3
                 return candidate
-        return KernelWorker([probe, 'serve-proof'])
+        return self.new_reader([probe, 'serve-proof'])
 
     def native_proofs(self, rows):
         # Each route gets its own lookup, including duplicate address pairs.
@@ -2470,6 +2534,7 @@ class Controller:
             pairs.append((local, remote))
             commands.append(f'route get {remote} from {local}\n')
             queries.append(q)
+        self.check_reader('proof_worker')
         if getattr(self, 'proof_worker', None) is None:
             self.proof_worker = self.start_proof_worker()
         if getattr(self, 'route_worker', None) is None:
@@ -2723,7 +2788,8 @@ class Controller:
                     live[c] = (not b.get('wine') or time.monotonic_ns() < b['wine_until_ns']) and self.exists(b['descriptor'])
             else:
                 if getattr(self, 'socket_worker', None) is None:
-                    self.socket_worker = KernelWorker([str(self.base / 'probe'), 'serve-sockets'])
+                    self.socket_worker = self.new_reader([str(self.base / 'probe'), 'serve-sockets'])
+                self.check_reader('socket_worker')
                 replies = self.socket_worker.exchange([
                     ('exists', json.dumps(b['descriptor'], separators=(',', ':')).encode().hex())
                     for _, b in group])
@@ -2819,6 +2885,9 @@ class Controller:
                 'verified_age_ms': verified_age_ms, 'verification': verification,
                 'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'upload_deferred': getattr(self, 'defer_upload', False), 'direct_link_queries': getattr(self, 'direct_links', False),
                 'retarget': getattr(self, 'retarget', False),
+                'recover_readers': getattr(self, 'recover_readers', False),
+                'reader_restarts': getattr(self, 'reader_restarts', 0),
+                'last_reader': getattr(self, 'last_reader', ''),
                 'stable_leaves': self.stable_leaves,
                 'service_drain_timeouts': self.service_drain_timeouts,
                 'service_drain_samples': getattr(self, 'service_drain_samples', []),

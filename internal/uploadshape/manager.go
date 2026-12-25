@@ -162,6 +162,9 @@ type ServiceDrainSample struct {
 }
 
 type KernelStatus struct {
+	RecoverReaders       bool                           `json:"recover_readers,omitempty"`
+	ReaderRestarts       uint64                         `json:"reader_restarts,omitempty"`
+	LastReader           string                         `json:"last_reader,omitempty"`
 	StableLeaves         bool                           `json:"stable_leaves,omitempty"`
 	ServiceDrainTimeouts uint64                         `json:"service_drain_timeouts,omitempty"`
 	ServiceDrainSamples  []ServiceDrainSample           `json:"service_drain_samples,omitempty"`
