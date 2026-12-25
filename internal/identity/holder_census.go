@@ -209,8 +209,9 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 		return c
 	}
 	perSocket := map[string]int{}
-	excluded := p.bulkExclusions(lim, budget, len(groups))
-	if len(excluded) == 0 {
+	observed := inventoryMatches{limit: lim.Tasks - budget.tasks}
+	excluded := p.bulkExclusions(lim, budget, len(groups), &observed)
+	if len(excluded) == 0 && len(observed.tasks) == 0 {
 		c.src.bulkInodes = nil
 	}
 	screened := p.screenInventoryGroups(groups, excluded, lim, budget)
@@ -283,6 +284,9 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 	}
 	if p.late() {
 		issue("time_limit")
+	}
+	if observed.conflict(p.bulkInodes, c.Holders) {
+		issue(inventoryConflict)
 	}
 	slices.SortFunc(c.Holders, func(a, b Holder) int {
 		if a.TGID != b.TGID {

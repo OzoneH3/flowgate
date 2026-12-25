@@ -289,7 +289,13 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 			repeat = c.unreadableTGID
 		}
 	}
-	current := c.recheckRoster()
+	observed := inventoryMatches{limit: c.lim.Tasks}
+	current := c.recheckRoster(&observed)
+	// A new task can inherit or receive a descriptor after the proc list.
+	// The following loop cannot find a group absent from that earlier list.
+	if observed.conflict(p.bulkInodes, c.Holders) {
+		global(inventoryConflict)
+	}
 	for _, tgid := range groups {
 		if p.late() {
 			global("time_limit")

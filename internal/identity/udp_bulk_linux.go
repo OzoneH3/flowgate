@@ -79,7 +79,7 @@ func resolveInventory(wanted map[string]bool, targets []uint64, doubleInventory 
 	})
 }
 
-func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int) map[int]fditer.Singleton {
+func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int, observed *inventoryMatches) map[int]fditer.Singleton {
 	// Small namespaces are cheaper to enumerate directly.
 	if p.doubleInventory && groups < 64 {
 		return nil
@@ -87,7 +87,7 @@ func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int
 	if len(p.bulkInodes) == 0 || p.iterator == nil || p.late() {
 		return nil
 	}
-	m, err := p.iterator.ExcludeSet(p.bulkInodes, lim.Tasks-b.tasks, lim.FDs-b.fds, b.deadline)
+	m, err := p.iterator.ExcludeSetObserved(p.bulkInodes, lim.Tasks-b.tasks, lim.FDs-b.fds, b.deadline, observed.note)
 	if err != nil {
 		bulkFailures.Add(1)
 		return nil
@@ -127,7 +127,7 @@ func chargeNegative(s fditer.Singleton, b *holderBudget) *holderGroup {
 	return &holderGroup{single: true, proven: true, start: start, bulkBirth: s.Born}
 }
 
-func (c HolderCensus) recheckRoster() map[int]fditer.Singleton {
+func (c HolderCensus) recheckRoster(observed *inventoryMatches) map[int]fditer.Singleton {
 	if len(c.src.bulkInodes) == 0 || c.src.iterator == nil {
 		return nil
 	}
@@ -136,7 +136,7 @@ func (c HolderCensus) recheckRoster() map[int]fditer.Singleton {
 	if c.src.doubleInventory {
 		// A leader can acquire a descriptor without changing generation.
 		// Demand a second complete negative, or re-scan the group normally.
-		m, err = c.src.iterator.ExcludeSet(c.src.bulkInodes, c.lim.Tasks, c.lim.FDs, c.deadline)
+		m, err = c.src.iterator.ExcludeSetObserved(c.src.bulkInodes, c.lim.Tasks, c.lim.FDs, c.deadline, observed.note)
 	} else {
 		m, err = c.src.iterator.Roster(c.lim.Tasks, c.deadline)
 	}

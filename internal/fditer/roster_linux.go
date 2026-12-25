@@ -143,6 +143,15 @@ func (r *Reader) Exclude(inode uint64, tasks, fds int, until time.Time) (map[int
 // this traversal. A group matching any one must undergo full inspection.
 // The input is immutable for this call and no evidence survives a failure.
 func (r *Reader) ExcludeSet(inodes []uint64, tasks, fds int, until time.Time) (map[int]Singleton, error) {
+	return r.ExcludeSetObserved(inodes, tasks, fds, until, nil)
+}
+
+// ExcludeSetObserved has the same negative-only result as ExcludeSet.
+// For each matching row, observe receives a kernel TID and an index in
+// inodes. A task may have its own descriptor table, so this is not a TGID.
+// These are vetoes only. Even a failed stream may have exposed a conflict.
+// A callback, or lack of one, never supplies holder or exclusion evidence.
+func (r *Reader) ExcludeSetObserved(inodes []uint64, tasks, fds int, until time.Time, observe func(int, int)) (map[int]Singleton, error) {
 	if len(inodes) == 0 || len(inodes) > 8 || fds <= 0 || fds > MaxCensusFDs {
 		return nil, ErrBudget
 	}
@@ -183,6 +192,9 @@ func (r *Reader) ExcludeSet(inodes []uint64, tasks, fds int, until time.Time) (m
 			for i, inode := range inodes {
 				if row.Inode != inode {
 					continue
+				}
+				if observe != nil {
+					observe(id, i)
 				}
 				seen |= 1 << i
 				// A private worker may not even have existed at either
