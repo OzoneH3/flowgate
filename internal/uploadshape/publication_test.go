@@ -49,3 +49,12 @@ func TestExpirySampleIsOptionalAndIndependent(t *testing.T) {
 		t.Fatal("status aliased the live sample")
 	}
 }
+
+func TestServiceDrainSamplesAreIndependent(t *testing.T) {
+	k := &KernelStatus{StableLeaves: true, ServiceDrainTimeouts: 1, ServiceDrainSamples: []ServiceDrainSample{{Sequence: 1, QueueLength: 2, BacklogBytes: 4200}}}
+	copy := k.clone()
+	copy.ServiceDrainSamples[0].BacklogBytes = 0
+	if k.ServiceDrainSamples[0].BacklogBytes != 4200 || !copy.StableLeaves || copy.ServiceDrainTimeouts != 1 {
+		t.Fatal("lost or shared drain sample")
+	}
+}

@@ -148,22 +148,38 @@ type Binding struct {
 	UploadClass   bool `json:"upload_class"`
 	DownloadClass bool `json:"download_class"`
 }
+
+// ServiceDrainSample records a final queue observation after the bounded
+// drain timed out. A packet present here can still drain before deletion.
+type ServiceDrainSample struct {
+	Sequence     uint64 `json:"sequence"`
+	Timeout      uint64 `json:"timeout"`
+	MonotonicNS  uint64 `json:"t_ns"`
+	Device       string `json:"device"`
+	ClassID      string `json:"classid"`
+	QueueLength  uint64 `json:"qlen"`
+	BacklogBytes uint64 `json:"backlog_bytes"`
+}
+
 type KernelStatus struct {
-	UploadDeferred    bool                           `json:"upload_deferred,omitempty"`
-	TCX               bool                           `json:"tcx,omitempty"`
-	DirectLinks       bool                           `json:"direct_link_queries,omitempty"`
-	Quiesce           bool                           `json:"quiesce,omitempty"`
-	WineGroup         int                            `json:"wine_group,omitempty"`
-	Ceilings          map[string]map[string][]uint64 `json:"ceilings,omitempty"`
-	BindingCapacity   int                            `json:"binding_capacity,omitempty"`
-	PerAppCapacity    int                            `json:"per_app_capacity,omitempty"`
-	ReservedPerApp    int                            `json:"reserved_per_app,omitempty"`
-	ExpiredBindings   *int                           `json:"expired_bindings,omitempty"`
-	NewBindings       *uint64                        `json:"new_bindings,omitempty"`
-	Retarget          bool                           `json:"retarget,omitempty"`
-	NativeProofSource string                         `json:"native_proof_source,omitempty"`
-	NativeProofTables map[string]uint64              `json:"native_proof_tables,omitempty"`
-	ProofBatch        int                            `json:"proof_batch,omitempty"`
+	StableLeaves         bool                           `json:"stable_leaves,omitempty"`
+	ServiceDrainTimeouts uint64                         `json:"service_drain_timeouts,omitempty"`
+	ServiceDrainSamples  []ServiceDrainSample           `json:"service_drain_samples,omitempty"`
+	UploadDeferred       bool                           `json:"upload_deferred,omitempty"`
+	TCX                  bool                           `json:"tcx,omitempty"`
+	DirectLinks          bool                           `json:"direct_link_queries,omitempty"`
+	Quiesce              bool                           `json:"quiesce,omitempty"`
+	WineGroup            int                            `json:"wine_group,omitempty"`
+	Ceilings             map[string]map[string][]uint64 `json:"ceilings,omitempty"`
+	BindingCapacity      int                            `json:"binding_capacity,omitempty"`
+	PerAppCapacity       int                            `json:"per_app_capacity,omitempty"`
+	ReservedPerApp       int                            `json:"reserved_per_app,omitempty"`
+	ExpiredBindings      *int                           `json:"expired_bindings,omitempty"`
+	NewBindings          *uint64                        `json:"new_bindings,omitempty"`
+	Retarget             bool                           `json:"retarget,omitempty"`
+	NativeProofSource    string                         `json:"native_proof_source,omitempty"`
+	NativeProofTables    map[string]uint64              `json:"native_proof_tables,omitempty"`
+	ProofBatch           int                            `json:"proof_batch,omitempty"`
 
 	Compatibility json.RawMessage `json:"compatibility,omitempty"`
 	Download      json.RawMessage `json:"download,omitempty"`
@@ -203,6 +219,7 @@ func (k *KernelStatus) clone() *KernelStatus {
 		return nil
 	}
 	out := *k
+	out.ServiceDrainSamples = slices.Clone(k.ServiceDrainSamples)
 	out.Bindings = slices.Clone(k.Bindings)
 	out.Limitations = slices.Clone(k.Limitations)
 	out.Counters = slices.Clone(k.Counters)

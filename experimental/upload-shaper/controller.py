@@ -580,17 +580,80 @@ def owner_record(raw):
     return previous
 
 
-def parents_for(classes, qdiscs):
+def limit_service_tree(tree, app, ceiling):
+    """Keep the tighter aggregate ceiling until the selector move completes.
+    Reserve the minimum in each service leaf before distributing the rest.
+    """
+    parent = app['minor']
+    rate, old, rank = tree[parent]
+    if old <= ceiling:
+        return False
+    leaves = [m for m in app['zone_minors'].values() if m in tree]
+    rate = min(rate, ceiling)
+    remaining = rate - len(leaves) * MIN_FLOOR
+    if remaining < 0:
+        raise RuntimeError('invalid transitional allocation')
+    excess = sum(tree[m][0] - MIN_FLOOR for m in leaves)
+    tree[parent] = rate, ceiling, rank
+    for m in leaves:
+        floor, limit, priority = tree[m]
+        if excess > remaining:
+            floor = MIN_FLOOR + (floor - MIN_FLOOR) * remaining // excess
+        tree[m] = floor, min(limit, ceiling), priority
+    return True
+
+
+def stable_layout(classes, root):
+    """Bound even intermediate observations while children are added/removed.
+    This only selects filter query targets. Ownership still requires equality
+    with the complete recorded topology, including all filter hooks.
+    """
+    if not re.fullmatch(r'[0-9a-f]{1,4}:', root):
+        return False
+    budget, bypass, default, sparse = (f'{root}{m:x}' for m in (
+        BUDGET_MINOR, BYPASS_MINOR, DEFAULT_MINOR, SPARSE_MINOR))
+    rows = {r.get('handle', ''): r for r in classes}
+    if not {budget, bypass, default}.issubset(rows) or len(rows) != len(classes):
+        return False
+    for h, row in rows.items():
+        if row.get('class') != 'htb':
+            return False
+        if h in (budget, bypass):
+            if not row.get('root') and row.get('parent') != root:
+                return False
+        elif h in (default, sparse):
+            if row.get('parent') != budget:
+                return False
+        elif (not re.fullmatch(root + r'[1-9a-f][0-9a-f]{0,3}', h)
+              or int(h.split(':')[1], 16) > MAX_APP_MINOR):
+            return False
+    app = {h: r.get('parent') for h, r in rows.items()
+           if h not in (budget, bypass, default, sparse)}
+    count = {h: 0 for h, p in app.items() if p == budget}
+    for p in app.values():
+        if p != budget:
+            if p not in count or count[p] >= 3:
+                return False
+            count[p] += 1
+    # One admission unit for a flat parent with one leaf. A scoped
+    # application costs four, including at a half-built two-leaf step.
+    return sum(1 if n <= 1 else 4 for n in count.values()) <= MAX_APPS
+
+
+def parents_for(classes, qdiscs, stable=False):
     # The optional sparse queue has its own class alongside the budget,
     # bypass and default. It does not consume an application class slot.
     reserved = (BUDGET_MINOR, BYPASS_MINOR, DEFAULT_MINOR, SPARSE_MINOR)
-    if len(classes) > MAX_APPS + len(reserved):
+    if len(classes) > (2 if stable else 1) * MAX_APPS + len(reserved):
         raise RuntimeError('Unsupported: class inspection bound exceeded')
     parents = [c.get('handle', '') for c in classes]
     roots = [q.get('handle', '') for q in qdiscs if q.get('root') and q.get('kind') == 'htb']
     if len(roots) > 1:
         raise RuntimeError('Unsupported: multiple classful roots')
-    if len(classes) == MAX_APPS + len(reserved):
+    if stable and len(classes) >= MAX_APPS + len(reserved):
+        if not stable_layout(classes, roots[0] if roots else ''):
+            raise RuntimeError('Unsupported: unexpected service leaf layout')
+    elif len(classes) == MAX_APPS + len(reserved):
         # Only extend the previous inspection bound for the full sparse
         # layout. Still query every filter and verify the actual topology.
         root = roots[0] if roots else ''
@@ -724,8 +787,21 @@ def maintenance_wait(last, now):
 
 
 class Controller:
+    stable_leaves = False
+    service_inspection = False
+    service_drain_timeouts = 0
+
+    def filter_parents(self, classes, qdiscs):
+        return parents_for(classes, qdiscs, self.service_inspection)
+
     def __init__(self, args):
         self.args = args
+        # A previous generation can require more inspection even when the
+        # new one did not opt in. Never infer activation from a journal.
+        inspect_new = (
+            os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_STABLE_LEAVES') == '1'
+            and os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_RETARGET') == '1'
+            and not getattr(args, 'host_trial', False))
         self.dev = args.interface
         self.base = Path(args.helpers).resolve()
         self.state = Path(args.state).absolute()
@@ -788,6 +864,7 @@ class Controller:
         if getattr(args, 'cleanup_only', False):
             self.closed = True
             return
+        self.service_inspection = inspect_new
         before = self.topology()
         self.compatibility = self.preflight(before)
         validate_activation_topology(self.compatibility, getattr(args, 'host_trial', False))
@@ -858,6 +935,7 @@ class Controller:
                     self.retarget = self.k('retarget-version').strip() == 'retarget-v1'
                 except RuntimeError:
                     pass  # Older helper. Never switch modes during a live edit.
+            self.stable_leaves = self.service_inspection and self.retarget
             if (os.environ.get('FLOWGATE_EXPERIMENTAL_SHAPING_ITERATOR') == '1'
                     and not getattr(args, 'host_trial', False)):
                 self.proof_worker = self.start_proof_worker(iterator=True)
@@ -1028,12 +1106,13 @@ class Controller:
                     ('filter', 'show', 'dev', self.dev, 'egress'),
                     ('filter', 'show', 'dev', self.dev, 'ingress'),
                     ('filter', 'show', 'dev', self.dev, 'root')]
-        nic = self.link.get('linkinfo', {}).get('info_kind') != 'veth'
+        veth = self.link.get('linkinfo', {}).get('info_kind') == 'veth'
+        nic = self.service_inspection or not veth
         # Expected classes select query targets, never supply observed evidence.
         # A successful finite process is required; fresh class equality below
         # proves that every actual parent was queried. Dumps are not atomic.
         combined = nic and expected is not None
-        parents = parents_for(expected['classes'], expected['qdiscs']) if combined else []
+        parents = self.filter_parents(expected['classes'], expected['qdiscs']) if combined else []
         queries = [('filter', 'show', 'dev', self.dev, 'parent', p) for p in parents]
         previous_ifb = (expected or {}).get('ifb')
         download = self.ifb_queries(previous_ifb) if previous_ifb else []
@@ -1052,7 +1131,7 @@ class Controller:
         if combined and out['classes'] != expected['classes']:
             raise RuntimeError('Unsupported: traffic-control classes changed; refusing observation')
         if nic:
-            parents = parents_for(out['classes'], out['qdiscs'])
+            parents = self.filter_parents(out['classes'], out['qdiscs'])
             out['class_filters'] = []
             if parents:
                 filters = rows[5:] if combined else self.query_tc(
@@ -1060,6 +1139,9 @@ class Controller:
                 for parent, fs in zip(parents, filters):
                     if fs:
                         out['class_filters'].append({'parent': parent, 'filters': fs})
+            # Keep old empty veth journals comparable after a restart.
+            if veth and not out['class_filters']:
+                del out['class_filters']
         if getattr(self, 'ifb', None) and self.ifb_link() is not None:
             out['ifb'] = self.ifb_topology(previous_ifb, download_rows)
         return out
@@ -1067,7 +1149,7 @@ class Controller:
     def ifb_queries(self, expected):
         # Query the previous parents in the same tc process. The actual
         # parent list must match exactly, otherwise no results are usable.
-        planned = parents_for(expected['classes'], expected['qdiscs']) if expected else []
+        planned = self.filter_parents(expected['classes'], expected['qdiscs']) if expected else []
         extra = [('filter', 'show', 'dev', self.ifb, 'parent', p) for p in planned]
         return [('qdisc', 'show', 'dev', self.ifb), ('class', 'show', 'dev', self.ifb),
                               ('filter', 'show', 'dev', self.ifb, 'root'),
@@ -1075,11 +1157,11 @@ class Controller:
                               ('filter', 'show', 'dev', self.ifb, 'egress')] + extra
 
     def ifb_topology(self, expected=None, rows=None):
-        planned = parents_for(expected['classes'], expected['qdiscs']) if expected else []
+        planned = self.filter_parents(expected['classes'], expected['qdiscs']) if expected else []
         if not rows:
             rows = self.query_tc(self.ifb_queries(expected))
         rows[1] = [x for x in rows[1] if x.get('class') != 'fq_codel']
-        parents = parents_for(rows[1], rows[0])
+        parents = self.filter_parents(rows[1], rows[0])
         if expected:
             if planned != parents or len(rows) != len(planned) + 5:
                 raise RuntimeError('Unsupported: IFB filter parents changed')
@@ -1173,6 +1255,8 @@ class Controller:
                 'restore_txqlen': getattr(self, 'restore_txqlen', None),
                 'class_source': getattr(self, 'class_source', 'tc'),
                 'link_identity': {k: self.link.get(k) for k in ('ifindex','address','parentbus','parentdev','link_type')}}
+        if self.service_inspection:
+            data['service_layout'] = 1
         payload = json.dumps(data, separators=(',', ':')).encode()
         if len(payload) > MAX_RECORD:
             raise RuntimeError('ownership record exceeds recovery bound')
@@ -1366,6 +1450,60 @@ class Controller:
                 'checkpoint': intended, 'actual': actual, 'observed_details': observed}, indent=2))
             raise RuntimeError('Unsupported: pending IFB checkpoint mismatch; preserving all resources; inspect pending-ifb-mismatch.json')
 
+    def service_delta(self, actual, command):
+        """An observed post-edit topology is not automatically ours.
+
+        Admit only the intended class or leaf mutation. A concurrent change
+        visible on any filter hook or unrelated class must keep the previous
+        checkpoint intact, including on the opposite device.
+        """
+        obj, op, field, dev, *args = command
+        if field != 'dev' or dev not in (self.dev, self.ifb) or op not in ('add', 'del', 'change'):
+            return False
+        previous = self.expected
+        match = lambda a, b, skip: ({k: v for k, v in a.items() if k not in skip} ==
+                                    {k: v for k, v in b.items() if k not in skip})
+        if dev == self.ifb:
+            if not match(previous, actual, ('ifb',)):
+                return False
+            previous, actual = previous['ifb'], actual['ifb']
+        if not match(previous, actual, ('classes', 'qdiscs')):
+            return False
+        old, new = ({r['handle']: r for r in state['classes']} for state in (previous, actual))
+        if (len(old) != len(previous['classes']) or len(new) != len(actual['classes'])
+                or any(c['class'] != 'htb' for c in new.values())):
+            return False
+        if obj == 'qdisc':
+            # Only the target class's leaf field can also change.
+            parent, handle = args[args.index('parent') + 1], args[args.index('handle') + 1]
+            if parent not in old or parent not in new or not match(old.pop(parent), new.pop(parent), ('leaf',)):
+                return False
+            attached = lambda s: [q for q in s['qdiscs'] if q.get('parent') == parent]
+            unrelated = lambda s: [q for q in s['qdiscs'] if q.get('parent') != parent]
+            was, now = attached(previous), attached(actual)
+            return (old == new and unrelated(previous) == unrelated(actual)
+                    and len(was) == (op != 'add') and len(now) == (op != 'del')
+                    and all(q.get('kind') == 'fq_codel' and q.get('handle') == handle for q in was + now))
+        if obj != 'class' or previous['qdiscs'] != actual['qdiscs']:
+            return False
+        h = args[args.index('classid') + 1]
+        before, after = old.pop(h, None), new.pop(h, None)
+        if (before is None) != (op == 'add') or (after is None) != (op == 'del'):
+            return False
+        if after is not None:
+            parent = args[args.index('parent') + 1]
+            if after.get('parent') != parent and not (after.get('root') and parent == h.split(':')[0] + ':'):
+                return False
+        if op == 'change':
+            return old == new and all(before.get(k) == after.get(k)
+                                      for k in ('parent', 'root', 'leaf', 'level'))
+        parent = (before or after).get('parent')
+        if parent in old and parent in new and not any(r.get('parent') == parent for r in old.values()):
+            # First/last child changes a parent between leaf and interior.
+            if not match(old.pop(parent), new.pop(parent), ('prio', 'level')):
+                return False
+        return old == new
+
     def mutate(self, *args):
         self.refresh_during_apply()
         self.verify()
@@ -1375,8 +1513,13 @@ class Controller:
             self.setup_tc_intent = self.prepare_ifb_intent(args) if ifb_add else None
             self.setup_step = self.setup_tc_intent['command'] if ifb_add else list(args)
             self.save()  # durable exact intent BEFORE the kernel mutation
+        if self.stable_leaves and args[:2] == ('qdisc', 'del') and 'parent' in args:
+            self.sample_service_delete(args)
         self.call('tc', *(self.setup_step if ifb_add else args))
         actual = self.topology()
+        if (self.stable_leaves and not setting_up and not getattr(self, 'cleaning', False)
+                and not self.service_delta(actual, args)):
+            raise RuntimeError('Unsupported: unexpected live scheduler change; refusing adoption')
         if ifb_add:
             self.verify_ifb_intent(actual)
             self.ifb_detail_expected = self.setup_tc_intent['after']
@@ -1409,6 +1552,16 @@ class Controller:
             except Exception as exc:
                 raise RuntimeError('maintenance during configuration failed: ' + str(exc)) from exc
 
+    def inspect_owner_layout(self, record):
+        # This marker can only expand read-only inspection. Existing checks
+        # of generation, object IDs and complete topology still decide removal.
+        if 'service_layout' not in record:
+            self.service_inspection = False
+        elif type(record['service_layout']) is int and record['service_layout'] == 1:
+            self.service_inspection = True
+        else:
+            raise ValueError('unsupported scheduler inspection layout')
+
     def read_owner(self):
         st = self.manifest.lstat()
         if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o077 or st.st_size > MAX_SETUP_LOG or st.st_nlink != 1:
@@ -1432,6 +1585,7 @@ class Controller:
 
     def reconcile(self):
         d = self.read_owner()
+        self.inspect_owner_layout(d)
         self.class_source = d.get('class_source', 'tc')
         if self.class_source not in ('tc', 'rtnetlink'):
             raise ValueError('invalid traffic-control class journal format')
@@ -1608,6 +1762,7 @@ class Controller:
         # Never touch the original interface or any replacement. A failed
         # ip command alone is not evidence that a device has gone away.
         d = self.read_owner()
+        self.inspect_owner_layout(d)
         token = d.get('token')
         if (d.get('schema') != 1 or d.get('pending_setup') is not False or
                 d.get('netns') != self.ns or d.get('interface') != self.dev or
@@ -1729,8 +1884,14 @@ class Controller:
         children = {app: zone_tuples(e, alloc[app], capkey, bool(b)) for app, e in self.policy_apps.items() if self.zone_direction(e, d)}
         out = {m: alloc[app] for m, (app, e) in live.items()}
         for m, (app, e) in live.items():
-            for z, minor in (self.apps[app].get('zone_minors', {}) if self.zone_direction(e, d) else {}).items():
-                out[minor] = children[app][z]
+            leaves = self.apps[app].get('zone_minors', {})
+            if app in children:
+                for z, minor in leaves.items():
+                    out[minor] = children[app][z]
+            elif self.stable_leaves:
+                # A single fq_codel and the full parent tuple while flat.
+                # No per-scope floor, fairness share or independent ceiling.
+                out[leaves['']] = alloc[app]
         if b:
             floor, ceiling, prio = alloc['default']
             # Keep the existing default guarantee and parent ceiling. A
@@ -1749,7 +1910,8 @@ class Controller:
         return BUDGET_MINOR
 
     def interior(self, minor, d):
-        return any(a['minor'] == minor and d in a.get('zone_dirs', ()) for a in self.apps.values())
+        return any(a['minor'] == minor and (self.stable_leaves or d in a.get('zone_dirs', ()))
+                   for a in self.apps.values())
 
 
     def leaf_memory(self, ceil):
@@ -1764,7 +1926,7 @@ class Controller:
             memory = max(memory, min(65536, ceiling // 8 // 16))
         return memory
 
-    def apply_direction(self, d):
+    def apply_direction(self, d, stage=None):
         """Ordered per-class batch for one direction: delete retired classes,
         shrink (min of old/new rate and ceil), parent budget, grow to final
         tuples (incl. prio) and create new classes, then leaf sizing. Every
@@ -1775,6 +1937,13 @@ class Controller:
         dev, root = self.direction_device(d)
         state = self.class_state[d]
         want, b = self.targets(d)
+        if stage is not None:
+            for app, a in self.apps.items():
+                m = a['minor']
+                if (m in state and self.zone_direction(self.policy_apps[app], d)
+                        and d not in a['zone_dirs']
+                        and limit_service_tree(want, a, state[m][1])):
+                    stage[d].add(a['zone_minors'][''])
         if d == 'ul' and getattr(self, 'defer_upload', False):
             if not b and not (set(want) - {DEFAULT_MINOR}):
                 return
@@ -1818,11 +1987,12 @@ class Controller:
             self.applied_budget[d] = b
         for minor, new in want.items():
             old = state.get(minor)
-            app = next((a for a in self.apps.values() if a['minor'] == minor), None)
+            app = next((a for a in self.apps.values()
+                        if (a['zone_minors'][''] if self.stable_leaves else a['minor']) == minor), None)
             memory = self.application_memory(d, app, new[1])
-            resize = False
+            resize = self.stable_leaves and minor in self.service_resized[d]
             if app and not self.interior(minor, d) and (d == 'ul' or not app.get('rate')):
-                resize = app.get('leaf_memory_limit', memory) != memory
+                resize = resize or app.get('leaf_memory_limit', memory) != memory
                 app['leaf_memory_limit'] = memory
             if old is None and minor != DEFAULT_MINOR:
                 self.mutate('class', 'add', 'dev', dev, 'parent', root(self.class_parent(minor)), 'classid', root(minor), *self.tuple_params(new))
@@ -1841,11 +2011,120 @@ class Controller:
         if b and (not was_budget or split_changed):
             self.publish_budget(d, True)  # marking only after the tree is ready
 
+    def sample_service_delete(self, args):
+        # Only after a timed-out drain. Re-read after the final verification,
+        # immediately before deletion. This is a queue sample, not loss proof.
+        dev = args[3]
+        parent = args[args.index('parent') + 1]
+        timed_out = getattr(self, 'service_busy', {}).pop((dev, parent), None)
+        if timed_out is None:
+            return
+        rows = json.loads(self.call('tc', '-s', '-j', 'qdisc', 'show', 'dev', dev))
+        found = [q for q in rows if q.get('parent') == parent]
+        if (len(found) != 1 or found[0].get('kind') != 'fq_codel'
+                or found[0].get('handle') != args[args.index('handle') + 1]
+                or any(type(found[0].get(k)) is not int or found[0][k] < 0 for k in ('qlen', 'backlog'))):
+            raise RuntimeError('missing final service queue counters')
+        latest = getattr(self, 'service_drain_samples', [])
+        seq = latest[-1]['sequence'] + 1 if latest else 1
+        self.service_drain_samples = latest[-31:] + [dict(
+            sequence=seq, timeout=timed_out, t_ns=time.monotonic_ns(), device=dev,
+            classid=parent, qlen=found[0]['qlen'], backlog_bytes=found[0]['backlog'])]
+
+    def drain_service_leaves(self, direction, retired, deleting=True):
+        # The old leaf still shares the same cap during drainage. Never
+        # leave a disabled selector pointing at a deleted service queue.
+        dev, root = self.direction_device(direction)
+        parents = {root(m) for m in retired}
+        deadline = time.monotonic() + .250
+        while True:
+            self.refresh_during_apply()
+            rows = json.loads(self.call('tc', '-s', '-j', 'qdisc', 'show', 'dev', dev))
+            selected = [q for q in rows if q.get('parent') in parents and q.get('kind') == 'fq_codel']
+            if (len(selected) != len(parents)
+                    or {q['parent'] for q in selected} != parents
+                    or any(type(q.get('qlen')) is not int or q['qlen'] < 0 for q in selected)):
+                raise RuntimeError('missing service queue counters')
+            if not any(q['qlen'] for q in selected):
+                return
+            if time.monotonic() >= deadline:
+                self.service_drain_timeouts += 1
+                if deleting:
+                    for parent in parents:
+                        self.service_busy[dev, parent] = self.service_drain_timeouts
+                return
+            time.sleep(.005)
+
+    def service_minors(self, count):
+        # Leaf qdiscs are named "<minor>:" on either device. Each root
+        # already occupies one such handle. Reserve both before allocation.
+        assigned = []
+        cursor = self.next_minor
+        while len(assigned) < count:
+            if cursor > MAX_APP_MINOR:
+                raise ValueError('class_generation_exhausted')
+            if cursor not in (self.major, self.dl_major):
+                assigned.append(cursor)
+            cursor += 1
+        return assigned
+
+    def prepare_service_leaves(self):
+        self.service_busy = {}
+        self.service_resized = {'ul': set(), 'dl': set()}
+        # On collapse the previous default leaf can have the higher scoped
+        # parent ceiling. Shrink the old children and parent before moving a
+        # single selector there. Maintenance still sees the previous leaves.
+        for d, state in self.class_state.items():
+            want, _ = self.targets(d)
+            pending = dict(state)
+            dev, root = self.direction_device(d)
+            for app, a in self.apps.items():
+                m = a['minor']
+                if (m in state and m in want and d in a.get('zone_dirs', ())
+                        and not self.zone_direction(self.policy_apps[app], d)
+                        and limit_service_tree(pending, a, want[m][1])):
+                    for k in [*a['zone_minors'].values(), m]:
+                        if state[k] == pending[k]:
+                            continue
+                        self.mutate('class', 'change', 'dev', dev, 'parent', root(self.class_parent(k)),
+                                    'classid', root(k), *self.tuple_params(pending[k]))
+                        state[k] = pending[k]
+                    self.service_resized[d].add(a['zone_minors'][''])
+        retiring = {'ul': set(), 'dl': set()}
+        for app, a in self.apps.items():
+            entry = self.policy_apps[app]
+            leaves = a['zone_minors']
+            if entry.get('zones') and 'local' not in leaves:
+                local, internet = self.service_minors(2)
+                leaves.update(local=local, internet=internet)
+                self.next_minor = internet + 1
+            active = {d for d in ('ul', 'dl') if self.has_class(entry, d)}
+            scoped = {d for d in active if self.zone_direction(entry, d)}
+            previous = set(a.get('zone_dirs', ()))
+            # The maintenance pass must select only installed, retained
+            # leaves until all the new qdiscs exist in both directions.
+            a['zone_dirs'] = sorted(previous & scoped)
+            a['transition_dirs'] = []
+            for d, state in self.class_state.items():
+                if d not in active or leaves[''] not in state:
+                    a['transition_dirs'].append(d)
+                for zone, m in leaves.items():
+                    if m in state and (d not in active or (zone and d not in scoped)):
+                        retiring[d].add(m)
+        if any(retiring.values()):
+            self.verify()
+            self.update_class_ids()  # exact existing deadlines, including Wine
+            for d, ids in retiring.items():
+                if ids:
+                    self.drain_service_leaves(d, ids)
+
     def prepare_zone_directions(self):
         """Convert only the affected direction. Withdraw its map selection before
         removing a leaf/children; retain the opposite direction's class and queue.
         Topology changes have a bounded unshaped interval, reported Applying.
         """
+        if self.stable_leaves:
+            return self.prepare_service_leaves()
         for app, a in self.apps.items():
             e = self.policy_apps[app]
             desired = {d for d in ('ul', 'dl') if self.zone_direction(e, d)}
@@ -1894,13 +2173,24 @@ class Controller:
             # Validate both directions completely before the first mutation.
             for d in ('ul', 'dl'):
                 self.targets(d)
+            stage = {'ul': set(), 'dl': set()} if self.stable_leaves else None
             for d in ('ul', 'dl'):
-                self.apply_direction(d)
+                self.apply_direction(d, stage)
             for app in self.apps:
                 self.apps[app].pop('transition_dirs', None)
+                if self.stable_leaves:
+                    self.apps[app]['zone_dirs'] = [d for d in ('ul', 'dl')
+                        if self.zone_direction(self.policy_apps[app], d)]
                 self.apps[app]['ul'] = self.class_state['ul'].get(self.apps[app]['minor'])
                 self.apps[app]['dl'] = self.class_state['dl'].get(self.apps[app]['minor'])
             self.update_class_ids()
+            # On expansion, lift the temporary aggregate ceiling only after
+            # all scoped selectors have moved and the old queue has drained.
+            if stage:
+                for d, leaves in stage.items():
+                    if leaves:
+                        self.drain_service_leaves(d, leaves, deleting=False)
+                        self.apply_direction(d)
         finally:
             self.applying = False
 
@@ -1965,7 +2255,13 @@ class Controller:
         if sum(4 if e.get('zones') else 1 for e in policy.values()) > MAX_APPS:
             raise ValueError('class_capacity: at most 16 class nodes')
         needed = sum(4 if e.get('zones') else 1 for app,e in policy.items() if app not in self.apps or bool(e.get('zones')) and not bool(self.apps[app].get('zone_minors')))
-        if self.next_minor + needed - 1 > MAX_APP_MINOR: raise ValueError('class_generation_exhausted')
+        if self.stable_leaves:
+            needed = sum((4 if e.get('zones') else 2) if app not in self.apps
+                         else (2 if e.get('zones') and 'local' not in self.apps[app]['zone_minors'] else 0)
+                         for app, e in policy.items())
+            self.service_minors(needed)
+        elif self.next_minor + needed - 1 > MAX_APP_MINOR:
+            raise ValueError('class_generation_exhausted')
         old = (self.budgets, self.policy_apps)
         self.budgets, self.policy_apps = budgets, policy
         try:
@@ -2000,13 +2296,16 @@ class Controller:
             count = 4 if entry.get('zones') else 1
             if sum(4 if a.get('zones') else 1 for a in self.apps.values()) + count > MAX_APPS:
                 raise ValueError('concurrent class capacity reached')
-            if self.next_minor + count - 1 > MAX_APP_MINOR:
-                raise ValueError('class_generation_exhausted')
-            minor = self.next_minor; self.next_minor += 1
-            self.apps[app] = {'minor': minor, 'idle_since': time.monotonic(), 'ul': None, 'dl': None}
-            if entry.get('zones'):
-                self.apps[app]['zone_minors'] = dict(zip(('', 'local', 'internet'), range(self.next_minor, self.next_minor + 3)))
-                self.next_minor += 3
+            if self.stable_leaves:
+                ids = self.service_minors(max(2, count))
+            else:
+                if self.next_minor + count - 1 > MAX_APP_MINOR:
+                    raise ValueError('class_generation_exhausted')
+                ids = list(range(self.next_minor, self.next_minor + count))
+            self.next_minor = ids[-1] + 1
+            self.apps[app] = {'minor': ids[0], 'idle_since': time.monotonic(), 'ul': None, 'dl': None}
+            if len(ids) > 1:
+                self.apps[app]['zone_minors'] = dict(zip(('', 'local', 'internet'), ids[1:]))
         previous = self.policy_apps.get(app)
         self.policy_apps[app] = entry
         self.apps[app].update(entry)
@@ -2026,7 +2325,10 @@ class Controller:
         a = self.apps[app]
         def selected(d):
             if d in a.get('transition_dirs', ()): return '0'
-            minor = a.get('zone_minors', {}).get(zone, a['minor']) if d in a.get('zone_dirs', ()) else a['minor']
+            if self.stable_leaves:
+                minor = a['zone_minors'][zone if d in a.get('zone_dirs', ()) else '']
+            else:
+                minor = a.get('zone_minors', {}).get(zone, a['minor']) if d in a.get('zone_dirs', ()) else a['minor']
             return str(minor if minor in self.class_state[d] else 0)
         return selected('ul'), selected('dl')
 
@@ -2505,6 +2807,9 @@ class Controller:
                 'verified_age_ms': verified_age_ms, 'verification': verification,
                 'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'upload_deferred': getattr(self, 'defer_upload', False), 'direct_link_queries': getattr(self, 'direct_links', False),
                 'retarget': getattr(self, 'retarget', False),
+                'stable_leaves': self.stable_leaves,
+                'service_drain_timeouts': self.service_drain_timeouts,
+                'service_drain_samples': getattr(self, 'service_drain_samples', []),
                 'native_proof_source': getattr(self, 'proof_source', ''),
                 'expired_bindings': sum(b['until'] <= now for b in health['bindings']),
                 'new_bindings': getattr(self, 'new_bindings', 0),
