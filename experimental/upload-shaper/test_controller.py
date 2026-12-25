@@ -636,6 +636,7 @@ class StatusObservationTests(unittest.TestCase):
             if condition == 'watchdog': x.verified_at -= 6
             if condition == 'fault': x.fault = 'ownership changed'
             state = x.status()
+            self.assertEqual(state['expired_bindings'], int(condition == 'binding_expired'))
             self.assertEqual(state['covered_bindings'], 0, condition)
             self.assertFalse(any(b['covered'] for b in state['bindings']), condition)
     def test_verify_records_start_anchor_only_on_success(self):

@@ -111,6 +111,11 @@ func (m *Manager) note(q map[string]any, version uint64, reason string) {
 	if version != m.snap.Version {
 		return
 	}
+	if reason == "" {
+		if o := m.tracking.known[q["expected_cookie"].(string)]; o.refusal != "" && o.app == q["expected_app"] {
+			m.snap.Discovery.Retries++
+		}
+	}
 	zone, _ := q["zone"].(string)
 	m.remember(q["expected_cookie"].(string), observation{q["expected_app"].(string), q["protocol"].(string), zone, reason})
 }

@@ -2282,6 +2282,8 @@ class Controller:
                 raise ValueError('Wine ownership expired before publication')
             binding.update(wine=True, wine_until_ns=wine['until_ns'], wine_fingerprint=wine['fingerprint'])
         self.publish_binding(cookie, binding, self.class_ids(app, zone))
+        if cookie not in self.bindings:
+            self.new_bindings = getattr(self, 'new_bindings', 0) + 1
         if counts is not None and cookie not in self.bindings:
             counts[app] += 1
         self.bindings[cookie] = binding
@@ -2504,6 +2506,8 @@ class Controller:
                 'verifications': self.verifications, 'status_reports': self.status_reports, 'tcx': getattr(self, 'tcx', False), 'upload_deferred': getattr(self, 'defer_upload', False), 'direct_link_queries': getattr(self, 'direct_links', False),
                 'retarget': getattr(self, 'retarget', False),
                 'native_proof_source': getattr(self, 'proof_source', ''),
+                'expired_bindings': sum(b['until'] <= now for b in health['bindings']),
+                'new_bindings': getattr(self, 'new_bindings', 0),
                 'native_proof_tables': getattr(self, 'proof_tables', None),
                 'existence_pass_ms': getattr(self, 'existence_pass_ms', None),
                 'maintenance_pass_ms': getattr(self, 'maintenance_pass_ms', None),

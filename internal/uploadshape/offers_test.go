@@ -38,7 +38,7 @@ func TestCoveredOfferAfterConcurrentDiscovery(t *testing.T) {
 	m.pending[h.cookie] = true
 	tr := &batchTransport{}
 	m.publishOffers(tr, h, 1, 128, true, bound)
-	if len(tr.calls) != 0 || len(m.pending) != 0 {
+	if len(tr.calls) != 0 || len(m.pending) != 0 || m.Snapshot().Discovery.ExactDuplicates != 1 {
 		t.Fatal("duplicate sent or pending lost")
 	}
 	for _, change := range []func(*Binding){

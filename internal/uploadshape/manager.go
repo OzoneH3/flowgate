@@ -158,6 +158,8 @@ type KernelStatus struct {
 	BindingCapacity   int                            `json:"binding_capacity,omitempty"`
 	PerAppCapacity    int                            `json:"per_app_capacity,omitempty"`
 	ReservedPerApp    int                            `json:"reserved_per_app,omitempty"`
+	ExpiredBindings   *int                           `json:"expired_bindings,omitempty"`
+	NewBindings       *uint64                        `json:"new_bindings,omitempty"`
 	Retarget          bool                           `json:"retarget,omitempty"`
 	NativeProofSource string                         `json:"native_proof_source,omitempty"`
 	NativeProofTables map[string]uint64              `json:"native_proof_tables,omitempty"`
@@ -204,6 +206,14 @@ func (k *KernelStatus) clone() *KernelStatus {
 	out.Bindings = slices.Clone(k.Bindings)
 	out.Limitations = slices.Clone(k.Limitations)
 	out.Counters = slices.Clone(k.Counters)
+	if k.ExpiredBindings != nil {
+		n := *k.ExpiredBindings
+		out.ExpiredBindings = &n
+	}
+	if k.NewBindings != nil {
+		n := *k.NewBindings
+		out.NewBindings = &n
+	}
 	out.NativeProofTables = maps.Clone(k.NativeProofTables)
 	out.Compatibility = slices.Clone(k.Compatibility)
 	out.Download = slices.Clone(k.Download)
@@ -273,6 +283,20 @@ type Snapshot struct {
 // path. They describe work performed, never uncovered traffic, and are kept
 // apart from known_gaps for that reason.
 type DiscoveryStats struct {
+	// Manager lifetime. Queue entries and accepted command rows are separate
+	// from the kernel's sampled live bindings and classified packet counters.
+	Nominations        uint64 `json:"nominations"`
+	Queued             uint64 `json:"queued"`
+	PendingCookie      uint64 `json:"pending_cookie"`
+	BoundCookie        uint64 `json:"bound_cookie"`
+	ExactDuplicates    uint64 `json:"exact_duplicates"`
+	QueueDepth         int    `json:"queue_depth"`
+	Invalidated        uint64 `json:"invalidated"`
+	ExpiredProofs      uint64 `json:"expired_proofs"`
+	Retries            uint64 `json:"retries"`
+	Published          uint64 `json:"published"`
+	FailedRows         uint64 `json:"failed_rows"`
+	Unconfirmed        uint64 `json:"unconfirmed"`
 	WineGroupCalls     uint64 `json:"wine_group_calls"`
 	WineGroupFlows     uint64 `json:"wine_group_flows"`
 	WineGroupMisses    uint64 `json:"wine_group_misses"`
@@ -408,6 +432,7 @@ func (m *Manager) snapshotLocked() Snapshot {
 	now := time.Now()
 	// Deep copy keeps API serialization independent from worker publication.
 	s := m.snap
+	s.Discovery.QueueDepth = len(m.hints)
 	if !m.lastCrash.IsZero() {
 		age := now.Sub(m.lastCrash).Milliseconds()
 		s.FailureAgeMS = &age
@@ -745,10 +770,16 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 			break
 		}
 	}
-	if !wanted || m.pending[cookie] {
+	if !wanted {
+		return
+	}
+	m.snap.Discovery.Nominations++
+	if m.pending[cookie] {
+		m.snap.Discovery.PendingCookie++
 		return
 	}
 	if m.boundCookies[cookie] {
+		m.snap.Discovery.BoundCookie++
 		return
 	}
 	select {
@@ -757,6 +788,7 @@ func (m *Manager) Offer(f identity.Flow, a identity.Attribution) {
 			m.snap.Discovery.WineDecisionQueued++
 		}
 		m.pending[cookie] = true
+		m.snap.Discovery.Queued++
 		m.remember(cookie, observation{app: app, protocol: f.Protocol})
 	default:
 		m.snap.Gaps["hint_capacity"]++
@@ -1383,6 +1415,11 @@ func (m *Manager) publishOffers(t transport, h hint, version uint64, width int, 
 			requests := group
 			if m.coalesce && len(bound) > 0 {
 				requests = m.filterPublished(group, version, bound)
+				if n := len(group) - len(requests); n > 0 {
+					m.mu.Lock()
+					m.snap.Discovery.ExactDuplicates += uint64(n)
+					m.mu.Unlock()
+				}
 			}
 			m.bindGroup(t, requests, version, width)
 		} else if !bound[h.cookie] {
@@ -1406,6 +1443,9 @@ func (m *Manager) publishOffers(t transport, h hint, version uint64, width int, 
 func (m *Manager) bindingRequest(h hint, version uint64) map[string]any {
 	cfg, v, closed := m.current()
 	if v != version || closed || !cfg.Enabled {
+		m.mu.Lock()
+		m.snap.Discovery.Invalidated++
+		m.mu.Unlock()
 		return nil
 	}
 	var rate, downloadRate uint64
@@ -1436,6 +1476,9 @@ func (m *Manager) bindingRequest(h hint, version uint64) map[string]any {
 	req := map[string]any{"zone": zone, "op": "bind", "protocol": h.flow.Protocol, "local": h.flow.Local.String(), "remote": h.flow.Remote.String(), "rate": rate, "download_rate": downloadRate, "priority": prio, "expected_app": h.app, "expected_cookie": h.cookie}
 	if h.wine != nil {
 		if now := monotonicNS(); now <= 0 || h.wine.Until <= now {
+			m.mu.Lock()
+			m.snap.Discovery.ExpiredProofs++
+			m.mu.Unlock()
 			return nil
 		}
 		req["wine_proof"] = h.wine
@@ -1459,6 +1502,7 @@ func (m *Manager) bind(t transport, h hint, version uint64) bool {
 		return false
 	}
 	_, err := call(t, q)
+	m.recordPublication(1, 0, err)
 	m.bindingError(err)
 	return true
 }
@@ -1490,6 +1534,7 @@ func (m *Manager) bindGroup(t transport, hints []hint, version uint64, width int
 	if width == identity.MaxShapingBatch {
 		op = "bind_group"
 	}
+	failed := 0
 	raw, err := call(t, map[string]any{"op": op, "bindings": rows})
 	if err == nil {
 		var reply struct {
@@ -1508,6 +1553,7 @@ func (m *Manager) bindGroup(t transport, hints []hint, version uint64, width int
 						break
 					}
 					if r.Error != "" {
+						failed++
 						m.note(rows[i], version, r.Error)
 						m.bindingError(fmt.Errorf("%s", r.Error))
 					}
@@ -1520,10 +1566,24 @@ func (m *Manager) bindGroup(t transport, hints []hint, version uint64, width int
 			m.note(q, version, err.Error())
 		}
 	}
+	m.recordPublication(len(rows), failed, err)
 	m.bindingError(err)
 	return len(rows)
 }
 
 func validFlow(f identity.Flow) bool {
 	return (f.Protocol == "tcp" || f.Protocol == "udp") && f.Local.IsValid() && f.Remote.IsValid() && f.Remote.Port() != 0 && !f.Remote.Addr().IsUnspecified()
+}
+
+// A malformed or interrupted reply proves neither acceptance nor refusal.
+// Even acknowledged rows are not evidence of packet delivery.
+func (m *Manager) recordPublication(issued, failed int, err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err != nil {
+		m.snap.Discovery.Unconfirmed += uint64(issued)
+		return
+	}
+	m.snap.Discovery.Published += uint64(issued - failed)
+	m.snap.Discovery.FailedRows += uint64(failed)
 }
