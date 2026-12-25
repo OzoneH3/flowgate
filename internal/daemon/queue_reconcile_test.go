@@ -635,6 +635,7 @@ func TestOnceAnswersSurviveUnrelatedPolicyChange(t *testing.T) {
 	if _, err := x.e.DeleteRule(x.e.Generation, unrelated.ID, &unrelated.Version, 1000, false); err != nil {
 		t.Fatal(err)
 	}
+	waitRememberedSettlement(t, x.e)
 	*x.now = x.now.Add(7 * time.Second)
 	if v := x.e.Observe(tcp, "seq-1"); v.ID != denied.ID || v.State != "blocked" {
 		t.Fatal("retransmitted SYN of a denied Once flow re-prompted after a policy change", v)
