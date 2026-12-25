@@ -251,6 +251,31 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	order := OrderFrom(WithQueueOrder(context.Background()))
 	defer order.Close()
 	kernel.OrderedBy(order)
+	if order.FenceDisabled() {
+		// Even a successful watermark observation must leave this
+		// fixture on its ordinary (Drop) path, including after renewal.
+		order.Bind(func(uint32) bool { return true })
+		order.EnableRetry(t.Context(), nil)
+		for id := uint32(1); id <= 2; id++ {
+			order.Enqueue(id, f)
+			if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
+				t.Fatal(err)
+			}
+			order.Verdict(id, true)
+			send(false, "unsupported-kernel")
+			stats, err := kernel.Stats(key)
+			h := order.Handoffs()
+			if err != nil || stats.Packets != 0 || !h.FenceDisabled || h.Published != 0 {
+				t.Fatal("unreviewed handoff", stats, h, err)
+			}
+		}
+		if err = store.Revoke(); err != nil {
+			t.Fatal(err)
+		}
+		send(false, "revoked")
+		t.Log("verified fallback to ordinary inspection on unreviewed kernel")
+		return
+	}
 	race := true
 	order.Bind(func(uint32) bool {
 		if race {
