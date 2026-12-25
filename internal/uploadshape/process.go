@@ -199,26 +199,50 @@ func (p *process) readWithin(timeout time.Duration) (json.RawMessage, error) {
 		}
 		return b, nil
 	case <-time.After(timeout):
-		p.killed.Store(true)
-		_ = p.cmd.Process.Kill()
-		return nil, fmt.Errorf("controller timed out; leases expire within5s")
+		return nil, p.timeout()
 	}
 }
+
+func (p *process) timeout() error {
+	// This is our termination, never an externally killed generation.
+	p.killed.Store(true)
+	_ = p.cmd.Process.Kill()
+	return fmt.Errorf("controller timed out; leases expire within 5s")
+}
+
 func (p *process) Call(q map[string]any) (json.RawMessage, error) {
-	if p.stopped {
+	// A full policy may update both trees for all configured applications.
+	// Keep the verified lease checkpoints between mutations within its budget.
+	timeout := 20 * time.Second
+	if q["op"] == "policy" {
+		timeout = 45 * time.Second
+	}
+	return p.callWithin(q, timeout)
+}
+
+func (p *process) callWithin(q map[string]any, timeout time.Duration) (json.RawMessage, error) {
+	if p.stopped || p.killed.Load() {
 		return nil, fmt.Errorf("controller stopped")
 	}
-	if err := json.NewEncoder(p.in).Encode(q); err != nil {
+	// A full rezone can exceed pipe capacity. Keep the sole writer on
+	// this goroutine. Killing the controller closes its read end even
+	// when it stopped consuming input halfway through a command.
+	deadline := time.Now().Add(timeout)
+	expired := make(chan error, 1)
+	timer := time.AfterFunc(timeout, func() { expired <- p.timeout() })
+	err := json.NewEncoder(p.in).Encode(q)
+	if !timer.Stop() {
+		return nil, <-expired
+	}
+	if err != nil {
 		p.disconnected = errors.Is(err, syscall.EPIPE) || errors.Is(err, os.ErrClosed)
 		return nil, err
 	}
-	// A full policy may update both trees for all configured applications.
-	// Its controller performs verified lease checkpoints between mutations;
-	// keep its deadline bounded without killing that work at the old 20s limit.
-	if q["op"] == "policy" {
-		return p.readWithin(45 * time.Second)
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return nil, p.timeout()
 	}
-	return p.read()
+	return p.readWithin(remaining)
 }
 
 var generationPattern = regexp.MustCompile("^[0-9a-f]{32}$")
