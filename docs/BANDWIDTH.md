@@ -272,8 +272,63 @@ To investigate a reported excess, keep these observations separate.
   A visible entry alone does not establish a classifier hit. Coverage of
   every currently known connection cannot account for earlier bytes.
 
-A cap or priority edit can reuse an existing class. A topology change such
-as splitting a class into zones requires withdrawing the affected direction
-before changing its queues. Traffic can escape that cap during the change.
+A cap or priority edit can reuse an existing class. In the default layout,
+splitting a class into zones withdraws the affected direction before
+changing its queues. Traffic can escape that cap during the change.
 TCP retransmission, an expired reporting snapshot and an expired map entry
 are three distinct events.
+
+## Reading the coverage report
+
+The administrative report describes known connections. A scoped row stays
+Unknown if the application has a verified socket whose zone is undetermined,
+unless another problem already requires a more specific warning. The
+connection may still have an aggregate application limit. A different
+user's socket does not count towards this row. Active can describe all
+currently known sockets even when a new one is still being identified.
+
+* `discovery.nominations` counts relevant offers. The pending and bound
+  cookie counters include early skips. `exact_duplicates` counts a later,
+  more restrictive check in the experimental queue. The counters have
+  different decision points. Their sum need not equal nominations.
+* `discovery.published` counts acknowledged rows across offers and census
+  work, including repeated publications. A batch can have individual
+  `failed_rows`. A call without a usable acknowledgement contributes to
+  `unconfirmed`, which can include a single rejected request.
+* `kernel.new_bindings` counts additions in this controller generation.
+  A re-entry counts again. `kernel.expired_bindings` samples expired
+  entries at observation time. An expiry and renewal between samples can
+  be invisible. An absent field means the count is unavailable.
+
+If a controller stops reading requests, a large scope update can fill the
+pipe. The command deadline covers writing and reading together. A policy
+has 45 seconds and other requests have 20 seconds. A timeout ends the
+controller and requires inspection. Automatic crash recovery excludes
+local timeouts. Neither deadline extends the five-second kernel leases.
+
+## Isolated shaping experiments
+
+These options default to off and are excluded from host trials. They
+provide no additional firewall permission.
+
+* `FLOWGATE_EXPERIMENTAL_SHAPING_STABLE_LEAVES=1` also requires
+  `FLOWGATE_EXPERIMENTAL_SHAPING_RETARGET=1` and support in the kernel
+  helper. One application parent and its default leaf persist through a
+  change in scope. Extra leaves are prepared before moving selectors.
+  Reassigning a selector preserves its existing deadline. A route change,
+  first activation or loss of the controller can still interrupt coverage.
+  Scoped rates can take time to settle. Queued packets may reorder or be
+  discarded when a retired leaf fails to drain. Inspect
+  `kernel.service_drain_samples` and `kernel.service_drain_timeouts` for
+  evidence of backlog. The samples alone cannot prove delivery.
+* The service layout preserves the policy admission limit. It can require
+  inspection of 36 classes including the four reserved classes. Its journal
+  records the layout for cleanup even with the options off. Complete and
+  verify cleanup with a compatible controller before downgrading. Older
+  controllers may refuse an otherwise valid tree above 20 classes.
+* `FLOWGATE_EXPERIMENTAL_SHAPING_READERS=1` allows one replacement across
+  the two read helpers per minute when SIGKILL is observed between commands.
+  The replacement uses the same validated executable identity. Iterator
+  mode must complete a new handshake. In-flight failures, ambiguous
+  responses and kernel worker loss still abort. Check
+  `kernel.reader_restarts` and `kernel.last_reader` when available.
