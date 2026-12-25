@@ -132,6 +132,17 @@ func holderLate(deadline time.Time, now func() time.Time) bool {
 
 func (p holderProc) late() bool { return holderLate(p.deadline, p.now) }
 
+func (p holderProc) listGroups(limit int) ([]int, string) {
+	groups, err := p.groups()
+	if errors.Is(err, errHolderGroupLimit) || len(groups) > limit {
+		return nil, "group_limit"
+	}
+	if err != nil {
+		return nil, "group_list_unreadable"
+	}
+	return groups, ""
+}
+
 type holderTask struct {
 	start  string
 	zombie bool
@@ -199,13 +210,9 @@ func (p holderProc) censusBudgetFor(wanted map[string]bool, lim holderLimits, bu
 			c.Issues = append(c.Issues, code)
 		}
 	}
-	groups, err := p.groups()
-	if err != nil {
-		issue("group_list_unreadable")
-		return c
-	}
-	if len(groups) > lim.Groups {
-		issue("group_limit")
+	groups, issueCode := p.listGroups(lim.Groups)
+	if issueCode != "" {
+		issue(issueCode)
 		return c
 	}
 	perSocket := map[string]int{}

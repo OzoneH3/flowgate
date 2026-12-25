@@ -399,6 +399,12 @@ func inspectHolderLinks(c HolderCensus, inspect func(int) (Process, error),
 	}
 	out.singleUnreadableTable = detail.singleUnreadableTable
 	out.retryTopology = identityClean && retryableHolderTopology(c, detail)
+	if detail.closingFailed {
+		// The primary error may describe a scoped failure such as an
+		// earlier inaccessible table. A separate closing failure must
+		// also veto temporary UDP review and a Wine association.
+		fail("holder_closing_incomplete")
+	}
 	if detail.Err != nil {
 		// RecheckDetail returns internal issue identifiers. Retain the failed
 		// recheck even when an initial census issue was also recorded.

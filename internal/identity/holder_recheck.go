@@ -17,6 +17,7 @@ type HolderRecheck struct {
 	// Set only by one unmatched, newly listed group changing at rescan.
 	// Err remains terminal for this observation, including every direct caller.
 	newGroupOnly          bool
+	closingFailed         bool // independent veto, including when Err retained a prior failure
 	singleUnreadableTable bool // same inaccessible group at both checks; no observed wanted FD in its partial table
 	Err                   error
 	Groups                map[int]string
@@ -174,7 +175,9 @@ func (c HolderCensus) RecheckDetail() HolderRecheck {
 // around that group's descriptor recheck. Keep the whole census, including
 // the independent search for new holders, common to both paths.
 func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) HolderRecheck {
-	d := HolderRecheck{Groups: map[int]string{}}
+	// Early stops cannot preserve temporary review for a prior scoped
+	// failure. Only a successful closing pass clears this veto.
+	d := HolderRecheck{Groups: map[int]string{}, closingFailed: true}
 	if !c.Complete {
 		d.Err = errors.New("census_incomplete")
 	}
@@ -268,13 +271,9 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 			appeared(fresh)
 		}
 	}
-	groups, err := p.groups()
-	if err != nil {
-		global("group_list_unreadable")
-		return d
-	}
-	if len(groups) > c.lim.Groups {
-		global("group_limit")
+	groups, issueCode := p.listGroups(c.lim.Groups)
+	if issueCode != "" {
+		global(issueCode)
 		return d
 	}
 	// The initially unreadable group cannot restore complete attribution.
@@ -344,7 +343,7 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 			if tgid == repeat && budget.fds >= c.lim.FDs && budget.tasks < c.lim.Tasks && c.sameUnreadableRepeat(tgid, fresh, d) {
 				d.singleUnreadableTable = len(c.unreadableGroup.paths) == 0 && !c.unreadableGroup.matchedGroupSocket && !fresh.matchedGroupSocket
 				global("unreadable_table_recheck_fd_limit")
-				return d
+				break // repeat is last. Check for late arrivals before scoping this failure.
 			}
 			global("recheck_budget")
 			return d
@@ -361,8 +360,19 @@ func (c HolderCensus) recheckWith(checkGroup func(int, *holderGroup) error) Hold
 		}
 		appeared(fresh)
 	}
-	if p.late() {
-		global("time_limit")
+	// A group created during the roster or a slow descriptor scan was
+	// absent from groups. Its inherited sockets may have no iterator
+	// witness, including for direct and shaping callers. This last bounded
+	// check can only veto an observation. It is not an atomic snapshot.
+	code := c.checkArrivals(groups, budget, appeared)
+	if code == "" && p.late() {
+		code = "time_limit"
+	}
+	if code != "" {
+		d.singleUnreadableTable = false
+		global(code)
+	} else {
+		d.closingFailed = false
 	}
 	slices.Sort(d.Appeared)
 	return d
@@ -385,4 +395,43 @@ func (c HolderCensus) sameUnreadableRepeat(tgid int, fresh *holderGroup, d Holde
 		}
 	}
 	return !c.src.late() && c.src.sameTopology(tgid, old) == nil && !c.src.late()
+}
+
+// checkArrivals takes one more group list, without extending the deadline
+// or resetting the task and descriptor budgets. TGIDs select additional
+// scans only. Neither list membership nor a newly discovered holder proves
+// ownership. Transfers into old groups and later forks remain possible.
+func (c HolderCensus) checkArrivals(groups []int, budget *holderBudget, appeared func(*holderGroup)) string {
+	p := c.src
+	if p.late() {
+		return "time_limit"
+	}
+	closing, code := p.listGroups(c.lim.Groups)
+	if code != "" || slices.Equal(closing, groups) {
+		return code
+	}
+	prior := make(map[int]bool, len(groups))
+	for _, id := range groups {
+		prior[id] = true
+	}
+	for _, tgid := range closing {
+		if prior[tgid] {
+			continue
+		}
+		if p.late() {
+			return "time_limit"
+		}
+		fresh, code := p.scanStableGroup(tgid, c.wanted, c.lim, &budget.tasks, &budget.fds)
+		appeared(fresh)
+		if code == "stop" {
+			return "recheck_budget"
+		}
+		if code != "" {
+			return code
+		}
+		if fresh != nil && (len(fresh.paths) != 0 || fresh.matchedGroupSocket) {
+			return "holder_appeared"
+		}
+	}
+	return ""
 }

@@ -11,7 +11,7 @@ import (
 // The two owners and their separate tables remain stable. Only the unrelated
 // process first listed at recheck changes generation inside its first scan.
 func TestNewGroupRefresh(t *testing.T) {
-	for _, mode := range []string{"clean", "gone", "linked", "known group", "first hard failure", "other hard failure", "initial inspection", "second inspection", "new generation", "missing holder", "new descriptor", "partial second", "time", "tasks", "fds", "both rounds"} {
+	for _, mode := range []string{"clean", "gone", "linked", "late holder", "known group", "first hard failure", "other hard failure", "initial inspection", "second inspection", "new generation", "missing holder", "new descriptor", "partial second", "time", "tasks", "fds", "both rounds"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newHolderIdentityFixture([]int{100})
 			w := map[string]bool{s1: true}
@@ -39,8 +39,12 @@ func TestNewGroupRefresh(t *testing.T) {
 			}
 			initial := p.groups
 			p.groups = func() ([]int, error) {
+				// Census, recheck and closing list in each attempt.
 				lists++
-				if lists == 2 || mode == "both rounds" && lists == 4 {
+				if mode == "late holder" && lists == 3 {
+					model.groups[210] = map[int]*censusTask{210: {"new", false, 1}}
+				}
+				if lists == 2 || mode == "both rounds" && lists == 5 {
 					model.groups[200] = map[int]*censusTask{200: {"new", false, 3}}
 					if mode == "first hard failure" {
 						model.groups[190] = map[int]*censusTask{190: {"bad", false, 4}}
@@ -54,7 +58,7 @@ func TestNewGroupRefresh(t *testing.T) {
 				return initial()
 			}
 			model.onFDs = func(id, _ int) {
-				if id == 200 && (lists == 2 || lists == 4) {
+				if id == 200 && (lists == 2 || lists == 5) {
 					model.groups[id][id].zombie = true
 				}
 			}
@@ -103,7 +107,7 @@ func TestNewGroupRefresh(t *testing.T) {
 				return x, h
 			})
 			want := 2
-			if slices.Contains([]string{"known group", "first hard failure", "linked", "other hard failure", "initial inspection", "time", "tasks", "fds"}, mode) {
+			if slices.Contains([]string{"known group", "first hard failure", "linked", "late holder", "other hard failure", "initial inspection", "time", "tasks", "fds"}, mode) {
 				want = 1
 			}
 			if attempts != want {
@@ -113,7 +117,7 @@ func TestNewGroupRefresh(t *testing.T) {
 			if out.Complete != success || reviewObservation(c, out, w) != success {
 				t.Fatalf("unexpected eligibility %+v", out)
 			}
-			if success && (len(out.Owners[s1]) != 2 || calls != 4 || lists != 4) {
+			if success && (len(out.Owners[s1]) != 2 || calls != 4 || lists != 6) {
 				t.Fatalf("incomplete second observation %+v calls=%d lists=%d", out, calls, lists)
 			}
 		})

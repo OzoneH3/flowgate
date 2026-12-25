@@ -213,6 +213,8 @@ func (p *holderProc) bindLeader(tgid int) (int, error) {
 	return fd, nil
 }
 
+var errHolderGroupLimit = errors.New("holder group limit")
+
 // Keep the lexicographic scan order of os.ReadDir. A group listing needs
 // only numeric directory names and never consumes metadata for other entries.
 func holderGroups(dir string) ([]int, error) {
@@ -220,6 +222,11 @@ func holderGroups(dir string) ([]int, error) {
 	names := first[:0]
 	err := walkHolderDir(dir, func(_ int, name string) (bool, error) {
 		if len(name) > 0 && name[0] >= '0' && name[0] <= '9' {
+			// Bound even the temporary list. Never return a truncated
+			// list as a successful observation.
+			if len(names) >= defaultHolderLimits.Groups {
+				return false, errHolderGroupLimit
+			}
 			names = append(names, name)
 		}
 		return true, nil

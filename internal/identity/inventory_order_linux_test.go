@@ -10,21 +10,38 @@ import (
 	"testing"
 )
 
-// Arrange a real descriptor inheritance strictly after the closing /proc
-// group list and before the independent closing task_file walk. Both holders
-// stay alive and retain their descriptors until the attribution is returned.
 func TestInventoryLateGroupGuest(t *testing.T) {
+	lateGroupGuest(t, true, resolveOne)
+}
+
+func TestClosingGroupDirectGuest(t *testing.T) {
+	lateGroupGuest(t, false, resolveOne)
+}
+
+func TestClosingGroupDirectShapingGuest(t *testing.T) {
+	lateGroupGuest(t, false, func(f Flow) Attribution { return ResolveShapingBatch([]Flow{f})[0] })
+}
+
+// Arrange real descriptor inheritance strictly after the first recheck list.
+// Both holders stay alive until attribution returns. The direct cases have
+// no task_file observation at all, including during shaping discovery.
+func lateGroupGuest(t *testing.T, iterator bool, resolve func(Flow) Attribution) {
+	t.Helper()
 	if os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
 		t.Skip("guest only")
 	}
 	if link("/proc/self/ns/pid") != initialPIDNamespace || NetNS() == os.Getenv("FLOWGATE_PARENT_NETNS") || os.Getenv("FLOWGATE_PARENT_NETNS") == "" {
 		t.Fatal("requires initial PID namespace and private network")
 	}
-	stop, err := EnableHolderIterator(os.Getenv("FLOWGATE_ITERATOR_TEST_HELPER"), os.Getenv("IT_SHA"))
-	if err != nil {
-		t.Fatal(err)
+	if iterator {
+		stop, err := EnableHolderIterator(os.Getenv("FLOWGATE_ITERATOR_TEST_HELPER"), os.Getenv("IT_SHA"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stop()
+	} else if holderIterator.Load() != nil {
+		t.Fatal("direct fixture with iterator enabled")
 	}
-	defer stop()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +87,7 @@ finally:
 	}
 	defer peer.Close()
 	f := WithQueueOutputInterface(batchFlow("tcp", fmt.Sprintf("127.0.0.1:%d", port), l.Addr().String()), 1)
-	positive := resolveOne(f)
+	positive := resolve(f)
 	if positive.Application == nil || !positive.VisibilityComplete || len(positive.Owners) != 1 || positive.Owners[0].PID != cmd.Process.Pid || !positive.FreshConnectionProof() {
 		t.Fatal("positive control", positive.Status, positive.Reason)
 	}
@@ -99,17 +116,20 @@ finally:
 		}
 		return p
 	}
-	got := resolveOne(f)
+	got := resolve(f)
 	holderSource = provider
-	if n != 2 || other <= 0 || before == bulkChecks.Load() {
+	if n < 2 || other <= 0 || iterator != (before != bulkChecks.Load()) {
 		t.Fatal("fixture not exercised", n, other, before, bulkChecks.Load())
 	}
-	subsequent := resolveOne(f)
+	subsequent := resolve(f)
 	if subsequent.Application != nil || len(subsequent.Owners) != 2 || subsequent.ReasonCode != ReasonMultipleCandidates || !slices.ContainsFunc(subsequent.Owners, func(p Process) bool { return p.PID == other }) {
 		t.Fatal("two-holder control", subsequent.Status, subsequent.Reason, len(subsequent.Owners))
 	}
 	t.Logf("initial=%s post-list=%s holders=%d complete=%t proof=%t subsequent=%s holders=%d", positive.Status, got.Status, len(got.Owners), got.VisibilityComplete, got.FreshConnectionProof(), subsequent.Status, len(subsequent.Owners))
 	if got.Application != nil || got.VisibilityComplete || got.FreshConnectionProof() || got.UDPReviewObserved() {
-		t.Fatal("ignored competing holder witnessed after the closing group list")
+		t.Fatal("ignored competing holder after the first recheck list")
+	}
+	if n != 3 {
+		t.Fatal("unexpected list count", n)
 	}
 }
