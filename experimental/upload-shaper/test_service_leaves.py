@@ -251,6 +251,7 @@ class ServiceLeafTests(unittest.TestCase):
         self.assertEqual(changes, [('ul', 3, low), ('dl', 3, low)])
         for d in ('ul', 'dl'):
             self.assertEqual(c.class_state[d][1][1], high)
+            self.assertEqual(c.apps['0:0'][d], c.class_state[d][1])
             self.assertEqual(c.class_state[d][3][1], low)
         changes.clear()
         c.set_policy({'apps': {'0:0': flat}})

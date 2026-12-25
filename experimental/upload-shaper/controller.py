@@ -2181,8 +2181,6 @@ class Controller:
                 if self.stable_leaves:
                     self.apps[app]['zone_dirs'] = [d for d in ('ul', 'dl')
                         if self.zone_direction(self.policy_apps[app], d)]
-                self.apps[app]['ul'] = self.class_state['ul'].get(self.apps[app]['minor'])
-                self.apps[app]['dl'] = self.class_state['dl'].get(self.apps[app]['minor'])
             self.update_class_ids()
             # On expansion, lift the temporary aggregate ceiling only after
             # all scoped selectors have moved and the old queue has drained.
@@ -2191,6 +2189,10 @@ class Controller:
                     if leaves:
                         self.drain_service_leaves(d, leaves, deleting=False)
                         self.apply_direction(d)
+            # Publish effective tuples only after releasing any staging cap.
+            for app in self.apps:
+                self.apps[app]['ul'] = self.class_state['ul'].get(self.apps[app]['minor'])
+                self.apps[app]['dl'] = self.class_state['dl'].get(self.apps[app]['minor'])
         finally:
             self.applying = False
 
