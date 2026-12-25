@@ -69,7 +69,13 @@ func (k *RoutedKernel) OrderedBy(order *QueueOrder) {
 	defer k.mu.Unlock()
 	k.order = order
 	if order != nil {
+		if !reviewedGraceKernel() {
+			order.disableFence()
+			log.Print("UDP acceleration requires a verified queue barrier on this kernel, retaining ordinary inspection")
+			return
+		}
 		order.setRetry(k.reconsider)
+		order.bindFence(networkGrace, k.finish)
 	}
 }
 
@@ -124,9 +130,28 @@ func (k *RoutedKernel) drainLocked(key Key, expected *publication) {
 		}
 		return
 	}
+	k.order.schedule(key, expected, uint64(slow))
+}
+
+func (k *RoutedKernel) finish(t fenceTicket) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.p == nil || !k.order.current(t.pub) {
+		return
+	}
+	key := t.pub.key
+	var expected *publication
+	if t.retry {
+		expected = t.pub
+	}
 	var err error
 	k.order.publish(key, expected, func() barrierResult {
+		slow := C.uint64_t(t.slow)
 		rc := C.fg_route_drained(k.p, unsafe.Pointer(&key), slow)
+		if rc == 2 {
+			k.order.stats.FenceChanged++
+			return barrierFailed
+		}
 		if rc == 1 {
 			return barrierUnchanged
 		}

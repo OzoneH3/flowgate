@@ -22,6 +22,7 @@ type QueueOrder struct {
 	counts     map[Key]int
 	grants     map[Key]*publication
 	retry      *retryWorker
+	fence      *fenceWorker
 	reconsider func(*publication)
 	stats      HandoffStats
 	drain      func(*publication)
@@ -77,9 +78,13 @@ func (q *QueueOrder) Close() {
 	q.mu.Lock()
 	q.stopLocked()
 	w := q.retry
+	f := q.fence
 	q.mu.Unlock()
 	if w != nil {
 		<-w.done
+	}
+	if f != nil {
+		<-f.done
 	}
 }
 
@@ -88,6 +93,9 @@ func (q *QueueOrder) stopLocked() {
 		return
 	}
 	q.closed = true
+	if q.fence != nil {
+		close(q.fence.stop)
+	}
 	q.drain = nil
 	q.reconsider = nil
 	q.caughtUp = nil
@@ -205,6 +213,9 @@ func (q *QueueOrder) removeLocked(r Key) {
 		}
 	}
 	delete(q.grants, r)
+	if q.fence != nil {
+		delete(q.fence.pending, r)
+	}
 }
 
 // A fresh object also distinguishes successive publications of the same key.
@@ -267,7 +278,7 @@ func (q *QueueOrder) publish(k Key, expected *publication, commit func() barrier
 		}
 		return false
 	}
-	if !ok || (q.retry != nil && q.head != head) {
+	if !ok || ((q.retry != nil || q.fence != nil) && q.head != head) {
 		q.stats.Watermark++
 		if q.retry != nil {
 			q.deferLocked(g)
@@ -279,8 +290,8 @@ func (q *QueueOrder) publish(k Key, expected *publication, commit func() barrier
 		return false
 	}
 	var result barrierResult
-	// Keep the ordinary path free of kernel work under the callback lock.
-	if q.retry == nil {
+	// Ordered kernel writes must exclude Abort and Enqueue through commit.
+	if q.retry == nil && q.fence == nil {
 		q.mu.Unlock()
 		result = commit()
 		q.mu.Lock()

@@ -8,6 +8,9 @@ import (
 // HandoffStats counts barrier operations, never datagrams or accelerated hits.
 // Delay spans the first busy or watermark deferral of this publication to commit.
 type HandoffStats struct {
+	FenceDisabled                                                      bool
+	Fences, FenceErrors, FenceChanged                                  uint64
+	FenceTime                                                          time.Duration
 	Attempts, Busy, Watermark, Failed, Unchanged, Published            uint64
 	Signals, Probes, Resamples, Recovered, RetryPublished, Invalidated uint64
 	Pending, Outstanding                                               int

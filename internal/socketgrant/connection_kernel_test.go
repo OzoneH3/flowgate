@@ -51,7 +51,7 @@ func TestConnectionKernelReceiverOtherUser(t *testing.T) {
 	testConnectionReceiver(t, true)
 }
 
-func testForeignSender(t *testing.T, sender, receiver *net.UDPConn, store *Store, key Key) {
+func testForeignSender(t *testing.T, order *QueueOrder, sender, receiver *net.UDPConn, store *Store, key Key) {
 	t.Helper()
 	const uid = 20001
 	const script = `
@@ -121,6 +121,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
 	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
 		t.Fatalf("publish control grant: %v %v", ok, err)
 	}
+	waitFence(t, order)
 	if _, err := fmt.Fprintln(toChild, "granted"); err != nil {
 		t.Fatal(err)
 	}
@@ -266,12 +267,14 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	order.Verdict(1, true)
 	send(false, "second-outstanding")
 	order.Verdict(2, true)
+	waitFence(t, order)
 	if race {
 		t.Fatal("watermark was not sampled")
 	}
 	send(false, "raced-drain")
 	order.Enqueue(3, f)
 	order.Verdict(3, true)
+	waitFence(t, order)
 	send(true, "initial")
 	// Real gate and receiver, scripted queue watermark. Republish closed
 	// and require progress without any intervening application send.
@@ -280,6 +283,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
 		t.Fatal(err)
 	}
+	waitFence(t, order)
 	if s := order.Handoffs(); s.Pending != 1 {
 		t.Fatal(s)
 	}
@@ -299,6 +303,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	send(true, "after-tcp-catchup")
 	// A second drain of the same counter is a no-op, not another activation.
 	kernel.drain(keyPublication(order, key))
+	waitFence(t, order)
 	if s := order.Handoffs(); s.Unchanged != 1 || s.RetryPublished != 1 {
 		t.Fatal(s)
 	}
@@ -309,6 +314,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if ok, err := store.Publish(store.Begin(), key, BootNow()+uint64(100*time.Millisecond)); err != nil || !ok {
 		t.Fatal(err)
 	}
+	waitFence(t, order)
 	before := order.Handoffs()
 	kernel.drain(stale)
 	kernel.reconsider(stale)
@@ -328,10 +334,11 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if ok, err := store.Publish(store.Begin(), key, 0); err != nil || !ok {
 		t.Fatal(err)
 	}
+	waitFence(t, order)
 	send(true, "fresh-after-expiry")
 	order.Bind(func(uint32) bool { return true })
 	if otherUser {
-		testForeignSender(t, sender, receiver, store, key)
+		testForeignSender(t, order, sender, receiver, store, key)
 		send(true, "original-after-foreign-send")
 	}
 	secondPacket, err := lc.ListenPacket(context.Background(), "udp4", sender.LocalAddr().String())
@@ -382,6 +389,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if ok, err := store.Publish(store.Begin(), key, horizon); err != nil || !ok {
 		t.Fatal(err)
 	}
+	waitFence(t, order)
 	send(true, "temporary-live")
 	time.Sleep(170 * time.Millisecond)
 	send(false, "temporary-expired")
@@ -401,6 +409,7 @@ func testConnectionReceiver(t *testing.T, otherUser bool) {
 	if _, _, err = other.ReadFromUDP(buf); err == nil {
 		t.Fatal("destination permission transferred")
 	}
+	waitFence(t, order)
 	send(true, "original-still-live")
 	// Both map writes fail; only confirmed exact-rule detachment can revoke.
 	snapshot := func() []map[string]any {
@@ -455,4 +464,22 @@ func keyPublication(q *QueueOrder, k Key) *publication {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.grants[route(k)]
+}
+
+// Wait for an observable worker transition, never infer eligibility from elapsed time.
+func waitFence(t *testing.T, q *QueueOrder) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		q.mu.Lock()
+		done := len(q.fence.pending) == 0 && !q.fence.active
+		q.mu.Unlock()
+		if done {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(q.Handoffs())
+		}
+		time.Sleep(time.Millisecond)
+	}
 }

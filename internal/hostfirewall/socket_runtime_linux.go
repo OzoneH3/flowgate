@@ -57,6 +57,7 @@ func RoutedSocketSessionFactory(e *daemon.Engine, resolvers daemon.SocketSession
 					out[k] = v
 				}
 			}
+			out["new_handoffs_disabled"] = order.FenceDisabled()
 			out["interface_coverage"] = map[string]any{"installed": append([]identity.NetworkLink(nil), installed...), "queue_only": append([]identity.NetworkLink(nil), skipped...), "maximum": 32, "new_links": "queue until next protection session", "link_identity_change": "changed interface retired; surviving interfaces retain acceleration", "coverage_scope": "activation snapshot; current coverage is in socket_authorization.interface_coverage"}
 			return out
 		}

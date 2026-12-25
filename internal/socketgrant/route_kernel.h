@@ -9,7 +9,7 @@ int fg_route_epoch(struct fg_route_gate *,uint64_t);
 int fg_route_put(struct fg_route_gate *,void *,void *);
 int fg_route_put_ordered(struct fg_route_gate *,void *,void *,int);
 int fg_route_slow(struct fg_route_gate *,void *,uint64_t *);
-/* 0 updated, 1 already current, negative errno on failure. */
+/* 0 updated, 1 already current, 2 changed during fence, negative errno on failure. */
 int fg_route_drained(struct fg_route_gate *,void *,uint64_t);
 int fg_route_delete(struct fg_route_gate *,void *);
 int fg_route_stats(struct fg_route_gate *,void *,void *);
