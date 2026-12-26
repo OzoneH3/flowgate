@@ -49,3 +49,27 @@ func TestProtectionStatusWithoutConfirmedEnforcement(t *testing.T) {
 		t.Fatal("missing active policy")
 	}
 }
+
+func TestFailedStartAfterConfirmedStop(t *testing.T) {
+	removed := false
+	m := &Evaluation{
+		continuous:    true,
+		desiredMode:   "monitoring",
+		stopRequested: true,
+		done:          make(chan struct{}),
+		removeStopGuard: func(string) error {
+			removed = true
+			return nil
+		},
+	}
+	m.mu.Lock()
+	m.finishLocked(syscall.ENOSPC, true, false)
+	m.mu.Unlock()
+	s := m.ProtectionStatus()
+	if !removed || s.State != "failed" || s.Cleanup != "confirmed" || s.DesiredMode != "monitoring" {
+		t.Fatalf("unexpected Stop outcome: %+v", s)
+	}
+	if !strings.Contains(s.FailurePolicy, "Cleanup is confirmed") || strings.Contains(s.FailurePolicy, "retry Stop") {
+		t.Fatalf("unexpected guidance after confirmed Stop: %q", s.FailurePolicy)
+	}
+}

@@ -100,10 +100,13 @@ func (m *Evaluation) ProtectionStatus() daemon.ProtectionStatus {
 	}
 	failurePolicy := "New TCP/UDP fail closed on consumer loss; pre-existing admitted connections may continue. Explicit Stop returns to monitoring."
 	if s.State == "failed" || s.State == "degraded" {
-		if m.desiredMode == "monitoring" {
-			failurePolicy = "Cleanup is unconfirmed. Traffic may still be blocked. Resolve the error and retry Stop."
-		} else {
+		switch {
+		case m.desiredMode != "monitoring":
 			failurePolicy = "Traffic may be unfiltered or blocked. Resolve the error, then stop and restart protection. Verify each step. Stop can fail if settings cannot be saved."
+		case s.Cleanup == "confirmed":
+			failurePolicy = "Cleanup is confirmed. FlowGate is in monitoring mode."
+		default:
+			failurePolicy = "Cleanup is unconfirmed. Traffic may still be blocked. Resolve the error and retry Stop."
 		}
 	}
 	return daemon.ProtectionStatus{ID: s.ID, RequestID: s.RequestID, DesiredMode: m.desiredMode, State: s.State, Profile: s.Profile, Cleanup: s.Cleanup, ReasonCode: s.ReasonCode, Reason: s.Reason, Readiness: s.Readiness, ExistingConnections: existing + daemon.TCPBlockEffect, FailurePolicy: failurePolicy, GUIRequired: false}
