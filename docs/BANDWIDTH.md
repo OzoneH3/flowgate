@@ -55,7 +55,7 @@ network traffic. Protocol overhead, scheduler bursts, TCP buffers and
 already queued bytes can change application readings. Compare sustained
 rates as well as startup. Download shaping requires supported TCP traffic.
 Native ownership must be unambiguous. The special Wine path needs its own
-fresh outgoing TCP proof. The controller admits up to 64 per application
+fresh outgoing TCP proof. Wine bindings are limited to 64 per application
 and 128 total inside the normal pool. These are admission bounds. Slow,
 unavailable or ambiguous runtime evidence can reduce actual coverage.
 Wine UDP remains unsupported in both directions. The observer can
@@ -129,7 +129,7 @@ proof can prevent recovery. Preserve the journal and diagnostic messages
 for operator review. Never delete the journal or pinned files by hand.
 Verify the selected adapter before enabling again.
 
-## Interpreting startup measurements
+## Interpreting historical startup measurements
 
 With an already running 24 MiB/s synthetic download, a disposable Debian
 guest running `89df7a12` took 1.36 seconds from submission to observing
@@ -308,8 +308,19 @@ local timeouts. Neither deadline extends the five-second kernel leases.
 
 ## Isolated shaping experiments
 
-These options default to off and are excluded from host trials. They
-provide no additional firewall permission.
+These options default to off. The installed host trial excludes them.
+Results from isolated trials with these options enabled do not describe
+the installed application. They provide no additional firewall permission.
+
+* `FLOWGATE_EXPERIMENTAL_SHAPING_ITERATOR=1` requests a kernel-assisted
+  holder walk in the independent proof worker. Check the source and table
+  counts to distinguish actual use from fallback. Neither the ordinary
+  descriptor walk nor the experimental results establish coverage of
+  references held only in an io_uring registered file table or in transit
+  via SCM_RIGHTS. Those cases remain unqualified.
+* `FLOWGATE_EXPERIMENTAL_SHAPING_QUEUE=1` enables conditional suppression
+  of duplicate native nominations and a rotating renewal order for Wine.
+  It cannot establish eligibility or extend a deadline.
 
 * `FLOWGATE_EXPERIMENTAL_SHAPING_STABLE_LEAVES=1` also requires
   `FLOWGATE_EXPERIMENTAL_SHAPING_RETARGET=1` and support in the kernel
