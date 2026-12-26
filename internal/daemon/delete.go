@@ -69,7 +69,7 @@ func (e *Engine) DeleteRule(generation, id string, expected *uint64, uid uint32,
 		next := make([]policy.Rule, 0, len(e.rules)-1)
 		next = append(next, e.rules[:i]...)
 		next = append(next, e.rules[i+1:]...)
-		if err := e.deleteRulesLocked(next); err != nil {
+		if err := e.deleteRulesLocked(next, r); err != nil {
 			return DeletedRule{}, err
 		}
 		return DeletedRule{ID: r.ID, Version: r.Version}, nil
@@ -126,13 +126,13 @@ func (e *Engine) DeleteApplicationRules(generation string, selection Application
 	if len(wanted) != 0 {
 		return nil, mutationError("not_found", "a selected rule is missing; reload before deleting")
 	}
-	if err := e.deleteRulesLocked(next); err != nil {
+	if err := e.deleteRulesLocked(next, policy.Rule{}); err != nil {
 		return nil, err
 	}
 	return deleted, nil
 }
 
-func (e *Engine) deleteRulesLocked(next []policy.Rule) error {
+func (e *Engine) deleteRulesLocked(next []policy.Rule, changed policy.Rule) error {
 	if err := e.reconcileSocketPolicyLocked(next); err != nil {
 		return err
 	}
@@ -144,7 +144,7 @@ func (e *Engine) deleteRulesLocked(next []policy.Rule) error {
 	e.pruneHandlesLocked()
 	// Existing explicit Once/For-a-while answers remain. Pending requests are
 	// re-evaluated asynchronously with fresh identity checks.
-	e.resetCachedLocked("rule deleted")
+	e.resetRuleCacheLocked("rule deleted", changed)
 	e.settleLaterLocked()
 	return nil
 }

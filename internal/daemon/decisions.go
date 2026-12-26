@@ -231,10 +231,28 @@ func (e *Engine) resetCachedLocked(reason string) {
 	_ = phasea.Invalidate()
 	e.resetDecisionsLocked(reason, false)
 }
+
+// A mutation of a single, explicit application target can preserve the
+// lookup ID of an unrelated, answered UDP prompt. All other changes use
+// ordinary invalidation. RetainedState still obtains a new attribution
+// and requires the same winning Allow before releasing a held packet.
+func (e *Engine) resetRuleCacheLocked(reason string, changed policy.Rule) {
+	f := changed.Filter
+	if f.Application == "" || f.AllPrograms || !f.Process.IsZero() || changed.Preset != nil ||
+		changed.NetworkEndpoint || changed.ShareWithRoot || changed.RootApplication != "" {
+		e.resetCachedLocked(reason)
+		return
+	}
+	_ = phasea.Invalidate()
+	e.resetScopedDecisionsLocked(reason, false, f.Application)
+}
 func (e *Engine) resetDecisionsLocked(reason string, zoneRefresh bool) {
+	e.resetScopedDecisionsLocked(reason, zoneRefresh, "")
+}
+func (e *Engine) resetScopedDecisionsLocked(reason string, zoneRefresh bool, changedApp string) {
 	e.queuePolicyEpoch.Add(1)
 	e.settlePendingLocked(reason)
-	e.dropCachedLocked(zoneRefresh)
+	e.dropCachedLocked(zoneRefresh, changedApp)
 }
 
 // An answered prompt can still have packets in the kernel. Preserve the
@@ -267,10 +285,15 @@ func (e *Engine) keepRememberedHoldLocked(v *Event) bool {
 		(r.Expires.IsZero() || now.Before(r.Expires))
 }
 
-func (e *Engine) dropCachedLocked(zoneRefresh bool) {
+func (e *Engine) keepDisjointHoldLocked(v *Event, changedApp string) bool {
+	return changedApp != "" && v.Flow.Direction == "outgoing" && e.keepRememberedHoldLocked(v) &&
+		!v.decided.Filter.AllPrograms && v.decided.Filter.Application != "" && v.decided.Filter.Application != changedApp
+}
+
+func (e *Engine) dropCachedLocked(zoneRefresh bool, changedApp string) {
 	settled := map[string]*Event{}
 	for key, v := range e.events {
-		if (zoneRefresh && e.keepRememberedHoldLocked(v)) ||
+		if (zoneRefresh && e.keepRememberedHoldLocked(v)) || e.keepDisjointHoldLocked(v, changedApp) ||
 			v.State == "awaiting-decision" || strings.HasPrefix(v.Reason, "re-evaluated after policy change") ||
 			((v.State == "allowed" || v.State == "blocked") && (strings.HasPrefix(v.Rule, "once:") || strings.HasPrefix(v.Rule, leaseRulePrefix))) {
 			settled[key] = v

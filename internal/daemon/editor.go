@@ -262,8 +262,7 @@ func (e *Engine) applyRuleLocked(candidate policy.Rule, index int, now time.Time
 			// A saved answer can still be in the queue. Keep only the original
 			// lookup ID for a different application. RetainedState still checks
 			// ownership, deadline and current policy before every release.
-			if otherApp != "" && v.Flow.Direction == "outgoing" && e.keepRememberedHoldLocked(v) &&
-				!v.decided.Filter.AllPrograms && v.decided.Filter.Application != "" && v.decided.Filter.Application != otherApp {
+			if e.keepDisjointHoldLocked(v, otherApp) {
 				continue
 			}
 			delete(e.events, key)
