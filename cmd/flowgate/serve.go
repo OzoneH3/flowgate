@@ -408,16 +408,11 @@ func serveCommand(args []string) error {
 			}
 		}
 		if *allowProtection {
-			s := evaluation.ProtectionStatus()
-			if s.DesiredMode != "monitoring" && (s.State == "failed" || s.State == "degraded") {
-				// Keep the control API available for an explicit Stop/Retry. The
-				// protection manager retains fail-closed resources; readiness here
-				// describes the API, never successful traffic enforcement.
-				if s.Reason != lastFailure {
-					fmt.Fprintln(os.Stderr, "WARNING: protection failed; fail-closed resources retained; use Stop protection to return to monitoring:", s.Reason)
-					lastFailure = s.Reason
-				}
+			warning := protectionWarning(evaluation.ProtectionStatus())
+			if warning != "" && warning != lastFailure {
+				fmt.Fprintln(os.Stderr, warning)
 			}
+			lastFailure = warning
 		}
 		select {
 		case <-ctx.Done():
@@ -425,6 +420,23 @@ func serveCommand(args []string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// A failed start can precede guard installation. The same degraded state
+// also covers a retained guard, so neither filtering outcome is assured.
+func protectionWarning(s daemon.ProtectionStatus) string {
+	if s.DesiredMode == "monitoring" || (s.State != "failed" && s.State != "degraded") {
+		return ""
+	}
+	reason := strings.TrimSpace(s.Reason)
+	if reason == "" {
+		reason = s.ReasonCode
+	}
+	message := "WARNING: Firewall protection failed. Traffic may be unfiltered or blocked. Use Stop protection to return to monitoring."
+	if reason != "" {
+		message += " " + reason
+	}
+	return message
 }
 
 func notifyService(message string) error {
