@@ -13,10 +13,12 @@ the controller failed after guard installation, the guard remained and
 the application could not connect. A failed Stop can also leave the prior
 mode and guard in place.
 
-Commit `1acf11b8` corrects the service warning. The same outcomes occurred
-in five additional trials per fault on that build. No endurance approval
-transfers to it. Do not treat a desired mode or a warning as evidence of
-filtering. Check the actual state and the result of each recovery step.
+Commit `1acf11b8` corrects the service warning. Commits `43b93360` and
+`aa2a88a8` distinguish uncertain protection, failed cleanup and confirmed
+cleanup in the API. The first-write enforcement failure reproduced in all
+five trials on each of the four builds. These reporting changes received
+separate test coverage and no endurance credit. Check the actual state and
+the result of each recovery step.
 
 ## UDP ordering
 
@@ -99,6 +101,20 @@ At 128 Wine sockets, the ordinary build reached full download coverage in only
 122 of 158 second-half samples, with 21 expired snapshots across the
 full measurement windows. The grouped build performed more work and
 missed the aggregate CPU target.
+
+The original eight-wave serial workload reached 122–204 active openings
+per second across four layout medians, below the target of 675. Total times
+including 47 seconds of intentional waits were 215–325 seconds. One
+identical-build control stopped at a connection timeout. Its separate
+repeat completed and leaves the original failure unexplained.
+
+The first integrated attempt stopped early. The repeat ran 7,248.821 seconds
+across 78 cycles. Its full journals show 189 missing game replies, one
+missing voice reply and 77 game reply inversions. The observations cannot
+locate the cause of the inversions. Fourteen parallel connection attempts
+failed and another 90 slots were never attempted. The primary download
+met the application-read screen in all 78 steady windows. During replacement
+77 windows exceeded it and one was inconclusive.
 
 The nine-switch shaping profile and the installed host-trial profile have
 different runtime settings. No qualification transfers between them.
