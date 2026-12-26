@@ -4,6 +4,20 @@
 No change to the installed service or promotion of experimental settings
 is authorized by this record.
 
+## Startup under storage pressure
+
+**Release blocker.** If the daemon cannot persist guard ownership metadata
+during restore, protection can be degraded with no filtering. In five
+isolated trials a blocked application connected in that state. When copying
+the controller failed after guard installation, the guard remained and
+the application could not connect. A failed Stop can also leave the prior
+mode and guard in place.
+
+Commit `1acf11b8` corrects the service warning. The same outcomes occurred
+in five additional trials per fault on that build. No endurance approval
+transfers to it. Do not treat a desired mode or a warning as evidence of
+filtering. Check the actual state and the result of each recovery step.
+
 ## UDP ordering
 
 Under routed socket authorization, a packet selected for inspection can
@@ -71,9 +85,17 @@ of 1,069,969 game sends and recorded 3,263 retransmissions. Mixed traffic
 also missed first datagrams. Inspect per-stream observations before
 interpreting global publication counts.
 
-Every completed mixed overload case at width 128 lost gaming traffic.
-Nine cases completed the recovery probe. The tenth ended early. At 128
-Wine sockets, the ordinary build reached full download coverage in only
+At 240 Hz, three of ten single-stream trials lost replies. All nine completed
+mixed overload cases at width 128 lost gaming traffic and eight lost voice
+traffic. Each completed a smaller recovery probe. Recovery of a later probe
+cannot erase delivery failures. The tenth case ended early.
+
+In the separate TCP-only series, identical candidate arms delivered 33,280
+verified payloads with one setup retransmission. Eleven of 175 scheduled
+trials across all arms could not start because the guest disk filled.
+The supplemental storage recovery results remain separate.
+
+At 128 Wine sockets, the ordinary build reached full download coverage in only
 122 of 158 second-half samples, with 21 expired snapshots across the
 full measurement windows. The grouped build performed more work and
 missed the aggregate CPU target.
