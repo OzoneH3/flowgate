@@ -90,6 +90,7 @@ type decisionPreview struct {
 	Flow         identity.Flow
 	Until        time.Time
 	PreservedAsk *RuleVersionRef
+	eventKey     string
 	matching     []string
 	Committed    *Event
 	Settled      []SettledRequest
@@ -115,35 +116,67 @@ func retainRememberReceipt[T any](items map[string]*T, order *[]string, token st
 	*order = append(*order, token)
 }
 
+// The event map can replace a request on the same connection. Use its key
+// only to find the original ID, never as authority to decide a new request.
+func (e *Engine) reviewEventStateLocked(p *decisionPreview) string {
+	if v := e.events[p.eventKey]; v != nil && v.ID == p.View.EventID {
+		return v.State
+	}
+	return ""
+}
+
+// Keep only enough information to answer a late commit from the same
+// client role. An evicted committed receipt must still say preview_missing.
+// Each marker has its original expiry and carries no event or rule.
+type endedReview struct {
+	token string
+	uid   uint32
+	admin bool
+	until time.Time
+}
+
+func (e *Engine) endReviewLocked(token string, p *decisionPreview) {
+	delete(e.decisionPreviews, token)
+	if len(e.endedReviews) == maxRememberReviews {
+		e.endedReviews = e.endedReviews[1:]
+	}
+	e.endedReviews = append(e.endedReviews, endedReview{token, p.UID, p.Admin, p.Until})
+}
+
 func (e *Engine) pruneDecisionPreviews(now time.Time) {
+	e.endedReviews = slices.DeleteFunc(e.endedReviews, func(r endedReview) bool { return !now.Before(r.until) })
 	for token, p := range e.decisionPreviews {
+		// Only uncommitted reviews depend on a live request. A committed
+		// receipt may still be settling with the lock released.
 		if !now.Before(p.Until) {
 			delete(e.decisionPreviews, token)
+		} else if p.Committed == nil && e.reviewEventStateLocked(p) != "awaiting-decision" {
+			e.endReviewLocked(token, p)
 		}
 	}
 }
-func (e *Engine) pendingDecision(id string, uid uint32, admin bool) (*Event, error) {
-	for _, v := range e.events {
+func (e *Engine) pendingDecision(id string, uid uint32, admin bool) (*Event, string, error) {
+	for key, v := range e.events {
 		if v.ID != id {
 			continue
 		}
 		if !admin && !owned(v.Attribution, uid) {
-			return nil, mutationError("forbidden", "Pending request belongs to another principal")
+			return nil, "", mutationError("forbidden", "Pending request belongs to another principal")
 		}
 		// Ownership is resolved before this lookup, so a deadline that passed during
 		// that resolution is reported as such, not as a generic stale request.
 		if !e.Now().Before(v.Deadline) {
 			if v.State == "awaiting-decision" {
-				return nil, e.rejectPendingDeadlineLocked(v)
+				return nil, "", e.rejectPendingDeadlineLocked(v)
 			}
-			return nil, mutationError("stale_decision", "Request deadline passed during revalidation; no decision or rule saved")
+			return nil, "", mutationError("stale_decision", "Request deadline passed during revalidation; no decision or rule saved")
 		}
 		if v.State != "awaiting-decision" {
-			return nil, mutationError("stale_decision", "Request is no longer pending; do not replay")
+			return nil, "", mutationError("stale_decision", "Request is no longer pending; do not replay")
 		}
-		return v, nil
+		return v, key, nil
 	}
-	return nil, mutationError("stale_decision", "Pending request no longer available")
+	return nil, "", mutationError("stale_decision", "Pending request no longer available")
 }
 func (e *Engine) decisionClassification(v *Event, revision, zone string) (identity.NetworkScope, error) {
 	e.refreshZonesLocked()
@@ -272,7 +305,7 @@ func (e *Engine) previewDecision(generation, id, action, scope, zone, revision s
 	if own >= maxRememberReviewsPerUID || open >= maxRememberReviews {
 		return DecisionPreview{}, mutationError("capacity", "Decision preview capacity reached; wait for expiry")
 	}
-	v, err := e.pendingDecision(id, uid, admin)
+	v, eventKey, err := e.pendingDecision(id, uid, admin)
 	if err != nil {
 		return DecisionPreview{}, err
 	}
@@ -404,7 +437,7 @@ func (e *Engine) previewDecision(generation, id, action, scope, zone, revision s
 	if e.decisionPreviews == nil {
 		e.decisionPreviews = map[string]*decisionPreview{}
 	}
-	e.decisionPreviews[view.Token] = &decisionPreview{View: view, UID: uid, Admin: admin, Fingerprint: a.Fingerprint, Flow: v.Flow, Until: expiry, PreservedAsk: preservedAsk, matching: matching}
+	e.decisionPreviews[view.Token] = &decisionPreview{View: view, UID: uid, Admin: admin, Fingerprint: a.Fingerprint, Flow: v.Flow, Until: expiry, PreservedAsk: preservedAsk, eventKey: eventKey, matching: matching}
 	return view, nil
 }
 
@@ -483,6 +516,13 @@ func (e *Engine) decideReviewedLocked(generation, id, action, scope, zone, revis
 	}
 	p, err := e.decisionPreviewFor(generation, token, uid, admin)
 	if err != nil {
+		if generation == e.Generation && e.decisionPreviews[token] == nil {
+			for _, r := range e.endedReviews {
+				if r.uid == uid && r.admin == admin && r.token == token && e.Now().Before(r.until) {
+					return Event{}, policy.Rule{}, false, mutationError("stale_decision", "Request is no longer pending; do not replay")
+				}
+			}
+		}
 		return Event{}, policy.Rule{}, false, err
 	}
 	v := p.View
@@ -499,7 +539,7 @@ func (e *Engine) decideReviewedLocked(generation, id, action, scope, zone, revis
 	if p.Committed != nil {
 		return *p.Committed, v.Rule, true, nil
 	}
-	current, err := e.pendingDecision(id, uid, admin)
+	current, _, err := e.pendingDecision(id, uid, admin)
 	if err != nil {
 		return Event{}, policy.Rule{}, false, err
 	}
@@ -549,6 +589,15 @@ func (e *Engine) DecisionStatus(generation, token string, uid uint32, admin bool
 	p, err := e.decisionPreviewFor(generation, token, uid, admin)
 	if err != nil {
 		return DecisionReceipt{}, err
+	}
+	// Another client or policy can answer before the next pruning pass.
+	// Preserve the immediate noncommitted status after a failed revalidation.
+	if p.Committed == nil {
+		switch e.reviewEventStateLocked(p) {
+		case "", "allowed", "blocked":
+			e.endReviewLocked(token, p)
+			return DecisionReceipt{}, mutationError("preview_missing", "Request no longer pending. Inspect current status before retrying")
+		}
 	}
 	r := DecisionReceipt{State: "pending", Preview: p.View}
 	if p.Committed != nil {

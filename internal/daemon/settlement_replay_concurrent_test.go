@@ -11,7 +11,7 @@ func TestConcurrentReplayWaitsForSettlementReceipt(t *testing.T) {
 	x := newQueueFixture(t)
 	p := x.proc(42, "10", 1000)
 	_, target := x.flow(t, p, "tcp", "10.0.0.1:40001", "192.0.2.1:443", "t")
-	_, _ = x.flow(t, p, "udp", "10.0.0.1:40002", "192.0.2.7:53", "q")
+	_, other := x.flow(t, p, "udp", "10.0.0.1:40002", "192.0.2.7:53", "q")
 	fr, _ := identity.ParseFlow("tcp", "outgoing", "10.0.0.1:40003", "192.0.2.1:443")
 	ra := whileAttribution(p, "app", "rev", "/opt/app")
 	ra.Fingerprint += "|10.0.0.1:40003>192.0.2.1:443"
@@ -52,6 +52,13 @@ func TestConcurrentReplayWaitsForSettlementReceipt(t *testing.T) {
 	arrival := x.e.Observe(fr, "r")
 	close(firstGate)
 	<-followEntered
+	// A committed decision still occupies a review slot until settlement finishes.
+	for i := 1; i <= maxRememberReviewsPerUID; i++ {
+		_, err := x.e.PreviewDecision(x.e.Generation, other.ID, "block", "application", "any", x.e.Zones.Revision, 1000, false)
+		if i < maxRememberReviewsPerUID && err != nil || i == maxRememberReviewsPerUID && code(err) != "capacity" {
+			t.Errorf("review %d while settling: %v", i, err)
+		}
+	}
 	go invoke(replay)
 	var early *result
 	select {

@@ -170,6 +170,7 @@ type Engine struct {
 	zonePreviews      map[string]*zonePreview
 	zoneMigrations    map[string]*zoneMigration
 	decisionPreviews  map[string]*decisionPreview
+	endedReviews      []endedReview
 	processHandles    map[identity.Instance]*identity.ProcessHandle
 
 	decisionReceiptOrder, requestRuleReceiptOrder []string
