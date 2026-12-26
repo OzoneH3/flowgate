@@ -273,7 +273,7 @@ async function listen(pathname, respond) {
         cardOperations.push([query.operation, query.id, query.action]);
       const finish = () => socket.end(JSON.stringify(respond(query)) + '\n');
       if (polish && query.operation === 'decision-preview' &&
-          (query.duration_seconds === 600 || (delayRenewal && query.duration_seconds === 300)))
+          (query.duration_seconds === 600 || (delayRenewal && (polish === 'retry' || query.duration_seconds === 300))))
         delayedPreviews.push(finish);
       else if (holdAfterAnswer && decisions.length && query.operation === 'list') heldLists.push(finish);
       else if (query.operation === 'decide' && query.id === 'last-client') finishLastDecision = finish;
@@ -512,6 +512,10 @@ try {
     fullReviewSlots = false;
     await allow.click();
     await prompt.waitForFunction(() => document.getElementById('promptReviewJump')?.textContent.includes('1 match'));
+    assert.match(await prompt.locator('#decisionWarning').innerText(), /click Allow always to confirm/);
+    await prompt.mouse.down({ clickCount: 2 });
+    await prompt.mouse.up({ clickCount: 2 });
+    await prompt.waitForTimeout(100);
     assert.equal(decisions.length, 0);
     await allow.click();
     for (let i=0; i<100 && !decisions.length; ++i) await prompt.waitForTimeout(20);
@@ -572,6 +576,41 @@ try {
       assert.deepEqual(decisions, []);
       console.log('PASS expired press locked, cancelled retained review, separately confirmed rule, no Decide');
     }
+  } else if (polish === 'retry') {
+    delayRenewal = true;
+    events = [first, second];
+    const prompt = await requestWindow(first.id);
+    prompt.setDefaultTimeout(5000);
+    await prompt.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
+    for (let n = 0; delayedPreviews.length < 2 && n < 100; ++n) await prompt.waitForTimeout(20);
+    assert.equal(delayedPreviews.length, 2);
+    const allow = prompt.locator('#allow');
+    assert(await allow.isDisabled());
+    await allow.hover();
+    await prompt.mouse.down();
+    delayRenewal = false;
+    for (const finish of delayedPreviews.splice(0)) finish();
+    await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+    await prompt.mouse.up();
+    assert.equal(decisions.length, 0, 'a disabled press cannot approve on release');
+    // Same physical position, a fresh press. Chromium can continue the click
+    // count even though the previous press could never approve anything.
+    await prompt.mouse.down({ clickCount: 2 });
+    await prompt.mouse.up({ clickCount: 2 });
+    for (let i = 0; i < 80 && !decisions.length; ++i) await prompt.waitForTimeout(20);
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[first.id, 'allow', 'persistent']]);
+    const next = await requestWindow(second.id);
+    await next.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
+    const once = next.locator('#allowForAWhile');
+    await once.hover();
+    await next.mouse.down({ clickCount: 3 });
+    await next.mouse.up({ clickCount: 3 });
+    await next.waitForTimeout(100);
+    assert.equal(decisions.length, 1, 'a multi-click cannot carry over to another card');
+    await once.click();
+    for (let i = 0; i < 80 && decisions.length < 2; ++i) await next.waitForTimeout(20);
+    assert.deepEqual(decisions.map(q => [q.id, q.scope]), [[first.id, 'persistent'], [second.id, 'once']]);
+    console.log('PASS disabled press, fresh retry, cross-card multi-click and Allow once');
   } else if (polish === 'refusal') {
     events = [first];
     const prompt = await requestWindow(first.id);
@@ -626,8 +665,11 @@ try {
         if (n === 15) {
           await allow.click();
           await ready(16);
+          assert.match(await prompt.locator('#decisionWarning').innerText(), /click Allow always to confirm/);
           assert.equal(decisions.length, 0, 'a click during churn can review but cannot submit stale scope');
         }
+        if (n === 18)
+          assert.doesNotMatch(await prompt.locator('#decisionWarning').innerText(), /click Allow always to confirm/);
         assert.equal(await prompt.locator('#requestDetails').getAttribute('data-event-id'), first.id);
       }
     }
@@ -638,13 +680,13 @@ try {
     assert.deepEqual(churn, []);
     assert.equal(decisions.length, 0);
     assert(nextReview <= 6, 'unattended updates must leave preview capacity free');
-    await allow.click();
     await ready(37);
-    assert.equal(decisions.length, 0);
+    assert(nextReview <= 8, 'one trailing preview pair after the burst settles');
+    assert.equal(decisions.length, 0, 'automatic review must never submit a decision');
     await allow.click();
     for (let i = 0; i < 100 && !decisions.length; ++i) await prompt.waitForTimeout(20);
     assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[first.id, 'allow', 'persistent']]);
-    console.log('PASS 37 requests, review during burst, one explicit confirmation on first request');
+    console.log('PASS 37 requests, review during burst, one click after quiet on first request');
   } else if (polish === 'compact') {
     const { verifyCompact } = await import('./permission-compact.mjs');
     await verifyCompact({ app, requestWindow, request, decisions, delayedPreviews, run,

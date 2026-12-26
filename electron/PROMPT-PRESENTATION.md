@@ -10,11 +10,17 @@ on to a live request, including a retry in the same group. You can briefly
 see the locked card while releasing a held mouse button or key.
 
 New requests leave the current live question in place. The countdown,
-pending total, available navigation and verified scope can change. If the
-matching set changes repeatedly, FlowGate pauses automatic rule reviews.
-When the warning asks you to review the scope, **Allow always** and
-**Block always** fetch a fresh preview. Check the scope and match count,
-then click again to confirm. **Allow once** and **Block once** remain
+pending total, available navigation and verified scope can change. When
+matching requests arrive in a burst, FlowGate refreshes the rule preview
+after the burst settles. Once the current scope is ready, a single click on
+**Allow always** or **Block always** submits the reviewed choice.
+
+Automatic reviews are limited to leave room for manual checks. If the
+warning asks for a review, clicking a rule button fetches the latest scope.
+Check the updated scope and match count, then click again to confirm.
+Pressing a disabled button and holding it until the review finishes cannot
+submit a rule. Release it and click once when the button is ready.
+**Allow once** and **Block once** remain
 independent. FlowGate never submits a stale review or retries a decision on
 its own. After acknowledgement the next automatic popup waits for a new
 request list fetched from the daemon and a 650 ms input guard. Electron can
@@ -89,6 +95,7 @@ FLOWGATE_TEST_POPUP_POLISH=filters node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=expiry node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=latency node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=burst node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=retry node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=capacity node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=retained node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=revoked node test/permission-popup-layout.mjs
@@ -112,9 +119,12 @@ selection persistence across Details and the reset on Next.
 At 100%, the test also holds a mouse press across external resolution and
 uses explicit Next clicks for 12 additional arrivals. The burst test samples
 rendered frames as 36 retries arrive and enforces the daemon's 16-slot
-limit. It exercises review during the burst and checks that only explicit
-confirmation submits a decision. The capacity test starts with all slots
-occupied. The retained and revoked tests check cancellation, identity loss and saving
+limit. It requires a fresh preview without another click after the burst,
+then verifies a single explicit submission. The retry test holds a disabled
+press across a delayed preview, retries on the same button and checks that a
+multi-click cannot reach the next request. The capacity test starts with all
+slots occupied and checks that a double-click cannot confirm a manual review.
+The retained and revoked tests check cancellation, identity loss and saving
 a separate rule without sending a verdict for an expired request. The
 refusal test requires a second click after a change in the reviewed impact.
 The expiry test holds input across a timeout, removes a live request,

@@ -231,7 +231,7 @@ function setOption(option: 'forAWhile' | 'remember', checked: boolean) {
   invalidateReview(0);
 }
 // Short inline text for one request card; technical detail lives in Details.
-let cardNote: { id: string; text: string; detail?: string } | undefined;
+let cardNote: { id: string; text: string; detail?: string; reviewToken?: string } | undefined;
 const cardResults = new Map<string, CardResult>();
 function note(e: ViewEvent, text: string, detail = '') {
   cardNote = { id: e.id, text, detail };
@@ -383,6 +383,7 @@ function decisionFor(action: 'allow' | 'block', e: ViewEvent, preview?: Decision
 // Any change invalidates the shown preview immediately; the fresh review follows
 // shortly so rapid checkbox changes do not exhaust the backend's preview capacity.
 function invalidateReview(delay = 250) {
+  cardNote = undefined;
   reviewRequested = false;
   ++reviewSequence;
   reviewChecking = false;
@@ -396,10 +397,32 @@ function invalidateReview(delay = 250) {
   reviewTimer = setTimeout(() => void prepareDecisions(), delay);
 }
 let autoReviewAt = -Infinity;
-// Each daemon preview occupies a slot until expiry, even if a newer
-// publication invalidates its local token. Bound unsolicited replacements
-// per window. A busy queue must leave room for an explicit review.
-let lastReplacement = -Infinity;
+// Superseded previews can still occupy daemon slots. Allow one immediate
+// replacement and coalesce later changes. With polling, wait past a full
+// list interval. With pending wakeups we can check sooner.
+// Limit automatic replacements to three pairs per window in 30 seconds.
+const replacements: number[] = [];
+function scheduleReplacement(now: number) {
+  while (replacements.length && now - replacements[0] >= 30_000) replacements.shift();
+  if (!replacements.length) {
+    replacements.push(now);
+    void prepareDecisions();
+    return true;
+  }
+  // Keep the key even while no preview is valid. Each related publication
+  // cancels this timer and starts a new quiet period. A manual review wins.
+  const key = reviewKey();
+  reviewFor = key;
+  reviewRequested = true;
+  const quietMs = state.control.capabilities?.includes('pending-wakeup-v1') ? 250 : 950;
+  const delay = replacements.length < 3 ? quietMs : Math.max(quietMs, replacements[0] + 30_000 - now);
+  reviewTimer = setTimeout(() => {
+    if (key !== reviewKey() || !reviewOnClick(currentEvent())) return;
+    replacements.push(performance.now());
+    void prepareDecisions();
+  }, delay);
+  return false;
+}
 let reviewRequested = false;
 function reviewOnClick(e: ViewEvent | undefined) {
   return reviewRequested && !reviewChecking && actionable(e) && needsDecisionReview();
@@ -437,7 +460,7 @@ let refreshingSince: number | undefined;
 let refreshNotice: ReturnType<typeof setTimeout> | undefined;
 const refreshGrace = 120;
 let requestedDraft = '';
-async function prepareDecisions() {
+async function prepareDecisions(confirmLabel?: string) {
   requestedDraft = reviewRequested ? reviewKey(false) : '';
   reviewRequested = false;
   clearTimeout(reviewTimer);
@@ -466,6 +489,9 @@ async function prepareDecisions() {
       checkReviewPair(entries[0][1], entries[1][1]);
       decisionReviews = Object.fromEntries(entries);
       reviewFor = key;
+      if (confirmLabel)
+        cardNote = { id: e.id, text: 'Scope updated · click ' + confirmLabel + ' to confirm',
+          reviewToken: entries[0][1].token };
     }
   } catch (error) {
     if (seq === reviewSequence && key === reviewKey()) {
@@ -856,6 +882,10 @@ const scopeLabels: Record<Scope, string> = {
 };
 let pointerDown = false;
 let pressedWhileBlocked = false;
+// Chromium may count disabled presses in a multi-click. Only discount presses
+// made on this exact disabled rule button while waiting for the same draft.
+let blockedReview: { button: Element; draft: string; count: number } | undefined;
+let retryClicks = 0;
 const promptKeysDown = new Set<string>();
 let promptLayoutReady = false;
 let layoutFrame: number | undefined;
@@ -942,7 +972,9 @@ if (promptID) {
   document.addEventListener(
     'click',
     (event) => {
-      if (event.detail > 1 || (event.detail > 0 && pressedWhileBlocked)) {
+      const repeated = event.detail > 1 + retryClicks;
+      retryClicks = 0;
+      if (repeated || (event.detail > 0 && pressedWhileBlocked)) {
         event.preventDefault();
         event.stopImmediatePropagation();
       }
@@ -957,9 +989,20 @@ if (promptID) {
       pressedWhileBlocked = !promptLayoutReady ||
         (event.target instanceof Element && !!event.target.closest('button:disabled'));
       pointerDown = true;
-      if (event.target instanceof Element && event.target.closest('#decisionActions[data-refreshing] button:disabled')) {
+      const button = event.target instanceof Element && event.target.closest('#allow, #block');
+      const previous = blockedReview;
+      blockedReview = undefined;
+      retryClicks = 0;
+      if (button && promptLayoutReady && event.button === 0 && needsDecisionReview()) {
+        const draft = reviewKey();
+        const count = previous?.button === button && previous.draft === draft ? previous.count : 0;
         const e = currentEvent();
-        if (e && !cardLock(e)) note(e, 'Review changed · confirm again');
+        if (pressedWhileBlocked && e && actionable(e) && (reviewChecking || !reviewFor)) {
+          blockedReview = { button, draft, count: count + 1 };
+          note(e, 'Review changed · confirm again');
+        } else if (!pressedWhileBlocked && count && validReviews(decisionNow())) {
+          retryClicks = count;
+        }
       }
       measurePrompt();
     },
@@ -969,6 +1012,10 @@ if (promptID) {
     document.addEventListener(
       type,
       () => {
+        if (type === 'pointercancel') {
+          blockedReview = undefined;
+          retryClicks = 0;
+        }
         pointerDown = false;
         measurePrompt();
       },
@@ -2749,7 +2796,7 @@ function renderRequests() {
         }
         if (reviewOnClick(currentEvent())) {
           cardNote = undefined;
-          void prepareDecisions();
+          void prepareDecisions(button.textContent?.trim());
           return;
         }
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
@@ -2809,7 +2856,6 @@ function renderRequests() {
         input.onchange = () => {
           rememberFields = { ...rememberFields, [field]: input.checked };
           if (promptID) popupRuleEdited = true;
-          cardNote = undefined;
           invalidateReview();
         };
       }
@@ -3134,7 +3180,7 @@ function renderRuleSummary(e: ViewEvent | undefined, now: number, ruleMode: bool
     : '';
   // Keep the scroll position during renewal of an unchanged draft.
   const draft = reviewKey(false);
-  const renewing = !!message && !ruleMode && !reviewMessage && !!reviewFor &&
+  const renewing = !!message && !ruleMode && !reviewRequested && !reviewMessage && !!reviewFor &&
     (panel.dataset.reviewed === draft || (reviewChecking && requestedDraft === draft)) && actionable(e);
   if (jump) jump.hidden = !$('rememberPanel') || $('rememberPanel').hidden;
   if (renewing && refreshingSince === undefined) {
@@ -3248,19 +3294,16 @@ function updateDecisions() {
     ? IDENTITY_UNVERIFIABLE_TEXT.replace('Choose Remember', 'Use Allow always or Block always')
     : IDENTITY_UNVERIFIABLE_TEXT;
   const ordinaryUDP = e?.flow.protocol === 'udp' && !e.attribution.reported_wine;
+  // A review-only click can invite confirmation only for the pair it fetched.
+  if (cardNote?.reviewToken && (cardNote.reviewToken !== decisionReviews.allow?.token || !validReviews(now)))
+    cardNote = undefined;
   if (reviewFor && reviewFor !== reviewKey()) {
     const tracksMatches = state.control.capabilities?.includes(DECISION_IMPACT_CAPABILITY);
     clearCardReviews();
     if (!ended && needsDecisionReview() && actionable(e)) {
       autoReviewAt = performance.now();
-      if (!tracksMatches || autoReviewAt - lastReplacement >= 30_000) {
-        lastReplacement = autoReviewAt;
-        void prepareDecisions();
-        return;
-      }
-      // Never use a stale pair, including same-count replacements. Leave the
-      // persistent buttons usable as review actions until explicitly selected.
-      reviewRequested = true;
+      if (!tracksMatches) return void prepareDecisions();
+      if (scheduleReplacement(autoReviewAt)) return;
     }
   }
   const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;
