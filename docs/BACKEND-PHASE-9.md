@@ -67,12 +67,19 @@ separately.
 
 The dedicated guest with five explicit backend switches ran 7,216 seconds.
 It delivered 75,776 TCP payloads and all voice exchanges, but missed 612
-game sends and recorded 3,263 retransmissions. Mixed traffic also missed
-first datagrams. Inspect per-stream observations before interpreting global
-publication counts. Recovery of a later probe cannot erase delivery
-failures. The nine-switch shaping profile and the installed host-trial
-profile have different runtime settings. No qualification transfers
-between them.
+of 1,069,969 game sends and recorded 3,263 retransmissions. Mixed traffic
+also missed first datagrams. Inspect per-stream observations before
+interpreting global publication counts.
+
+Every completed mixed overload case at width 128 lost gaming traffic.
+Nine cases completed the recovery probe. The tenth ended early. At 128
+Wine sockets, the ordinary build reached full download coverage in only
+122 of 158 second-half samples, with 21 expired snapshots across the
+full measurement windows. The grouped build performed more work and
+missed the aggregate CPU target.
+
+The nine-switch shaping profile and the installed host-trial profile have
+different runtime settings. No qualification transfers between them.
 
 Keep experimental retry, scheduler variants, grouped Wine verification
 and ownership batching out of default activation. A candidate must show
