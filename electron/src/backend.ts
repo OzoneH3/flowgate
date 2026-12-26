@@ -1038,6 +1038,7 @@ export class Backend {
     if (this.stopped || this.state.control.generation !== value.generation || current?.phase !== 'unknown' || current.reconcile !== value.preview_token)
       throw Error('Request changed while its result was checked; nothing recorded');
     if (result.phase === 'acknowledged') {
+      this.decisionPreviews.delete(value.preview_token);
       this.attempts.set(value.id, result);
       this.reconcileAfter = this.listIssued;
       this.emit();
@@ -1187,6 +1188,10 @@ export class Backend {
     }
     // A reply from an old connection must never mutate a new session.
     if (this.state.control.generation === d.generation) {
+      // Only an uncertain outcome needs the sent preview for decision-status.
+      // Completed decisions must not consume the next card's review capacity.
+      if (held && result.phase !== 'unknown' && this.decisionPreviews.get(held.preview.token) === held)
+        this.decisionPreviews.delete(held.preview.token);
       this.attempts.set(d.id, result);
       // Hide the answered card now. The next popup waits for reconciliation.
       if (result.phase === 'acknowledged' && result.rule) onRuleAcknowledged?.();

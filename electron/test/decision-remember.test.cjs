@@ -170,7 +170,7 @@ async function setup(
         const p = {
           token: 'token-' + previews,
           expires_at: new Date(Date.now() + 20000).toISOString(),
-          event_id: 'e',
+          event_id: q.id,
           action: q.action,
           scope: q.scope,
           network_zone: mismatch ? 'internet' : q.network_zone,
@@ -319,6 +319,20 @@ test('capability absence refuses new fields; Once never carries zone/token', asy
   await assert.rejects(() => b.previewDecision(d));
   assert.throws(() => validateDecision({ ...d, scope: 'once' }));
   assert.equal(counts().commits, 0);
+});
+test('completed persistent decisions leave room for the next preview pair', async (t) => {
+  const { b, e, counts } = await setup(t, { fields: true, impact: 1 });
+  for (let i = 0; i < 70; i++) {
+    e.id = 'request-' + i;
+    await b.pollControl();
+    const choice = rememberDecision({ generation: 'g', id: e.id, action: 'allow' },
+      { fields: DEFAULT_REMEMBER, duration: 0 }, 'zr');
+    const allow = await b.previewDecision(choice);
+    await b.previewDecision({ ...choice, action: 'block' });
+    const result = await b.decide({ ...choice, preview_token: allow.token });
+    assert.equal(result.phase, 'acknowledged');
+  }
+  assert.deepEqual(counts(), { previews: 140, commits: 70, queries: 0 });
 });
 test('lost ACK receipt resolves original outcome without resending Decide', async (t) => {
   const { b, d, counts } = await setup(t, { lost: true });
