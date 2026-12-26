@@ -336,7 +336,69 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'expiry') {
+  if (polish === 'filters') {
+    events = [first, second];
+    const p = await requestWindow(first.id);
+    p.setDefaultTimeout(7500);
+    const ready = () => p.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+    const field = name => p.locator('#rememberPanel input[data-field=' + name + ']');
+    const network = p.locator('#decisionZone');
+    const expiry = p.locator('#rememberDuration');
+    const capture = async name => {
+      await p.mouse.move(1, 1);
+      if (process.env.FLOWGATE_CAPTURE_DIR) await p.screenshot({path: path.join(process.env.FLOWGATE_CAPTURE_DIR, name + '.png')});
+    };
+    const inspect = async (id, port) => {
+      await p.waitForFunction(id => document.getElementById('requestDetails')?.dataset.eventId === id, id);
+      await ready();
+      assert(await p.locator('#requestMore').isHidden());
+      assert.equal(await p.locator('.rule-filters .remember-field:visible').count(), 4);
+      assert.equal(await p.locator('.rule-filters select:visible').count(), 2);
+      assert.equal(await field('port').getAttribute('aria-label'), port);
+      assert.equal(await network.inputValue(), 'any');
+      assert.equal(await expiry.inputValue(), '0');
+      for (const name of ['port','address','protocol','process']) assert(!await field(name).isChecked());
+    };
+    await inspect(first.id, 'Remote port 443');
+    const button = await p.locator('#allow').boundingBox();
+    const original = await field('port').elementHandle();
+    await capture('outgoing');
+    await field('process').check();
+    assert(await network.isDisabled());
+    await field('process').uncheck();
+    await network.selectOption('internet');
+    assert(await field('process').isDisabled());
+    await field('port').focus();
+    await p.keyboard.press('Space');
+    await p.locator('.rule-filters .scope-short').filter({ hasText: 'Remote IP' }).click();
+    await field('protocol').check();
+    await expiry.selectOption('300');
+    await ready();
+    assert(await field('address').isChecked());
+    assert(await field('port').isChecked());
+    assert.equal(await p.locator('#allow').innerText(), 'Allow rule · 5 min');
+    const reviewed = [...reviewedRules.values()].at(-1).filter;
+    assert.equal(reviewed.protocol, 'tcp');
+    assert.equal(reviewed.remote_address, first.remembered_filter.remote_address);
+    assert.equal(reviewed.remote_port, 443);
+    assert.equal(reviewed.network_zone, 'internet');
+    await capture('selected');
+    await p.locator('#promptReviewJump').click();
+    assert(await p.locator('#requestMore #rememberPanel').isVisible());
+    assert.equal(await network.inputValue(), 'internet');
+    await p.locator('#detailsToggle').click();
+    assert(await original.evaluate(el => el.checked && el === document.querySelector('.rule-filters input[data-field=port]')));
+    assert.deepEqual(await p.locator('#allow').boundingBox(), button);
+    await p.locator('#dismiss').click();
+    await inspect(second.id, 'Local port 50123');
+    await field('port').check();
+    await ready();
+    assert.equal([...reviewedRules.values()].at(-1).filter.local_port, 50123);
+    assert.deepEqual(await p.locator('#allow').boundingBox(), button);
+    await capture('incoming');
+    assert.deepEqual(decisions, []);
+    console.log('PASS visible rule filters, mouse, keyboard, scope previews, Details round trip and request reset');
+  } else if (polish === 'expiry') {
     const retry = request('retry', 'Live retry', 'outgoing');
     retry.first_seen = new Date(start + 2).toISOString();
     first.request_group = retry.request_group = 'same';
@@ -909,7 +971,7 @@ try {
   await permissionTooltip.waitFor({ state: 'hidden' });
   assert.equal(await prompt.locator('#rememberToggle, #forAWhileToggle').count(), 0);
   assert.equal(await leaseDuration.inputValue(), 'once');
-  assert(await prompt.locator('#rememberPanel').isHidden());
+  assert(await prompt.locator('.rule-filters #rememberPanel').isVisible());
   assert((await bounds('#allowForAWhile')).y >= (await bounds('#allow')).y + (await bounds('#allow')).height);
   assert((await bounds('#blockForAWhile')).y >= (await bounds('#block')).y + (await bounds('#block')).height);
   assert((await bounds('#forAWhileDuration')).y >= (await bounds('#dismiss')).y + (await bounds('#dismiss')).height);
@@ -963,7 +1025,7 @@ try {
   await prompt.locator('#promptReviewJump').click();
   await ruleField.check();
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
-  assert.equal(await prompt.evaluate(() => innerHeight), 340);
+  assert.equal(await prompt.evaluate(() => innerHeight), 448);
   assert.match(await prompt.locator('#scopePreview').textContent(), /This application/);
   assert(await originalAllow.evaluate((node) => node === document.querySelector('#allow')));
   await visibleActions();
@@ -993,7 +1055,7 @@ try {
   await tabTo('allowForAWhile');
   assert.equal(decisions.length, 0);
   await prompt.keyboard.press('Enter');
-  assert.equal(await requestWindow(second.id), prompt);
+  assert((await requestWindow(second.id)) === prompt, 'Expected the existing native permission window for ' + second.id);
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
   assert.deepEqual(
     decisions.map(({ action, scope, id }) => ({ action, scope, id })),
@@ -1041,7 +1103,7 @@ try {
   assert.equal(decisions[1].action, 'allow');
   assert.equal(decisions[1].scope, 'for-a-while');
   assert.equal(decisions[1].duration_seconds, 60);
-  assert.equal(await requestWindow(third.id), prompt);
+  assert((await requestWindow(third.id)) === prompt, 'Expected the existing native permission window for ' + third.id);
   await prompt.getByRole('heading', { level: 1, name: third.attribution.application.name }).waitFor();
   const nextCountdown = Number((await prompt.locator('#promptCountdown').innerText()).match(/^(\d+) s left/)?.[1]);
   assert(nextCountdown > 0 && nextCountdown <= 45);
@@ -1091,7 +1153,7 @@ try {
   await verifyDismissed();
   const last = request('last-client', 'Last application', 'outgoing', timeoutSeconds);
   events.push(last);
-  assert.equal(await requestWindow(last.id), prompt);
+  assert((await requestWindow(last.id)) === prompt, 'Expected the existing native permission window for ' + last.id);
   await prompt.waitForFunction(() => !document.querySelector('#allow')?.disabled);
   assert.equal(await prompt.locator('#allow').getAttribute('title'), 'Save an Allow rule for this scope.');
   assert.equal(await prompt.locator('#blockForAWhile').getAttribute('title'), 'Block this connection only.');
@@ -1258,7 +1320,7 @@ async function verifyPolish(app, requestWindow) {
   await new Promise((resolve) => setTimeout(resolve, 750));
   assert.equal(new URL(prompt.url()).searchParams.get('request'), first.id);
   await prompt.keyboard.up('Enter');
-  assert.equal(await requestWindow(second.id), prompt);
+  assert((await requestWindow(second.id)) === prompt, 'Expected the existing native permission window for ' + second.id);
   await scaleCard();
   const name = second.attribution.application.name;
   const heading = prompt.getByRole('heading', { name, level: 1 });

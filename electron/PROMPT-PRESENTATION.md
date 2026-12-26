@@ -1,6 +1,6 @@
 # Reviewing a permission popup
 
-The popup starts at **560 × 340 logical pixels** at the default scale,
+The popup starts at **560 × 448 logical pixels** at the default scale,
 subject to the available work area. Each request uses the same footer.
 Moving through the queue, changing duration and opening Details leave the
 window in place. The pending count includes grouped requests. **Next request**
@@ -31,6 +31,18 @@ traffic, **From** shows the remote source and **Local port** identifies the
 listening service. A known local service can appear alongside its address.
 The popup does no name resolution. Hover over a shortened application name
 or open **Details** for its full identity.
+
+When a saved rule is available, check **TCP** or **UDP**, **This process**,
+**Remote IP** or the displayed **port** to restrict the rule. The port
+matches the remote service for outgoing requests and the local service for
+incoming requests. **Network** lets you restrict a rule to the verified
+network zone when available. Process and network restrictions are mutually
+exclusive. **Rule expiry** controls how long a saved rule lasts.
+
+Changing these settings requests a preview. It never submits a decision.
+The lower row of buttons keeps its separate one-time or temporary duration.
+Select **Rule scope** to see complete values and the reviewed rule. Closing
+Details keeps your selections for this request.
 
 Use **Details** again to collapse the review, even when scrolled to the end.
 The same review is available in the Pending inspector. It includes the owner,
@@ -73,6 +85,7 @@ npm test
 node --test inventory/inventory.test.mjs
 node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=wayland node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=filters node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=expiry node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=latency node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=burst node test/permission-popup-layout.mjs
@@ -91,6 +104,10 @@ bounds and the rectangles of all six footer controls before and after 100
 changes, checks native move and resize notifications, and rejects unintended
 decisions. Wayland global coordinates are compositor-owned. Independently
 check KWin frame geometry when qualifying desktop placement.
+
+The filters test checks the visible controls with keyboard and mouse input,
+the reviewed network, address, protocol and incoming and outgoing ports,
+selection persistence across Details and the reset on Next.
 
 At 100%, the test also holds a mouse press across external resolution and
 uses explicit Next clicks for 12 additional arrivals. The burst test samples

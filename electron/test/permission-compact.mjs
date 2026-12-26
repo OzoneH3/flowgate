@@ -104,6 +104,18 @@ async function geometry(page, native) {
       if (el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1)
         problems.push(id + ' overflow ' + [el.scrollHeight, el.clientHeight, el.scrollWidth, el.clientWidth]);
     }
+    if (document.getElementById('requestMore').hidden) {
+      const options = document.querySelectorAll('.rule-filters .rule-fields label, .rule-filters select');
+      const onceOnly = document.getElementById('requestDetails').dataset.eventId === 'compact-7';
+      if (options.length !== (onceOnly ? 0 : 6)) problems.push('unexpected rule filters ' + options.length);
+      for (const el of options) {
+        const r = el.getBoundingClientRect();
+        if (!r.width || !r.height || r.left < 0 || r.right > innerWidth ||
+            r.bottom > rects.allow.y || el.scrollWidth > el.clientWidth + 1 ||
+            !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))
+          problems.push('clipped rule filter ' + (el.id || el.innerText));
+      }
+    }
     if (document.activeElement?.id === 'allow') problems.push('persistent Allow focused');
     return { rects, problems, scale: devicePixelRatio };
   });
