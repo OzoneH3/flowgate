@@ -786,7 +786,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 										v, er := e.PolicyView(q.Generation, q.ExpectedPolicyToken, cred.Uid, admin, r.Enforcement)
 										err = er
 										if err == nil {
-											err = boundedPolicyResponse(v)
+											err = boundActivityPolicy(&v)
 										}
 										if err == nil {
 											r.PolicyView = &v

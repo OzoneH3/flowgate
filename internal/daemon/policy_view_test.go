@@ -506,3 +506,44 @@ func TestPolicyViewRuleEligibilityAtExpiry(t *testing.T) {
 		}
 	}
 }
+
+func TestActivityPolicyLargeRepeatedSummaries(t *testing.T) {
+	a := ApplicationPolicy{Identity: PolicyIdentity{"app", "rev", 123}}
+	a.Ref = appPolicyRef(a.Identity)
+	for i := range 1024 {
+		a.Outgoing.Rules = append(a.Outgoing.Rules, PolicyRuleRef{ID: "user:scoped" + strconv.Itoa(i), Action: "allow", Kind: "scoped", TargetScope: "application", TargetState: "active", TargetReason: "Current application rule", Scope: policy.Filter{Application: "app", Revision: "rev", UID: 123, Direction: "outgoing", Protocol: "udp", RemotePort: uint16(i + 1)}})
+	}
+	v := PolicyView{Complete: true}
+	for i := range 32 {
+		id := strconv.Itoa(i+1) + ":9"
+		a.ProcessIDs = append(a.ProcessIDs, id)
+		v.Processes = append(v.Processes, ProcessPolicy{Ref: "observed:" + id, ProcessID: id, ApplicationRef: a.Ref, State: "active", Target: identity.Instance{UID: 123, Revision: "rev"}, ApplicationOutgoing: a.Outgoing})
+	}
+	v.Applications = []ApplicationPolicy{a}
+	small := v
+	small.Processes = small.Processes[:1]
+	if err := boundActivityPolicy(&small); err != nil || !small.Complete || len(small.Processes) != 1 {
+		t.Fatal("normal replies must retain process details", err)
+	}
+	v.Processes[0].Target.ID = "pin"
+	v.Processes[1].Incoming.Rules = []PolicyRuleRef{{ID: "process"}}
+	v.Processes[2].ApplicationOutgoing.Reason = "distinct"
+	v.Processes[3].State = "inactive"
+	v.Processes[4].ZoneFallbackRuleIDs = []string{"zone"}
+	v.Processes[5].Target.UID = 456
+	v.Processes[6].Target.Revision = "other"
+	v.Processes[7].ProcessID = v.Processes[8].ProcessID
+	expected := append([]ProcessPolicy(nil), v.Processes[:9]...)
+	if err := boundedPolicyResponse(v); err != errPolicyResponseLimit {
+		t.Fatal("fixture must exceed budget", err)
+	}
+	if err := boundActivityPolicy(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v.Complete || !strings.Contains(v.Reason, "omitted") || !reflect.DeepEqual(v.Processes, expected) || !reflect.DeepEqual(v.Applications, []ApplicationPolicy{a}) {
+		t.Fatal("partial result must preserve distinct process and application details")
+	}
+	if err := boundedPolicyResponse(v); err != nil {
+		t.Fatal(err)
+	}
+}

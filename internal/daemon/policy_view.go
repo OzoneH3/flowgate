@@ -7,6 +7,8 @@ import (
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"fmt"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -514,13 +516,50 @@ func (e *Engine) PolicyExplain(generation, expected string, eventIDs []string, u
 	}
 	return out, nil
 }
+
+var errPolicyResponseLimit = fmt.Errorf("explanation response exceeds 12 MiB")
+
+// Only the Activity display may lose redundant detail. The application and
+// row associations remain intact. Never elide pinned or distinct policies.
+func boundActivityPolicy(v *PolicyView) error {
+	if err := boundedPolicyResponse(v); err != errPolicyResponseLimit {
+		return err
+	}
+	apps := make(map[string]*ApplicationPolicy, len(v.Applications))
+	for i := range v.Applications {
+		a := &v.Applications[i]
+		apps[a.Ref] = a
+	}
+	count := make(map[string]int, len(v.Processes))
+	for _, p := range v.Processes {
+		count[p.ProcessID]++
+	}
+	n := len(v.Processes)
+	v.Processes = slices.DeleteFunc(v.Processes, func(p ProcessPolicy) bool {
+		a := apps[p.ApplicationRef]
+		return a != nil && count[p.ProcessID] == 1 && p.State == "active" && p.Target.ID == "" && strings.HasPrefix(p.Ref, "observed:") &&
+			len(p.Incoming.Rules) == 0 && len(p.Outgoing.Rules) == 0 && p.Target.UID == a.Identity.UID && p.Target.Revision == a.Identity.Revision &&
+			slices.Contains(a.ProcessIDs, p.ProcessID) && slices.Equal(a.ZoneFallbackRuleIDs, p.ZoneFallbackRuleIDs) &&
+			reflect.DeepEqual(a.Incoming, p.ApplicationIncoming) && reflect.DeepEqual(a.Outgoing, p.ApplicationOutgoing)
+	})
+	if len(v.Processes) == n {
+		return errPolicyResponseLimit
+	}
+	v.Complete = false
+	if v.Reason != "" {
+		v.Reason += ". "
+	}
+	v.Reason += "Some observed process summaries omitted to fit the response limit"
+	return boundedPolicyResponse(v)
+}
+
 func boundedPolicyResponse(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
 	if len(b) > 3*policy.MaxInventoryBytes {
-		return fmt.Errorf("explanation response exceeds 12 MiB")
+		return errPolicyResponseLimit
 	}
 	return nil
 }
