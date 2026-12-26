@@ -5,6 +5,9 @@ Use local `master`. Start with `git status --short --branch` and
 Record commit, tree, build tags, helper and executable SHA-256 for each
 qualification. Release approval is separate.
 
+See the [Phase 9 backend qualification boundary](BACKEND-PHASE-9.md)
+for packet ordering, holder checks and the scope of the guest measurements.
+
 ## Integrated paths
 
 - The standard path includes the queue, receiver and startup work through
