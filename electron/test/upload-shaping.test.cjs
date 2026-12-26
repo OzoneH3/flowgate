@@ -371,3 +371,30 @@ test('controller retries take precedence over historical coverage and clear on r
  s.recovering=false;
  assert.equal(uploadSummary(v,cap),'Pending');
 });
+
+test('expired partial limits and priorities keep warnings without stale coverage numbers',()=>{
+ const {enforcementLines,schedulerDetails}=require('../dist/test/upload-shaping.cjs');
+ const target={...cap,traffic_priority:'high'};
+ const row={...target,direction:'upload',configured_bps:cap.bits_per_second,class_ceiling_bps:cap.bits_per_second,
+   state:'Partial',covered:3,known_eligible:4,uncovered:1,pending:0,unsupported:0,reason:'One connection outside the limit'};
+ const enforcement={version:1,valid_for_ms:500,limits:[row],priorities:[row]};
+ const snapshot=snap({configured_caps:[target],upload_budget_bits_per_second:cap.bits_per_second,enforcement});
+ const view={supported:true,prioritySupported:true,snapshot};
+ const read=expired=>enforcementLines(view,target,'upload',expired)[0];
+ assert.match(read(false).detail,/3\/4 sockets/);
+ for (const result of [read(true),schedulerDetails(view,target,true)[0]]) {
+   assert.equal(result.state,'Partial');
+   assert.match(result.detail,/One connection outside/);
+   assert.doesNotMatch(result.detail,/3\/4|75\.0%|Ceiling/);
+ }
+ row.unsupported=2;
+ enforcement.valid_for_ms=0;
+ assert.match(read(false).detail,/Unsupported traffic reported/);
+ assert.doesNotMatch(read(false).detail,/3\/4|Ceiling|2 unsupported/);
+ row.unsupported=0;
+ enforcement.valid_for_ms=500;
+ row.state='Applying';
+ assert.doesNotMatch(read(true).detail,/3\/4/);
+ row.state='Active';
+ assert.equal(read(true).state,'Unknown');
+});

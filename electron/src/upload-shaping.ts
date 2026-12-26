@@ -298,6 +298,8 @@ export function enforcementLines(view: UploadView, target: UploadTarget, directi
   if (!s || report?.version !== 1 || !Array.isArray(report.limits)) return [];
   const rows=priority ? report.priorities : report.limits;
   if (!Array.isArray(rows)) return [];
+  const fresh = !expired && !s.coverage_snapshot_expired && report.valid_for_ms > 0 &&
+    s.applied_version === s.version && s.status !== 'Applying';
   return rows.flatMap(e => {
     if (e.application !== target.application || e.uid !== target.uid || e.direction !== direction ||
         ((exact || scopeOf(target) !== 'all') && !sameTarget(e, target))) return [];
@@ -314,24 +316,25 @@ export function enforcementLines(view: UploadView, target: UploadTarget, directi
     else if (!s.enabled || s.status === 'Disabled') state = 'Off';
     else if (!valid || rate !== e.configured_bps || s.coverage_snapshot_expired) state = 'Unknown';
     else if (e.state === 'Active') {
-      if (e.uncovered || e.unsupported || e.pending) state = 'Partial';
-      else if (expired || !report.valid_for_ms || !e.covered ||
+      if (!fresh) state = 'Unknown';
+      else if (e.uncovered || e.unsupported || e.pending) state = 'Partial';
+      else if (!e.covered ||
           !Number.isSafeInteger(e.class_ceiling_bps) || !(e.class_ceiling_bps! > 0 && e.class_ceiling_bps! <= rate))
         state = 'Unknown';
     }
     const parts = [scopeLabel(scopeOf(e)), priority ? capPriority(cap)+' priority' : limitRateLabel(view, rate, direction), state];
-    if (valid && ['Active','Partial','Applying'].includes(state) && e.known_eligible) {
+    if (fresh && valid && ['Active','Partial','Applying'].includes(state) && e.known_eligible) {
       parts.push(`${e.covered}/${e.known_eligible} sockets (${(100*e.covered/e.known_eligible).toFixed(1)}%)`);
       if (e.uncovered && state === 'Partial') parts.push(`${e.uncovered} of ${e.known_eligible} outside the ${direction} ${priority?"priority class":"limit"}`);
       if (e.pending) parts.push(`${e.pending} pending`);
     }
-    if (e.unsupported) parts.push(`${e.unsupported} unsupported`);
-    if (e.class_ceiling_bps && !expired && (state === 'Active' || state === 'Partial'))
+    if (e.unsupported) parts.push(fresh ? `${e.unsupported} unsupported` : 'Unsupported traffic reported');
+    if (e.class_ceiling_bps && fresh && (state === 'Active' || state === 'Partial'))
       parts.push('Ceiling ' + limitRateLabel(view,e.class_ceiling_bps,direction));
     if (priority && state === 'Active') parts.push('Scheduled under the shared budget. Actual share depends on demand and limits.');
     if (e.reason) parts.push(e.reason);
     else if (state === 'Applying') parts.push(e.pending ? 'Waiting for socket verification and publication' : 'Preparing traffic classes');
-    if (expired && state === 'Unknown') parts.push('Waiting for fresh verification');
+    if (!fresh && (state === 'Unknown' || state === 'Partial')) parts.push('Waiting for fresh verification');
     return [{ state, detail: parts.join(' · ') }];
   });
 }
