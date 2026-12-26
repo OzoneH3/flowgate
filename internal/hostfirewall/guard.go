@@ -4,12 +4,16 @@ package hostfirewall
 // never overrides a foreign DROP. New TCP SYN and unestablished UDP fail closed;
 // pre-existing connections and narrowly defined DHCP bootstrap are preserved.
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"flowgate/internal/daemon"
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"fmt"
+	"golang.org/x/sys/unix"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +21,12 @@ import (
 )
 
 const GuardTable = "flowgate_guard"
+
+// A full runtime tmpfs can still allocate a small inode and its attributes.
+// Keep the emergency record on that same private inode so the normal atomic
+// replacement, namespace and ownership checks also apply during recovery.
+const guardAttribute = "user.flowgate.guard"
+const maxGuardBytes = 4096
 
 type guardRecord struct {
 	Token  string `json:"token"`
@@ -34,23 +44,72 @@ func guardMetadata(dir string) (guardRecord, error) {
 	if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
 		return r, fmt.Errorf("unsafe guard ownership metadata")
 	}
-	b, err := os.ReadFile(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return r, err
 	}
-	if len(b) > 4096 || json.Unmarshal(b, &r) != nil || !validNonce(r.Token) || r.NetNS != identity.NetNS() {
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) {
+		return r, fmt.Errorf("guard ownership file changed during open")
+	}
+	var b []byte
+	if opened.Size() == 0 {
+		b, err = readGuardAttribute(f)
+	} else {
+		b, err = io.ReadAll(io.LimitReader(f, maxGuardBytes+1))
+	}
+	if err != nil {
+		return r, err
+	}
+	if len(b) > maxGuardBytes || json.Unmarshal(b, &r) != nil || !validNonce(r.Token) || r.NetNS == "" || r.NetNS != identity.NetNS() {
 		return r, fmt.Errorf("invalid guard token/namespace metadata")
 	}
 	return r, nil
 }
+
+func readGuardAttribute(f *os.File) ([]byte, error) {
+	var b [maxGuardBytes]byte
+	n, err := unix.Fgetxattr(int(f.Fd()), guardAttribute, b[:])
+	if err != nil {
+		return nil, err
+	}
+	return b[:n], nil
+}
+
+func saveGuardAttribute(f *os.File, b []byte, writeErr error) error {
+	if !errors.Is(writeErr, syscall.ENOSPC) && !errors.Is(writeErr, syscall.EDQUOT) {
+		return writeErr
+	}
+	// Discard any partial write to the unpublished temporary file. An
+	// attribute is never consulted for a nonempty or malformed JSON file.
+	if err := f.Truncate(0); err != nil {
+		return errors.Join(writeErr, err)
+	}
+	if err := unix.Fsetxattr(int(f.Fd()), guardAttribute, b, unix.XATTR_CREATE); err != nil {
+		return errors.Join(writeErr, err)
+	}
+	got, err := readGuardAttribute(f)
+	if err != nil || !bytes.Equal(got, b) {
+		return errors.Join(writeErr, err, errors.New("guard ownership attribute verification failed"))
+	}
+	return nil
+}
+
 func saveGuard(dir string, r guardRecord) error {
+	if !validNonce(r.Token) || r.NetNS == "" || r.NetNS != identity.NetNS() {
+		return fmt.Errorf("invalid guard token/namespace metadata")
+	}
 	b, _ := json.Marshal(r)
 	f, err := os.CreateTemp(dir, ".guard-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(b); err == nil {
+	if _, err = f.Write(b); err != nil {
+		err = saveGuardAttribute(f, b, err)
+	}
+	if err == nil {
 		err = f.Sync()
 	}
 	ce := f.Close()
