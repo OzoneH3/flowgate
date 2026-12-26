@@ -48,7 +48,7 @@ for (const failure of ['refused', 'rejected', 'no reply']) {
   test('unfocused card retries its first layout with ' + failure + ' and no input', async () => {
     const view = renderer();
     view.measure();
-    view.fire(100); // Wayland supplied no animation frames.
+    view.fire(16); // Wayland supplied no animation frames.
     const first = view.reports[0];
     if (failure === 'refused') first.resolve(false);
     if (failure === 'rejected') first.reject(Error('transport'));
@@ -58,7 +58,7 @@ for (const failure of ['refused', 'rejected', 'no reply']) {
     assert.equal(view.reports.length, 1, 'No duplicate report on a normal refresh');
     assert.equal(view.ready(), false);
     view.fire(failure === 'no reply' ? 1500 : 100);
-    view.fire(100);
+    view.fire(16);
     const second = view.reports[1];
     assert.deepEqual(second.report, first.report);
     assert.equal(view.ready(), false, 'A timer alone must never unlock decisions');
@@ -110,8 +110,8 @@ test('a press begun before reveal cannot answer on release, the next intentional
 
 test('a retained expired card reports the next live group without changing the permission under review', () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer.ts'), 'utf8');
-  const body = source.slice(source.indexOf("  if (promptID && $('dismiss'))"), source.indexOf('\n}\nfunction updateDecisions()'));
-  const { code } = transformSync('function refresh(){' + body + '}', { loader: 'ts' });
+  const body = source.slice(source.indexOf('function setCardText('), source.indexOf('function updateDecisions()'));
+  const { code } = transformSync(body + '\nfunction refresh(){ updatePromptNavigation(e); }', { loader: 'ts' });
   const dismiss = { textContent: 'Decide later', dataset: {} };
   const pending = { textContent: '' };
   const state = { prompt: { nextGroups: 0, pendingGroups: 0 } };

@@ -212,14 +212,18 @@ function preparedPromptRoute(kwin: boolean) {
   }
 }
 const measuredPrompts = new WeakSet<RequestRef>();
+const editingPrompts = new WeakSet<RequestRef>();
 const promptOutputRefresh = new WeakSet<RequestRef>();
 const revealedScale = new WeakMap<BrowserWindow, number>();
 const promptPlacement = new Map<number, Promise<void>>();
 const promptLayouts = new Map<number, Promise<void>>();
 function pacePrompt() {
-  transitionUntil = Date.now() + TRANSITION_MS;
+  // Next is in a separate column on every card. Still wait for the full
+  // input release, but reserve the double-click guard for automatic changes.
+  const delay = promptAdvanceInPlace ? 65 : TRANSITION_MS;
+  transitionUntil = Date.now() + delay;
   clearTimeout(transitionTimer);
-  transitionTimer = setTimeout(automaticDecision, TRANSITION_MS + 10);
+  transitionTimer = setTimeout(automaticDecision, delay + 10);
 }
 const promptRefs = new Map<number, RequestRef>();
 const promptTransitioning = (ref: RequestRef) =>
@@ -234,7 +238,7 @@ const promptURL = (ref: RequestRef, remember?: QueuedRememberSelection, focusHea
   (activePromptScale === DEFAULT_PROMPT_SCALE ? '' : '&scale=' + activePromptScale);
 // The one permission window shows one request card. Switching card reuses the
 // window: rebinding promptRefs first makes decisions from the old card fail closed.
-function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSelection, focusHeading = false) {
+function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSelection, focusHeading = false, revealAt = 0) {
   const w = prompt!,
     current = promptRefs.get(w.webContents.id);
   if (!reload && current?.id === ref.id && current.generation === ref.generation) {
@@ -257,6 +261,12 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
     promptPlacement.get(w.webContents.id) ||
     Promise.resolve()
   ).then(async () => {
+    // Load the document behind the previous hide. A first layout cannot
+    // reveal or arm the new card until the preceding input guard has elapsed.
+    if (w.isDestroyed() || w !== prompt || promptIdle || promptRefs.get(w.webContents.id) !== ref) return;
+    if (revealAt) void w.loadURL(promptURL(ref, remember, focusHeading));
+    const remaining = revealAt - Date.now();
+    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, remaining));
     if (w.isDestroyed() || promptIdle || background?.reviewingQuit || promptRefs.get(w.webContents.id) !== ref) return;
     // On KDE the measured layout reveals the warm window at the verified size.
     if (promptKDEReady) return;
@@ -282,7 +292,7 @@ function retarget(ref: RequestRef, reload = false, remember?: QueuedRememberSele
     }
   });
   promptLayouts.set(w.webContents.id, reset);
-  void w.loadURL(promptURL(ref, remember, focusHeading));
+  if (!revealAt) void w.loadURL(promptURL(ref, remember, focusHeading));
 }
 function hidePrompt(w: BrowserWindow) {
   if (!promptKDEReady) {
@@ -348,7 +358,7 @@ function trackResult<T>(
 }
 // Closed by FlowGate because its request group is settled: not a user dismissal.
 let promptAutoClosing = false;
-function openDecision(ref: RequestRef, remember?: QueuedRememberSelection) {
+function openDecision(ref: RequestRef, remember?: QueuedRememberSelection, revealAt = 0) {
   if (background?.reviewingQuit) return;
   // A hidden window (answered or dismissed) always presents a fresh card.
   const hidden = promptIdle;
@@ -357,7 +367,7 @@ function openDecision(ref: RequestRef, remember?: QueuedRememberSelection) {
   promptDismissed = false;
   ref = { ...ref, group: ref.group ?? groupOf(backend.view(), ref.id) };
   if (prompt && !prompt.isDestroyed()) {
-    retarget(ref, hidden, hidden ? remember : undefined);
+    retarget(ref, hidden, hidden ? remember : undefined, false, revealAt);
     if (!hidden && notifyForAutomaticPrompt) prompt.focus();
     return;
   }
@@ -382,8 +392,7 @@ function automaticDecision() {
       promptAnswered(prompt.webContents);
       return;
     }
-    const pinned = ref && automaticPrompts.continueVisible(view, ref) &&
-      (measuredPrompts.has(ref) || view.control.events.some(e => e.id === ref.id));
+    const pinned = ref && automaticPrompts.continueVisible(view, ref, measuredPrompts.has(ref) && editingPrompts.has(ref));
     if (!promptDismissed && pinned) {
       if (transitionUntil) {
         transitionUntil = 0;
@@ -391,8 +400,12 @@ function automaticDecision() {
       }
       return;
     }
-    if (!transitionUntil) pacePrompt();
-    if (!promptInputSettled()) return;
+    if (!promptInputSettled()) {
+      // Keep the old surface under held input. Release starts a fresh guard.
+      if (!transitionUntil) pacePrompt();
+      return;
+    }
+    const needsGuard = !transitionUntil || promptAdvanceInPlace;
     transitionUntil = 0;
     if (promptDismissed && promptAdvanceInPlace) {
       promptAdvanceInPlace = false;
@@ -404,19 +417,25 @@ function automaticDecision() {
         return;
       }
     }
+    // Expiry and external settlement never dismiss a live retry in the
+    // same group. Hide the locked document and reselect from the live list.
+    promptAdvanceInPlace = false;
     promptIdle = true;
     hidePrompt(prompt);
-    pacePrompt();
+    if (needsGuard) pacePrompt();
+    else setImmediate(automaticDecision);
     return;
   }
   // Wait for the placement handshake. Without a verified passive reveal the
   // desktop alert or Pending list lets the user open the interactive window.
   if (nativeWayland && !promptKDEReady) return;
   const next = automaticPrompts.next(view, false, MIN_PROMPT_TIME_MS);
-  if (!promptInputSettled()) return;
+  if (!promptInputSettled() && !(next && promptIdle && promptKDEReady &&
+      !pressedPromptKeys.size && !rendererPromptKeys.size && !promptPointerDown)) return;
+  const revealAt = transitionUntil;
   transitionUntil = 0;
   const event = next && view.control.events.find((e) => e.id === next.id);
-  if (next && event) openDecision(next, nextRemember?.(next.generation, event));
+  if (next && event) openDecision(next, nextRemember?.(next.generation, event), revealAt);
 }
 const windows = new Set<BrowserWindow>();
 function receivesBackendUpdates(w: BrowserWindow) {
@@ -815,15 +834,18 @@ app.whenReady().then(async () => {
       background?.update(state);
       return;
     }
+    // Deliver card invalidation before building unrelated activity panes.
+    if (prompt && receivesBackendUpdates(prompt))
+      prompt.webContents.send('state', senderState(prompt.webContents, state));
+    automaticDecision();
     history.observe(state.observation);
     decisionLog.observe(state);
     paneModel.observe(state);
     publishPanes();
     icons.observe(state);
     for (const w of windows)
-      if (receivesBackendUpdates(w))
+      if (w !== prompt && receivesBackendUpdates(w))
         w.webContents.send('state', senderState(w.webContents, state));
-    automaticDecision();
     background?.update(state);
   });
   temporaryUDP = new UDPDesk(backend, (frame) => {
@@ -1439,10 +1461,13 @@ app.whenReady().then(async () => {
       throw Error('Invalid permission layout');
     // Input release is tracked even while hidden (a release after the answering
     // click must clear the guard); only geometry is ignored when idle.
+    const released =
+      (promptPointerDown && !value.pointerDown) ||
+      (rendererPromptKeys.size > 0 && value.keysDown.length === 0);
     if (promptIdle) {
       if (!value.pointerDown) promptPointerDown = false;
       if (value.keysDown.length === 0) rendererPromptKeys.clear();
-      if (transitionUntil) pacePrompt();
+      if (released && transitionUntil) pacePrompt();
       return false;
     }
     const senderURL = new URL(e.senderFrame!.url),
@@ -1452,9 +1477,8 @@ app.whenReady().then(async () => {
       senderURL.searchParams.get('generation') !== currentRef.generation
     )
       return false;
-    const released =
-      (promptPointerDown && !value.pointerDown) ||
-      (rendererPromptKeys.size > 0 && value.keysDown.length === 0);
+    if (value.remember) editingPrompts.add(currentRef);
+    else editingPrompts.delete(currentRef);
     rendererPromptKeys.clear();
     for (const key of value.keysDown) rendererPromptKeys.add(key);
     promptPointerDown = value.pointerDown;
@@ -1466,6 +1490,10 @@ app.whenReady().then(async () => {
     const reveal = prior.then(async () => {
       if (w.isDestroyed() || w !== prompt || promptRefs.get(e.sender.id) !== currentRef ||
           promptIdle || background?.reviewingQuit || !promptKDEReady || !promptOutputRefresh.has(currentRef)) return;
+      const live = backend.view().control;
+      if (live.generation !== currentRef.generation || live.reconciling ||
+          !live.events.some(event => event.id === currentRef.id && event.state === 'awaiting-decision' &&
+            event.remainingMs > TRANSITION_MS && !event.attempt)) return;
       const area = screen.getDisplayMatching(w.getBounds()).workArea;
       const bounds = compactPromptBounds(area, false, activePromptScale);
       w.setIgnoreMouseEvents(true);

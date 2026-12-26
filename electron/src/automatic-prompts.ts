@@ -7,7 +7,7 @@ import {
   type Rule,
   type ViewEvent,
 } from './protocol';
-import { requestRuleAvailable } from './request-rule';
+import { requestRuleAvailable, retainedRuleAvailable } from './request-rule';
 import { REMEMBER_DURATIONS, reviewFailureOf } from './decision-remember';
 import type { RequestRef } from './notifications';
 export interface RequestGroup {
@@ -171,10 +171,24 @@ export class AutomaticPrompts {
     return other.find(c => !this.dismissed.has(this.key(c.generation, c.group)))
       ?? (explicitFrom ? other[0] ?? choices[0] : undefined);
   }
-  // A mapped card remains bound even when a publication removes its event.
-  // The renderer locks its controls. Only explicit navigation may replace it.
-  continueVisible(state: ClientState, ref: RequestRef) {
-    return state.control.generation === ref.generation ? ref : undefined;
+  // Pin a live question, never a tombstone. A receipt or a separately
+  // requested review can outlive the connection. Neither authorizes a retry.
+  continueVisible(state: ClientState, ref: RequestRef, reviewingRule = false) {
+    const c = state.control;
+    if (c.generation !== ref.generation) return;
+    const e = c.events.find(event => event.id === ref.id);
+    if (!e) return;
+    if (e.attempt?.phase === 'submitting' || e.attempt?.phase === 'unknown') return ref;
+    if (e.attempt?.phase === 'acknowledged') return;
+    if (awaiting(e)) return ref;
+    const now = c.serverNow ?? Date.now();
+    if (reviewingRule) {
+      // A local clock can lock an edited draft before the next list reports
+      // whether an independent future-rule review is actually available.
+      if (e.state === 'awaiting-decision' && e.remainingMs <= 0 && c.connected &&
+          now < Date.parse(e.deadline) + 1000) return ref;
+      if (retainedRuleAvailable(c, e, now)) return ref;
+    }
   }
   // The open card after a state update: the same ref while its request still
   // awaits; else the group's next representative (advance); else undefined (close).

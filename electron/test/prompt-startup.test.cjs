@@ -94,6 +94,7 @@ test('an early request waits for native startup cleanup without ready-to-show', 
     windows: new Set(),
     promptRefs: new Map(),
     measuredPrompts: new WeakSet(),
+    editingPrompts: new WeakSet(),
     promptOutputRefresh: new WeakSet(),
     revealedScale: new WeakMap(),
     promptLayouts: new Map(),
@@ -174,6 +175,9 @@ test('an early request waits for native startup cleanup without ready-to-show', 
 
   const reopened = { ...ref, id: 'reopened' };
   context.retarget(reopened, true);
+  assert.equal(await report('reopened', 740), false, 'A request removed before reveal stays hidden');
+  context.backend.view = () => ({ control: { generation: reopened.generation,
+    events: [{...reopened, state:'awaiting-decision', remainingMs:10000}] } });
   resizeSucceeds = false;
   assert.equal(await report('reopened', 740), false);
   assert.equal(context.measuredPrompts.has(reopened), false, 'A failed reveal cannot enable hidden actions');

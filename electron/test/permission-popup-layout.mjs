@@ -258,6 +258,8 @@ function reply(q) {
   };
 }
 let finishLastDecision;
+const heldLists = [];
+let holdAfterAnswer = false;
 let disconnected = false;
 async function listen(pathname, respond) {
   const server = net.createServer((socket) => {
@@ -273,6 +275,7 @@ async function listen(pathname, respond) {
       if (polish && query.operation === 'decision-preview' &&
           (query.duration_seconds === 600 || (delayRenewal && query.duration_seconds === 300)))
         delayedPreviews.push(finish);
+      else if (holdAfterAnswer && decisions.length && query.operation === 'list') heldLists.push(finish);
       else if (query.operation === 'decide' && query.id === 'last-client') finishLastDecision = finish;
       else finish();
     });
@@ -333,7 +336,108 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'capacity') {
+  if (polish === 'expiry') {
+    const retry = request('retry', 'Live retry', 'outgoing');
+    retry.first_seen = new Date(start + 2).toISOString();
+    first.request_group = retry.request_group = 'same';
+    const short = request('expired-before-opening', 'Expired', 'incoming', -2);
+    const last = request('answer', 'Last live request', 'incoming');
+    last.first_seen = new Date(start + 3).toISOString();
+    events = [short, first, second, retry, last];
+    const p = await requestWindow(first.id);
+    const seen = [];
+    p.on('framenavigated', frame => {
+      if (frame === p.mainFrame()) seen.push(new URL(frame.url()).searchParams.get('request'));
+    });
+    const ready = id => p.waitForFunction(id =>
+      document.querySelector('#requestDetails')?.dataset.eventId === id &&
+      document.querySelector('#allowForAWhile')?.disabled === false, id);
+    await ready(first.id);
+    await p.locator('#allowForAWhile').hover();
+    await p.mouse.down();
+    first.state = 'expired';
+    first.deadline = new Date(Date.now() - 1).toISOString();
+    first.request_rule = {available:true, process_state:'running', until:new Date(Date.now()+60000).toISOString()};
+    await p.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled === true);
+    await p.waitForTimeout(800);
+    assert.deepEqual(seen, [], 'no automatic switch under a held mouse');
+    await p.mouse.up();
+    await ready(second.id);
+    assert.deepEqual(decisions, []);
+    events = events.filter(e => e.id !== second.id);
+    await ready(retry.id);
+    assert.deepEqual(decisions, []);
+    holdAfterAnswer = true;
+    await p.locator('#allowForAWhile').click();
+    for (let i=0; i<200 && !heldLists.length; i++) await p.waitForTimeout(10);
+    assert(heldLists.length, 'post-answer list requested');
+    await p.waitForTimeout(800);
+    assert.deepEqual(seen, [second.id, retry.id], 'the old queue cannot select another prompt');
+    holdAfterAnswer = false;
+    for (const finish of heldLists.splice(0)) finish();
+    await ready(last.id);
+    assert.deepEqual(seen, [second.id, retry.id, last.id]);
+    assert.deepEqual(decisions.map(q => q.id), [retry.id]);
+    console.log('PASS expiry, held input, external removal, same-group retry and delayed post-answer list');
+  } else if (polish === 'latency') {
+    const queue = [first, second, ...Array.from({ length: 6 }, (_, i) =>
+      request('timed-' + i, 'Timed application ' + i, i % 2 ? 'incoming' : 'outgoing'))];
+    queue.forEach((card, i) => { card.first_seen = new Date(start + i).toISOString(); });
+    const main = await app.firstWindow();
+    await main.waitForTimeout(1000);
+    const ready = async id => {
+      const p = await requestWindow(id);
+      await p.waitForFunction(id =>
+        document.getElementById('requestDetails')?.dataset.eventId === id &&
+        document.getElementById('allow')?.disabled === false &&
+        document.getElementById('allowForAWhile')?.disabled === false, id);
+      return p;
+    };
+    const arrival = Date.now();
+    events = [...queue];
+    const p = await ready(first.id);
+    console.log('Warm arrival to enabled buttons (ms)', Date.now() - arrival);
+    await p.evaluate(() => {
+      const allow = document.querySelector('#allow');
+      const stats = window.audit = { labels: [allow.textContent], replacements: 0, rewrites: 0 };
+      const observer = new MutationObserver(records => {
+        for (const r of records) if (r.target.id === 'allow') stats.rewrites++;
+        const button = document.querySelector('#allow');
+        if (button !== allow) stats.replacements++;
+        if (button && stats.labels.at(-1) !== button.textContent) stats.labels.push(button.textContent);
+      });
+      observer.observe(document.querySelector('footer'), { subtree: true, childList: true });
+      window.finishAudit = () => { observer.disconnect(); return stats; };
+    });
+    for (let n = 1; n <= 3; n++) {
+      first.attribution.application.display_name = 'Delayed desktop name ' + n;
+      const extra = structuredClone(first);
+      extra.id = 'extra-' + n;
+      extra.first_seen = new Date(start + 100 + n).toISOString();
+      extra.flow.local = '[2001:db8::1]:' + (50500 + n);
+      events.push(extra);
+      await p.waitForFunction(count =>
+        document.querySelector('#promptPending').textContent === 'Pending requests (' + count + ')', queue.length + n);
+    }
+    assert.doesNotMatch(await p.locator('#requestApplication').innerText(), /Delayed desktop name/);
+    const stats = await p.evaluate(() => window.finishAudit());
+    console.log('Same request', JSON.stringify(stats));
+    const timings = { next: [], once: [] };
+    for (let i = 1; i < queue.length; i++) {
+      const next = i <= 3;
+      const button = p.locator(next ? '#dismiss' : '#allowForAWhile');
+      const box = await button.boundingBox();
+      const at = Date.now();
+      await p.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      await ready(queue[i].id);
+      timings[next ? 'next' : 'once'].push(Date.now() - at);
+      assert.deepEqual(decisions.map(q => q.id), queue.slice(3, Math.max(i, 3)).map(x => x.id));
+    }
+    console.log('Click to next enabled buttons (ms)', JSON.stringify(timings));
+    assert.deepEqual(stats.labels, ['Allow always']);
+    assert.equal(stats.replacements, 0);
+    assert.equal(stats.rewrites, 0);
+  } else if (polish === 'capacity') {
     fullReviewSlots = true;
     events = [first];
     const prompt = await requestWindow(first.id);
@@ -351,7 +455,7 @@ try {
     for (let i=0; i<100 && !decisions.length; ++i) await prompt.waitForTimeout(20);
     assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[first.id, 'allow', 'persistent']]);
     console.log('PASS full preview slots recover via fresh review and explicit confirmation');
-  } else if (polish === 'retained') {
+  } else if (polish === 'retained' || polish === 'revoked') {
     events = [first];
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(5000);
@@ -360,6 +464,9 @@ try {
     const shot = async name => {
       if (process.env.FLOWGATE_CAPTURE_DIR) await prompt.screenshot({path: path.join(process.env.FLOWGATE_CAPTURE_DIR, name + '.png')});
     };
+    await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+    await prompt.locator('#promptReviewJump').click();
+    await prompt.locator('#rememberDuration').selectOption('300');
     await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
     await prompt.locator('#allow').hover();
     await prompt.mouse.down();
@@ -385,19 +492,24 @@ try {
     assert(!cardOperations.some(([op]) => op === 'request-rule-save'));
     await review.click();
     await save.waitFor();
-    first.attribution.visibility_complete = false;
-    await prompt.locator('#retainedReview').waitFor({state:'detached'});
-    assert(await review.isHidden());
-    assert(!cardOperations.some(([op]) => op === 'request-rule-save'));
-    first.attribution.visibility_complete = true;
-    await review.click();
-    await save.waitFor();
-    await save.click();
-    for (let i=0; i<100 && !cardOperations.some(([op]) => op === 'request-rule-save'); i++)
-      await prompt.waitForTimeout(20);
-    assert.equal(cardOperations.filter(([op]) => op === 'request-rule-save').length,1);
-    assert.deepEqual(decisions, []);
-    console.log('PASS expired press locked, cancelled retained review, separately confirmed rule, no Decide');
+    if (polish === 'revoked') {
+      first.attribution.visibility_complete = false;
+      await prompt.locator('#retainedReview').waitFor({state:'detached'});
+      assert(await review.isHidden());
+      first.attribution.visibility_complete = true;
+      events.push(second);
+      await requestWindow(second.id);
+      assert(!cardOperations.some(([op]) => op === 'request-rule-save'));
+      assert.deepEqual(decisions, []);
+      console.log('PASS revoked identity closes explicit review and retires the expired popup');
+    } else {
+      await save.click();
+      for (let i=0; i<100 && !cardOperations.some(([op]) => op === 'request-rule-save'); i++)
+        await prompt.waitForTimeout(20);
+      assert.equal(cardOperations.filter(([op]) => op === 'request-rule-save').length,1);
+      assert.deepEqual(decisions, []);
+      console.log('PASS expired press locked, cancelled retained review, separately confirmed rule, no Decide');
+    }
   } else if (polish === 'refusal') {
     events = [first];
     const prompt = await requestWindow(first.id);
@@ -1277,7 +1389,9 @@ async function verifyPolish(app, requestWindow) {
   assert.match(await prompt.locator('.review-impact').innerText(), /Includes this request/);
   assert.equal(decisions.length, 0, 'old press must not confirm a renewed preview');
   events = events.filter(e => e.id !== duplicate.id);
-  await prompt.waitForFunction(() => document.getElementById('allow')?.textContent.endsWith('…'));
+  await prompt.waitForFunction(() => document.getElementById('ruleWarning')?.textContent.includes('before confirming'));
+  assert.equal(await allow.innerText(), 'Allow always');
+  assert.match(await allow.getAttribute('title'), /Confirm separately/);
   await allow.click();
   await waitSummary(prompt, '1 pending request matches');
   // Return both ten-minute reviews after a newer five-minute choice.

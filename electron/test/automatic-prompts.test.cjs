@@ -307,19 +307,24 @@ test('explicit Remember review keeps its ended request, without retaining unsoli
   assert.equal(auto.follow({...s,control:{...s.control,generation:'new'}},ref,true),undefined);
 });
 
-test('a mapped card waits for explicit navigation through expiry and external settlement', () => {
+test('a live card stays pinned and leaves on expiry, external settlement or removal', () => {
   const q = new AutomaticPrompts(), s = state(['old', 'short', 'next']);
   const ref = q.next(s, false);
   const old = s.control.events[0];
   s.control.events[1].remainingMs = 900;
   s.control.events[2].remainingMs = 30_000;
+  assert.equal(q.continueVisible(s, ref), ref);
   for (const status of ['awaiting-decision', 'expired', 'allowed', 'blocked']) {
     Object.assign(old, {state: status, remainingMs: 0});
-    assert.equal(q.continueVisible(s, ref), ref);
+    assert.equal(q.continueVisible(s, ref), undefined);
     assert.equal(q.next(s, false, 1000, ref).id, 'next');
   }
+  for (const phase of ['unknown', 'submitting']) {
+    old.attempt = { phase };
+    assert.equal(q.continueVisible(s, ref), ref);
+  }
   s.control.events.shift();
-  assert.equal(q.continueVisible(s, ref), ref);
+  assert.equal(q.continueVisible(s, ref), undefined);
   s.control.reconciling = true;
   assert.equal(q.next(s, false, 1000, ref), undefined);
   s.control.generation = 'new';
@@ -346,14 +351,24 @@ test('allowed request is held while its outcome is unknown, released once its re
   assert.equal(q.follow(s, ref), undefined);
 });
 
-test('only the open Wine card stays visible after retry review expires', () => {
+test('an explicit edit can wait briefly for a retained offer without pinning a timed-out request', () => {
+  const q = new AutomaticPrompts(), s = state(['old']);
+  const ref = q.next(s, false);
+  Object.assign(s.control.events[0], { attribution: {}, remainingMs: 0, deadline: new Date(5000).toISOString() });
+  s.control.serverNow = 5000;
+  assert.equal(q.continueVisible(s, ref), undefined);
+  assert.equal(q.continueVisible(s, ref, true), ref);
+  s.control.serverNow = 6000;
+  assert.equal(q.continueVisible(s, ref, true), undefined);
+});
+test('a retry offer never pins a locked, expired Wine question', () => {
   const q = new AutomaticPrompts(), s = state(['old']);
   const ref = q.next(s, false);
   Object.assign(s.control.events[0], {state:'expired', remainingMs:0, attribution:{reported_wine:{}},
     scope_previews:{'wine-retries':'5 minutes'},wine_retry_review_until:new Date(10000).toISOString()});
   s.control.serverNow = 9999;
-  assert.equal(q.continueVisible(s,ref),ref);
+  assert.equal(q.continueVisible(s,ref),undefined);
   assert.equal(q.next(s,false),undefined);
   s.control.serverNow = 10000;
-  assert.equal(q.continueVisible(s,ref),ref);
+  assert.equal(q.continueVisible(s,ref),undefined);
 });

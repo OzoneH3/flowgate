@@ -212,6 +212,9 @@ export async function verifyCompact({
   }
   await select(15);
   const expiry = queue[14];
+  // Inspect the disabled state under held input, before automatic retirement.
+  await popup.locator('#allowForAWhile').hover();
+  await popup.mouse.down();
   expiry.deadline = new Date(Date.now() + 1600).toISOString();
   await popup.waitForFunction(() =>
     document.querySelector('#promptCountdown')?.innerText.includes('expired'),
@@ -219,7 +222,9 @@ export async function verifyCompact({
   assert(await popup.locator('#allow').isDisabled());
   await measure('expired');
   if (scale === 1) await save('15');
-  await select(1);
+  await popup.mouse.up();
+  if (baseline) await select(1);
+  else await ready(1);
   await main.locator('tr[data-id="compact-1"]').click();
   for (const [width, height] of [
     [800, 550],
@@ -278,10 +283,6 @@ export async function verifyCompact({
     await popup.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled);
     await measure('resolved externally');
     await popup.mouse.up();
-    await sleep(1100);
-    assert.equal(await popup.locator('#requestDetails').getAttribute('data-event-id'), first.id);
-    assert(await action.isDisabled());
-    await popup.locator('#dismiss').click();
     await ready(2);
     await measure('after release');
     assert.equal(decisions.length, 0);

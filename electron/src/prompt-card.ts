@@ -144,7 +144,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const heading = reported
       ? applicationHeading(reported, reported.name, reported.name)
       : summary.contextApplication
-      ? applicationHeading(summary.contextApplication, summary.title)
+      ? applicationHeading(summary.contextApplication, summary.title, o.popup ? summary.title : undefined)
       : game
       ? applicationHeading(game, summary.title, summary.title)
       : applicationHeading(
@@ -152,6 +152,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
             ? e.attribution.application
             : { key: '', revision: '', name: summary.title, executable: e.attribution.application?.executable || '' },
           summary.title,
+          o.popup ? summary.title : undefined,
         );
     heading.id = 'requestApplication';
     heading.setAttribute('role', 'heading');

@@ -191,7 +191,7 @@ const queuedDuration = REMEMBER_DURATIONS.find(
 const queuedAddress = queuedDuration !== undefined && (queuedField === 'address' || queuedField === 'endpoint');
 const queuedPort = queuedDuration !== undefined && (queuedField === 'port' || queuedField === 'endpoint');
 // Report explicit scope edits independently of the default rule preview.
-let popupRuleEdited = queuedAddress || queuedPort;
+let popupRuleEdited = false;
 let rememberOn = Boolean(promptID),
   rememberFields: RememberFields = { ...DEFAULT_REMEMBER, address: queuedAddress, port: queuedPort },
   rememberDuration = queuedDuration ?? 0,
@@ -436,7 +436,9 @@ function validReviews(now: number) {
 let refreshingSince: number | undefined;
 let refreshNotice: ReturnType<typeof setTimeout> | undefined;
 const refreshGrace = 120;
+let requestedDraft = '';
 async function prepareDecisions() {
+  requestedDraft = reviewRequested ? reviewKey(false) : '';
   reviewRequested = false;
   clearTimeout(reviewTimer);
   syncRememberScope();
@@ -875,7 +877,8 @@ function measurePrompt() {
     // report the viewport independently of the card's natural content.
     const height = currentEvent() ? shell.getBoundingClientRect().height : null;
     const keysDown = [...promptKeysDown].sort();
-    const reviewingRule = rememberOn && popupRuleEdited;
+    const reviewingRule = (rememberOn && popupRuleEdited && decisionZone === 'any' && !rememberFields.process) ||
+      !!document.querySelector('#retainedReview[open]');
     const signature = height + ':' + pointerDown + ':' + keysDown.join(',') + ':' + reviewingRule;
     if (signature === lastPromptLayout) return;
     lastPromptLayout = signature;
@@ -910,7 +913,7 @@ function measurePrompt() {
   layoutFrame = requestAnimationFrame(measure);
   // A retargeted Wayland window may have a visible document without frames.
   // Measure its layout without skipping the native acknowledgement or pacing.
-  layoutFallback = setTimeout(measure, 100);
+  layoutFallback = setTimeout(measure, 16);
 }
 if (promptID) {
   document.addEventListener(
@@ -2371,8 +2374,10 @@ async function reviewRetained(source: ViewEvent) {
   dialog.onclose = () => {
     if (retainedDialog?.dialog === dialog) retainedDialog = undefined;
     dialog.remove();
+    measurePrompt();
   };
   dialog.showModal();
+  measurePrompt();
   const flow = new EndedRuleFlow({
     requestRulePreview: c => window.flowgate.requestRulePreview(c),
     requestRuleSave: c => window.flowgate.requestRuleSave(c),
@@ -2436,7 +2441,7 @@ function syncCardLock(e: ViewEvent | undefined) {
     control.disabled = true;
   }
   if (countdown) {
-    countdown.textContent = lock;
+    setCardText(countdown, lock);
     countdown.hidden = false;
   }
   if ($('futureApplicationRule')) $('futureApplicationRule').hidden = true;
@@ -2525,9 +2530,9 @@ function clearCardReviews() {
   endedFlow.clearReviews();
 }
 function renderRequests() {
-  const events = state.control.events,
-    groups = requestGroups(events);
+  const events = state.control.events;
   if (!promptID) {
+    const groups = requestGroups(events);
     // Settled/finalized/expired requests leave at once; selection moves to the
     // next group unless the user is following their own decision's result.
     const selected = events.find((e) => e.id === selectedRequest);
@@ -2545,58 +2550,58 @@ function renderRequests() {
       const next = groups[0]?.representative.id ?? '';
       if (next !== selectedRequest) selectRequest(next);
     }
-  }
-  const selectedGroup = (() => {
-    const s = events.find((e) => e.id === selectedRequest);
-    return s ? groupKey(s) : '';
-  })();
-  const signature = JSON.stringify([
-    selectedGroup,
-    state.control.generation,
-    state.control.connected,
-    state.control.readOnly,
-    state.control.permissions,
-    groups.map((g) => [g.key, g.representative.id, g.count, g.representative.attempt?.phase]),
-  ]);
-  if (!promptID && signature !== eventSignature) {
-    eventSignature = signature;
-    const body = $('requestRows');
-    body.replaceChildren();
-    for (const g of groups) {
-      const e = g.representative,
-        tr = element('tr');
-      tr.dataset.id = e.id;
-      tr.dataset.group = g.key;
-      tr.tabIndex = 0;
-      tr.setAttribute('aria-selected', String(selectedGroup === g.key));
-      for (const v of [
-        eventName(e),
-        e.flow.direction,
-        e.flow.protocol,
-        e.flow.remote,
-        String(g.count),
-        e.attempt ? e.attempt.phase : 'awaiting decision',
-      ])
-        tr.append(element('td', v));
-      tr.title =
-        g.count > 1
-          ? 'Once answers the oldest request. Other matches are checked again.'
-          : '';
-      const select = () => {
-        // Always the group's current representative; a decision never fans out.
-        udpPanel?.ordinary();
-        const current = requestGroups(state.control.events).find((x) => x.key === g.key);
-        selectRequest(current?.representative.id ?? e.id);
-        renderRequests();
-      };
-      tr.onclick = select;
-      tr.onkeydown = (k) => {
-        if (k.key === 'Enter' || k.key === ' ') {
-          k.preventDefault();
-          select();
-        }
-      };
-      body.append(tr);
+    const selectedGroup = (() => {
+      const s = events.find((e) => e.id === selectedRequest);
+      return s ? groupKey(s) : '';
+    })();
+    const signature = JSON.stringify([
+      selectedGroup,
+      state.control.generation,
+      state.control.connected,
+      state.control.readOnly,
+      state.control.permissions,
+      groups.map((g) => [g.key, g.representative.id, g.count, g.representative.attempt?.phase]),
+    ]);
+    if (signature !== eventSignature) {
+      eventSignature = signature;
+      const body = $('requestRows');
+      body.replaceChildren();
+      for (const g of groups) {
+        const e = g.representative,
+          tr = element('tr');
+        tr.dataset.id = e.id;
+        tr.dataset.group = g.key;
+        tr.tabIndex = 0;
+        tr.setAttribute('aria-selected', String(selectedGroup === g.key));
+        for (const v of [
+          eventName(e),
+          e.flow.direction,
+          e.flow.protocol,
+          e.flow.remote,
+          String(g.count),
+          e.attempt ? e.attempt.phase : 'awaiting decision',
+        ])
+          tr.append(element('td', v));
+        tr.title =
+          g.count > 1
+            ? 'Once answers the oldest request. Other matches are checked again.'
+            : '';
+        const select = () => {
+          // Always the group's current representative; a decision never fans out.
+          udpPanel?.ordinary();
+          const current = requestGroups(state.control.events).find((x) => x.key === g.key);
+          selectRequest(current?.representative.id ?? e.id);
+          renderRequests();
+        };
+        tr.onclick = select;
+        tr.onkeydown = (k) => {
+          if (k.key === 'Enter' || k.key === ' ') {
+            k.preventDefault();
+            select();
+          }
+        };
+        body.append(tr);
+      }
     }
   }
   const e = currentEvent();
@@ -2618,6 +2623,8 @@ function renderRequests() {
     updateDecisions();
     return;
   }
+  // Late desktop names are cosmetic. Identity, ownership, warning and
+  // effect changes must still invalidate the whole decision surface.
   const sig = JSON.stringify([
     selectedRequest,
     state.control.generation,
@@ -2630,7 +2637,7 @@ function renderRequests() {
     state.control.permissions?.can_manage_rules,
     e?.previous_revision_rules,
     e ? pairSignature(e, state.control.events) : null,
-  ]);
+  ], promptID ? (key, value) => key === 'display_name' ? undefined : value : undefined);
   if (sig !== detailSignature) {
     detailSignature = sig;
     if (!promptID) {
@@ -2726,16 +2733,17 @@ function renderRequests() {
     if (promptID) actions.addEventListener('click', guard, true);
     for (const action of ['allow', 'block'] as const) {
       const button = $<HTMLButtonElement>(action);
-      let pressedToken: string | undefined;
-      const arm = () => { pressedToken = decisionReviews[action]?.token; };
+      let press: { token?: string } | undefined;
+      const arm = () => { press = { token: decisionReviews[action]?.token }; };
+      button.onpointercancel = () => { press = undefined; };
       button.onpointerdown = arm;
       button.onkeydown = event => {
         if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) arm();
       };
       button.onclick = () => {
-        const pressed = pressedToken;
-        pressedToken = undefined;
-        if (pressed && pressed !== decisionReviews[action]?.token) {
+        const pressed = press;
+        press = undefined;
+        if (pressed && pressed.token !== decisionReviews[action]?.token) {
           if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
           return;
         }
@@ -3127,7 +3135,7 @@ function renderRuleSummary(e: ViewEvent | undefined, now: number, ruleMode: bool
   // Keep the scroll position during renewal of an unchanged draft.
   const draft = reviewKey(false);
   const renewing = !!message && !ruleMode && !reviewMessage && !!reviewFor &&
-    panel.dataset.reviewed === draft && actionable(e);
+    (panel.dataset.reviewed === draft || (reviewChecking && requestedDraft === draft)) && actionable(e);
   if (jump) jump.hidden = !$('rememberPanel') || $('rememberPanel').hidden;
   if (renewing && refreshingSince === undefined) {
     refreshingSince = performance.now();
@@ -3184,24 +3192,26 @@ function showUDPEffects(container: HTMLElement, ...options: (UDPDecisionInfo | u
   }
 }
 
+function setCardText(node: HTMLElement, value: string) {
+  if (node.textContent !== value) node.textContent = value;
+}
 function updatePromptNavigation(e: ViewEvent | undefined) {
   if (promptID && $('dismiss')) {
     const other = state.prompt?.nextGroups ?? 0;
-    // Keep navigation current even when the expired card stays on screen.
     const dismiss = $('dismiss');
     dismiss.dataset.nextRequest = String(other > 0);
-    dismiss.textContent = other ? 'Next request'
-      : e && awaiting(e) && !cardLock(e) ? 'Decide later' : 'Close';
+    setCardText(dismiss, other ? 'Next request'
+      : e && awaiting(e) && !cardLock(e) ? 'Decide later' : 'Close');
     dismiss.title = other ? 'Show the next pending group without deciding this request.' :
       'Dismiss without deciding. The deadline stays. This group won’t reopen automatically.';
   }
-  if ($('promptPending')) $('promptPending').textContent = `Pending requests (${state.prompt?.pendingRequests ?? state.prompt?.pendingGroups ?? 0})`;
+  if ($('promptPending')) setCardText($('promptPending'), `Pending requests (${state.prompt?.pendingRequests ?? state.prompt?.pendingGroups ?? 0})`);
 }
 function updateDecisions() {
   const e = currentEvent(),
     keepPresentation = keepPromptPresentation(e),
     now = decisionNow(),
-    groups = state.control.connected ? requestGroups(state.control.events) : [],
+    groups = !promptID && state.control.connected ? requestGroups(state.control.events) : [],
     similar = state.prompt?.similar ?? (e ? groups.find((g) => g.key === groupKey(e))?.count ?? 0 : 0);
   // Remember needs a verified application, or an explicitly offered process scope.
   const runtimeUnverified = e?.attribution.permission_target?.kind === 'runtime-unverified';
@@ -3295,8 +3305,8 @@ function updateDecisions() {
     const review = decisionReviews[id];
     if (promptID && remembering && !e?.attribution.reported_wine) {
       const verb = id === 'allow' ? 'Allow' : 'Block';
-      b.textContent = rememberDuration ? verb + ' rule · ' + durationLabel(rememberDuration)
-        : rememberFields.process ? verb + ' until exit' : verb + ' always';
+      setCardText(b, rememberDuration ? verb + ' rule · ' + durationLabel(rememberDuration)
+        : rememberFields.process ? verb + ' until exit' : verb + ' always');
     } else if (!promptID && !e?.attribution.reported_wine) {
       const verb = id === 'allow' ? 'Allow' : 'Block';
       b.textContent = !remembering ? verb
@@ -3334,7 +3344,7 @@ function updateDecisions() {
       continue;
     }
     if (reviewOnClick(e)) {
-      b.textContent += '…';
+      if (!promptID) b.textContent += '…';
       b.title = 'Review the current rule. Confirm separately to save it.';
       b.disabled = pacing;
       continue;
@@ -3404,7 +3414,7 @@ function updateDecisions() {
     if (!button) continue;
     const action = id === 'allowForAWhile' ? 'Allow' : 'Block';
     if (popupTemporaryOnce) {
-      button.textContent = action + ' once';
+      setCardText(button, action + ' once');
       button.disabled = pacing || !actionable(e, 'once');
       if (!keepPresentation)
         button.title = onceCopy
@@ -3412,7 +3422,7 @@ function updateDecisions() {
           : ordinaryUDP ? `${action} once · UDP scope unavailable` : `${action} this connection only.`;
       continue;
     }
-    button.textContent = action + ' process · ' + durationLabel(forAWhileSeconds);
+    setCardText(button, action + ' process · ' + durationLabel(forAWhileSeconds));
     button.disabled = pacing || !!leaseReason || (ended
       ? leaseDone || endedLeaseBusy.has(e!.id) || ruleBusy.has(e!.id) || !state.control.connected || !canDecide(state.control)
       : !actionable(e, 'for-a-while'));
@@ -3643,7 +3653,7 @@ function updateDecisions() {
     if (ended && ruleMode) warnings.push('Future connections only');
     if (cardNote?.id === e.id) warnings.push(cardNote.text);
     if (failure) warnings.push(endedSummary(failure));
-    $('decisionWarning').textContent = warnings.join(' · ');
+    setCardText($('decisionWarning'), warnings.join(' · '));
   }
   const countdown = $('promptCountdown');
   if (countdown) {
@@ -3654,7 +3664,7 @@ function updateDecisions() {
       else if (ended || e.state !== 'awaiting-decision') text = 'Request ended';
       else text = Math.ceil(e.remainingMs / 1000) + ' s left';
     }
-    countdown.textContent = text;
+    setCardText(countdown, text);
     countdown.hidden = !text;
   }
   const retryGrant = acknowledgedRetryGrant(e?.attempt);
@@ -3684,7 +3694,7 @@ function updateDecisions() {
       const button = $<HTMLButtonElement>(action);
       if (!button) continue;
       button.hidden = false;
-      button.textContent = action === 'block' ? 'Block connection' : scope === 'wine-always' ? 'Always allow' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once';
+      setCardText(button, action === 'block' ? 'Block connection' : scope === 'wine-always' ? 'Always allow' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once');
       button.title = button.textContent;
       const saveUnavailable = action === 'allow' && isSavedWineScope(scope) &&
         (!state.control.permissions?.can_manage_rules || !canManageRules(state.control) || !e.scope_previews[scope]);
@@ -3751,6 +3761,18 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   state = next;
   frameAt = performance.now();
   frameTime = { source, observedAtMs: Date.now() };
+  // A clock cannot change authority or metadata. On a reviewed ordinary
+  // card only countdown and queue navigation can change between full frames.
+  // Expiry, peers, leases and review renewal still take the full lock path.
+  if (promptID && source === 'clock' && promptLayoutReady && popupTemporaryOnce &&
+      next.control.events.length === 1 && !next.control.processLeases?.length) {
+    const event = currentEvent();
+    if (event && !event.attribution.reported_wine && !cardLock(event) && validReviews(decisionNow())) {
+      updatePromptNavigation(event);
+      setCardText($('promptCountdown'), Math.ceil(event.remainingMs / 1000) + ' s left');
+      return;
+    }
+  }
   updateConnectionAnalysis?.(next.observation);
   if (!promptID) refreshUpload(state);
   applicationCallers.observe(next);
