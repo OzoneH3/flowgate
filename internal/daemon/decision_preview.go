@@ -578,7 +578,7 @@ func (e *Engine) decideReviewedLocked(generation, id, action, scope, zone, revis
 	// release the other reviews for this request before the next queue card.
 	for token, other := range e.decisionPreviews {
 		if other.View.EventID == id && other.UID == uid && other.Admin == admin && other.Committed == nil {
-			delete(e.decisionPreviews, token)
+			e.endReviewLocked(token, other)
 		}
 	}
 	return out, v.Rule, false, nil

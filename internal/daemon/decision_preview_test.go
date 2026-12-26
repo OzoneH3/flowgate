@@ -101,6 +101,9 @@ func TestRememberPairedPreviewsIgnoreCommittedReceipts(t *testing.T) {
 		if _, err := e.DecisionStatus(e.Generation, block.Token, 1000, false); err == nil {
 			t.Fatal("unused review survived a decision")
 		}
+		if _, _, _, err := e.DecideReviewed(e.Generation, v.ID, "block", "application", "any", e.Zones.Revision, block.Token, 1000, false); code(err) != "stale_decision" {
+			t.Fatal(err)
+		}
 	}
 	if _, r, replay, err := e.DecideReviewed(e.Generation, first.EventID, "allow", "application", "any", e.Zones.Revision, first.Token, 1000, false); err != nil || !replay || r.ID != first.Rule.ID || len(e.rules) != 40 {
 		t.Fatal("lost the original receipt", err, replay, r.ID)
