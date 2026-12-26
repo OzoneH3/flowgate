@@ -373,6 +373,13 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 	target := &v // evicted between Observe and here: record from the copy once
 	if stored != nil && stored.ID == v.ID {
 		target = stored
+	} else if stored != nil && v.alternateFor != "" && stored.ID == v.alternateFor && v.State == "allowed" && verdict == VerdictAccepted && submitErr == nil && v.queuePolicyEpoch == e.queuePolicyEpoch.Load() {
+		// Keep one successful alternate-interface record for this event.
+		// Never merge attempts across rule changes or suppress a failure.
+		if stored.alternateLogged && stored.alternateIndex == v.Flow.Interface {
+			return
+		}
+		stored.alternateIndex, stored.alternateLogged = v.Flow.Interface, true
 	}
 	switch v.State {
 	case "awaiting-decision":

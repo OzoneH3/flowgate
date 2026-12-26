@@ -1,10 +1,13 @@
 package daemon
 
 import (
+	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 	"net/netip"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRememberedHoldOnSingleRuleMutation(t *testing.T) {
@@ -76,9 +79,9 @@ func TestReceiverInterfaceObservation(t *testing.T) {
 	saved := e.events[key]
 	saved.historyOnly = false
 	e.mu.Unlock()
-	f.Interface = 7
+	f.Interface = 8
 	fresh := e.ObserveResolved(f, "udp", a)
-	if fresh.State != "allowed" || fresh.Flow.Interface != 7 || fresh.ID == saved.ID || e.events[key] != saved || saved.Flow.Interface != 8 {
+	if fresh.State != "allowed" || fresh.Flow.Interface != 8 || fresh.ID == saved.ID || e.events[key] != saved || saved.Flow.Interface != 7 {
 		t.Fatal("lost saved answer or current interface", fresh.State)
 	}
 	// Non-history decisions stay bound to the original interface. A
@@ -119,5 +122,62 @@ func TestReceiverInterfaceObservation(t *testing.T) {
 		if back.ID != first.ID || back.State != state || back.Flow.Interface != 7 {
 			t.Fatal(back)
 		}
+	}
+}
+
+func TestReceiverSecondInterfaceAfterSavedAnswer(t *testing.T) {
+	for _, way := range []string{"edited", "reviewed"} {
+		t.Run(way, func(t *testing.T) {
+			e, f, _, now := fixture()
+			e.SaveRules = func([]policy.Rule) error { return nil }
+			*now = time.Now()
+			f.Interface = 7
+			v := e.Observe(f, "udp")
+			if v.State != "awaiting-decision" {
+				t.Fatal(v.State)
+			}
+			var saved policy.Rule
+			var err error
+			if way == "edited" {
+				saved, _, err = e.EditRule("", v.ID, nil, policy.Rule{Priority: 100, Action: "allow", Filter: *v.RememberedFilter, Expires: now.Add(time.Hour)}, 1000, false, true)
+			} else {
+				p, perr := e.PreviewDecision(e.Generation, v.ID, "allow", "application", "any", e.Zones.Revision, 1000, false)
+				if perr != nil {
+					t.Fatal(perr)
+				}
+				_, saved, _, err = e.DecideReviewed(e.Generation, v.ID, "allow", p.Scope, "any", p.ZoneRevision, p.Token, 1000, false)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Keep the mock event's clock fixed during observations.
+			path := filepath.Join(t.TempDir(), "decisions.db")
+			l, err := decisionlog.Open(path, e.Generation, e.Mode, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.Decisions = l
+			f.Interface = 8
+			for range 4 {
+				a := e.Observe(f, "udp")
+				e.RecordPacketOutcome(a, VerdictAccepted, nil)
+				if a.State != "allowed" || a.Flow.Interface != 8 || a.Rule != saved.ID || a.ID == v.ID {
+					t.Errorf("second interface: %s (%s)", a.State, a.Reason)
+				}
+			}
+			e.Decisions = nil
+			if rs := records(t, e, l, path); len(rs) != 1 {
+				t.Errorf("second interface logged %d times", len(rs))
+			}
+			if e.RetainedState(v.ID, v.Attribution.Fingerprint) != "allow" {
+				t.Fatal("original lost")
+			}
+			if err = e.ChangeRule(e.Generation, saved.ID, "disable", &saved.Version, 1000, false); err != nil {
+				t.Fatal(err)
+			}
+			if e.Observe(f, "udp").State == "allowed" {
+				t.Fatal("disabled rule reused")
+			}
+		})
 	}
 }

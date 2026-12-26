@@ -75,6 +75,9 @@ type Event struct {
 	historyOnly          bool // immediate policy outcome; no held decision or Once lease depends on it
 	pendingLogged        bool
 	finalLogged          bool
+	alternateFor         string // log correlation only, never verdict authority
+	alternateLogged      bool
+	alternateIndex       uint32
 	logAttemptID         string
 	logDeadline          time.Time
 	leaseID              string
@@ -500,7 +503,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 			State: "blocked", Token: phasea.OrdinaryReply, FirstSeen: now, Deadline: now.Add(e.Timeout),
 			Rule: phasea.OrdinaryReply, Reason: "no current ordinary outgoing permission", historyOnly: true}
 	}
-	keepOriginal := false
+	originalID := ""
 	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && (a.Application != nil || a.ReportedWine != nil) {
 		valid := old.Rule == rule && ((old.State == "allowed" && action == "allow") || (old.State == "blocked" && action == "block") || (old.State == "awaiting-decision" && action == "ask"))
 		// Once and For-a-while flow admissions keep their own flow lease while no
@@ -513,16 +516,17 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		// evaluation. A mismatch must never erase a pending prompt, move
 		// a flow lease to another device or override an explicit refusal.
 		changedInput := f.Direction == "incoming" && f.Protocol == "udp" && old.Flow.Interface != f.Interface
-		if changedInput && !old.historyOnly {
+		if changedInput {
 			// A saved rule can independently cover both interfaces. Return a
 			// fresh result without replacing the ID used by retained packets.
 			current := e.ruleLocked(rule)
-			if !valid || action != "allow" || lease != nil || current == nil || current.Action != "allow" || old.decided == nil || *current != *old.decided {
+			if valid && action == "allow" && lease == nil && current != nil && current.Action == "allow" && old.decided != nil && *current == *old.decided {
+				originalID = old.ID
+			} else if !old.historyOnly {
 				return Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a,
 					State: "blocked", Token: token, FirstSeen: now, Deadline: old.Deadline, Rule: old.Rule,
 					Reason: "UDP decision belongs to another receiving interface", historyOnly: true}
 			}
-			keepOriginal = true
 		}
 		if valid && !changedInput && !old.repromptAfterOnce {
 			old.queuePolicyEpoch = e.queuePolicyEpoch.Load()
@@ -541,7 +545,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	// local-pair-v1: identify the same-host peer; a reviewed pair decision may
 	// answer this (incoming) side when no configured rule decides it.
 	var pair *pairHit
-	if !keepOriginal && a.ReportedWine == nil && rule != policy.DefaultLoopback && !nonLoopbackDevice {
+	if originalID == "" && a.ReportedWine == nil && rule != policy.DefaultLoopback && !nonLoopbackDevice {
 		pair = e.observeLocalPairLocked(&v, a, action, now)
 	}
 	if pair != nil {
@@ -679,7 +683,8 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		e.created = 0
 	}
 	v.historyOnly = action != "ask" && pair == nil && lease == nil
-	if keepOriginal {
+	if originalID != "" {
+		v.alternateFor = originalID
 		return v
 	}
 	// An ambiguous retry must not replace a live explicit refusal or pending
