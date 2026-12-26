@@ -391,6 +391,20 @@ func (m *Evaluation) finishUnsupported(id string, refusal error, validate, clean
 	return true, nil
 }
 
+// A stopped consumer alone does not establish that the guard took over.
+func consumerExitError(cause, guardErr error) error {
+	if guardErr != nil {
+		if cause == nil {
+			return fmt.Errorf("continuous consumer ended with protection unconfirmed. Guard installation reported an error: %w", guardErr)
+		}
+		return fmt.Errorf("%v; guard: %w", cause, guardErr)
+	}
+	if cause != nil {
+		return cause
+	}
+	return fmt.Errorf("continuous consumer ended; new admissions fail closed until restart or explicit recovery")
+}
+
 func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	m.mu.Lock()
 	continuous, profile := m.continuous, m.status.Profile
@@ -755,13 +769,7 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 		deliberate := m.desiredMode == "monitoring"
 		m.mu.Unlock()
 		if !deliberate {
-			guardErr := InstallGuard(m.dir, bootstrap...)
-			if err == nil {
-				err = fmt.Errorf("continuous consumer ended; new admissions fail closed until restart or explicit recovery")
-			}
-			if guardErr != nil {
-				err = fmt.Errorf("%v; guard: %w", err, guardErr)
-			}
+			err = consumerExitError(err, InstallGuard(m.dir, bootstrap...))
 			// Stop may arrive while the failure guard is being installed. Commit
 			// the degraded outcome under the same lock as desired-mode updates;
 			// otherwise an acknowledged Stop can be lost between these steps.
