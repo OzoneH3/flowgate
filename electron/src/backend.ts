@@ -329,7 +329,7 @@ export class Backend {
       !this.state.control.connected ||
       this.state.control.generation !== pair.reply.generation ||
       !this.pendingInventory ||
-      inventoryStamp(this.pendingInventory) !== pair.stamp
+      this.policyStamp !== pair.stamp
     )
       return;
     if (
@@ -530,6 +530,8 @@ export class Backend {
         this.policyStamp = stamp;
         this.policyLast = -Infinity;
       }
+      // Install the inventory and its full stamp together. Settlements may
+      // replace r.events, which are deliberately outside inventoryStamp.
       this.pendingInventory = r;
       const retainedPolicy = sameGeneration && !authorityChanged ? previousPolicy : undefined;
       this.reply = r;
@@ -647,7 +649,7 @@ export class Backend {
       this.policyBusy = false;
       return;
     }
-    const baselineStamp = inventoryStamp(baseline);
+    const baselineStamp = this.policyStamp;
     if (this.policyEndpoint !== endpoint) {
       this.policySequence = -1n;
       this.policyEndpoint = endpoint;
@@ -660,7 +662,7 @@ export class Backend {
       this.policyEpoch === epoch &&
       this.mutationEpoch === mutationEpoch &&
       !!this.pendingInventory &&
-      inventoryStamp(this.pendingInventory) === baselineStamp;
+      this.policyStamp === baselineStamp;
     try {
       const r = await call(endpoint, { operation: 'policy-view', generation });
       if (!current()) return;

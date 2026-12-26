@@ -381,9 +381,9 @@ const promptInputSettled = () =>
     rendererKeys: rendererPromptKeys.size,
     pointerDown: promptPointerDown,
   });
-function automaticDecision() {
+function automaticDecision(publication?: ClientState) {
   if (quitting || background?.reviewingQuit || !backend || !main) return;
-  const view = backend.view();
+  const view = publication ?? backend.view();
   if (prompt && !prompt.isDestroyed() && !promptIdle) {
     const ref = promptRefs.get(prompt.webContents.id);
     // A receipt can confirm a decision after the original IPC call returned.
@@ -465,11 +465,12 @@ const paneModel = new PaneModel(
 );
 const detached = new Map<PaneKind, BrowserWindow>();
 const paneRoles = new Map<number, PaneKind>();
-const paneFrame = () => ({ presentation: paneModel.value, state: backend.view() });
+const paneFrame = (state = backend.view()) => ({ presentation: paneModel.value, state });
 let panePublication = '';
-function publishPanes() {
+let mainPresentationRevision = -1;
+function publishPanes(publication?: ClientState) {
   if (!backend || quitting) return;
-  const frame = paneFrame(),
+  const frame = paneFrame(publication),
     c = frame.state.control;
   const key = JSON.stringify([
     paneModel.value.revision,
@@ -481,9 +482,16 @@ function publishPanes() {
   ]);
   if (key === panePublication) return;
   panePublication = key;
-  for (const w of windows)
-    if (!w.isDestroyed() && w.isVisible() && !w.isMinimized() && !promptRefs.has(w.webContents.id))
-      w.webContents.send('pane:frame', frame);
+  for (const w of windows) {
+    if (w.isDestroyed() || !w.isVisible() || w.isMinimized() || promptRefs.has(w.webContents.id)) continue;
+    // Detached panes consume the inventory here. The main window receives
+    // state separately and consumes only presentation changes on this path.
+    if (w === main) {
+      if (mainPresentationRevision === frame.presentation.revision) continue;
+      mainPresentationRevision = frame.presentation.revision;
+    }
+    w.webContents.send('pane:frame', frame);
+  }
 }
 function paneWindow(kind: PaneKind) {
   const existing = detached.get(kind);
@@ -830,18 +838,18 @@ app.whenReady().then(async () => {
           ...(ref ? { queue: promptQueue(state, ref) } : {}),
         });
       }
-      automaticDecision();
+      automaticDecision(state);
       background?.update(state);
       return;
     }
     // Deliver card invalidation before building unrelated activity panes.
     if (prompt && receivesBackendUpdates(prompt))
       prompt.webContents.send('state', senderState(prompt.webContents, state));
-    automaticDecision();
+    automaticDecision(state);
     history.observe(state.observation);
     decisionLog.observe(state);
     paneModel.observe(state);
-    publishPanes();
+    publishPanes(state);
     icons.observe(state);
     for (const w of windows)
       if (w !== prompt && receivesBackendUpdates(w))

@@ -185,6 +185,57 @@ test('an early request waits for native startup cleanup without ready-to-show', 
   assert.equal(await report('reopened', 740), true);
   assert.deepEqual(calls.at(-1), ['reveal', 42, 2, PROMPT_HEIGHT, false]);
   assert.deepEqual(ignoreMouse, [true, false, true, false, true, false]);
+
+  // The next document may load only behind a confirmed hide. Its native
+  // reveal and first accepted layout must wait for the remaining guard.
+  let finishHide, finishGuard;
+  const warm = { ...ref, id: 'warm' };
+  context.backend.view = () => ({ control: { generation: warm.generation,
+    events: [{...warm, state:'awaiting-decision', remainingMs:10000}] } });
+  context.promptLayouts.set(7, new Promise(resolve => { finishHide = resolve; }));
+  context.Date = { now: () => 1000 };
+  context.setTimeout = (finish, ms) => { assert.equal(ms, 450); finishGuard = finish; };
+  const before = calls.length;
+  context.retarget(warm, true, undefined, false, 1450);
+  await new Promise(setImmediate);
+  assert.equal(calls.length, before);
+  finishHide();
+  await new Promise(setImmediate);
+  const firstLayout = report('warm', 340);
+  await new Promise(setImmediate);
+  assert.deepEqual(calls.slice(before).map(c => c[0]), ['load']);
+  assert.equal(context.measuredPrompts.has(warm), false);
+  finishGuard();
+  assert.equal(await firstLayout, true);
+  assert.deepEqual(calls.slice(before).map(c => c[0]), ['load', 'reveal']);
+});
+
+test('a control-only update reuses the publication and sends full pane state only to detached panes', () => {
+  const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
+  const { code } = transformSync(source.slice(
+    source.indexOf('const paneFrame ='), source.indexOf('function paneWindow('),
+  ), { loader: 'ts' });
+  const calls = [];
+  const window = id => ({
+    webContents: { id, send: (channel, frame) => calls.push([id, channel, frame.state.control.snapshotStarted]) },
+    isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
+  });
+  const main = window(1);
+  const context = vm.createContext({
+    main, windows: [main, window(2), window(3)], promptRefs: new Map([[3, {}]]),
+    quitting: false, paneModel: { value: { revision: 1 } },
+    backend: { view: () => assert.fail('must reuse the same state publication') },
+  });
+  vm.runInContext(code, context);
+  const emit = snapshotStarted => context.publishPanes({control:{snapshotStarted}});
+  emit(1);
+  emit(2);
+  context.paneModel.value.revision++;
+  emit(3);
+  assert.deepEqual(calls, [
+    [1, 'pane:frame', 1], [2, 'pane:frame', 1], [2, 'pane:frame', 2],
+    [1, 'pane:frame', 3], [2, 'pane:frame', 3],
+  ]);
 });
 
 test('a live permission card keeps receiving state and clock while Electron reports it minimized', () => {
