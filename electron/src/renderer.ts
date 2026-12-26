@@ -2869,7 +2869,7 @@ function renderRequests() {
       };
       networkLabel.append(zone);
       networks.append(networkLabel);
-      if (panel) panel.insertBefore(networks, $('refreshDecision'));
+      if (panel) panel.insertBefore(networks, (promptID && panel.querySelector('.remember-duration')) || $('refreshDecision'));
       else {
         const refresh = element('button', 'Refresh review', 'link-button');
         refresh.id = 'refreshDecision';

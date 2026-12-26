@@ -198,6 +198,83 @@ input[type=checkbox] { accent-color: var(--accent); width: 17px; height: 17px; f
 
 
 .scope-caption, .scope-value { display: none; }
+.rule-fields { display: contents; }
+.scope-short { display: none; }
+
+/* The same inputs live in the detailed editor when Details is open. */
+.rule-filters { container-type: inline-size; }
+#requestCard .rule-filters #rememberPanel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+  padding: 3px 0 9px;
+  margin: 0;
+  border: none;
+  background: transparent;
+  font-size: 14px;
+}
+#requestCard .rule-filters #rememberPanel > :is(legend, .remember-field, .remember-scope),
+#requestCard .rule-filters #rememberPanel .remember-field :is(.scope-label, .scope-caption, .scope-value) { display: none; }
+.rule-filters .scope-short { display: block; }
+.rule-filters .rule-fields {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: auto auto auto auto;
+  gap: 7px;
+}
+#requestCard .rule-filters #rememberPanel .rule-fields .remember-field {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 4px;
+  gap: 7px;
+  border: 1px solid var(--rim, var(--line));
+  border-radius: 6px 2px;
+  background: var(--panel, var(--inset));
+}
+#requestCard .rule-filters #rememberPanel .remember-field:has(:enabled):hover {
+  border-color: var(--line);
+}
+#requestCard .rule-filters #rememberPanel .remember-field:has(:checked) {
+  border-color: var(--cyan, var(--accent));
+  color: var(--cyan, var(--accent));
+  background: #102b30;
+}
+.rule-filters .remember-field:has(:disabled) { color: var(--muted); }
+#requestCard .rule-filters #rememberPanel :is(.decision-network, .remember-duration) {
+  grid-column: auto;
+  color: var(--muted);
+  margin: 0;
+  min-width: 0;
+}
+#requestCard .rule-filters #rememberPanel :is(.decision-network label, .remember-duration) {
+  flex-wrap: nowrap;
+}
+.rule-filters #rememberPanel select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  color: var(--text);
+}
+@container (max-width: 480px) {
+  #requestCard .rule-filters #rememberPanel { font-size: 13px; gap: 6px; }
+  .rule-filters .rule-fields { gap: 3px; }
+  #requestCard .rule-filters #rememberPanel .rule-fields .remember-field { gap: 4px; padding: 4px 1px; }
+  .rule-filters .scope-short span { display: none; }
+  .rule-filters .scope-short::first-letter { text-transform: uppercase; }
+  #requestCard .rule-filters #rememberPanel :is(.decision-network label, .remember-duration) {
+    font-size: 0;
+    gap: 0;
+  }
+  .rule-filters #rememberPanel select { font-size: 13px; padding: 3px 4px; }
+}
+@container (max-width: 330px) {
+  .rule-filters .rule-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (max-width: 240px) {
+  #requestCard .rule-filters #rememberPanel, .rule-filters .rule-fields { grid-template-columns: minmax(0, 1fr); }
+}
 footer {
   grid-area: footer;
   display: grid;
@@ -265,7 +342,7 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   #app .prompt-heading { flex-wrap: wrap; }
 }
 
-/* With additional Chromium zoom a 560 × 340 frame can have only 373 × 227
+/* With additional Chromium zoom a 560 × 448 frame can have only 373 × 299
    CSS pixels. Keep the two action rows fixed and reclaim vertical padding. */
 @media (min-height: 226px) and (max-height: 299px) and (min-width: 311px) {
   #app .prompt-heading { height: 29px; padding-block: 0; }

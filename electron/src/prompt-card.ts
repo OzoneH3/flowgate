@@ -224,7 +224,11 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   notices.append(el('div', '', '', 'decisionWarning'), el('div', '', '', 'ruleWarning'));
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
-  card.append(route, meta, notices);
+  const offered = e.scope_previews.persistent || e.scope_previews.application || e.scope_previews['process-remember'];
+  const filters = o.popup && o.rememberMode && offered ? el('div', '', 'rule-filters') : undefined;
+  card.append(route, meta);
+  if (filters) card.append(filters);
+  card.append(notices);
   if (reported) {
     card.classList.add('reported-wine-request');
     const note = el('div', '', 'reported-consent-note');
@@ -420,8 +424,10 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     note.hidden = true;
     effects.box.append(note);
   }
+  let rulePanel: HTMLFieldSetElement | undefined;
   if (o.rememberMode) {
     const panel = el('fieldset', '', 'remember-panel', 'rememberPanel');
+    rulePanel = panel;
     panel.hidden = !o.popup;
     const legend = el('legend');
     if (o.popup) legend.textContent = 'Rule scope';
@@ -431,6 +437,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const target = el('p', rememberLabel(e.attribution.permission_target), 'remember-scope', 'rememberScope');
     if (e.attribution.permission_target?.shared_with_note) target.title = e.attribution.permission_target.shared_with_note;
     panel.append(target);
+    const fields = filters ? el('div', '', 'rule-fields') : panel;
     for (const option of o.rememberOptions) {
       const label = el('label', '', 'remember-field'),
         input = el('input');
@@ -445,11 +452,21 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       if (o.popup) {
         label.append(input, el('span', option.label, 'scope-label'),
           el('span', option.caption, 'scope-caption'), el('span', option.value || 'Unavailable', 'scope-value'));
+        if (option.field !== 'application') {
+          const short = el('span', '', 'scope-short');
+          if (option.field === 'address') short.append(el('span', 'Remote '), 'IP');
+          else if (option.field === 'process') short.append(el('span', 'This '), 'process');
+          else short.textContent = option.label;
+          label.append(short);
+          input.setAttribute('aria-label', option.label);
+          label.title = option.reason || option.label;
+        }
       } else label.append(input, ' ' + option.label);
-      panel.append(label);
+      (option.field === 'application' ? panel : fields).append(label);
     }
+    if (filters) panel.append(fields);
     if (!o.popup || e.scope_previews.application) {
-      const label = el('label', 'Rule expires after ', 'remember-duration'),
+      const label = el('label', o.popup ? 'Rule expiry ' : 'Rule expires after ', 'remember-duration'),
         duration = el('select', '', '', 'rememberDuration');
       for (const d of REMEMBER_DURATIONS) duration.append(new Option(d.label, String(d.seconds)));
       duration.title = 'The saved rule stops matching at expiry.';
@@ -463,7 +480,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     refresh.hidden = true;
     panel.append(refresh);
     statusSection.box.append(summary);
-    scopeSection.box.append(panel);
+    (filters || scopeSection.box).append(panel);
   }
   const note = el('p', '', 'decision-note', 'decisionNote'),
     review = el('p', '', 'decision-review', 'decisionReview'),
@@ -490,6 +507,12 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
 
   // The disclosure is outside the scrollport, even at the last detail.
   const toggle = (open: boolean) => {
+    // Keep a single set of bound inputs. The expanded editor shows the full
+    // address, process and identity alongside the authoritative preview.
+    if (filters && rulePanel) {
+      if (open) scopeSection.box.insertBefore(rulePanel, preview);
+      else filters.append(rulePanel);
+    }
     details.hidden = !open;
     endpoint.hidden = open;
     more.setAttribute('aria-expanded', String(open));

@@ -192,7 +192,7 @@ try {
   let prompt = await wait(() => app.windows().find((w) => w.url().includes('?request=first')));
   await prompt.locator('#allow').waitFor();
   await wait(() => pendingPreviews.has('allow') && pendingPreviews.has('block'));
-  assert(await prompt.locator('#rememberPanel').isHidden());
+  assert(await prompt.locator('.rule-filters #rememberPanel').isVisible());
   assert(await prompt.locator('#allow').isDisabled());
   assert(await prompt.locator('#block').isDisabled());
   releasePreviews();
@@ -249,7 +249,7 @@ try {
     assert.equal(native.zoom, 1);
     const { width, height } = actual.geometry;
     assert.equal(width, 560);
-    assert.equal(height, 340);
+    assert.equal(height, 448);
     assert.equal(actual.geometry.x + width, actual.area.x + actual.area.width);
     assert.equal(actual.geometry.y + height, actual.area.y + actual.area.height);
     const ruleSection = await page.locator('#promptReviewJump').boundingBox();
