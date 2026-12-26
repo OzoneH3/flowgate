@@ -85,13 +85,21 @@ but can’t confirm a single owner. Try **Analyze connections → Recheck Uniden
 If the connection disappears too quickly, choose **Watch for 10 seconds**
 and repeat the action in the app.
 
+If Activity reports a partial policy view on a large rule set, review the
+application's rules. FlowGate can omit repeated process summaries when
+they match the application policy. This does not change saved rules or
+grant permission to a process.
+
 **Can I keep a backup from slowing down a call?** Select the backup app and
 set an upload limit. If you choose 5 Mbit/s, the app’s eligible connections
 share that limit. Download limits apply to eligible established TCP connections.
 Priority affects how apps share a configured bandwidth budget.
 These [traffic controls](docs/TRAFFIC.md) are experimental and require
-administrator access and a compatible interface. Check that the limit is
-active after saving.
+administrator access and a compatible interface. Check the
+[coverage status](docs/BANDWIDTH.md) after saving. New connections can
+transfer data before FlowGate verifies their owner. Downloads that rapidly
+replace connections can exceed the limit even when established connections
+are capped. Expired coverage figures disappear until the next fresh check.
 
 **Can I look back at yesterday’s traffic?** **Observed usage** shows sampled
 totals since the service started. To keep history across restarts, an
@@ -106,6 +114,12 @@ covers connections your apps start. Before enabling outgoing protection,
 review [essential networking](docs/ESSENTIAL-NETWORKING.md), especially DNS
 and time sync. Select **Check readiness**, review the result, then choose
 **Start protection**.
+
+Check that protection reaches **Active**. If startup reports a storage
+error, new connections may be blocked by the startup guard or left
+unfiltered. Free space first. **Stop protection** deliberately returns to
+monitoring, so close sensitive connections before using it. Confirm Stop
+succeeds, then start protection again and check its status.
 
 ![Atlas Sync permission popup showing an outgoing TCP connection to port 443, with only Application selected in Rule scope](docs/images/flowgate-ask-popup.png)
 

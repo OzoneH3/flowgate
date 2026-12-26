@@ -6,7 +6,7 @@ is authorized by this record.
 
 ## Startup under storage pressure
 
-**Release blocker.** If the daemon cannot persist guard ownership metadata
+**EN-1 in the original campaign.** If the daemon cannot persist guard ownership metadata
 during restore, protection can be degraded with no filtering. In five
 isolated trials a blocked application connected in that state. When copying
 the controller failed after guard installation, the guard remained and
@@ -19,6 +19,35 @@ cleanup in the API. The first-write enforcement failure reproduced in all
 five trials on each of the four builds. These reporting changes received
 separate test coverage and no endurance credit. Check the actual state and
 the result of each recovery step.
+
+### Local master follow-up
+
+Starting with `20c6a571`, a guard record write that runs out of data
+blocks or quota can store the same JSON in the `user.flowgate.guard`
+extended attribute of the private, empty temporary file. FlowGate verifies
+the attribute before syncing and renaming the file. The nonce, network
+namespace, owner, mode and ruleset checks still apply. A nonempty file
+always uses the ordinary JSON path. Do not remove an empty `guard.json`
+or copy it without its attributes. Older versions cannot recover this
+form of the record. Complete a verified Stop with the current version
+before downgrading.
+
+This fallback requires a writable filesystem, available inodes and
+support for user attributes. If neither storage method works, startup
+reports failure. Do not assume filtering is active or remove a table
+based on its name.
+
+One isolated Linux 6.12 guest run at `2e51c70c` filled the runtime tmpfs
+before restoring saved protection. The guard survived the subsequent
+controller copy failure. None of four new inbound and outbound TCP and
+UDP probes arrived. All four arrived before restoration and again
+after freeing space and explicitly stopping protection. Restart restored
+the saved HTTP allow and block decisions. A single established download
+delivered 3.83 MiB/s under a 4 MiB/s limit and 12 MiB/s with the limit
+removed. All 448 gaming-style UDP echoes returned in order. This short
+virtual-link check excludes live games, physical adapters and rapid
+connection turnover. The earlier campaign results remain specific to
+their original builds.
 
 ## UDP ordering
 
