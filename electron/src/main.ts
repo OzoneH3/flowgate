@@ -45,6 +45,7 @@ import { bundledAsset, userStylesheet } from './assets';
 import { ApplicationIcons } from './icons';
 import { promptState, promptQueue, promptAccountVisible, promptMetadataKeys, promptDocumentMatches } from './prompt-state';
 import type { ClientState } from './protocol';
+import { ActivityFrames } from './publication';
 import { Background } from './background';
 import { TrafficHistory } from './history';
 import type { RequestRef } from './notifications';
@@ -349,7 +350,7 @@ function trackResult<T>(
     // minimized. A completed permission action must still update Pending
     // requests even when that native visibility flag lags behind the renderer.
     if (!quitting && !main.isDestroyed() && (!main.isVisible() || main.isMinimized()))
-      main.webContents.send('state', backend.view());
+      main.webContents.send('state', senderState(main.webContents, backend.view()));
   };
   run.then(
     (value) => record(ok(value)),
@@ -439,6 +440,7 @@ function automaticDecision(publication?: ClientState) {
   if (next && event) openDecision(next, nextRemember?.(next.generation, event), revealAt);
 }
 const windows = new Set<BrowserWindow>();
+const activityFrames = new ActivityFrames();
 function receivesBackendUpdates(w: BrowserWindow) {
   if (w.isDestroyed() || paneRoles.has(w.webContents.id)) return false;
   // KWin can reveal the warm popup without updating Electron's native
@@ -457,10 +459,10 @@ function senderState(sender: Electron.WebContents, state: ClientState) {
   // One publication drives both the badge and the open menu. The permission
   // document and detached panes never receive these action tokens.
   if (sender !== main.webContents) return state;
-  return { ...state, firewallMenu: {
+  return activityFrames.snapshot({ ...state, firewallMenu: {
     protection: protection.view(state.control),
     evaluation: evaluation.view(state),
-  } };
+  } });
 }
 let backend: Backend;
 let temporaryUDP: UDPDesk | undefined;
@@ -586,7 +588,7 @@ function showMain(list = false, message = '') {
   main.show();
   main.restore();
   main.focus();
-  main.webContents.send('state', backend.view());
+  main.webContents.send('state', senderState(main.webContents, backend.view()));
   if (list) main.webContents.send('navigate', { tab: 'requests', message });
 }
 function openFromTray() {
@@ -681,6 +683,11 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
   });
   if (shortMain) w.once('show', () => w.maximize());
   windows.add(w);
+  if (!isPrompt) {
+    activityFrames.reset();
+    w.webContents.on('did-start-loading', () => activityFrames.reset());
+    w.webContents.on('did-finish-load', () => activityFrames.reset());
+  }
   if (isPrompt) {
     // Dismiss into the already-mapped native shell. Mapping a new Wayland
     // toplevel later would let KWin activate it before windowAdded fires.
@@ -868,9 +875,12 @@ app.whenReady().then(async () => {
     paneModel.observe(state);
     publishPanes(state);
     icons.observe(state);
-    for (const w of windows)
-      if (w !== prompt && receivesBackendUpdates(w))
-        w.webContents.send('state', senderState(w.webContents, state));
+    for (const w of windows) {
+      if (w === prompt || !receivesBackendUpdates(w)) continue;
+      if (w === main && !w.webContents.isLoadingMainFrame())
+        activityFrames.push(senderState(w.webContents, state), frame => w.webContents.send('state', frame));
+      else w.webContents.send('state', senderState(w.webContents, state));
+    }
     background?.update(state);
   });
   temporaryUDP = new UDPDesk(backend, (frame) => {

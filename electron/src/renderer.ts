@@ -13,7 +13,7 @@ import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { rowStructure } from './row-structure';
-import { acceptsPublication } from './publication';
+import { acceptsPublication, restoreActivity, type ActivityFrame } from './publication';
 import { firewallPresentation } from './protection-model';
 import { advanceClock } from './state-clock';
 import {
@@ -4048,7 +4048,21 @@ if (!promptID) {
   }).catch(() => {});
   window.addEventListener('flowgate-account-name', () => { if (state) buildTree(); });
 }
-window.flowgate.subscribe(consume);
+let resyncingActivity = false;
+window.flowgate.subscribe((next: ActivityFrame) => {
+  if (!acceptsPublication(state, next)) return;
+  const full = restoreActivity(state, next);
+  if (full) return consume(full);
+  // Keep the new control publication even if this document missed the base.
+  // Never apply old socket evidence to a different observer or generation.
+  consume({ ...next, observation: {
+    connected: false, generation: next.observation.generation, message: 'Activity unavailable · refreshing',
+  } });
+  if (resyncingActivity) return;
+  resyncingActivity = true;
+  void window.flowgate.snapshot().then(consume).catch(message)
+    .finally(() => { resyncingActivity = false; });
+});
 if (!promptID) window.setInterval(() => { if (state && !document.hidden) refreshUpload(state); }, 400);
 window.flowgate.onClock((clock) => {
   const next = advanceClock(state, clock);
