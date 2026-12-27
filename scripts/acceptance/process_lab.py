@@ -98,6 +98,31 @@ def documents(rules):
     return indexed
 
 
+def edit_witness(state, generation, rule):
+    """Wait for an exclusive listener before review. Only the daemon authorizes."""
+    pin = rule['filter']['process']
+    assert state['generation'] == generation == pin['session']
+    assert writable(state)
+    assert documents(state['rules'])[rule['id']] == rule
+    key = f"{pin['pid']}:{pin['start_ticks']}"
+    activity = state['activity']
+    process = activity['processes'].get(key)
+    if not process:
+        return None
+    for field in ('pid', 'start_ticks', 'uid', 'boot_id', 'netns', 'pidns', 'mountns', 'executable'):
+        assert process[field] == pin[field], (field, process, pin)
+    assert process['executable_revision'] == pin['revision']
+    assert process['application']['key'] == rule['filter']['application']
+    for row in activity['rows']:
+        sock = row['socket']
+        if (row['ownership_category'] == 'visible-holder' and row['owners'] == [key]
+                and sock['protocol'] == 'tcp' and sock['state'] == 10
+                and sock['inode'] and sock['cookie'] and sock['netns'] == pin['netns']):
+            return dict(owner=key, row=row['id'], socket=sock, generation=generation,
+                        revision=state['network_zones']['revision'], pin=pin)
+    return None
+
+
 def history(api, generation):
     reply = api('decision-log', decision_query={'limit': 100})
     assert reply['generation'] == generation and not reply.get('error'), reply.get('error')
@@ -145,13 +170,15 @@ def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, r
     try:
         live = wait(observed)
     finally:
-        if settle:
-            settle()
-        if live is None:
-            current = api()
-            report('unmatched', generation=generation, revision=revision, pid=pid,
-                   before=before, after=count(), port=port, protocol=protocol,
-                   events=current.get('events'), history=history(api, generation)[:12])
+        try:
+            if live is None:
+                current = api()
+                report('unmatched', generation=generation, revision=revision, pid=pid,
+                       before=before, after=count(), port=port, protocol=protocol,
+                       events=current.get('events'), history=history(api, generation)[:12])
+        finally:
+            if settle:
+                settle()
     if allowed:
         wait(lambda: count() >= before + 1)
     else:
@@ -165,6 +192,16 @@ def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, r
     latest = api()
     assert latest['generation'] == generation
     assert latest['network_zones']['revision'] == revision
+    # A cached decision can have left the live list by the time the
+    # client closes. Keep the second observation separate from its log.
+    same = [dict(id=e['id'], state=e['state'], rule=e.get('rule'),
+                 owners=[o['pid'] for o in e['attribution'].get('owners') or []])
+            for e in latest.get('events') or []
+            if all(e['flow'][k] == live['flow'][k]
+                   for k in ('direction', 'protocol', 'remote', 'local'))]
+    report('post-settle', event=live['id'], listed=any(e['id'] == live['id'] for e in same),
+           local=live['flow']['local'], remote=live['flow']['remote'], same_tuple=same)
+
     def final():
         return next((r for r in history(api, generation) if r.get('request_id') == live['id']
                      and r['kind'] == 'final'), None)

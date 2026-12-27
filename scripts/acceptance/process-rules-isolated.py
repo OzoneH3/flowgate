@@ -54,7 +54,14 @@ def create(name,scope,direction,protocol,action):
  sv=api('observed-rule-save',generation=generation,preview_token=pv['observed_preview']['token'],observed_draft=draft);assert not sv.get('error'),sv
  (RUN/'example-preview.json').write_text(json.dumps(pv,indent=2));return sv['saved_rule']
 def edit(r,**changes):
- candidate=dict(r,**changes);out=api('rule-save',generation=generation,id=r['id'],expected_version=r['version'],rule=candidate);assert not out.get('error'),out;return out['saved_rule']
+ candidate=dict(r,**changes)
+ pin=r['filter'].get('process') or {}
+ if pin.get('pid') and not candidate.get('disabled'):
+  witness=wait(lambda:lab.edit_witness(api(),generation,r))
+  lab.report('edit-witness',rule=r['id'],version=r['version'],**witness)
+ out=api('rule-save',generation=generation,id=r['id'],expected_version=r['version'],rule=candidate)
+ assert not out.get('error'),out
+ return out['saved_rule']
 def delete(r):
  out=api('rule-delete',generation=generation,id=r['id'],expected_version=r['version']);assert not out.get('error'),out
 def received(name,key):return ask(children[name],'counts')['counts'].get(key,0)
@@ -85,7 +92,7 @@ def outgoing(name,proto,v6,allowed,rule=None):
    # The native helper closes UDP from ctx.Done concurrently with its
    # read deadline. Both paths must consume the fixture's two seconds.
    closed=proto=='udp' and result['error'].endswith('use of closed network connection')
-   assert elapsed>=2 and (closed or result['error'].endswith(('i/o timeout','deadline exceeded'))),(elapsed,result)
+   assert elapsed>=2 and result['elapsed_ms']>=2000 and (closed or result['error'].endswith(('i/o timeout','deadline exceeded'))),(elapsed,result)
  return lab.probe(api,wait,count,send,'outgoing',proto,v6,infos[name]['pid'],port,allowed,rule,settle=settle)
 def ready_snapshot():
  return lab.ready(api,backend,RUN/'daemon.log')

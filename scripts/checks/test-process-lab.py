@@ -25,6 +25,27 @@ class ProcessLab(unittest.TestCase):
         s['network_zones']['network']['addresses'][0]['flags'] |= 64
         self.assertFalse(lab.writable(s))
 
+    def test_enable_requires_current_exclusive_listener(self):
+        pin = dict(pid=123, start_ticks='4', uid=0, boot_id='boot', session='g',
+                   executable='/example', revision='v', netns='n', pidns='p', mountns='m')
+        rule = dict(id='a', filter=dict(process=pin, application='app'), version=2)
+        proc = dict(pin, executable_revision='v', application=dict(key='app'))
+        sock = dict(protocol='tcp', state=10, inode=77, cookie='abc', netns='n')
+        row = dict(id='row', socket=sock, owners=['123:4'], ownership_category='visible-holder')
+        s = dict(state(), rules=[rule], activity=dict(processes={'123:4': proc}, rows=[row]))
+        self.assertEqual(lab.edit_witness(s, 'g', rule)['row'], 'row')
+        for change in (dict(owners=['123:4', '456:8']), dict(ownership_category='ambiguous'),
+                       dict(socket=dict(sock, state=1)), dict(socket=dict(sock, netns='other'))):
+            s['activity']['rows'] = [dict(row, **change)]
+            self.assertIsNone(lab.edit_witness(s, 'g', rule))
+        with self.assertRaises(AssertionError):
+            lab.edit_witness(s, 'new', rule)
+        with self.assertRaises(AssertionError):
+            lab.edit_witness(s, 'g', dict(rule, version=1))
+        proc['uid'] = 1
+        with self.assertRaises(AssertionError):
+            lab.edit_witness(s, 'g', rule)
+
     def test_persistence_requires_every_document_once(self):
         rules = [dict(id='b', version=1), dict(id='a', version=1)]
         self.assertEqual(lab.documents(rules), lab.documents(rules[::-1]))
