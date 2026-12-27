@@ -28,19 +28,27 @@ class LaunchEnvironment(unittest.TestCase):
   return execute.call_args.args
  def check_tuner(self,samples,state,waits,enabled,queries):
   counts=[0,0]
+  calls=[]
   def probe(cmd,**kwargs):
-   self.assertEqual(kwargs['timeout'],1)
+   calls.append((cmd,kwargs))
    if cmd[0]=='/usr/bin/systemctl':
-    self.assertEqual(cmd[1:],['--system','show','--property=LoadState,ActiveState','bpftune.service'])
     counts[1]+=1
     if isinstance(state,Exception):raise state
     return state
-   self.assertEqual(cmd[1:],['-j','cgroup','show','/sys/fs/cgroup','effective'])
    i=counts[0];counts[0]+=1
    value=samples[min(i,len(samples)-1)]
    if isinstance(value,Exception):raise value
    return json.dumps(value).encode()
   _,args,_=self.launch({},probe)
+  # Assert outside the launcher's optional-probe exception handler.
+  for cmd,kwargs in calls:
+   self.assertEqual(kwargs['timeout'],1)
+   if cmd[0]=='/usr/bin/systemctl':
+    self.assertEqual(cmd[1:],['--system','show','--property=LoadState,ActiveState','bpftune.service'])
+    self.assertEqual(kwargs['env'],{'PATH':'/usr/sbin:/usr/bin','LANG':'C'})
+   else:
+    self.assertIn(cmd[0],('/usr/sbin/bpftool','/usr/bin/bpftool'))
+    self.assertEqual(cmd[1:],['-j','cgroup','show','/sys/fs/cgroup','effective'])
   self.assertEqual((counts,self.sleeps),([min(waits+1,10),queries],waits))
   for flag in ('--tcp-initiation-helper','--tcp-initiation-cgroup','--tcp-initiation-observe-shared'):
    self.assertEqual(flag in args,enabled,flag)
@@ -61,6 +69,8 @@ class LaunchEnvironment(unittest.TestCase):
    with self.subTest(state=state):self.check_tuner([[]],state,10,False,1)
  def test_inventory_query_failure_never_enables_shared_attach(self):
   self.check_tuner([subprocess.TimeoutExpired('bpftool',1)],None,10,False,0)
+ def test_non_list_inventory_cannot_prove_absence(self):
+  self.check_tuner([{},[]],b'LoadState=not-found\nActiveState=inactive\n',10,False,0)
  def test_default_scrubs_environment(self):
   _,args,env=self.launch({})
   self.assertEqual(env,{'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','NOTIFY_SOCKET':'@fixture'})
