@@ -1112,7 +1112,8 @@ if (promptID) {
     $('activityView').hidden = next !== 'activity';
     $('requestsView').hidden = next !== 'requests';
     if (next === 'activity') {
-      ageConnectionStatus();
+      if (treeDirty) renderTree();
+      else ageConnectionStatus();
       void graph?.update(selected, sequence + ':shown');
     }
     $('activityTab').setAttribute('aria-selected', String(next === 'activity'));
@@ -1677,7 +1678,12 @@ const renderedRows = new Map<
   { signature: string; presentation: string; policyRevision: number; node: HTMLTableRowElement }
 >();
 let treePolicyRevision = 0;
+let treeDirty = false;
 function renderTree() {
+  // Keep the model, footer and open reviews current on other tabs. Only the
+  // hidden table can wait, and callers expect its rows as soon as the tab opens.
+  treeDirty = tab !== 'activity';
+  if (treeDirty) return;
   for (const th of document.querySelectorAll<HTMLElement>('#headers th:not(.col-filler)')) {
     const key = th.className.replace('col-', '');
     const actual =
@@ -2490,10 +2496,16 @@ function syncCardLock(e: ViewEvent | undefined) {
   }
   // The popup duration lives outside the dock. Leave navigation, Details,
   // independently managed leases and Check result outside this lock.
-  for (const control of document.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>(
-    '#decisionDock :is(button,input,select), #decisionActions button, #rememberPanel :is(button,input,select), #forAWhileDuration, #wineAllowScope, #futureApplicationRule, #openSelectedPrompt',
-  )) {
-    control.disabled = true;
+  type Control = HTMLInputElement | HTMLSelectElement | HTMLButtonElement;
+  for (const id of ['decisionDock', 'decisionActions', 'rememberPanel']) {
+    const group = $(id);
+    if (!group) continue;
+    for (const control of group.querySelectorAll<Control>(id === 'decisionActions' ? 'button' : 'button,input,select'))
+      control.disabled = true;
+  }
+  for (const id of ['forAWhileDuration', 'wineAllowScope', 'futureApplicationRule', 'openSelectedPrompt']) {
+    const control = $<Control>(id);
+    if (control) control.disabled = true;
   }
   if (countdown) {
     setCardText(countdown, lock);
@@ -3852,7 +3864,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   renderAboutBuild();
   if (!promptID) {
     updateFirewallStatus();
-    for (const th of document.querySelectorAll<HTMLElement>('.col-rule_status button'))
+    for (const th of $('headers').querySelectorAll<HTMLElement>('.col-rule_status button'))
       th.title = state.control.capabilities?.includes(POLICY_CAPABILITY)
         ? STATUS_SLOTS.map((slot) => slot.label).join(' · ') + '. Shaping and firewall rules are separate.'
         : 'Compatibility inventory (listed rules; no backend summary).';

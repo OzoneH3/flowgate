@@ -770,9 +770,7 @@ function updateButtons() {
       'Preview expired or session/permission changed. Review a fresh preview; identity is not rebound.',
     );
   }
-  for (const input of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
-    '#ruleEditor input,#ruleEditor select',
-  ))
+  for (const input of $('ruleEditor').querySelectorAll<HTMLInputElement | HTMLSelectElement>('input,select'))
     input.disabled = saving || unresolved;
   const rule = draft?.rule;
   $<HTMLInputElement>('editShareRoot').disabled ||= !rule ||
