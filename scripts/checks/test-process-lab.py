@@ -32,7 +32,7 @@ class ProcessLab(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, 'duplicate rule'):
             lab.documents([rules[0], rules[0]])
 
-    def exercise(self, *, stale=False, prior='new', revision='r', receipts=0):
+    def exercise(self, *, stale=False, prior='new', revision='r', receipts=0, expire_on_settle=False):
         flow = dict(direction='incoming', protocol='udp', local='10.79.0.1:45001',
                     remote='10.79.0.2:50000')
         event = dict(id='new', state='blocked', flow=flow, rule='rule',
@@ -42,6 +42,11 @@ class ProcessLab(unittest.TestCase):
                      flow=dict(flow, family='ipv4', network_scope=dict(revision='r')),
                      decision=dict(source='rule', rule=dict(id='rule', version='2'), action='block'),
                      verdict=dict(state='drop_submitted'))
+        settled = False
+        def settle():
+            nonlocal settled
+            settled = True
+
         calls = 0
 
         def api(op='list', **_):
@@ -53,6 +58,8 @@ class ProcessLab(unittest.TestCase):
             if calls > 1:
                 reply['network_zones']['revision'] = revision
             reply['events'] = [event] if stale or calls > 1 else []
+            if expire_on_settle and settled:
+                reply['events'] = []
             return reply
 
         def poll(fn):
@@ -64,7 +71,10 @@ class ProcessLab(unittest.TestCase):
         counts = iter([0] + [receipts] * 5)
         with patch.object(lab.time, 'sleep'), patch.object(lab, 'report'):
             return lab.probe(api, poll, lambda: next(counts), lambda: 50000, 'incoming',
-                             'udp', False, 123, 45001, False, rule)
+                             'udp', False, 123, 45001, False, rule, settle=settle)
+
+    def test_first_event_is_pinned_before_socket_settles(self):
+        self.assertEqual(self.exercise(expire_on_settle=True)['request_id'], 'new')
 
     def test_live_and_history_are_separate(self):
         self.assertEqual(self.exercise()['request_id'], 'new')

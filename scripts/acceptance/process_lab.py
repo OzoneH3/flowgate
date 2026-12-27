@@ -104,7 +104,7 @@ def history(api, generation):
     return reply['decision_log'].get('records') or []
 
 
-def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, rule):
+def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, rule, *, settle=None):
     """Match one new live decision and its log entry. Neither proves receipt."""
     initial = api()
     generation = initial['generation']
@@ -113,16 +113,6 @@ def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, r
     old_ids = {e['id'] for e in initial.get('events') or []}
     before = count()
     source = send()
-    if allowed:
-        wait(lambda: count() >= before + 1)
-    else:
-        # Preserve the original negative receiver observation window.
-        time.sleep(.4)
-    want = before + int(allowed)
-    report('receipt', direction=direction, protocol=protocol, v6=v6, pid=pid,
-           port=port, source=source, expected=want, before=before, after=count())
-    assert count() == want, (pid, port, 'unexpected delivery count', before, count())
-
     def observed():
         state = api()
         assert state['generation'] == generation
@@ -137,6 +127,9 @@ def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, r
             endpoint = flow['local' if direction == 'incoming' else 'remote']
             if not endpoint.endswith(':' + str(port)):
                 continue
+            if direction == 'outgoing' and flow['remote'] != (
+                    '[fd79::2]:' if v6 else '10.79.0.2:') + str(port):
+                continue
             if source and not flow['remote'].endswith(':' + str(source)):
                 continue
             owners = event['attribution'].get('owners') or []
@@ -146,7 +139,32 @@ def probe(api, wait, count, send, direction, protocol, v6, pid, port, allowed, r
             if rule is not None:
                 assert event['rule'] == rule['id'], (event, rule)
             return event
-    live = wait(observed)
+    # Inspect the live list while the client still owns the socket. A SYN
+    # retry can update that list. Pin the first matching ID for the log.
+    live = None
+    try:
+        live = wait(observed)
+    finally:
+        if settle:
+            settle()
+        if live is None:
+            current = api()
+            report('unmatched', generation=generation, revision=revision, pid=pid,
+                   before=before, after=count(), port=port, protocol=protocol,
+                   events=current.get('events'), history=history(api, generation)[:12])
+    if allowed:
+        wait(lambda: count() >= before + 1)
+    else:
+        # Preserve the original negative receiver observation window.
+        time.sleep(.4)
+    want = before + int(allowed)
+    report('receipt', direction=direction, protocol=protocol, v6=v6, pid=pid,
+           port=port, source=source, expected=want, before=before, after=count())
+    assert count() == want, (pid, port, 'unexpected delivery count', before, count())
+
+    latest = api()
+    assert latest['generation'] == generation
+    assert latest['network_zones']['revision'] == revision
     def final():
         return next((r for r in history(api, generation) if r.get('request_id') == live['id']
                      and r['kind'] == 'final'), None)

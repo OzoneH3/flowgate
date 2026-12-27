@@ -68,10 +68,25 @@ def outgoing(name,proto,v6,allowed,rule=None):
  f=RUN/'peer-received.log'
  def count():return len(f.read_text().splitlines())if f.exists()else 0
  def send():
+  nonlocal started
+  started=time.monotonic()
   ask(children[name],'send',protocol=proto,v6=v6)
+ started=None
+ port=43000 if proto=='tcp' else 43001
+ def settle():
   result=ask(children[name],'settle')['last_send']
-  assert (result['status']=='received')==allowed,result
- return lab.probe(api,wait,count,send,'outgoing',proto,v6,infos[name]['pid'],43000 if proto=='tcp'else 43001,allowed,rule)
+  elapsed=time.monotonic()-started
+  lab.report('sender',elapsed=elapsed,pid=infos[name]['pid'],protocol=proto,expected_allow=allowed,result=result)
+  assert result['remote']==('[fd79::2]:' if v6 else '10.79.0.2:')+str(port),result
+  if allowed:
+   assert result['status']=='received',result
+  else:
+   assert result['status']==('dial-failed' if proto=='tcp' else 'read-failed'),result
+   # The native helper closes UDP from ctx.Done concurrently with its
+   # read deadline. Both paths must consume the fixture's two seconds.
+   closed=proto=='udp' and result['error'].endswith('use of closed network connection')
+   assert elapsed>=2 and (closed or result['error'].endswith(('i/o timeout','deadline exceeded'))),(elapsed,result)
+ return lab.probe(api,wait,count,send,'outgoing',proto,v6,infos[name]['pid'],port,allowed,rule,settle=settle)
 def ready_snapshot():
  return lab.ready(api,backend,RUN/'daemon.log')
 def start(zone_flip=False):
