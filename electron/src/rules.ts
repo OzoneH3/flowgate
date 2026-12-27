@@ -1,4 +1,5 @@
 import { canManageEndpoints } from './endpoint-policy';
+import { deleteApplicationRules } from './application-rule-delete';
 import { AUTOMATIC_ZONE_CAPABILITY, ZONE_CAPABILITY } from './network-zones';
 import { ZoneRules } from './zone-rules';
 import { PROCESS_CAPABILITY, sameProcessTarget } from './process-rules';
@@ -301,6 +302,16 @@ export class Rules {
     } finally {
       this.busy = false;
       await this.backend.pollControl();
+    }
+  }
+  async deleteApplication(value: unknown): Promise<Attempt> {
+    if (this.busy) return { phase: 'rejected', message: 'A rule operation is in progress.' };
+    this.busy = true;
+    try {
+      // Refresh both rules and Activity policy after every outcome, including a stale selection.
+      return await this.backend.ruleMutation(() => deleteApplicationRules(this.backend, value));
+    } finally {
+      this.busy = false;
     }
   }
   async delete(value: unknown): Promise<Attempt> {

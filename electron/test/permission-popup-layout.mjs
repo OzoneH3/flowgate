@@ -50,6 +50,7 @@ const start = Date.now();
 const once = 'Only this held connection.';
 const decisions = [];
 const deletions = [];
+let changeBeforeDelete = true;
 const reviewedRules = new Map();
 let nextReview = 0;
 const delayedPreviews = [];
@@ -130,13 +131,21 @@ const cardOperations = [];
 function reply(q) {
   const now = new Date().toISOString();
   const r = { version: 1, generation, server_time: now, mode: 'isolated-lab', read_only: false };
-  if (q.operation === 'rule-delete') {
+  if (q.operation === 'application-rule-delete') {
     assert.equal(q.generation, generation);
-    const rule = savedRules.find((rule) => rule.id === q.id);
-    assert.equal(q.expected_version, rule?.version);
-    deletions.push(q.id);
-    savedRules = savedRules.filter((rule) => rule.id !== q.id);
-    return { ...r, deleted_rule: { id: q.id, version: q.expected_version } };
+    const { application, uid, rules } = q.application_rule_delete;
+    assert.equal(application, first.remembered_filter.application);
+    assert.equal(uid, first.remembered_filter.uid);
+    assert.deepEqual(rules, savedRules.slice(0, 2).map(({ id, version }) => ({ id, version })));
+    if (changeBeforeDelete) {
+      // Another client changes the second rule between confirmation and commit.
+      changeBeforeDelete = false;
+      savedRules[1].version++;
+      return { ...r, error_code: 'version_conflict', error: 'Second rule changed' };
+    }
+    deletions.push(...rules.map(({ id }) => id));
+    savedRules = savedRules.filter((rule) => !deletions.includes(rule.id));
+    return { ...r, deleted_rules: rules };
   }
   if (q.operation === 'decision-timeout-status' || q.operation === 'decision-timeout-configure') {
     if (q.operation === 'decision-timeout-configure') {
@@ -235,6 +244,7 @@ function reply(q) {
       'network-zone-policy-v1',
       'decision-timeout-settings-v1',
       'conditional-rule-delete-v1',
+      'application-rule-delete-v1',
     ],
     for_a_while_durations: [15, 60, 3600],
     network_zones: {
@@ -853,8 +863,14 @@ try {
   await deleteAll.click();
   const confirmation = main.locator('#confirmation');
   assert.match(await confirmation.innerText(), /Delete 2 saved application rules for Atlas Sync/);
+  assert.match(await confirmation.innerText(), /UID 1000/);
   await confirmation.locator('#confirmNo').click();
   assert.deepEqual(deletions, []);
+  await deleteAll.click();
+  await confirmation.locator('#confirmYes').press('Enter');
+  await main.locator('#feedback').filter({ hasText: 'No rules deleted. A rule changed.' }).waitFor();
+  assert.deepEqual(deletions, []);
+  assert.deepEqual(savedRules.map(({ version }) => version), [2, 3, 2, 2]);
   await deleteAll.click();
   await confirmation.getByRole('button', { name: 'Delete all', exact: true }).click();
   await deleteAll.waitFor({ state: 'hidden' });

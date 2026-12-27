@@ -44,6 +44,7 @@ test('permission preload exposes request controls and their supporting reads onl
   for (const operation of [
     'ruleSave',
     'ruleDelete',
+    'applicationRuleDelete',
     'evaluation',
     'protection',
     'extended',
@@ -109,6 +110,7 @@ test('main process rejects non-main management calls prior to dispatch and prese
     'rule:save',
     'rule:reconcile',
     'rule:delete',
+    'rule:delete-application',
     'evaluation:action',
     'extended:action',
   ];

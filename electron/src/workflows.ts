@@ -11,7 +11,10 @@ import { setupProtectionControls } from './protection-view';
 import { ZONE_CAPABILITY, zoneLabel, zoneRuleLabel } from './network-zones';
 import { ANY_PROTOCOL_CAPABILITY, PROCESS_CAPABILITY, targetLabel } from './process-rules';
 import { renderDaemonEvaluation } from './evaluation-view';
-import { canManageRules, isWineConsentSchema, STORED_ASK_CAPABILITY } from './protocol';
+import {
+  APPLICATION_RULE_DELETE, MAX_APPLICATION_RULES, deletableApplicationRule,
+  canManageRules, isWineConsentSchema, STORED_ASK_CAPABILITY,
+} from './protocol';
 import { reviewedScope, previewSeconds, ruleErrorText } from './editor-presentation';
 import { revisionScope, savedRuleState } from './rule-status';
 import type {
@@ -780,6 +783,7 @@ function confirmAction(
   $('confirmTitle').textContent = title;
   $('confirmText').textContent = text;
   const d = $<HTMLDialogElement>('confirmation');
+  delete d.dataset.appDeleteGeneration;
   $('confirmNo').onclick = () => d.close();
   $('confirmYes').onclick = () => {
     d.close();
@@ -955,6 +959,13 @@ export function updateWorkflows(next: ClientState) {
             ? 'Stored rules editable · protection stopped.'
             : 'Connected. Rule changes require a backend preview.',
     );
+  }
+  const confirmation = $<HTMLDialogElement>('confirmation');
+  const generation = confirmation?.dataset.appDeleteGeneration;
+  if (confirmation?.open && generation && (!writable() || generation !== state.control.generation ||
+      !state.control.capabilities?.includes(APPLICATION_RULE_DELETE))) {
+    confirmation.close();
+    status('No rules deleted. Controller changed. Review and confirm again.');
   }
   const detail = $('requestDetails');
   const decisionDock = detail?.querySelector('#decisionDock');
@@ -1232,29 +1243,28 @@ export function confirmRuleDelete(r: Rule, generation: string) {
 
 export function confirmAppRuleDelete(label: string, rules: Rule[], generation: string) {
   if (!writable() || state.control.generation !== generation ||
-      !state.control.capabilities?.includes('conditional-rule-delete-v1') || !rules.length) return;
-  const snapshots = rules.map(({ id, version }) => ({ id, version, generation }));
-  const count = snapshots.length;
+      !state.control.capabilities?.includes(APPLICATION_RULE_DELETE) ||
+      !rules.length || rules.length > MAX_APPLICATION_RULES) return;
+  const { application, uid } = rules[0].filter;
+  if (!rules.every((r) => deletableApplicationRule(r) &&
+      r.filter.application === application && r.filter.uid === uid)) {
+    status('Selection does not match one application and account. Review the rules again.');
+    return;
+  }
+  // The dialog owns these values. A later inventory refresh cannot change its targets.
+  const snapshot = { generation, application, uid, rules: rules.map(({ id, version }) => ({ id, version })) };
+  const count = snapshot.rules.length;
   confirmAction(
     'Delete all app rules',
-    `Delete ${count} saved application ${count === 1 ? 'rule' : 'rules'} for ${label}? This covers incoming and outgoing rules for this app and account. Process rules and traffic limits stay in place. Existing approved TCP sessions may continue.`,
+    `Delete ${count} saved application ${count === 1 ? 'rule' : 'rules'} for ${label} · ${accountLabel(uid)}? Only the selected rules will be deleted, all together. Other rules, including process rules, and traffic limits stay in place. Existing approved TCP sessions may continue.`,
     async () => {
-      let deleted = 0;
-      for (const snapshot of snapshots) {
-        try {
-          const outcome = await window.flowgate.ruleDelete(snapshot);
-          if (outcome.phase !== 'acknowledged') {
-            status(`Deleted ${deleted} of ${count} rules. ${outcome.message}`);
-            return;
-          }
-          deleted++;
-        } catch (e) {
-          status(`Deleted ${deleted} of ${count} rules. ${String(e)}`);
-          return;
-        }
+      try {
+        status((await window.flowgate.applicationRuleDelete(snapshot)).message);
+      } catch {
+        status('Delete outcome unknown. Review current rules. No automatic retry.');
       }
-      status(`Deleted ${deleted} saved application ${deleted === 1 ? 'rule' : 'rules'}.`);
     },
     'Delete all',
   );
+  $('confirmation').dataset.appDeleteGeneration = generation;
 }

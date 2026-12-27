@@ -402,6 +402,7 @@ export interface Reply {
   error_code: string;
   capabilities: string[];
   deleted_rule?: { id: string; version: number };
+  deleted_rules?: unknown;
   activity?: Activity;
   events: RequestEvent[];
   decision?: RequestEvent;
@@ -569,6 +570,7 @@ export interface Bridge {
   rulePreview(value: RuleEdit): Promise<RulePreview>;
   ruleSave(receipt: string): Promise<Attempt>;
   ruleDelete(value: { id: string; generation: string; version: number }): Promise<Attempt>;
+  applicationRuleDelete(value: ApplicationRuleDelete): Promise<Attempt>;
   evaluation(
     action: EvaluationAction,
     profile?: 'incoming' | 'both' | EvaluationTokens,
@@ -980,6 +982,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     error: string(r.error),
     error_code: string(r.error_code),
     capabilities: array(r.capabilities, 64).map(string),
+    deleted_rules: r.deleted_rules,
     deleted_rule: r.deleted_rule
       ? {
           id: string(object(r.deleted_rule).id),
@@ -1708,6 +1711,20 @@ export function validateEdit(v: unknown): RuleEdit {
 // Explicit grants are operation-specific; writable storage never authorizes a verdict.
 export function canManageRules(c: ClientState['control']) {
   return c.connected && !c.readOnly && (c.permissions?.can_manage_rules ?? true);
+}
+export const APPLICATION_RULE_DELETE = 'application-rule-delete-v1';
+export const MAX_APPLICATION_RULES = 256;
+export interface ApplicationRuleDelete {
+  generation: string;
+  application: string;
+  uid: number;
+  rules: { id: string; version: number }[];
+}
+// Match the exclusions in daemon.DeleteApplicationRules at selection and dispatch.
+export function deletableApplicationRule(r: Rule) {
+  const f = r.filter;
+  return !!f.application && !f.process && !f.all_programs && !f.all_uids &&
+    !r.preset && !r.network_endpoint && !r.root_application && !r.share_with_root;
 }
 export function canDecide(c: ClientState['control']) {
   return c.connected && !c.readOnly && (c.permissions?.can_decide ?? true);

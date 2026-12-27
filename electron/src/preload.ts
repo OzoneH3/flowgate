@@ -58,6 +58,7 @@ const api: Bridge = {
   ruleSave: (v) => ipcRenderer.invoke('rule:save', v),
   ruleReconcile: (v) => ipcRenderer.invoke('rule:reconcile', v),
   ruleDelete: (v) => ipcRenderer.invoke('rule:delete', v),
+  applicationRuleDelete: (v) => ipcRenderer.invoke('rule:delete-application', v),
   evaluation: (a, p) => ipcRenderer.invoke('evaluation:action', a, p),
   protection: (a, t) => ipcRenderer.invoke('protection:action', a, t),
   protectionState: () => ipcRenderer.invoke('protection:state'),

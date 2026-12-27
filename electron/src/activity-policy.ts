@@ -19,7 +19,10 @@ import type {
   RuleEdit,
   RuleSource,
 } from './protocol';
-import { canManageRules, STORED_ASK_CAPABILITY } from './protocol';
+import {
+  APPLICATION_RULE_DELETE, MAX_APPLICATION_RULES, deletableApplicationRule,
+  canManageRules, STORED_ASK_CAPABILITY,
+} from './protocol';
 import { inactiveRuleMatches, type Row } from './model';
 import {
   POLICY_CAPABILITY,
@@ -703,19 +706,23 @@ export class ActivityPolicy {
     const inactive = row.inactive;
     const rules = row.kind === 'application' && !row.applicationZone && inv.fallback.available
       ? [...inv.fallback.incoming, ...inv.fallback.outgoing].filter((rule) =>
-          !rule.preset && !rule.network_endpoint && !rule.root_application &&
-          !rule.filter.all_programs && !rule.filter.all_uids &&
-          (!inactive || inactiveRuleMatches(inactive, rule)),
+          deletableApplicationRule(rule) && (!inactive || inactiveRuleMatches(inactive, rule)),
         )
       : [];
-    if (rules.length && canManageRules(c) && c.capabilities?.includes('conditional-rule-delete-v1')) {
+    if (rules.length && canManageRules(c)) {
       const footer = el('div', '', 'app-rule-footer');
       const remove = button('Delete all app rules…', 'delete-app-rules');
-      remove.disabled = this.hasOutstandingAction();
+      const reason = !c.capabilities?.includes(APPLICATION_RULE_DELETE)
+        ? 'This controller cannot delete app rules together.'
+        : rules.length > MAX_APPLICATION_RULES
+          ? `Too many app rules to delete together (maximum ${MAX_APPLICATION_RULES}).`
+          : '';
+      remove.disabled = !!reason || this.hasOutstandingAction();
       remove.onclick = () => this.delegate
         ? this.delegate({ kind: 'delete-app-rules' })
         : confirmAppRuleDelete(row.label, rules, c.generation);
       footer.append(remove);
+      if (reason) footer.append(el('p', reason, 'rule-note'));
       wrap.append(footer);
     }
     return wrap;

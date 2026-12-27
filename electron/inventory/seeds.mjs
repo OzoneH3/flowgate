@@ -55,6 +55,7 @@ function event(identifier, app, process, flow, deadline, first) {
 }
 const capabilities = [
   'explicit-administrator-v1', 'request-list-snapshot-v1', 'conditional-rule-delete-v1',
+  'application-rule-delete-v1',
   'conditional-rule-mutation-v1', 'observed-rule-create-v1', 'process-instance-rules-v1',
   'local-pair-v1', 'decision-remember-fields-v1', 'request-application-rule-v1', 'decision-for-a-while-v1',
   'decision-for-a-while-durations-v1', 'decision-timeout-settings-v1', 'stored-ask-v1',

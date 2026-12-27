@@ -1189,6 +1189,7 @@ app.whenReady().then(async () => {
     'rule:save': (v: unknown) => rules.save(v),
     'rule:reconcile': (v: unknown) => rules.reconcile(v),
     'rule:delete': (v: unknown) => rules.delete(v),
+    'rule:delete-application': (v: unknown) => rules.deleteApplication(v),
   }))
     ipcMain.handle(channel, (e, v) => {
       trusted(e);
