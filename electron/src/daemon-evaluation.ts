@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { call, type Backend } from './backend';
 import { EVALUATION_CAPABILITY, evaluationTokens, evaluationLabel } from './evaluation-model';
+import { continuousStatus, PROTECTION_CAPABILITY } from './protection-model';
 import type { EvaluationState } from './protocol';
 // No subprocess or timer. Reads existing backend polling and sends fixed operations.
 export class DaemonEvaluation {
@@ -11,7 +12,7 @@ export class DaemonEvaluation {
   private pending?: { generation: string; after: number; requestId: string; uncertain: boolean };
   private message = '';
   constructor(private backend: Backend) {}
-  supported() {
+  supported(state = this.backend.view()) {
     const endpoint = this.backend.controller || this.backend.observer;
     if (endpoint !== this.endpoint) {
       this.endpoint = endpoint;
@@ -19,7 +20,7 @@ export class DaemonEvaluation {
       this.pending = undefined;
       this.message = '';
     }
-    const { control: c, observation: o } = this.backend.view();
+    const { control: c, observation: o } = state;
     if (
       c.capabilities?.includes(EVALUATION_CAPABILITY) ||
       o.capabilities?.includes(EVALUATION_CAPABILITY)
@@ -27,12 +28,18 @@ export class DaemonEvaluation {
       this.recognized = true;
     return this.recognized;
   }
-  view(): EvaluationState {
-    this.supported();
-    const { control: c, observation: o } = this.backend.view();
+  view(state = this.backend.view()): EvaluationState {
+    this.supported(state);
+    const { control: c, observation: o } = state;
     const primary = !!this.backend.controller;
     const source = primary ? c : o;
-    const e = source.connected ? source.evaluation : undefined;
+    const p = continuousStatus(c);
+    // The daemon shares one consumer between both modes. Its evaluation
+    // snapshot must never advertise an alternate status for continuous mode.
+    const continuousBusy = primary && c.capabilities?.includes(PROTECTION_CAPABILITY) &&
+      (!p || p.state !== 'stopped' || p.desired_mode !== 'monitoring');
+    const e = source.connected && !continuousBusy && source.capabilities?.includes(EVALUATION_CAPABILITY)
+      ? source.evaluation : undefined;
     if (this.pending && !this.inFlight && c.connected) {
       if (this.pending.generation !== c.generation) {
         this.message =
@@ -55,10 +62,6 @@ export class DaemonEvaluation {
       c.permissions?.can_control_evaluation === true &&
       !!c.capabilities?.includes(EVALUATION_CAPABILITY);
     const remainingMs = e ? Date.parse(e.stops_at) - this.backend.now() : NaN;
-    const continuousBusy =
-      !!c.protection &&
-      (c.protection.desired_mode !== 'monitoring' ||
-        ['starting', 'active', 'stopping', 'degraded'].includes(c.protection.state));
     const safeStopped =
       e &&
       ['stopped', 'failed'].includes(e.state) &&
@@ -72,15 +75,17 @@ export class DaemonEvaluation {
       message: [
         !source.connected
           ? 'Daemon disconnected; enforcement state unknown.'
-          : !e
+          : continuousBusy
+            ? 'See continuous protection above.'
+            : !e
             ? 'Evaluation metadata unavailable; no legacy fallback.'
             : `${e.reason_code}: ${e.reason}`,
-        this.message,
+        this.message || (this.pending ? 'Request acknowledged. Waiting for current status.' : ''),
         source.connected && e && !e.review ? 'Backend review unavailable; Start disabled.' : '',
         !canControl
           ? 'This connection cannot control evaluation; rule and collector permissions are separate.'
           : '',
-        'Closing FlowGate leaves the bounded daemon evaluation running.',
+        e?.state === 'active' ? 'Closing FlowGate does not extend or stop the evaluation.' : '',
       ]
         .filter(Boolean)
         .join(' '),
@@ -91,7 +96,7 @@ export class DaemonEvaluation {
       remainingMs: Number.isFinite(remainingMs) ? remainingMs : undefined,
       tokens: e ? { generation: source.generation, evaluationId: e.id } : undefined,
       canCheck:
-        source.connected &&
+        source.connected && !continuousBusy &&
         !!source.capabilities?.includes(EVALUATION_CAPABILITY) &&
         !busy &&
         e?.readiness.state !== 'checking',
@@ -168,8 +173,7 @@ export class DaemonEvaluation {
         (action === 'stop' && r.evaluation.id !== tokens.evaluationId)
       )
         throw Error('Invalid evaluation acknowledgement');
-      else
-        this.message = `Backend responded ${r.evaluation.state}; awaiting authoritative status. No deadline renewal.`;
+      else this.message = '';
     } catch (e) {
       uncertain = true;
       this.message = `Outcome uncertain: ${String(e)}. Refreshing status; never automatically retrying.`;
@@ -182,7 +186,9 @@ export class DaemonEvaluation {
           requestId,
           uncertain,
         };
-      if (this.backend.controller) await this.backend.pollControl();
+      if (this.backend.controller && endpoint === this.backend.controller && action !== 'status')
+        await this.backend.refreshProtection(tokens.generation);
+      else if (this.backend.controller) await this.backend.pollControl();
       else {
         await this.backend.pollObserver();
         this.pending = undefined;

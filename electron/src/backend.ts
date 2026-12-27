@@ -299,6 +299,24 @@ export class Backend {
   private mutationEpoch = 0;
   private controlFlight?: Promise<void>;
   private controlEpoch = -1;
+  // A lifecycle write can invalidate even a successful list which was
+  // already in flight. Only the subsequent list can confirm the result.
+  async refreshProtection(generation: string) {
+    const c = this.state.control;
+    if (generation !== c.generation) return;
+    this.mutationEpoch++;
+    this.pendingPair = undefined;
+    this.pendingInventory = undefined;
+    this.policyLast = -Infinity;
+    if (c.connected) {
+      this.state.control = {
+        ...c, protection: undefined, enforcement: undefined, evaluation: undefined,
+        policy: undefined, message: 'Protection unconfirmed · awaiting controller status',
+      };
+      this.emit();
+    }
+    await this.pollControl();
+  }
   private pendingInventory?: Reply;
   private pendingPair?: {
     reply: Reply;
@@ -480,7 +498,8 @@ export class Backend {
       const r = await call(endpoint, { operation: 'list' });
       if (readEpoch !== this.mutationEpoch || this.controller !== endpoint || this.stopped) return;
       if (this.snapshotGeneration === r.generation && this.snapshotRevision > 0n &&
-          (r.snapshot_revision === undefined || BigInt(r.snapshot_revision) < this.snapshotRevision)) return;
+          (r.snapshot_revision === undefined || BigInt(r.snapshot_revision) < this.snapshotRevision))
+        throw Error('Controller snapshot is missing or older than the last verified revision');
       if (this.snapshotGeneration !== r.generation) {
         this.snapshotGeneration = r.generation;
         this.snapshotRevision = 0n;
@@ -558,6 +577,8 @@ export class Backend {
         if (!r.events.some((e) => e.id === id) && !(attempt.scope === 'once' && attempt.reconcile && this.receiptChecks.has(attempt.reconcile)))
           this.attempts.delete(id);
       }
+      const editable = !r.read_only &&
+        (r.permissions?.can_manage_rules ?? (r.mode !== 'host-enforcement' || r.enforcement?.state === 'active'));
       this.state.control = {
         snapshotStarted,
         runtimeChecks: r.runtime_checks,
@@ -567,10 +588,8 @@ export class Backend {
         evaluation: r.evaluation,
         protection: r.protection,
         connected: true,
-        message:
-          r.mode === 'isolated-lab'
-            ? 'Isolated lab controller'
-            : `Enforcement ${r.enforcement?.state === 'active' ? (r.enforcement.profile === 'incoming' ? 'incoming active · outgoing not covered' : r.enforcement.profile === 'both' ? 'both directions active' : 'active · profile unknown') : (r.enforcement?.state ?? 'unknown')} · ${!r.read_only && (r.permissions?.can_manage_rules ?? (r.mode !== 'host-enforcement' || r.enforcement?.state === 'active')) ? 'stored rules editable' : 'policy read-only'}`,
+        message: r.mode === 'isolated-lab' ? 'Isolated lab controller' :
+          editable ? 'Stored rules editable' : 'Policy read-only',
         networkZones: r.network_zones,
         policy: retainedPolicy,
         policyError: this.state.control.policyError,
@@ -606,6 +625,11 @@ export class Backend {
         policyError: 'Controller disconnected; authoritative policy cleared.',
         trafficMonitor: undefined,
         evaluation: undefined,
+        protection: undefined,
+        enforcement: undefined,
+        permissions: undefined,
+        runtimeChecks: undefined,
+        queueHealth: undefined,
       };
       this.updateReviewRevisions();
     } finally {

@@ -3,6 +3,8 @@ import { performance } from 'node:perf_hooks';
 import { call, type Backend } from './backend';
 import {
   PROTECTION_CAPABILITY,
+  continuousStatus,
+  firewallPresentation,
   protectionLabel,
   protectionTokens,
   type ProtectionView,
@@ -10,27 +12,19 @@ import {
 // Continuous protection is independent of bounded evaluation. No subprocess, timer or auto replay.
 export class Protection {
   private endpoint = '';
-  private recognized = false;
   private inFlight = false;
   private message = '';
   private pending?: { generation: string; after: number; requestId: string; uncertain: boolean };
   constructor(private backend: Backend) {}
-  view(): ProtectionView {
-    const endpoint = this.backend.controller || this.backend.observer;
+  view(c = this.backend.view().control): ProtectionView {
+    const endpoint = this.backend.controller || '';
     if (endpoint !== this.endpoint) {
       this.endpoint = endpoint;
-      this.recognized = false;
       this.pending = undefined;
       this.message = '';
     }
-    const { control: c, observation: o } = this.backend.view();
-    if (
-      c.capabilities?.includes(PROTECTION_CAPABILITY) ||
-      o.capabilities?.includes(PROTECTION_CAPABILITY)
-    )
-      this.recognized = true;
-    const source = this.backend.controller ? c : o,
-      p = source.connected ? source.protection : undefined;
+    const supported = !!c.capabilities?.includes(PROTECTION_CAPABILITY);
+    const p = continuousStatus(c);
     if (this.pending && !this.inFlight && c.connected) {
       if (this.pending.generation !== c.generation) {
         this.pending = undefined;
@@ -60,21 +54,22 @@ export class Protection {
       ['stopped', 'failed'].includes(p.state) &&
       ['not_needed', 'confirmed'].includes(p.cleanup);
     return {
-      supported: this.recognized,
-      connected: source.connected,
+      supported,
+      connected: c.connected,
       status: p,
       busy,
-      label: protectionLabel(p, source.connected),
+      label: p?.reason_code === 'evaluation_active' ? protectionLabel(p, true)
+        : firewallPresentation(c).label,
       tokens: p
-        ? { generation: source.generation, protectionId: p.id, profile: p.profile }
+        ? { generation: c.generation, protectionId: p.id, profile: p.profile }
         : undefined,
       message: [
-        !source.connected
+        !c.connected
           ? 'UI disconnected; daemon protection may still be running.'
           : !p
             ? 'Protection metadata unavailable; no evaluation fallback.'
-            : `${p.reason_code}: ${p.reason}`,
-        this.message,
+            : [p.reason_code, p.reason].filter(Boolean).join(': '),
+        this.message || (this.pending ? 'Request acknowledged. Waiting for current status.' : ''),
         !allowed ? 'Protection control not permitted on this connection.' : '',
       ]
         .filter(Boolean)
@@ -134,8 +129,7 @@ export class Protection {
         (action === 'stop' && r.protection.id !== tokens.protectionId)
       )
         throw Error('Invalid protection acknowledgement');
-      else
-        this.message = `Backend responded ${r.protection.state}; waiting for actual status. Closing Electron does not stop protection.`;
+      else this.message = '';
     } catch (error) {
       uncertain = true;
       this.message = `Outcome uncertain: ${String(error)}. Refresh status; never automatically retry.`;
@@ -148,7 +142,9 @@ export class Protection {
           requestId,
           uncertain,
         };
-      await this.backend.pollControl();
+      if (action !== 'status' && endpoint === this.backend.controller)
+        await this.backend.refreshProtection(tokens.generation);
+      else await this.backend.pollControl();
     }
   }
 }

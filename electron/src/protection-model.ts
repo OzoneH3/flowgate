@@ -101,76 +101,98 @@ export function protectionTokens(raw: unknown): ProtectionTokens {
   return { ...p };
 }
 export function protectionLabel(p: ProtectionStatus | undefined, connected: boolean) {
-  if (!connected) return 'Protection · disconnected / unknown';
-  if (!p) return 'Protection · status unavailable';
+  if (!connected) return 'Controller disconnected · protection unknown';
+  if (!p) return 'Protection unconfirmed';
   if (p.state === 'active')
     return p.profile === 'both'
       ? 'Incoming + outgoing protection · active'
       : 'Incoming protection · active';
-  if (p.state === 'stopped' && ['confirmed', 'not_needed'].includes(p.cleanup))
+  if (p.state === 'stopped') {
+    if (p.reason_code === 'evaluation_active') return 'Continuous protection stopped · evaluation in progress';
+    if (p.cleanup === 'unconfirmed' || p.cleanup === 'pending') return 'Cleanup incomplete';
     return p.desired_mode === 'monitoring'
       ? 'Monitoring only · protection stopped'
       : 'Protection stopped · restart requested';
-  return `Protection · ${p.state === 'stopped' ? 'cleanup unconfirmed' : p.state}`;
-}
-export function stateProtection(state: ClientState) {
-  const source = state.control.capabilities?.includes(PROTECTION_CAPABILITY)
-    ? state.control
-    : state.observation;
-  return protectionLabel(source.protection, source.connected);
-}
-
-export function firewallPresentation(control?: ClientState['control']) {
-  let status = 'Connecting';
-  let detail = 'Waiting for the firewall controller.';
-  let countdown = '';
-  if (control?.connected) {
-    const p = control.protection;
-    const e = control.enforcement;
-    const evaluation = !e?.state || control.evaluation?.state === e.state
-      ? control.evaluation : undefined;
-    const current = p?.state || e?.state || evaluation?.state;
-    if (current === 'active') {
-      const profile = p?.profile || evaluation?.profile || e?.profile;
-      status = profile === 'both' ? 'Both' : profile === 'incoming' ? 'Incoming' : 'Active';
-    } else if (current === 'stopped') {
-      const cleanup = p?.cleanup || evaluation?.cleanup;
-      status = cleanup === 'unconfirmed' || cleanup === 'pending' ? 'Check cleanup' : 'Off';
-    } else if (current && current !== 'unknown') {
-      status = current.charAt(0).toUpperCase() + current.slice(1);
-    } else {
-      status = 'Unavailable';
-    }
-    if (p) {
-      detail = [protectionLabel(p, true), p.reason].filter(Boolean).join('\n');
-    } else if (evaluation) {
-      const remaining = Date.parse(evaluation.stops_at) - (control.serverNow ?? Date.now());
-      detail = evaluationLabel(evaluation, remaining);
-      if (evaluation.state === 'active') {
-        const seconds = Math.ceil(remaining / 1000);
-        countdown = seconds > 0
-          ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-          : 'confirming expiry';
-      }
-    } else if (e) {
-      detail = [status === 'Off' ? 'Firewall is off.' : 'Firewall status: ' + status, e.detail].filter(Boolean).join('\n');
-    } else {
-      detail = 'Connected to the daemon, but no enforcement status was reported.';
-    }
-  } else if (control) {
-    status = 'Offline';
-    detail = 'The firewall controller is disconnected. Current enforcement could not be confirmed.';
   }
-  return { status, detail, countdown };
+  return `Protection ${p.state}${p.cleanup === 'unconfirmed' ? ' · cleanup incomplete' : ''}`;
 }
 
-/**
- * Is FlowGate currently blocking (protection/enforcement active and confirmed)?
- * Drives the icon: blue shield when active, red when stopped, failed, starting
- * or unknown (disconnected) — "no blocks active" is never shown as protected.
- */
+type Control = ClientState['control'];
+
+// Continuous protection has no expiry. Its cleanup is normally pending while
+// active. A missing or contradictory report cannot be repaired by using the
+// generic enforcement field, which may instead describe a bounded evaluation.
+export function continuousStatus(c: Control) {
+  if (!c.connected || !c.capabilities?.includes(PROTECTION_CAPABILITY)) return;
+  const p = c.protection, e = c.enforcement;
+  if (p?.state === 'active' && (p.cleanup === 'unconfirmed' ||
+      (e && (e.state !== 'active' || (e.profile && e.profile !== p.profile))))) return;
+  return p;
+}
+
+export function firewallPresentation(c?: Control) {
+  const view = (status: string, label: string, detail = label, active = false, countdown = '') =>
+    ({ status, label, detail, active, countdown });
+  if (!c) return view('Connecting', 'Waiting for the firewall controller.');
+  if (!c.connected)
+    return view('Offline', protectionLabel(undefined, false),
+      'The firewall controller is disconnected. Current enforcement could not be confirmed.');
+  const p = continuousStatus(c), e = c.enforcement;
+  const unknown = (detail: string) => view('Unconfirmed', 'Protection unconfirmed', detail);
+  if (c.capabilities?.includes(PROTECTION_CAPABILITY) && !p)
+    return unknown('Protection unconfirmed. The continuous protection status is missing or inconsistent.');
+
+  // A stopped continuous consumer can coexist with a five-minute evaluation.
+  // Never label that combination "Monitoring only" or extend its deadline.
+  const evaluation = c.evaluation;
+  const bounded = p?.state === 'stopped' && p.desired_mode === 'monitoring' &&
+    (p.reason_code === 'evaluation_active' || (evaluation && evaluation.state !== 'stopped'));
+  if (p && !bounded) {
+    if (p.state === 'stopped' && e && e.state !== 'stopped')
+      return unknown('Protection unconfirmed. The controller reported inconsistent enforcement.');
+    const status = p.state === 'active' ? (p.profile === 'both' ? 'Both' : 'Incoming')
+      : p.state === 'stopped'
+        ? ['pending', 'unconfirmed'].includes(p.cleanup) ? 'Cleanup incomplete'
+          : p.desired_mode === 'monitoring' ? 'Monitoring' : 'Stopped'
+        : p.state.charAt(0).toUpperCase() + p.state.slice(1);
+    const label = protectionLabel(p, true);
+    return view(status, label, [label, p.reason].filter(Boolean).join('\n'), p.state === 'active');
+  }
+  if (bounded && (!evaluation || evaluation.state === 'stopped' ||
+      (e && (e.state !== evaluation.state || (e.profile && e.profile !== evaluation.profile)))))
+    return unknown('Protection unconfirmed. The current evaluation could not be verified.');
+  const ev = !e?.state || evaluation?.state === e.state ? evaluation : undefined;
+  const state = e?.state || ev?.state;
+  if (state === 'active') {
+    const profile = ev?.profile || e?.profile;
+    const status = profile === 'both' ? 'Both' : profile === 'incoming' ? 'Incoming' : 'Active';
+    const label = profile === 'both' ? 'Incoming + outgoing protection · active'
+      : profile === 'incoming' ? 'Incoming protection · active' : 'Enforcement active · profile unknown';
+    if (ev || e?.stops_at) {
+      const remaining = Date.parse(ev?.stops_at ?? e!.stops_at) - (c.serverNow ?? Date.now());
+      if (!Number.isFinite(remaining) || remaining <= 0)
+        return view('Unconfirmed', 'Protection unconfirmed · awaiting expiry confirmation',
+          'Waiting for the controller to confirm enforcement after the deadline.', false, 'confirming expiry');
+      const seconds = Math.ceil(remaining / 1000);
+      if (ev) return view(status, label, evaluationLabel(ev, remaining), true,
+        `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`);
+    }
+    return view(status, label, [label, e?.detail].filter(Boolean).join('\n'), true);
+  }
+  if (state === 'stopped' && ev && ['pending', 'unconfirmed'].includes(ev.cleanup))
+    return view('Cleanup incomplete', 'Cleanup incomplete');
+  if (state && ['starting', 'stopping', 'failed', 'degraded', 'stopped'].includes(state)) {
+    const status = state === 'stopped' ? 'Off' : state.charAt(0).toUpperCase() + state.slice(1);
+    const label = ev ? evaluationLabel(ev, 0) : `Firewall ${state}`;
+    return view(status, label, [label, ev?.reason || e?.detail].filter(Boolean).join('\n'));
+  }
+  return unknown(state ? 'Unsupported enforcement status. Protection could not be confirmed.'
+    : 'Connected to the daemon, but no enforcement status was reported.');
+}
+
+export function stateProtection(state: ClientState) {
+  return firewallPresentation(state.control).label;
+}
 export function protectionActive(state: ClientState): boolean {
-  if (state.control.capabilities?.includes(PROTECTION_CAPABILITY))
-    return state.control.connected && state.control.protection?.state === 'active';
-  return state.control.connected && state.control.enforcement?.state === 'active';
+  return firewallPresentation(state.control).active;
 }

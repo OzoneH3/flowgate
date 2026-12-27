@@ -56,11 +56,17 @@ async function fixture(t) {
     events: [],
     rules: [],
     protection: f.p,
+    ...f.extra,
   });
   const server = net.createServer((s) =>
     s.once('data', (b) => {
       const q = JSON.parse(b);
       f.calls.push(q);
+      if (q.operation === 'list' && f.list) {
+        const snapshot = JSON.stringify(reply()) + '\n';
+        f.list(() => s.end(snapshot), () => s.end());
+        return;
+      }
       if (q.operation === 'protection-start') {
         f.p = {
           ...f.p,
@@ -186,4 +192,84 @@ test('old capability, explicit permission denial and unknown metadata disable mu
   await b.pollControl();
   assert(!p.view().canStart);
   assert.equal(f.calls.filter((q) => q.operation.startsWith('protection-')).length, 0);
+});
+
+test('controller loss clears evidence even with live observation, then a different generation recovers off', async (t) => {
+  const { f, protection, backend } = await fixture(t);
+  await protection.action('start', protection.view().tokens);
+  f.extra = { enforcement: { state: 'active', profile: 'both' } };
+  await backend.pollControl();
+  const tokens = protection.view().tokens;
+  backend.state.observation = { connected: true, capabilities: ['continuous-firewall-v1'], protection: f.p };
+  f.list = (_, drop) => drop();
+  await backend.pollControl();
+  const { control } = backend.view();
+  assert.equal(control.connected, false);
+  for (const key of ['enforcement', 'protection', 'evaluation', 'runtimeChecks', 'policy'])
+    assert.equal(control[key], undefined);
+  assert.match(protection.view().label, /disconnected/);
+  f.list = f.extra = undefined;
+  f.p = status();
+  f.generation = 'next';
+  await backend.pollControl();
+  await assert.rejects(protection.action('stop', tokens), /changed/);
+  assert.match(protection.view().label, /Monitoring only/);
+  await protection.action('start', protection.view().tokens);
+  assert.match(protection.view().label, /outgoing.*active/);
+});
+
+test('a stale list in flight before Stop cannot restore active while the post-ack read is pending', { timeout: 5000 }, async (t) => {
+  const { f, protection, backend } = await fixture(t);
+  await protection.action('start', protection.view().tokens);
+  const old = Promise.withResolvers(), fresh = Promise.withResolvers();
+  f.list = (send) => { old.resolve(send); f.list = (release) => fresh.resolve(release); };
+  const stale = backend.pollControl();
+  const release = await old.promise;
+  const invalidated = Promise.withResolvers();
+  backend.changed = () => invalidated.resolve();
+  const stopped = protection.action('stop', protection.view().tokens);
+  await invalidated.promise;
+  release();
+  await stale;
+  const confirm = await fresh.promise;
+  assert.equal(protection.view().busy, true);
+  assert.match(protection.view().label, /unconfirmed/);
+  confirm();
+  await stopped;
+  assert.match(protection.view().label, /Monitoring only/);
+  assert.doesNotMatch(protection.view().message, /waiting|acknowledged/i);
+});
+
+test('active acknowledgement never overrides starting, failure or incomplete metadata in current lists', async (t) => {
+  const { f, protection, backend } = await fixture(t);
+  f.hold = (reply) => {
+    reply();
+    f.p = { ...f.p, state: 'starting', cleanup: 'pending' };
+  };
+  await protection.action('start', protection.view().tokens);
+  assert.match(protection.view().label, /starting/);
+  assert.doesNotMatch(protection.view().message, /responded active|waiting|acknowledged/i);
+  f.p.state = 'failed';
+  await backend.pollControl();
+  assert.match(protection.view().label, /failed/);
+  f.p.profile = 'unsupported';
+  f.extra = { enforcement: { state: 'active', profile: 'both' } };
+  await backend.pollControl();
+  assert.match(protection.view().label, /unconfirmed/);
+  assert.equal(protection.view().canStart, false);
+  assert.equal(protection.view().canStop, false);
+});
+
+test('a regressing control revision cannot preserve a verified shield', async (t) => {
+  const { f, protection, backend } = await fixture(t);
+  f.extra = { snapshot_revision: '2', snapshot_at: new Date().toISOString() };
+  await protection.action('start', protection.view().tokens);
+  assert.match(protection.view().label, /active/);
+  f.extra.snapshot_revision = '1';
+  await backend.pollControl();
+  assert.equal(backend.view().control.protection, undefined);
+  assert.match(protection.view().label, /unknown/);
+  f.extra.snapshot_revision = '3';
+  await backend.pollControl();
+  assert.match(protection.view().label, /active/);
 });

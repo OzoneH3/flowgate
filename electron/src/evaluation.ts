@@ -21,8 +21,8 @@ export class Evaluation {
   }[] = [];
   private timer?: NodeJS.Timeout;
   private daemon: DaemonEvaluation;
-  view(): EvaluationState {
-    return this.installed || this.daemon.supported() ? this.daemon.view() : { ...this.state, mode: 'legacy' };
+  view(state = this.backend.view()): EvaluationState {
+    return this.installed || this.daemon.supported(state) ? this.daemon.view(state) : { ...this.state, mode: 'legacy' };
   }
   constructor(
     private root: string,

@@ -1,4 +1,4 @@
-import { PROTECTION_CAPABILITY, protectionActive, stateProtection } from './protection-model';
+import { PROTECTION_CAPABILITY, firewallPresentation } from './protection-model';
 import { Tray, Menu, Notification, nativeImage, BrowserWindow } from 'electron';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -105,7 +105,7 @@ export class Background {
         w.webContents.getURL().startsWith('flowgate://app/index.html'),
     );
     this.notifications.update(state, active);
-    const on = protectionActive(state);
+    const { active: on, label: enforcement } = firewallPresentation(state.control);
     if (on !== this.shieldOn) {
       this.shieldOn = on;
       if (this.tray && !this.tray.isDestroyed()) this.tray.setImage(on ? this.icons.tray.on : this.icons.tray.off);
@@ -114,11 +114,6 @@ export class Background {
     if (!this.tray || this.tray.isDestroyed()) return;
     const c = state.control;
     const count = c.connected ? pending(state).length : undefined;
-    const enforcement = c.capabilities?.includes(PROTECTION_CAPABILITY)
-      ? stateProtection(state)
-      : c.connected
-        ? `Enforcement: ${c.enforcement?.state || c.mode || 'unknown'}`
-        : 'Enforcement: unknown / disconnected';
     const udp = state.observation.connected
       ? state.observation.trafficMonitor?.state ||
         state.observation.activity?.udp?.state ||

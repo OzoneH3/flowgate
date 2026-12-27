@@ -848,7 +848,7 @@ function statusStrip(r: Row) {
     }
     button.title = inherited
       ? ''
-      : title + (state.control.enforcement?.state === 'stopped' ? '\nStored only; enforcement stopped.' : '');
+      : title + (['Monitoring', 'Off', 'Stopped'].includes(firewallPresentation(state.control).status) ? '\nStored only; enforcement stopped.' : '');
     button.setAttribute('aria-label', `${r.label} · ${slot.label} · ${chip.text || 'none'}${inherited ? ' · inherited from the application rule' : ''}`);
     button.onclick = (event) => {
       event.stopPropagation();
@@ -2125,7 +2125,7 @@ function renderInfo() {
     field(info,'Rules',[...status.incoming,...status.outgoing].map(x=>ruleDescription(x,status.now)).join('\n')||'No own rule in this zone. Parent/application and global policies may still apply.');
     field(info,'Edit','Use this row’s In or Out control. Multiple rules are listed separately; parent Any-network rules are not edited here.');
     field(info,'Measurement','Zone-attributed traffic intervals are not supplied by the backend; no lifetime totals are relabelled.');
-    field(info,'Enforcement',state.control.protection?.state||state.control.enforcement?.state||'Unknown');
+    field(info,'Enforcement',firewallPresentation(state.control).label);
     commit();return;
   }
   if(r.kind==='application'&&!r.applicationZone&&r.process) {
@@ -3824,13 +3824,16 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   const controlStatus = $('controlStatus');
   if (controlStatus) {
     const degraded = state.control.connected ? runtimeDegradation(state.control.runtimeChecks) : undefined;
+    const controller = state.control.connected && state.control.mode !== 'isolated-lab'
+      ? firewallPresentation(state.control).label + ' · ' + state.control.message
+      : state.control.message;
     controlStatus.textContent =
-      state.control.message +
+      controller +
       (state.control.connected && state.control.readOnly ? ' · read-only' : '') +
       (degraded ? ' · ' + degraded.text : '');
     controlStatus.title = [
-      state.control.message,
-      state.control.enforcement?.detail,
+      controller,
+      firewallPresentation(state.control).detail,
       ...(degraded?.lines || []),
       state.control.permissions
         ? `${state.control.permissions.role} · ${state.control.permissions.policy_scope} policy · rule management ${state.control.permissions.can_manage_rules ? 'permitted' : 'denied'} · decisions ${state.control.permissions.can_decide ? 'permitted' : 'denied'}`
@@ -3862,6 +3865,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
       state.control.generation,
       state.control.permissions,
       state.control.enforcement?.state,
+      firewallPresentation(state.control).label,
       state.control.rules,
       state.control.rule_states,
       requestZoneRevision(),

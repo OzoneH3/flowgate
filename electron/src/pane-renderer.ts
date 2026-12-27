@@ -3,7 +3,7 @@ import { accountLabel } from './accounts';
 import { refreshUpload } from "./upload-shaping-view";
 import { zoneLabel } from './network-zones';
 import { acceptsPublication } from './publication';
-import { PROTECTION_CAPABILITY, stateProtection } from './protection-model';
+import { stateProtection } from './protection-model';
 import { ActivityPolicy } from './activity-policy';
 import { TrafficGraph } from './graph';
 import { setupTooltips } from './tooltip';
@@ -98,13 +98,7 @@ function consume(next: PaneFrame) {
   const p = next.presentation,
     s = next.state,
     r = p.row;
-  document.getElementById('paneEnforcement')!.textContent = s.control.capabilities?.includes(
-    PROTECTION_CAPABILITY,
-  )
-    ? stateProtection(s)
-    : !s.control.connected
-      ? 'Firewall · disconnected / unknown'
-      : `Firewall · ${s.control.enforcement?.state || 'unknown'}${s.control.enforcement?.state === 'active' ? ' · ' + s.control.enforcement.profile : ''}`;
+  document.getElementById('paneEnforcement')!.textContent = stateProtection(s);
   units.value = p.unit;
   source.value = p.source;
   if (graph) {
