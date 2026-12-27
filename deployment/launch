@@ -63,12 +63,24 @@ args=[str(here/'flowgate'),'serve','--socket','/run/flowgate-api/daemon.sock','-
 # bpftune is Type=simple: After= alone does not mean callbacks are installed.
 # Wait for its observed program inventory to settle before optional shared attach.
 # Timeout disables only event collection; firewall readiness remains independent.
+def tuner_unit_absent():
+ try:
+  state=subprocess.check_output(
+   ['/usr/bin/systemctl','--system','show','--property=LoadState,ActiveState','bpftune.service'],
+   timeout=1,stderr=subprocess.DEVNULL,env={'PATH':'/usr/sbin:/usr/bin','LANG':'C'})
+ except (OSError,subprocess.SubprocessError):
+  return False
+ return sorted(state.splitlines())==[b'ActiveState=inactive',b'LoadState=not-found']
+
 last=None;stable=0;source_ready=False
-for _ in range(10):
+for attempt in range(10):
  try:
   items=json.loads(subprocess.check_output(['/usr/sbin/bpftool'if pathlib.Path('/usr/sbin/bpftool').exists()else'/usr/bin/bpftool','-j','cgroup','show','/sys/fs/cgroup','effective'],timeout=1))
   ids=tuple(sorted((p['id'],p.get('attach_type',''))for p in items))
   has_tuner=any(p.get('name','').startswith('bpftune_conn')and p.get('attach_type')=='cgroup_sock_ops'for p in items)
+  # An already attached program still needs the full stability check, even
+  # without a unit. Ambiguous manager or inventory results keep the old wait.
+  if attempt==0 and isinstance(items,list) and not has_tuner and tuner_unit_absent():break
   stable=stable+1 if ids==last else 0;last=ids
   if has_tuner and stable>=2:source_ready=True;break
  except Exception:stable=0

@@ -13,7 +13,7 @@ from unittest.mock import patch
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 class Stopped(Exception):pass
 class LaunchEnvironment(unittest.TestCase):
- def launch(self,extra):
+ def launch(self,extra,probe=None):
   read=pathlib.Path.read_text;exists=pathlib.Path.exists
   def config(p,*args,**kw):
    if str(p)=='/etc/flowgate/zones.json':return json.dumps({'local':[],'internet':[]})
@@ -22,9 +22,45 @@ class LaunchEnvironment(unittest.TestCase):
    if str(p) in ['/etc/flowgate/administrator.json','/etc/flowgate/wine.json']:return False
    return exists(p)
   tuner=json.dumps([{'id':1,'attach_type':'cgroup_sock_ops','name':'bpftune_conn_fixture'}]).encode()
-  with patch.dict(os.environ,{'PATH':'untrusted','LD_PRELOAD':'untrusted','PYTHONPATH':'untrusted','NOTIFY_SOCKET':'@fixture',**extra},clear=True), patch.object(pathlib.Path,'read_text',autospec=True,side_effect=config), patch.object(pathlib.Path,'exists',autospec=True,side_effect=present), patch.object(subprocess,'check_output',return_value=tuner), patch.object(time,'sleep'), patch.object(os,'execve',side_effect=Stopped) as execute:
+  with patch.dict(os.environ,{'PATH':'untrusted','LD_PRELOAD':'untrusted','PYTHONPATH':'untrusted','NOTIFY_SOCKET':'@fixture',**extra},clear=True), patch.object(pathlib.Path,'read_text',autospec=True,side_effect=config), patch.object(pathlib.Path,'exists',autospec=True,side_effect=present), patch.object(subprocess,'check_output',return_value=tuner,side_effect=probe), patch.object(time,'sleep') as sleep, patch.object(os,'execve',side_effect=Stopped) as execute:
    with self.assertRaises(Stopped):runpy.run_path(str(ROOT/'deployment/launch'),run_name='__main__')
+  self.sleeps=sleep.call_count
   return execute.call_args.args
+ def check_tuner(self,samples,state,waits,enabled,queries):
+  counts=[0,0]
+  def probe(cmd,**kwargs):
+   self.assertEqual(kwargs['timeout'],1)
+   if cmd[0]=='/usr/bin/systemctl':
+    self.assertEqual(cmd[1:],['--system','show','--property=LoadState,ActiveState','bpftune.service'])
+    counts[1]+=1
+    if isinstance(state,Exception):raise state
+    return state
+   self.assertEqual(cmd[1:],['-j','cgroup','show','/sys/fs/cgroup','effective'])
+   i=counts[0];counts[0]+=1
+   value=samples[min(i,len(samples)-1)]
+   if isinstance(value,Exception):raise value
+   return json.dumps(value).encode()
+  _,args,_=self.launch({},probe)
+  self.assertEqual((counts,self.sleeps),([min(waits+1,10),queries],waits))
+  for flag in ('--tcp-initiation-helper','--tcp-initiation-cgroup','--tcp-initiation-observe-shared'):
+   self.assertEqual(flag in args,enabled,flag)
+  for flag in ('--systemd-notify','--require-protection-state','--allow-protection','--holder-iterator-helper'):
+   self.assertIn(flag,args)
+ def test_missing_optional_unit_does_not_delay_protection(self):
+  self.check_tuner([[{'id':7,'name':'different','attach_type':'cgroup_sysctl'}]],
+                   b'LoadState=not-found\nActiveState=inactive\n',0,False,1)
+ def test_active_or_delayed_inventory_still_needs_three_stable_samples(self):
+  a=[dict(id=1,name='bpftune_conn',attach_type='cgroup_sock_ops')]
+  b=a+[dict(id=2,name='other',attach_type='cgroup_sock_ops')]
+  self.check_tuner([a],None,2,True,0)
+  self.check_tuner([[],[],a,b],b'LoadState=loaded\nActiveState=active\n',5,True,1)
+ def test_uncertain_optional_unit_keeps_bounded_wait(self):
+  for state in (b'LoadState=not-found\n',b'LoadState=not-found\nActiveState=active\n',
+                b'LoadState=loaded\nActiveState=inactive\n',b'LoadState=masked\nActiveState=inactive\n',
+                subprocess.TimeoutExpired('systemctl',1),FileNotFoundError(),subprocess.CalledProcessError(1,'systemctl')):
+   with self.subTest(state=state):self.check_tuner([[]],state,10,False,1)
+ def test_inventory_query_failure_never_enables_shared_attach(self):
+  self.check_tuner([subprocess.TimeoutExpired('bpftool',1)],None,10,False,0)
  def test_default_scrubs_environment(self):
   _,args,env=self.launch({})
   self.assertEqual(env,{'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','NOTIFY_SOCKET':'@fixture'})
