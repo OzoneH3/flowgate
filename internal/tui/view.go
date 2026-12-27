@@ -42,6 +42,9 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	suffix := ""
 	if m.live && !m.canDecide && !m.canRules && !m.canShape {
 		suffix = " · read-only"
+		if width(mode)+width(suffix) > queueX-16 {
+			suffix = " · RO"
+		}
 	}
 	mode = clip(mode, queueX-16-width(suffix)) + suffix
 	s.caption(13, 0, mode, muted, text, false)
@@ -77,7 +80,7 @@ func (m *model) render(w, h int, now time.Time) (*screen, bool) {
 	}
 	if !m.live {
 		s.frame(0, 2, w, h-5, "Daemon connection", border, bg)
-		s.center(h/2-1, clip(m.offline, w-5), amber)
+		s.center(h/2-1, clip(m.offlineReason, w-5), amber)
 		s.center(h/2+1, "Reconnecting · no decisions available", muted)
 		s.shortcuts("r retry    ? help    q quit")
 		if m.note != "" {

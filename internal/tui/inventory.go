@@ -265,12 +265,17 @@ func (m *model) statsPage() page {
 }
 
 func (m *model) settingsPage() page {
+	status := []string{"Read-only status", m.mode}
+	if m.detail != "" {
+		status = append(status, m.detail)
+	}
 	yes := func(on bool) string {
 		if on {
 			return "On"
 		}
 		return "Off"
 	}
+	status = append(status, "Role "+m.role, "Generation "+m.generation, "Rule changes "+yes(m.canRules), "One-time decisions "+yes(m.canDecide))
 	theme := themes[m.theme].name
 	if m.noColor {
 		theme = "Plain"
@@ -285,8 +290,7 @@ func (m *model) settingsPage() page {
 			{"details", "Show app details", "Activity", yes(!m.hidePane), lime, []string{"Press v for full-width graphs and applications. Press v again for split view at 80 columns or wider. Tab focuses details at any width."}},
 			{"scale", "Graph scale", "Activity", m.scaleLabel(), cyan, []string{"Press g on Activity to switch scales.", "Auto fits each direction to its own peak. Sync uses one scale for both. Very small values can fall below one dot."}},
 			{"mouse", "Mouse input", "Startup", yes(!m.noMouse), muted, []string{"Use --no-mouse to leave mouse events to the terminal. Click to select, wheel to scroll."}},
-			{"daemon", "Protection", "Daemon", m.mode, muted,
-				[]string{"Read-only status", m.mode, "Role " + m.role, "Generation " + m.generation, "Rule changes " + yes(m.canRules), "One-time decisions " + yes(m.canDecide)}},
+			{"daemon", "Protection", "Daemon", m.mode, muted, status},
 			{"limits", "Traffic controller", "Daemon", m.limits.status, muted, []string{m.limits.budget, "Edit P, UL or DL on the Activity tab. Priority requires a configured budget."}},
 		}}
 }

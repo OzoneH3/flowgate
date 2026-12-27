@@ -20,10 +20,11 @@ type model struct {
 	navigation
 	pages
 	access
+	terminalProtection
 	editor                    *editor
 	demo, readOnly            bool
 	live                      bool
-	generation, mode, offline string
+	generation, offlineReason string
 	canDecide                 bool
 	updated                   time.Time
 	meter                     meter
@@ -57,30 +58,13 @@ type submission struct {
 	rule    *policy.Rule
 }
 
-func protection(r daemon.Response) string {
-	switch {
-	case r.Protection != nil:
-		if r.Protection.State == "active" {
-			return "Protected / " + r.Protection.Profile
-		}
-		if r.Protection.State == "stopped" {
-			return "Monitoring"
-		}
-		return "Protection " + r.Protection.State
-	case r.Enforcement != nil:
-		return r.Enforcement.State + " / " + r.Enforcement.Profile
-	case r.Mode == "host-monitor" || r.Mode == "daemon-monitor":
-		return "Monitoring"
-	}
-	return r.Mode
-}
-
 func (m *model) disconnect(msg string) {
 	m.temporary.stop()
 	m.temporary = temporaryPanel{}
 	m.resetSession()
 	m.live = false
-	m.offline = msg
+	m.terminalProtection = terminalProtection{}
+	m.offlineReason = msg
 	m.pending = nil
 	m.apps = nil
 	m.tree.rows = nil
@@ -110,7 +94,7 @@ func (m *model) update(r daemon.Response, now time.Time) {
 		m.refused = nil
 	}
 	m.generation = r.Generation
-	m.mode = protection(r)
+	m.terminalProtection = protection(r, now)
 	m.live = true
 	m.updated = now
 	before := m.decisionAccess()
@@ -186,6 +170,9 @@ func (m *model) checkSelection() {
 func (m *model) expire(now time.Time) {
 	if m.live && now.Sub(m.updated) > 4*time.Second {
 		m.disconnect("Daemon is slow to respond · retrying")
+	}
+	if m.protectionExpired(now) {
+		m.terminalProtection = terminalProtection{mode: unconfirmed, detail: "Waiting for a current protection status"}
 	}
 	n := len(m.pending)
 	m.pending = slices.DeleteFunc(m.pending, func(e daemon.Event) bool { return !now.Before(e.Deadline) })

@@ -43,7 +43,7 @@ func Run(args []string) error {
 	if os.Getenv("TERM") == "dumb" {
 		return fmt.Errorf("flowgate-tui needs an interactive terminal")
 	}
-	m := model{readOnly: *readOnly, offline: "Connecting to FlowGate…"}
+	m := model{readOnly: *readOnly, offlineReason: "Connecting to FlowGate…"}
 	m.noMouse, m.noColor = *noMouse, *noColor || os.Getenv("NO_COLOR") != ""
 	for i, p := range themes {
 		if p.name == *theme {
@@ -175,7 +175,7 @@ func run(m *model, c *client, colors bool) error {
 			dirty = true
 			countdown = now.Add(150 * time.Millisecond)
 		}
-		if dirty {
+		if dirty || m.protectionExpired(now) {
 			m.expire(now)
 			s, allowed := m.render(w, h, now)
 			if buf := s.draw(previous, colors); buf != "" {
