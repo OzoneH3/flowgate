@@ -116,13 +116,55 @@ func Run(ctx context.Context, e *daemon.Engine, direction string, ready func() e
 
 // Host mode leaves marks untouched; its post-queue nft chain applies a masked OR.
 func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, number uint16, labMark bool, ready func() error) error {
+	return runConfigured(ctx, e, direction, number, labMark, false, func(context.Context, bool) error { return ready() })
+}
+
+// TCPQueue is optional. Only activate a split ruleset after both exclusive
+// binds succeed. Traffic on either queue still uses the same policy engine.
+const TCPQueue uint16 = 102
+
+func RunProtected(ctx context.Context, e *daemon.Engine, direction string, number uint16, ready func(context.Context, bool) error) error {
+	pair := direction == "both" && number == 101 && e.TryOpening != nil && phasea.Live == nil &&
+		os.Getenv("FLOWGATE_EXPERIMENTAL_RECEIVER") == "" && os.Getenv("FLOWGATE_EXPERIMENTAL_HANDOFF") == "" && os.Getenv("FLOWGATE_EXPERIMENTAL_UDP_RETRY") == ""
+	return runConfigured(ctx, e, direction, number, false, pair, ready)
+}
+
+// Packet IDs are local to a netlink binding. Carry the original sink through
+// lane changes, displacement, pending decisions and teardown. Never infer it
+// from a mutable event, tuple or bare packet ID.
+type queueBinding struct {
+	nf          *nfqueue.Nfqueue
+	number      uint16
+	tcp         bool
+	order       *socketgrant.QueueOrder
+	health      *queuehealth.Session
+	phaseItems  sync.Map
+	selfUpdates sync.Map
+	processor   *packetProcessor
+	send        func(uint32, bool) error
+	refused     func(uint8)
+	mask        uint8 // read and written only by this serial receiver
+}
+
+// Only the primary sequence is comparable to the UDP publication fence.
+func bindingOrder(order *socketgrant.QueueOrder, tcp bool) *socketgrant.QueueOrder {
+	if tcp {
+		return nil
+	}
+	return order
+}
+
+func runConfigured(ctx context.Context, e *daemon.Engine, direction string, number uint16, labMark, pair bool, ready func(context.Context, bool) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	copyRange := uint32(65535)
 	if os.Getenv("FLOWGATE_EXPERIMENTAL_RECEIVER") == "1" {
 		copyRange = queueHeaderBytes
 	}
-	nf, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: copyRange, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
+	open := func(number uint16) (*nfqueue.Nfqueue, error) {
+		return nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: copyRange, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
+	}
+	nf, err := open(number)
 	if err != nil {
 		return err
 	}
@@ -141,104 +183,11 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 	}
 	var selfFailures atomic.Uint64
 	var selfFailureReason atomic.Pointer[string]
-	selfFailure := func(err error) {
+	selfFailure := func(health *queuehealth.Session, err error) {
 		selfFailures.Add(1)
 		health.Add(queuehealth.SelfTrackingFailure)
 		reason := err.Error()
 		selfFailureReason.Store(&reason)
-	}
-	var phaseItems sync.Map  // Local to this NFQUEUE consumer, including retained packets.
-	var selfUpdates sync.Map // packet ID -> exact kernel connection update; removed on every verdict
-	// valid reports whether a decided Allow may still be re-sent after a write
-	// timeout; nil means no such evidence, so a retried Allow becomes Drop.
-	submitVerdict := func(id uint32, allow bool, valid func() bool) (bool, error) {
-		defer diagnostics.Begin(diagnostics.Verdict).End()
-		var item *phasea.Item
-		if phasea.Live != nil {
-			if current, ok := phaseItems.LoadAndDelete(id); ok {
-				item = current.(*phasea.Item)
-			}
-		}
-		if item != nil && item.Held() {
-			defer phasea.Live.Finish(item)
-		}
-		if item != nil && allow && (item.Ordinary() || item.Held()) && item.Issued != 0 && valid == nil {
-			valid = func() bool { return e.QueuePolicyEpoch() == item.ReleaseEpoch && time.Now().Before(item.ReleaseUntil) }
-		}
-		if item != nil && allow && (item.Reply || item.Ordinary() || item.Held()) && item.Issued == 0 {
-			allow = false
-		}
-		if item != nil && item.Issued != 0 && (valid == nil || !valid() || !phasea.Live.Valid(item)) {
-			allow = false
-		}
-		if allow && ctx.Err() != nil {
-			health.Add(queuehealth.Shutdown)
-			allow = false
-		}
-		var err error
-		if update, ok := selfUpdates.LoadAndDelete(id); ok && allow {
-			if err = applySelfConnectUpdate(update.(netlink.Message)); err != nil {
-				selfFailure(err)
-				allow = false
-			}
-		}
-		if allow && ctx.Err() != nil {
-			health.Add(queuehealth.Shutdown)
-			allow = false
-		}
-		send := func(allow bool) error {
-			if allow && item != nil {
-				priority := item.Original
-				if item.Quarantined {
-					priority |= phasea.ResumeOrdinary
-				}
-				if item.Issued != 0 {
-					priority = item.Issued
-				}
-				return priorityVerdict(nf, number, id, priority)
-			}
-			if allow && labMark {
-				return nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithConnMark(Mark))
-			} else if allow {
-				return nf.SetVerdict(id, nfqueue.NfAccept)
-			}
-			return nf.SetVerdict(id, nfqueue.NfDrop)
-		}
-		keep := func() bool {
-			return ctx.Err() == nil && valid != nil && valid() && (item == nil || item.Issued == 0 || phasea.Live.Valid(item))
-		}
-		allow, err = publishVerdict(send, allow, valid != nil, keep, func() { health.Add(queuehealth.VerdictWriteRetry) })
-		if item != nil {
-			if err != nil || !allow {
-				phasea.Live.Cancel(item)
-			} else if item.OriginCookie != 0 {
-				phasea.Live.Sent(item)
-			}
-			phasea.Live.Outcome(item, allow, err)
-		}
-		if err != nil {
-			health.Add(queuehealth.VerdictFailure)
-			fail(err)
-		}
-		if err != nil {
-			diagnostics.Count(diagnostics.VerdictError, 1)
-		} else if allow {
-			diagnostics.Count(diagnostics.VerdictAllow, 1)
-		} else {
-			diagnostics.Count(diagnostics.VerdictDrop, 1)
-		}
-		if order != nil {
-			if err != nil {
-				order.Abort()
-			} else {
-				order.Verdict(id, allow)
-			}
-		}
-		return allow, err
-	}
-	verdictPacket := func(id uint32, allow bool) error {
-		_, err := submitVerdict(id, allow, nil)
-		return err
 	}
 	var overloaded, expired, censusOverflow, displaced, receiveOverflow, missingTargets atomic.Uint64
 	// Keep one bounded sample, without packet payload or an inferred owner. A
@@ -246,61 +195,35 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 	// to distinguish a game's failed admission from unrelated background traffic.
 	var overloadedSample atomic.Pointer[identity.Flow]
 	var admissionLimits [32]atomic.Uint64
-	processor := packetProcessor{policyEpoch: e.QueuePolicyEpoch, batchObserve: e.PrepareUDPBatch, ctx: ctx, observe: e.Observe, tryObserve: e.TryObserve, retain: retained.Add, record: e.RecordPacketOutcome, verdict: submitVerdict, expired: &expired, diagnostic: health.Add}
-	if phasea.Live != nil && direction == "both" && !labMark {
-		processor.rejectPhase = func(id uint32, reason string) {
-			if current, ok := phaseItems.Load(id); ok {
-				current.(*phasea.Item).Refusal(reason)
-			}
-		}
-		retained.admit = func(id uint32) bool {
-			current, ok := phaseItems.Load(id)
-			return ok && phasea.Live.Retain(current.(*phasea.Item))
-		}
-		retained.resolve = func(p held) string {
-			if current, ok := phaseItems.Load(p.id); ok {
-				item := current.(*phasea.Item)
-				if item.Held() {
-					return e.RetainedUDP(item, p.deadline)
+	workers := newPacketBatchLanes(AttributionWorkers, CensusWorkers, func(j packetJob, stopping, census bool) bool {
+		return j.binding.processor.processStage(j, stopping, census)
+	},
+		func(jobs []packetJob, stopping, census bool) bool {
+			return jobs[0].binding.processor.processBatch(jobs, stopping, census)
+		}, func(p packetJob, cause rejectionCause) {
+			health, processor := p.binding.health, p.binding.processor
+			if processor.rejectPhase != nil {
+				reason := "census_capacity"
+				switch cause {
+				case rejectShutdown:
+					reason = "shutdown"
+				case rejectAdmission:
+					reason = "fairness_displacement"
 				}
-				if item.Ordinary() {
-					return e.RetainedReceiver(item, p.event, p.fingerprint, p.deadline)
-				}
+				processor.rejectPhase(p.id, reason)
 			}
-			return e.RetainedState(p.event, p.fingerprint)
-		}
-		processor.preparePhase = func(id uint32, v *daemon.Event, deadline time.Time) bool {
-			current, ok := phaseItems.Load(id)
-			if !ok {
-				return false
+			if cause == rejectShutdown {
+				health.Add(queuehealth.Shutdown)
+				expired.Add(1)
+			} else if cause == rejectAdmission {
+				displaced.Add(1)
+				health.Add(queuehealth.FairnessDisplacement)
+			} else {
+				censusOverflow.Add(1)
+				health.Add(queuehealth.CensusCapacity)
 			}
-			item := current.(*phasea.Item)
-			return e.PreparePhaseA(item, v, deadline)
-		}
-	}
-	workers := newPacketBatchLanes(AttributionWorkers, CensusWorkers, processor.processStage, processor.processBatch, func(p packetJob, cause rejectionCause) {
-		if processor.rejectPhase != nil {
-			reason := "census_capacity"
-			switch cause {
-			case rejectShutdown:
-				reason = "shutdown"
-			case rejectAdmission:
-				reason = "fairness_displacement"
-			}
-			processor.rejectPhase(p.id, reason)
-		}
-		if cause == rejectShutdown {
-			health.Add(queuehealth.Shutdown)
-			expired.Add(1)
-		} else if cause == rejectAdmission {
-			displaced.Add(1)
-			health.Add(queuehealth.FairnessDisplacement)
-		} else {
-			censusOverflow.Add(1)
-			health.Add(queuehealth.CensusCapacity)
-		}
-		verdictPacket(p.id, false)
-	})
+			p.binding.send(p.id, false)
+		})
 	workers.enableFirstProofHolding(e.QueuePolicyEpoch)
 	if e.TryOpening != nil && direction != "incoming" {
 		// Let charged callers rendezvous even on a small CPU allocation.
@@ -360,13 +283,165 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			})
 		}
 	}
-	processor.decisionObserved = workers.noteInitialDecision
-	// Only the single receive callback calls submit and reads this mask.
-	var lastAdmissionMask uint8
-	workers.admissionRejected = func(mask uint8) {
-		lastAdmissionMask = mask & 31
-		admissionLimits[lastAdmissionMask].Add(1)
+
+	makeBinding := func(nf *nfqueue.Nfqueue, number uint16, order *socketgrant.QueueOrder, health *queuehealth.Session, tcp bool) *queueBinding {
+		binding := &queueBinding{nf: nf, number: number, order: bindingOrder(order, tcp), health: health, tcp: tcp}
+		order = binding.order
+		phaseItems := &binding.phaseItems // Local to this NFQUEUE consumer, including retained packets.
+
+		// valid reports whether a decided Allow may still be re-sent after a write
+		// timeout; nil means no such evidence, so a retried Allow becomes Drop.
+		submitVerdict := func(id uint32, allow bool, valid func() bool) (bool, error) {
+			defer diagnostics.Begin(diagnostics.Verdict).End()
+			var item *phasea.Item
+			if phasea.Live != nil {
+				if current, ok := phaseItems.LoadAndDelete(id); ok {
+					item = current.(*phasea.Item)
+				}
+			}
+			if item != nil && item.Held() {
+				defer phasea.Live.Finish(item)
+			}
+			if item != nil && allow && (item.Ordinary() || item.Held()) && item.Issued != 0 && valid == nil {
+				valid = func() bool { return e.QueuePolicyEpoch() == item.ReleaseEpoch && time.Now().Before(item.ReleaseUntil) }
+			}
+			if item != nil && allow && (item.Reply || item.Ordinary() || item.Held()) && item.Issued == 0 {
+				allow = false
+			}
+			if item != nil && item.Issued != 0 && (valid == nil || !valid() || !phasea.Live.Valid(item)) {
+				allow = false
+			}
+			if allow && ctx.Err() != nil {
+				health.Add(queuehealth.Shutdown)
+				allow = false
+			}
+			var err error
+			if update, ok := binding.selfUpdates.LoadAndDelete(id); ok && allow {
+				if err = applySelfConnectUpdate(update.(netlink.Message)); err != nil {
+					selfFailure(health, err)
+					allow = false
+				}
+			}
+			if allow && ctx.Err() != nil {
+				health.Add(queuehealth.Shutdown)
+				allow = false
+			}
+			send := func(allow bool) error {
+				if allow && item != nil {
+					priority := item.Original
+					if item.Quarantined {
+						priority |= phasea.ResumeOrdinary
+					}
+					if item.Issued != 0 {
+						priority = item.Issued
+					}
+					return priorityVerdict(nf, number, id, priority)
+				}
+				if allow && labMark {
+					return nf.SetVerdictWithOption(id, nfqueue.NfAccept, nfqueue.WithConnMark(Mark))
+				} else if allow {
+					return nf.SetVerdict(id, nfqueue.NfAccept)
+				}
+				return nf.SetVerdict(id, nfqueue.NfDrop)
+			}
+			keep := func() bool {
+				return ctx.Err() == nil && valid != nil && valid() && (item == nil || item.Issued == 0 || phasea.Live.Valid(item))
+			}
+			allow, err = publishVerdict(send, allow, valid != nil, keep, func() { health.Add(queuehealth.VerdictWriteRetry) })
+			if item != nil {
+				if err != nil || !allow {
+					phasea.Live.Cancel(item)
+				} else if item.OriginCookie != 0 {
+					phasea.Live.Sent(item)
+				}
+				phasea.Live.Outcome(item, allow, err)
+			}
+			if err != nil {
+				health.Add(queuehealth.VerdictFailure)
+				fail(err)
+			}
+			if err != nil {
+				diagnostics.Count(diagnostics.VerdictError, 1)
+			} else if allow {
+				diagnostics.Count(diagnostics.VerdictAllow, 1)
+			} else {
+				diagnostics.Count(diagnostics.VerdictDrop, 1)
+			}
+			if order != nil {
+				if err != nil {
+					order.Abort()
+				} else {
+					order.Verdict(id, allow)
+				}
+			}
+			return allow, err
+		}
+		verdictPacket := func(id uint32, allow bool) error {
+			_, err := submitVerdict(id, allow, nil)
+			return err
+		}
+		processor := packetProcessor{policyEpoch: e.QueuePolicyEpoch, batchObserve: e.PrepareUDPBatch, ctx: ctx, observe: e.Observe, tryObserve: e.TryObserve, retain: func(id uint32, size int, v daemon.Event) bool { return retained.add(binding, id, size, v) }, record: e.RecordPacketOutcome, verdict: submitVerdict, expired: &expired, diagnostic: health.Add}
+		if phasea.Live != nil && direction == "both" && !labMark {
+			processor.rejectPhase = func(id uint32, reason string) {
+				if current, ok := phaseItems.Load(id); ok {
+					current.(*phasea.Item).Refusal(reason)
+				}
+			}
+			retained.admit = func(id uint32) bool {
+				current, ok := phaseItems.Load(id)
+				return ok && phasea.Live.Retain(current.(*phasea.Item))
+			}
+			retained.resolve = func(p held) string {
+				if current, ok := phaseItems.Load(p.id); ok {
+					item := current.(*phasea.Item)
+					if item.Held() {
+						return e.RetainedUDP(item, p.deadline)
+					}
+					if item.Ordinary() {
+						return e.RetainedReceiver(item, p.event, p.fingerprint, p.deadline)
+					}
+				}
+				return e.RetainedState(p.event, p.fingerprint)
+			}
+			processor.preparePhase = func(id uint32, v *daemon.Event, deadline time.Time) bool {
+				current, ok := phaseItems.Load(id)
+				if !ok {
+					return false
+				}
+				item := current.(*phasea.Item)
+				return e.PreparePhaseA(item, v, deadline)
+			}
+		}
+
+		processor.decisionObserved = workers.noteInitialDecision
+		binding.processor = &processor
+		binding.send = verdictPacket
+		binding.refused = func(mask uint8) { binding.mask = mask & 31; admissionLimits[binding.mask].Add(1) }
+		return binding
 	}
+	primary := makeBinding(nf, number, order, health, false)
+	workers.admissionRejected = primary.refused // single-reader experimental receiver
+	var tcp *queueBinding
+	var tcpKernel atomic.Pointer[queuehealth.KernelSample]
+	if pair {
+		secondary, openErr := open(TCPQueue)
+		if openErr != nil {
+			log.Printf("optional TCP queue unavailable, retaining single queue: %v", openErr)
+		} else {
+			defer func() {
+				if tcp != nil {
+					tcp.health.End()
+					tcp.nf.Close()
+				}
+			}()
+			session := e.QueueHealth.Start(TCPQueue, direction)
+
+			session.GaugeSource(func() queuehealth.Gauges { return queuehealth.Gauges{Kernel: tcpKernel.Load()} })
+			tcp = makeBinding(secondary, TCPQueue, order, session, true)
+		}
+	}
+	// The shared attribution and retention ledgers are reported only on the primary.
+	verdictPacket := primary.send
 	// Sample outside both the status reader and the admission lock.
 	var kernel atomic.Pointer[queuehealth.KernelSample]
 	health.GaugeSource(func() queuehealth.Gauges {
@@ -428,132 +503,160 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		}
 		report()
 	}()
-	var previousCallback time.Time // owned by the serial notification receiver
-	err = nf.RegisterWithErrorFunc(ctx, func(a nfqueue.Attribute) int {
-		defer diagnostics.Begin(diagnostics.QueueCallback).End()
-		if at := diagnostics.ObservationTime(); !at.IsZero() {
-			diagnostics.Since(diagnostics.CallbackInterval, previousCallback)
-			previousCallback = at
-		}
-		diagnostics.Count(diagnostics.Offered, 1)
-		if a.PacketID == nil {
-			return 0
-		}
-		if receiver != nil {
-			receiver.last = *a.PacketID
-		}
-		if a.Payload != nil && ctx.Err() == nil {
-			packetDirection := direction
-			if direction == "both" {
-				packetDirection = ""
-				if a.Hook != nil {
-					switch *a.Hook {
-					case 1:
-						packetDirection = "incoming"
-					case 3:
-						packetDirection = "outgoing"
+
+	register := func(binding *queueBinding, split bool) error {
+		nf, number, order, health, processor, verdictPacket := binding.nf, binding.number, binding.order, binding.health, binding.processor, binding.send
+		var previousCallback time.Time // owned by the serial notification receiver
+		return nf.RegisterWithErrorFunc(ctx, func(a nfqueue.Attribute) int {
+			defer diagnostics.Begin(diagnostics.QueueCallback).End()
+			if at := diagnostics.ObservationTime(); !at.IsZero() {
+				diagnostics.Since(diagnostics.CallbackInterval, previousCallback)
+				previousCallback = at
+			}
+			diagnostics.Count(diagnostics.Offered, 1)
+			if a.PacketID == nil {
+				return 0
+			}
+			if receiver != nil {
+				receiver.last = *a.PacketID
+			}
+			if a.Payload != nil && ctx.Err() == nil {
+				packetDirection := direction
+				if direction == "both" {
+					packetDirection = ""
+					if a.Hook != nil {
+						switch *a.Hook {
+						case 1:
+							packetDirection = "incoming"
+						case 3:
+							packetDirection = "outgoing"
+						}
 					}
 				}
-			}
-			parse := diagnostics.Begin(diagnostics.PacketParse)
-			f, token, err := Parse(*a.Payload, packetDirection)
-			size := len(*a.Payload)
-			if err == nil && copyRange == queueHeaderBytes {
-				size, err = packetCharge(*a.Payload, a.CapLen)
-			}
-			parse.End()
-			if packetDirection != "incoming" && packetDirection != "outgoing" {
-				err = fmt.Errorf("unsupported queue hook")
-			}
-			if err == nil {
-				diagnostics.Count(diagnostics.Parsed, 1)
-				if f.Protocol == "udp" {
-					diagnostics.Count(diagnostics.ParsedUDP, 1)
-				} else if f.Protocol == "tcp" {
-					diagnostics.Count(diagnostics.ParsedTCP, 1)
+				parse := diagnostics.Begin(diagnostics.PacketParse)
+				f, token, err := Parse(*a.Payload, packetDirection)
+				size := len(*a.Payload)
+				if err == nil && copyRange == queueHeaderBytes {
+					size, err = packetCharge(*a.Payload, a.CapLen)
 				}
-				if a.InDev != nil {
-					f.Interface = *a.InDev
+				parse.End()
+				if packetDirection != "incoming" && packetDirection != "outgoing" {
+					err = fmt.Errorf("unsupported queue hook")
 				}
-				if packetDirection == "outgoing" && a.OutDev != nil {
-					f = identity.WithQueueOutputInterface(f, *a.OutDev)
+				if err == nil && split && (f.Protocol == "tcp") != binding.tcp {
+					err = fmt.Errorf("unexpected protocol on queue %d", number)
 				}
-				if order != nil {
-					order.Enqueue(*a.PacketID, f)
-				}
-				if processor.preparePhase != nil && a.SkbPrio != nil {
-					if item := phasea.Live.Capture(*a.PacketID, *a.SkbPrio, f, a.Timestamp); item != nil {
-						phaseItems.Store(*a.PacketID, item)
-						if item.Reply {
-							token = phasea.Reply
-						} else if item.Response {
-							token = phasea.OrdinaryReply
-						}
+				if err == nil {
+					diagnostics.Count(diagnostics.Parsed, 1)
+					if f.Protocol == "udp" {
+						diagnostics.Count(diagnostics.ParsedUDP, 1)
+					} else if f.Protocol == "tcp" {
+						diagnostics.Count(diagnostics.ParsedTCP, 1)
+					}
+					if a.InDev != nil {
+						f.Interface = *a.InDev
+					}
+					if packetDirection == "outgoing" && a.OutDev != nil {
+						f = identity.WithQueueOutputInterface(f, *a.OutDev)
+					}
+					if order != nil {
+						order.Enqueue(*a.PacketID, f)
+					}
+					if processor.preparePhase != nil && a.SkbPrio != nil {
+						if item := phasea.Live.Capture(*a.PacketID, *a.SkbPrio, f, a.Timestamp); item != nil {
+							binding.phaseItems.Store(*a.PacketID, item)
+							if item.Reply {
+								token = phasea.Reply
+							} else if item.Response {
+								token = phasea.OrdinaryReply
+							}
 
-					} else if f.Direction == "incoming" && f.Protocol == "udp" && phasea.ReceiverMark(*a.SkbPrio) {
-						verdictPacket(*a.PacketID, false)
+						} else if f.Direction == "incoming" && f.Protocol == "udp" && phasea.ReceiverMark(*a.SkbPrio) {
+							verdictPacket(*a.PacketID, false)
+							return 0
+						}
+					}
+					if selfConnect(f) {
+						var raw []byte
+						if a.Ct != nil {
+							raw = *a.Ct
+						}
+						update, updateErr := selfConnectUpdate(f, raw)
+						if updateErr != nil {
+							// Keep ordinary attribution/prompt/logging when this optional
+							// compatibility adjustment cannot be safely prepared.
+							selfFailure(health, updateErr)
+						} else {
+							binding.selfUpdates.Store(*a.PacketID, update)
+						}
+					}
+					if submit(ctx, packetJob{binding: binding, id: *a.PacketID, size: size, flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
+						diagnostics.Count(diagnostics.Admitted, 1)
 						return 0
 					}
-				}
-				if selfConnect(f) {
-					var raw []byte
-					if a.Ct != nil {
-						raw = *a.Ct
+					if processor.rejectPhase != nil {
+						reason := "admission_capacity"
+						if ctx.Err() != nil {
+							reason = "shutdown"
+						}
+						processor.rejectPhase(*a.PacketID, reason)
 					}
-					update, updateErr := selfConnectUpdate(f, raw)
-					if updateErr != nil {
-						// Keep ordinary attribution/prompt/logging when this optional
-						// compatibility adjustment cannot be safely prepared.
-						selfFailure(updateErr)
-					} else {
-						selfUpdates.Store(*a.PacketID, update)
-					}
-				}
-				if submit(ctx, packetJob{id: *a.PacketID, size: size, flow: f, token: token, deadline: time.Now().Add(AttributionTimeout)}) {
-					diagnostics.Count(diagnostics.Admitted, 1)
-					return 0
-				}
-				if processor.rejectPhase != nil {
-					reason := "admission_capacity"
+					diagnostics.Count(diagnostics.AdmissionRejected, 1)
+					overloadedSample.CompareAndSwap(nil, &f)
+					overloaded.Add(1)
 					if ctx.Err() != nil {
-						reason = "shutdown"
+						health.Add(queuehealth.Shutdown)
+					} else {
+						health.RejectAdmission(binding.mask)
 					}
-					processor.rejectPhase(*a.PacketID, reason)
-				}
-				diagnostics.Count(diagnostics.AdmissionRejected, 1)
-				overloadedSample.CompareAndSwap(nil, &f)
-				overloaded.Add(1)
-				if ctx.Err() != nil {
-					health.Add(queuehealth.Shutdown)
 				} else {
-					health.RejectAdmission(lastAdmissionMask)
+					health.Add(queuehealth.ParseRejected)
 				}
+			} else if ctx.Err() != nil {
+				health.Add(queuehealth.Shutdown)
 			} else {
-				health.Add(queuehealth.ParseRejected)
+				health.Add(queuehealth.PayloadMissing)
 			}
-		} else if ctx.Err() != nil {
-			health.Add(queuehealth.Shutdown)
-		} else {
-			health.Add(queuehealth.PayloadMissing)
-		}
-		if err := verdictPacket(*a.PacketID, false); err != nil {
-			return -1
-		}
-		return 0
-	}, func(err error) int {
-		return receiveBoundQueueError(ctx, err, &receiveOverflow, fail, func() bool {
-			return queueStillOwned(number, nf.Con.PID())
-		}, func(c queuehealth.Cause) {
-			health.Add(c)
-			if c == queuehealth.VerdictTargetGone {
-				missingTargets.Add(1)
+			if err := verdictPacket(*a.PacketID, false); err != nil {
+				return -1
 			}
+			return 0
+		}, func(err error) int {
+			return receiveBoundQueueError(ctx, err, &receiveOverflow, fail, func() bool {
+				return queueStillOwned(number, nf.Con.PID())
+			}, func(c queuehealth.Cause) {
+				health.Add(c)
+				if c == queuehealth.VerdictTargetGone {
+					missingTargets.Add(1)
+				}
+			})
 		})
-	})
-	if err != nil {
+
+	}
+	if tcp != nil {
+		if err := register(tcp, true); err != nil {
+			log.Printf("optional TCP queue bind failed, retaining single queue: %v", err)
+			// Registration may fail after the exclusive bind but before
+			// starting the receiver. Release it before single-queue cutover.
+			tcp.health.End()
+			closeErr := tcp.nf.Close()
+			tcp = nil
+			if closeErr != nil {
+				return errors.Join(err, closeErr)
+			}
+		} else {
+			workers.mu.Lock()
+			workers.mixedLanes, workers.reserveMixed = true, true
+			workers.mu.Unlock()
+		}
+	}
+	if err := register(primary, tcp != nil); err != nil {
 		return err
 	}
-	if err = ready(); err != nil {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := ready(ctx, tcp != nil); err != nil {
 		return err
 	}
 	ticker := time.NewTicker(20 * time.Millisecond)
@@ -574,6 +677,9 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		case <-reporting.C:
 			row := sampleKernelQueue(number, nf.Con.PID())
 			kernel.Store(row)
+			if tcp != nil {
+				tcpKernel.Store(sampleKernelQueue(tcp.number, tcp.nf.Con.PID()))
+			}
 			if retryEnabled {
 				if row != nil {
 					order.ObserveHead(row.Sequence)

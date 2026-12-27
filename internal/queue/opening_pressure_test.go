@@ -2,6 +2,7 @@ package queue
 
 import (
 	"context"
+	"flowgate/internal/socketgrant"
 	"testing"
 	"time"
 )
@@ -87,5 +88,47 @@ func TestOpeningHeadroomCallback(t *testing.T) {
 			t.Fatal("incorrect accounting", w.healthGauges())
 		}
 		w.stop()
+	}
+}
+
+func TestSplitAdmissionKeepsHeadroomAndWakesBothReaders(t *testing.T) {
+	w := newPacketLanes(0, 0, nil, nil)
+	defer w.stop()
+	tcp := &queueBinding{tcp: true}
+	for i := range openingWatermark {
+		p := pressureJob(i)
+		p.binding = tcp
+		if !w.submit(p) {
+			t.Fatal(i)
+		}
+	}
+	p := pressureJob(100)
+	p.binding = tcp
+	if w.submit(p) {
+		t.Fatal("borrowed datagram headroom")
+	}
+	if !w.submit(job(0, 7777)) {
+		t.Fatal("no room for UDP")
+	}
+	p.flow.Direction = "incoming"
+	if !w.submit(p) {
+		t.Fatal("incoming was charged as an opening")
+	}
+	w.signalCapacity()
+	for _, wake := range []chan struct{}{w.capacity, w.tcpCapacity} {
+		select {
+		case <-wake:
+		default:
+			t.Fatal("missing wake")
+		}
+	}
+}
+
+func TestSplitSequenceIsolation(t *testing.T) {
+	ctx := socketgrant.WithQueueOrder(context.Background())
+	order := socketgrant.OrderFrom(ctx)
+	defer order.Close()
+	if bindingOrder(order, true) != nil || bindingOrder(order, false) != order {
+		t.Fatal("TCP ID could release pending UDP barrier")
 	}
 }

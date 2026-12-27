@@ -153,3 +153,33 @@ func TestRetentionExpiryDuringRevalidationDrainsPendingAndSkipsLaterLookup(t *te
 		t.Fatal("expired packets still consume retention capacity")
 	}
 }
+
+func TestSplitBindingsRetainOppositeVerdicts(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		var verdicts [2][]bool
+		r := &Retainer{}
+		for i := range 2 {
+			b := &queueBinding{tcp: i == 1, send: func(id uint32, allow bool) error {
+				if id != 13 {
+					t.Fatalf("ID %d", id)
+				}
+				verdicts[i] = append(verdicts[i], allow)
+				return nil
+			}}
+			v := event("allow")
+			if b.tcp {
+				v.ID = "drop"
+				v.Flow.Protocol = "tcp"
+			}
+			if !r.add(b, 13, 100, v) {
+				t.Fatal("retain")
+			}
+		}
+		if err := r.Flush(time.Now(), func(id, _ string) string { return id }, func(uint32, bool) error { t.Fatal("routed to fallback"); return nil }, stop); err != nil {
+			t.Fatal(err)
+		}
+		if len(verdicts[0]) != 1 || len(verdicts[1]) != 1 || verdicts[0][0] == stop || verdicts[1][0] {
+			t.Fatalf("stop %v verdicts %v", stop, verdicts)
+		}
+	}
+}

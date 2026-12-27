@@ -52,6 +52,7 @@ const MaxRecentPreferredTurns = 2
 const udpCoalesceWindow = 250 * time.Microsecond
 
 type packetJob struct {
+	binding       *queueBinding // immutable source of the packet ID and all verdicts
 	id            uint32
 	size          int
 	flow          identity.Flow
@@ -76,7 +77,7 @@ const (
 )
 
 type packetWorkers struct {
-	// Enabled only for a queue with immediate admission and grouped openings.
+	// Enabled only with grouped openings and bounded lane reservations.
 	mixedLanes, reserveMixed            bool
 	reservedTurns                       uint64
 	laneHolds, laneUDP, laneFIFO        uint64
@@ -118,6 +119,7 @@ type packetWorkers struct {
 	burstSpent                          time.Duration
 	stopped                             bool
 	capacity                            chan struct{}
+	tcpCapacity                         chan struct{}
 	waitingUDPKey                       string // single receive callback waiting for an endpoint slot
 	waitingUDPSize                      int
 	stopping                            chan struct{}
@@ -139,7 +141,7 @@ func newPacketLanes(general, census int, process func(packetJob, bool, bool) boo
 }
 
 func newPacketBatchLanes(general, census int, process func(packetJob, bool, bool) bool, batch func([]packetJob, bool, bool) bool, reject func(packetJob, rejectionCause)) *packetWorkers {
-	w := &packetWorkers{coalesceWindow: udpCoalesceWindow, jobs: make(map[string][]packetJob), census: make(map[string]bool), active: make(map[string]bool), activeBatch: make(map[string]int), recent: make(map[string]time.Time), capacity: make(chan struct{}, 1), stopping: make(chan struct{}), process: process, processBatch: batch, reject: reject}
+	w := &packetWorkers{coalesceWindow: udpCoalesceWindow, jobs: make(map[string][]packetJob), census: make(map[string]bool), active: make(map[string]bool), activeBatch: make(map[string]int), recent: make(map[string]time.Time), capacity: make(chan struct{}, 1), tcpCapacity: make(chan struct{}, 1), stopping: make(chan struct{}), process: process, processBatch: batch, reject: reject}
 	w.synWidth = max(2, runtime.GOMAXPROCS(0))
 	for lane, n := range []int{general, census} {
 		w.wake[lane] = sync.NewCond(&w.mu)
@@ -157,6 +159,30 @@ const openingWatermark = MaxAttributionPackets - SharedAttributionReserve
 // without a completion. This is a progress watchdog across callbacks,
 // never an extension of the grace available to an individual packet.
 const openingStall = AttributionWorkers * synTurnWait
+
+// Two serial binders can both wait for space. Keep the existing shared
+// reserve available to non-openings even when SYN progress stalls. A SYN
+// waits on its own binding, under the original admission and packet cutoffs.
+func (w *packetWorkers) openingShareFullLocked(p packetJob) bool {
+	if p.binding == nil || !p.binding.tcp || p.flow.Direction != "outgoing" {
+		return false
+	}
+	const byteLimit = MaxAttributionBytes * openingWatermark / MaxAttributionPackets
+	if w.count < openingWatermark && w.bytes+p.size <= byteLimit {
+		return false
+	}
+	count, bytes := 0, p.size
+	for _, jobs := range w.jobs {
+		if len(jobs) == 0 || jobs[0].binding != p.binding || jobs[0].flow.Direction != "outgoing" {
+			continue
+		}
+		count += len(jobs)
+		for _, j := range jobs {
+			bytes += j.size
+		}
+	}
+	return count >= openingWatermark || bytes > byteLimit
+}
 
 // Use the very same cold SYN callback turn before a homogeneous burst
 // consumes the shared headroom. Waiting for one completion at the hard
@@ -189,7 +215,7 @@ func (w *packetWorkers) paceOpeningAdmissionLocked(key string, now time.Time) bo
 	return false
 }
 
-// submitWait is used only by the single NFQUEUE receive callback. On a short
+// submitWait runs serially per NFQUEUE binding. On a short
 // burst, leave subsequent packets in bounded kernel/netlink buffers while workers
 // make room, instead of immediately dropping this connection's SYN. This owns
 // just the callback's existing packet; it creates no goroutines or extra queue.
@@ -220,10 +246,16 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 			}
 			w.mu.Unlock()
 		}
-		if !admitted && w.admissionRejected != nil {
+		if !admitted && p.binding != nil {
+			p.binding.refused(mask)
+		} else if !admitted && w.admissionRejected != nil {
 			w.admissionRejected(mask)
 		}
 	}()
+	capacity := w.capacity
+	if p.binding != nil && p.binding.tcp {
+		capacity = w.tcpCapacity
+	}
 	started := time.Now()
 	until := started.Add(AdmissionWait)
 	if p.deadline.Before(until) {
@@ -268,9 +300,13 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 			(!w.census[key] || w.censusRoomLocked(p))
 		// Recheck under the lock. A completion between the first
 		// attempt and here may have removed the reason to wait.
-		pace := spare && w.paceOpeningAdmissionLocked(key, now)
+		reserve := w.openingShareFullLocked(p)
+		pace := reserve || spare && w.paceOpeningAdmissionLocked(key, now)
 		full := endpointFull || w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes
 		mask = w.limitsLocked(p, key)
+		if reserve {
+			mask |= 2
+		}
 		// Register before unlocking so a freeze cannot race the wait. First-proof
 		// limits count active packets too, so freezing cannot relieve them.
 		if eligible && endpointFull && !firstPressure && p.flow.Protocol == "udp" {
@@ -332,15 +368,17 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		case <-w.stopping:
 		case <-timer.C:
 			resume = wake.Before(until)
-		case <-w.capacity:
+		case <-capacity:
 			resume = true
 		}
 		diagnostics.Since(diagnostics.AdmissionBlocked, waitStart)
 		if burst {
-			// Only the single receive callback spends this budget. Count actual
+			// Only the datagram receiver can register an endpoint wait. Count actual
 			// blocked time, including scheduler delay, on every exit path.
 			w.mu.Lock()
-			w.waitingUDPKey, w.waitingUDPSize = "", 0
+			if w.waitingUDPKey == key {
+				w.waitingUDPKey, w.waitingUDPSize = "", 0
+			}
 			w.burstSpent += time.Since(waitStart)
 			w.mu.Unlock()
 		}
@@ -350,9 +388,13 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 	}
 }
 
-// Capacity is a retry hint for the single callback. An earlier pending hint
+// Each serial callback needs its own wake hint. An earlier pending hint
 // already guarantees a fresh admission check.
 func (w *packetWorkers) signalCapacity() {
+	select {
+	case w.tcpCapacity <- struct{}{}:
+	default:
+	}
 	select {
 	case w.capacity <- struct{}{}:
 	default:
@@ -475,10 +517,13 @@ func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate 
 	if w.stopped || p.size < 0 || p.size > MaxAttributionBytes || w.endpointFullForLocked(p) {
 		return refuse()
 	}
+	if w.openingShareFullLocked(p) {
+		return refuse()
+	}
 	// Once read, an opening cannot take a second grace period or push
 	// another admitted packet out to make room.
 	if immediate && p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing" && (w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes) {
-		if w.handoff.draining(p.id, time.Now()) {
+		if (p.binding == nil || !p.binding.tcp) && w.handoff.draining(p.id, time.Now()) {
 			w.handoff.refused++
 		}
 		return refuse()
@@ -486,7 +531,7 @@ func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate 
 	// During a saturated handoff, spend the free headroom immediately.
 	// When completely full, reject this opening rather than stalling the
 	// receiver or displacing work already ordered behind a UDP proof.
-	if refused != nil && spare && w.handoff.draining(p.id, time.Now()) {
+	if refused != nil && spare && (p.binding == nil || !p.binding.tcp) && w.handoff.draining(p.id, time.Now()) {
 		if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
 			*refused = true
 			w.handoff.refused++

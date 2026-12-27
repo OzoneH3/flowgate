@@ -149,6 +149,52 @@ operation. It provides no
 authority over a subsequent socket generation, no guaranteed first-byte
 classification and no renewable [Windows UDP proof](WINE-UDP-SHAPING.md).
 
+## Phase 11 continuous Both mode
+
+When the daemon has the initial opening resolver described below, it
+tries a second exclusive binding for TCP. This applies to continuous Both
+in the ordinary receiver, outside Phase A and the retry or handoff
+experiments. An occupied or unavailable optional queue keeps the existing
+single queue rules. Failure of the required binding prevents cutover.
+After activation either listener's fatal error cancels the session.
+The normal shutdown and guard recovery paths still apply.
+
+The atomic ruleset adds one terminal TCP queue rule in the inspect chain
+before the unchanged queue 101 rule. No rule requests bypass. Each binding
+has one serial callback and a kernel limit of 128 retained packets, so the
+combined kernel ceiling is 256. A TCP wave can occupy only its own queue.
+A smaller UDP partition could run out of space just holding pending
+decisions. A smaller TCP partition dropped SYNs in the 128-opening test.
+The two readers still compete for CPU and the same attribution and Ask
+budgets. Overload within either queue can still cause loss.
+
+- Queue 101 owns UDP ordering and the publication fence. Only its packet
+  IDs and kernel sample reach that fence. The TCP binding uses queue 102.
+- Pending decisions, failures and verdict retries keep the original binding
+  because the same packet number can exist on both queues. Each receiver
+  has its own capacity notification. A notification grants no admission.
+- Outgoing TCP openings on the second queue may hold at most 32 of 48
+  attribution slots and two thirds of the byte budget. The callback
+  waits for room under the existing deadlines. One of the eight general
+  workers remains available for other traffic. First proof pacing can
+  lower the normal opening target from seven to five.
+- Queue health reports the shared scheduler and pending decision gauges
+  once, under 101. Read the live generations separately for kernel samples
+  and packet rejection counters. A drop count cannot identify an application.
+
+### Threaded holders
+
+A matching file tag from a live multithreaded leader used to discard
+all negative evidence for the group of simultaneous openings. A grouped
+outgoing TCP scan now keeps unrelated singleton negatives when complete
+task inventories on both sides identify that leader with the same raw
+birth and consistent thread counts. Worker tags, incomplete counts and
+changes still force fallback. The matched process always receives full
+inspection. No inference about shared descriptor tables follows from a
+matching leader. The change applies only to initial grouped scans with
+the second independent inventory. A solo observation still uses the
+original resolver, even when it follows a group withdrawal.
+
 ## Phase 10 initial TCP observations
 
 With both development switches unset, the regular daemon can share the
@@ -161,7 +207,7 @@ census work, Wine rechecks, interactive decisions and socket grants
 retain their independent resolution paths. UDP is unchanged.
 
 The ordinary SYN dispatch target on such queues is seven of eight
-general workers. The last worker may still be borrowed during a stall.
+general workers. On the single queue the last worker may still be borrowed during a stall.
 Queue, per-endpoint and time limits stay fixed. A caller waiting for
 the next round occupies its original slot throughout.
 

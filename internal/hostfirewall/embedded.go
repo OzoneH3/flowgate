@@ -60,9 +60,6 @@ func NewEvaluation(ctx context.Context, e *daemon.Engine, dir, socket, database 
 		defer cancel()
 		return readiness.FirewallFor(ctx, readiness.Default(), m.Status().Profile, e.AdministratorUID != nil)
 	}
-	m.runner = func(ctx context.Context, ready func() error) error {
-		return queue.RunConfigured(ctx, e, m.Status().Profile, Queue, false, ready)
-	}
 	m.establishedPreflight = checkEstablishedTCP
 	m.prepare = func() (string, error) { return PrepareSession(m.dir, filepath.Dir(m.socket), m.database) }
 	return m
@@ -581,12 +578,21 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	}
 	auditError := make(chan error, 1)
 	var auditDone chan struct{}
-	err = m.runner(runctx, func() error {
+	run := func(ready func(context.Context, bool) error) error {
+		if m.runner != nil {
+			return m.runner(runctx, func() error { return ready(runctx, false) })
+		}
+		if continuous {
+			return queue.RunProtected(runctx, m.e, profile, Queue, ready)
+		}
+		return queue.RunConfigured(runctx, m.e, profile, Queue, false, func() error { return ready(runctx, false) })
+	}
+	err = run(func(ctx context.Context, split bool) error {
 		return evaluationLock(m.dir, func() error {
 			if er := ctx.Err(); er != nil {
 				return er
 			}
-			if er := activateProfileWithSocketGate(ctx, id, profile, func() error { r.MarksOwned = true; return save(m.dir, r) }, socketEnabled, bootstrap...); er != nil {
+			if er := activateProfileWithSocketGate(ctx, id, profile, func() error { r.MarksOwned = true; return save(m.dir, r) }, socketEnabled, split, bootstrap...); er != nil {
 				return er
 			}
 			if socketEnabled {
@@ -615,6 +621,9 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 				if er := validateGuard(); er != nil {
 					return er
 				}
+				if er = ctx.Err(); er != nil {
+					return er
+				}
 				if er = activationGuard.remove(); er != nil {
 					return er
 				}
@@ -623,6 +632,11 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 				if er := phasea.Live.Start(); er != nil {
 					return er
 				}
+			}
+			// A listener can fail during the final kernel transaction. Use
+			// startup recovery if cancellation is already known here.
+			if er = ctx.Err(); er != nil {
+				return er
 			}
 			activated = true
 			m.mu.Lock()

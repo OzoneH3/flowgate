@@ -3,6 +3,7 @@ package hostfirewall
 import (
 	"context"
 	"flowgate/internal/phasea"
+	"flowgate/internal/queue"
 
 	"flowgate/internal/policy"
 	"fmt"
@@ -70,9 +71,9 @@ func cutoverProfileWith(ctx context.Context, initial, stage, preserve, finish fu
 // foreign token refuses; a same-token structural change refuses activation and
 // remains subject to the ordinary owned-table rollback cleanup.
 func finishCutover(ctx context.Context, token, profile, expectedDigest string, bootstrap ...policy.BootstrapInterface) error {
-	return finishCutoverWithSocketGate(ctx, token, profile, expectedDigest, false, bootstrap...)
+	return finishCutoverWithSocketGate(ctx, token, profile, expectedDigest, false, false, bootstrap...)
 }
-func finishCutoverWithSocketGate(ctx context.Context, token, profile, expectedDigest string, socketGate bool, bootstrap ...policy.BootstrapInterface) error {
+func finishCutoverWithSocketGate(ctx context.Context, token, profile, expectedDigest string, socketGate, split bool, bootstrap ...policy.BootstrapInterface) error {
 	present, err := owns(Record{Token: token})
 	if err != nil {
 		return err
@@ -90,12 +91,30 @@ func finishCutoverWithSocketGate(ctx context.Context, token, profile, expectedDi
 	if err = ctx.Err(); err != nil {
 		return err
 	}
-	return batch("delete table inet " + Table + "\n" + profileRulesWithSocketGate(token, profile, socketGate, bootstrap...))
+	rules := profileRulesWithSocketGate(token, profile, socketGate, bootstrap...)
+	if split {
+		rules, err = splitInspect(rules, profile)
+		if err != nil {
+			return err
+		}
+	}
+	return batch("delete table inet " + Table + "\n" + rules)
+}
+
+// Keep all existing inspect jumps. TCP takes a terminal queue verdict
+// before the ordinary queue. Neither rule includes bypass.
+func splitInspect(rules, profile string) (string, error) {
+	const root = "add rule inet flowgate_host inspect queue num 101\n"
+	if profile != "both" || strings.Count(rules, root) != 1 {
+		return "", fmt.Errorf("unexpected queue rules for split inspection")
+	}
+	tcp := fmt.Sprintf("add rule inet flowgate_host inspect meta l4proto tcp queue num %d\n", queue.TCPQueue)
+	return strings.Replace(rules, root, tcp+root, 1), nil
 }
 func activateProfile(ctx context.Context, token, profile string, claim func() error, bootstrap ...policy.BootstrapInterface) error {
-	return activateProfileWithSocketGate(ctx, token, profile, claim, false, bootstrap...)
+	return activateProfileWithSocketGate(ctx, token, profile, claim, false, false, bootstrap...)
 }
-func activateProfileWithSocketGate(ctx context.Context, token, profile string, claim func() error, socketGate bool, bootstrap ...policy.BootstrapInterface) error {
+func activateProfileWithSocketGate(ctx context.Context, token, profile string, claim func() error, socketGate, split bool, bootstrap ...policy.BootstrapInterface) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var expectedDigest string
@@ -118,7 +137,7 @@ func activateProfileWithSocketGate(ctx context.Context, token, profile string, c
 			return preserveConfirmed(ctx, fs, setMark)
 		},
 		func() error {
-			return finishCutoverWithSocketGate(ctx, token, profile, expectedDigest, socketGate, bootstrap...)
+			return finishCutoverWithSocketGate(ctx, token, profile, expectedDigest, socketGate, split, bootstrap...)
 		},
 	)
 }

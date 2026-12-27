@@ -246,3 +246,23 @@ func TestCutoverFinishRefusesChangedTemporaryTable(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitInspectPreservesAllPolicyAndFallbackRules(t *testing.T) {
+	const primary = "add rule inet flowgate_host inspect queue num 101\n"
+	const tcp = "add rule inet flowgate_host inspect meta l4proto tcp queue num 102\n"
+	for _, socketGate := range []bool{false, true} {
+		single := profileRulesWithSocketGate("fixture", "both", socketGate)
+		paired, err := splitInspect(single, "both")
+		if err != nil || strings.Count(paired, tcp+primary) != 1 || strings.Replace(paired, tcp, "", 1) != single || strings.Contains(single, "num 102") {
+			t.Fatalf("split changed another rule: %v\n%s", err, paired)
+		}
+		for _, bad := range []string{"", single + primary, strings.Replace(single, primary, "", 1)} {
+			if _, err := splitInspect(bad, "both"); err == nil {
+				t.Fatal("accepted uncertain inspect rules")
+			}
+		}
+		if _, err := splitInspect(single, "incoming"); err == nil {
+			t.Fatal("incoming only")
+		}
+	}
+}

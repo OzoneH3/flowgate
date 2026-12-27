@@ -15,6 +15,7 @@ const MaxFlowPackets = 4
 
 // No payload copy is retained in Go. The kernel retains the packet until verdict.
 type held struct {
+	binding     *queueBinding
 	order       string
 	flow        string
 	id          uint32
@@ -34,6 +35,9 @@ type Retainer struct {
 }
 
 func (r *Retainer) Add(id uint32, size int, v daemon.Event) bool {
+	return r.add(nil, id, size, v)
+}
+func (r *Retainer) add(binding *queueBinding, id uint32, size int, v daemon.Event) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	count, bytes := 0, 0
@@ -57,7 +61,7 @@ func (r *Retainer) Add(id uint32, size int, v daemon.Event) bool {
 		}
 		order = v.Flow.NetNS + "|" + v.Flow.Local.String()
 	}
-	r.packets = append(r.packets, held{order, v.Flow.Key() + "|" + v.Token, id, size, v.ID, v.Attribution.Fingerprint, v.Deadline})
+	r.packets = append(r.packets, held{binding, order, v.Flow.Key() + "|" + v.Token, id, size, v.ID, v.Attribution.Fingerprint, v.Deadline})
 	r.bytes += size
 	return true
 }
@@ -97,14 +101,18 @@ func (r *Retainer) Flush(now time.Time, state func(string, string) string, verdi
 			remaining = append(remaining, p)
 			continue
 		}
-		if r.diagnostic != nil {
+		send, diagnostic := verdict, r.diagnostic
+		if p.binding != nil {
+			send, diagnostic = p.binding.send, p.binding.health.Add
+		}
+		if diagnostic != nil {
 			if stop {
-				r.diagnostic(queuehealth.RetainedShutdown)
+				diagnostic(queuehealth.RetainedShutdown)
 			} else if !time.Now().Before(p.deadline) {
-				r.diagnostic(queuehealth.RetainedDeadline)
+				diagnostic(queuehealth.RetainedDeadline)
 			}
 		}
-		if err := verdict(p.id, s == "allow" && time.Now().Before(p.deadline)); err != nil && first == nil {
+		if err := send(p.id, s == "allow" && time.Now().Before(p.deadline)); err != nil && first == nil {
 			first = err
 		}
 		releasedBytes += p.size

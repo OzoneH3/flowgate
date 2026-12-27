@@ -3,6 +3,8 @@ package queue
 import (
 	"context"
 	"errors"
+	"flowgate/internal/daemon"
+	"flowgate/internal/identity"
 	"net"
 	"os"
 	"os/exec"
@@ -146,4 +148,57 @@ func testHeaderBurst(t *testing.T, size int, limit uint32) {
 	if int(got.Load()) != v[2] || read()[2] != 0 {
 		t.Fatal("drain", got.Load(), read())
 	}
+}
+
+// A second listener must never steal a foreign queue. Exercise activation
+// refusal before cutover, listener teardown and immediate reacquisition.
+func TestSplitBindingGuest(t *testing.T) {
+	parent := os.Getenv("FLOWGATE_PARENT_NETNS")
+	ns, e := os.Readlink("/proc/self/ns/net")
+	root, rootErr := os.Readlink("/proc/1/ns/net")
+	if rootErr != nil || root != parent || os.Getenv("FLOWGATE_DISPOSABLE_VM") != "1" || e != nil || parent == "" || ns == parent {
+		t.Skip("requires disposable guest with isolated network")
+	}
+	engine := &daemon.Engine{TryOpening: func(identity.Flow) (identity.Attribution, bool) { panic("no traffic expected") }}
+	refused := errors.New("stop before cutover")
+	attempt := func(split bool) {
+		t.Helper()
+		err := RunProtected(t.Context(), engine, "both", 101, func(ctx context.Context, paired bool) error {
+			if ctx.Err() != nil || paired != split {
+				t.Fatalf("paired %v, want %v (%v)", paired, split, ctx.Err())
+			}
+			return refused
+		})
+		if err != refused {
+			t.Fatal(err)
+		}
+	}
+	attempt(true)
+	occupied := func(number uint16) {
+		other, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: 1, MaxPacketLen: 256, Copymode: nfqueue.NfQnlCopyPacket})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer other.Close()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		if err := other.RegisterWithErrorFunc(ctx, func(nfqueue.Attribute) int { return 0 }, func(error) int { return -1 }); err != nil {
+			t.Fatal(err)
+		}
+		if number == TCPQueue {
+			attempt(false)
+		} else {
+			called := false
+			err := RunProtected(t.Context(), engine, "both", 101, func(context.Context, bool) error { called = true; return refused })
+			if err == nil || called {
+				t.Fatalf("primary bind failed but readiness called=%v err=%v", called, err)
+			}
+		}
+		if !queueStillOwned(number, other.Con.PID()) {
+			t.Fatal("foreign binding changed")
+		}
+	}
+	occupied(TCPQueue)
+	occupied(101)
+	attempt(true)
 }
