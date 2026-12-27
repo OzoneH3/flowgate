@@ -3,6 +3,7 @@ package identity
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -13,8 +14,28 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Unlike sockets owned by the multi-threaded test executable, these
-// holders exercise the initial-PID-namespace negative inventory.
+// Run a separate Go process so the threaded owner is distinct from the
+// observer, which must always be excluded from negative filtering.
+func TestOpeningGoHolderHelper(t *testing.T) {
+	port := os.Getenv("FLOWGATE_OPENING_HELPER_PORT")
+	if port == "" || os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
+		t.Skip("guest helper only")
+	}
+	if parent := os.Getenv("FLOWGATE_PARENT_NETNS"); parent == "" || NetNS() == parent {
+		t.Fatal("need isolated network")
+	}
+	conn, err := net.Dial("tcp4", "127.0.0.1:"+port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Println(conn.LocalAddr().(*net.TCPAddr).Port)
+	if _, err := io.Copy(io.Discard, os.Stdin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Keep real, independent socket holders alive for both observations.
 func TestOpeningGuestHolders(t *testing.T) {
 	if os.Getenv("FLOWGATE_BATCH_GUEST") != "1" {
 		t.Skip("guest only")
@@ -54,6 +75,25 @@ while True:
  if op==b'x':break
  if op==b's':socket.send_fds(c,[b's'],[s.fileno()])
  if op==b'c':s.close()
+ if op==b't':
+  import threading
+  stop,started=threading.Event(),threading.Event()
+  count=0
+  def churn():
+   global count
+   while not stop.is_set():
+    worker=threading.Thread(target=lambda:stop.wait(.001))
+    worker.start()
+    worker.join()
+    count+=1
+    started.set()
+  boss=threading.Thread(target=churn)
+  boss.start()
+  started.wait()
+ if op==b'u':
+  stop.set()
+  boss.join()
+  assert count>1
  print(1,flush=True)
 `, fmt.Sprint(l.Addr().(*net.TCPAddr).Port))
 		cmd.ExtraFiles = []*os.File{other}
@@ -82,6 +122,65 @@ while True:
 		channels = append(channels, channel)
 		readers = append(readers, reader)
 	}
+	t.Run("mixed singleton and Go leader", func(t *testing.T) {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(exe, "-test.run=^TestOpeningGoHolderHelper$")
+		cmd.Env = append(os.Environ(), fmt.Sprintf("FLOWGATE_OPENING_HELPER_PORT=%d", l.Addr().(*net.TCPAddr).Port))
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			input.Close()
+			if err := cmd.Wait(); err != nil {
+				t.Error(err)
+			}
+		}()
+		var port int
+		if _, err := fmt.Fscanln(bufio.NewReader(out), &port); err != nil {
+			t.Fatal(err)
+		}
+		peer, err := l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer peer.Close()
+		pid := cmd.Process.Pid
+		tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+		if err != nil || len(tasks) < 2 {
+			t.Fatal("need a multithreaded owner", len(tasks), err)
+		}
+		goFlow := WithQueueOutputInterface(batchFlow("tcp", fmt.Sprintf("127.0.0.1:%d", port), l.Addr().String()), 1)
+		mixed := []Flow{flows[0], goFlow}
+		want := []int{pids[0], pid}
+		// The strict reference has no negative roster exclusions. In
+		// particular, the second target cannot borrow the first one's owner.
+		ref := resolveGroup(mixed, MaxResolveBatch, Sockets)
+		before, checks, negatives := bulkPasses.Load(), bulkChecks.Load(), bulkNegatives.Load()
+		got := resolveOpenings(mixed)
+		if before == bulkPasses.Load() || checks == bulkChecks.Load() || negatives == bulkNegatives.Load() {
+			t.Fatal("mixed group did not exercise unrelated singleton exclusions and both inventory bookends")
+		}
+		for i, a := range got {
+			if !a.VisibilityComplete || !a.FreshConnectionProof() || a.Application == nil ||
+				len(a.Owners) != 1 || a.Owners[0].PID != want[i] || a.Owners[0].ThreadGroup != want[i] ||
+				!ref[i].VisibilityComplete || !ref[i].FreshConnectionProof() || a.Fingerprint != ref[i].Fingerprint ||
+				!reflect.DeepEqual(a.Application, ref[i].Application) {
+				t.Fatalf("mixed owner %d: grouped %s %v, strict %s %v", i, a.Status, a.diagnosticIssues, ref[i].Status, ref[i].diagnosticIssues)
+			}
+		}
+	})
 	t.Run("worker selection", func(t *testing.T) {
 		const openings = "FLOWGATE_EXPERIMENTAL_OPENINGS"
 		t.Setenv("FLOWGATE_EXPERIMENTAL_RECEIVER", "0")
@@ -171,7 +270,20 @@ while True:
 		t.Fatal("missing descriptor", err)
 	}
 	shared := resolveOpenings(flows)
-	unix.Close(fds[0])
+	// The observer and the sender now both hold this socket. Repeatedly
+	// change the sender's live thread set while the descriptor remains
+	// shared. An incomplete observation must never invent a unique owner.
+	func() {
+		defer unix.Close(fds[0])
+		command("t")
+		defer command("u")
+		for range 8 {
+			a := resolveOpenings(flows)[0]
+			if a.Application != nil || a.FreshConnectionProof() || (a.VisibilityComplete && len(a.Owners) != 2) {
+				t.Fatalf("shared socket during thread churn: %s (%d owners)", a.ReasonCode, len(a.Owners))
+			}
+		}
+	}()
 	if shared[0].Application != nil || shared[0].ReasonCode != ReasonMultipleCandidates || len(shared[0].Owners) != 2 || len(shared[1].Owners) != 1 || shared[1].Owners[0].PID != pids[1] {
 		t.Fatal("shared descriptor", shared[0].ReasonCode, shared[1].ReasonCode)
 	}

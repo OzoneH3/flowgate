@@ -233,7 +233,7 @@ func openingHolders(wanted map[string]bool) (HolderCensus, holderIdentities) {
 		}
 		targets = append(targets, inode)
 	}
-	return resolveInventory(wanted, targets, true)
+	return resolveInventory(wanted, targets, true, true)
 }
 
 func privateOwner(p Process) Process {

@@ -113,7 +113,8 @@ type holderProc struct {
 	readFailures    map[string]*DescriptorReadFailure
 	refusedTables   map[string]refusedTable
 	iterator        *fditer.Reader // optional fresh per-TID enumeration; never cached evidence
-	bulkInodes      []uint64       // immutable targets of this census
+	openingRoster   bool
+	bulkInodes      []uint64 // immutable targets of this census
 	doubleInventory bool
 	groups          func() ([]int, error)
 	tasks           func(tgid, max int) ([]int, error)

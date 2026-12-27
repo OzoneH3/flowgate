@@ -24,13 +24,16 @@ func (r *Reader) HasRoster() bool {
 // Each invocation starts a new iterator. ID zero is reserved for ALL; its
 // task IDs are kernel IDs, so callers must establish the initial PID namespace.
 func (r *Reader) Roster(limit int, until time.Time) (map[int]Singleton, error) {
+	return r.readRoster(limit, until, nil)
+}
+func (r *Reader) readRoster(limit int, until time.Time, leaders openingLeaders) (map[int]Singleton, error) {
 	if limit <= 0 || limit > 16384 || until.IsZero() {
 		return nil, ErrBudget
 	}
 	var result map[int]Singleton
 	err := r.iterate(0, false, true, until, func(f io.Reader, b *readBuffer) error {
 		var e error
-		result, e = b.decodeRoster(f, limit, until)
+		result, e = b.taskInventory(f, limit, until, nil, leaders)
 		return e
 	})
 	if err != nil {
@@ -48,6 +51,38 @@ func (b *readBuffer) decodeRoster(f io.Reader, limit int, until time.Time) (map[
 // A worker on either side of the leader permanently removes its group.
 // This scratch map belongs to Exclude and is discarded on any error.
 func (b *readBuffer) inventory(f io.Reader, limit int, until time.Time, prior map[int]Singleton) (map[int]Singleton, error) {
+	return b.taskInventory(f, limit, until, prior, nil)
+}
+
+// openingLeaders is separate from the negative evidence. Even a stable
+// leader with workers must go through the full task and file-table walk.
+type openingLeaders map[int]openingLeader
+type openingLeader struct {
+	born           uint64
+	threads, count uint32
+}
+
+func (m openingLeaders) record(tid, group int, born uint64, threads, state uint32) {
+	if tid == group {
+		if _, seen := m[group]; !seen && threads > 1 && state == 0 && born != 0 {
+			m[group] = openingLeader{born, threads, 1}
+		}
+	} else if tid < group {
+		// A worker before the leader leaves the observation ambiguous.
+		m[group] = openingLeader{}
+	} else if l, ok := m[group]; ok {
+		if threads != l.threads || state != 0 || born == 0 {
+			delete(m, group)
+			return
+		}
+		l.count++
+		m[group] = l
+	}
+}
+
+func (l openingLeader) complete() bool { return l.born != 0 && l.count == l.threads }
+
+func (b *readBuffer) taskInventory(f io.Reader, limit int, until time.Time, prior map[int]Singleton, leaders openingLeaders) (map[int]Singleton, error) {
 	const width = 24
 	groups := prior
 	used, pending, count, last := 0, 0, 0, 0
@@ -87,6 +122,9 @@ func (b *readBuffer) inventory(f io.Reader, limit int, until time.Time, prior ma
 			count++
 			if count > limit {
 				return nil, ErrBudget
+			}
+			if leaders != nil {
+				leaders.record(tid, group, born, threads, state)
 			}
 			// Even a worker preceding a recycled leader disqualifies the
 			// entire group. Never rely on nr_threads alone.
@@ -152,6 +190,16 @@ func (r *Reader) ExcludeSet(inodes []uint64, tasks, fds int, until time.Time) (m
 // These are vetoes only. Even a failed stream may have exposed a conflict.
 // A callback, or lack of one, never supplies holder or exclusion evidence.
 func (r *Reader) ExcludeSetObserved(inodes []uint64, tasks, fds int, until time.Time, observe func(int, int)) (map[int]Singleton, error) {
+	return r.exclude(inodes, tasks, fds, until, observe, false)
+}
+
+// ExcludeOpenings allows a matching leader with workers to veto its own
+// group without invalidating unrelated singleton negatives. A private
+// worker tag, even in a known group, still forces the complete fallback.
+func (r *Reader) ExcludeOpenings(inodes []uint64, tasks, fds int, until time.Time, observe func(int, int)) (map[int]Singleton, error) {
+	return r.exclude(inodes, tasks, fds, until, observe, true)
+}
+func (r *Reader) exclude(inodes []uint64, tasks, fds int, until time.Time, observe func(int, int), openings bool) (map[int]Singleton, error) {
 	if len(inodes) == 0 || len(inodes) > 8 || fds <= 0 || fds > MaxCensusFDs {
 		return nil, ErrBudget
 	}
@@ -161,7 +209,12 @@ func (r *Reader) ExcludeSetObserved(inodes []uint64, tasks, fds int, until time.
 			return nil, ErrBudget
 		}
 	}
-	a, err := r.Roster(tasks, until)
+	var first, lastLeaders openingLeaders
+	if openings {
+		first = make(openingLeaders)
+		lastLeaders = make(openingLeaders)
+	}
+	a, err := r.readRoster(tasks, until, first)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +253,7 @@ func (r *Reader) ExcludeSetObserved(inodes []uint64, tasks, fds int, until time.
 				// A private worker may not even have existed at either
 				// bookend. Its file tag alone does not say which leader
 				// to disqualify. Discard the entire optimization.
-				if current.Born == 0 || len(matches) >= 32 && !matches[id] {
+				if (current.Born == 0 && !first[id].complete()) || len(matches) >= 32 && !matches[id] {
 					uncertain = true
 				} else {
 					matches[id] = true
@@ -218,14 +271,20 @@ func (r *Reader) ExcludeSetObserved(inodes []uint64, tasks, fds int, until time.
 		return nil, fmt.Errorf("unconfirmed bulk observation")
 	}
 	err = r.iterate(0, false, true, until, func(f io.Reader, b *readBuffer) error {
-		_, e := b.inventory(f, tasks, until, a)
+		_, e := b.taskInventory(f, tasks, until, a, lastLeaders)
 		return e
 	})
 	if err != nil {
 		return nil, err
 	}
+	return finishExclusions(a, matches, first, lastLeaders, self)
+}
+
+func finishExclusions(a map[int]Singleton, matches map[int]bool, first, last openingLeaders, self int) (map[int]Singleton, error) {
 	for id := range matches {
-		if a[id].Born == 0 {
+		// A matched non-singleton must still be a live group leader of the
+		// same generation at both bookends. Never return it as a negative.
+		if a[id].Born == 0 && (!first[id].complete() || first[id] != last[id]) {
 			return nil, fmt.Errorf("matching group changed")
 		}
 		delete(a, id)

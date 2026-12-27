@@ -62,15 +62,16 @@ func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (Holde
 	if inode == 0 || holderIterator.Load() == nil {
 		return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
 	}
-	return resolveInventory(wanted, []uint64{inode}, doubleInventory)
+	return resolveInventory(wanted, []uint64{inode}, doubleInventory, false)
 }
-func resolveInventory(wanted map[string]bool, targets []uint64, doubleInventory bool) (HolderCensus, holderIdentities) {
+func resolveInventory(wanted map[string]bool, targets []uint64, doubleInventory, opening bool) (HolderCensus, holderIdentities) {
 	p := holderSource(wanted)
 	// The file program tags rows with initial namespace task IDs. Nested
 	// namespaces can still use per-TID iteration, never this correlation.
 	if p.iterator != nil && p.iterator.HasRoster() && link("/proc/self/ns/pid") == initialPIDNamespace {
 		p.bulkInodes = targets
 		p.doubleInventory = doubleInventory
+		p.openingRoster = opening
 	}
 	lim := defaultHolderLimits
 	return retryHolderIdentities(p.now, lim, nil, func(b *holderBudget) (HolderCensus, holderIdentities) {
@@ -79,6 +80,12 @@ func resolveInventory(wanted map[string]bool, targets []uint64, doubleInventory 
 	})
 }
 
+func (p holderProc) exclusions(tasks, fds int, observed *inventoryMatches) (map[int]fditer.Singleton, error) {
+	if p.openingRoster && p.doubleInventory {
+		return p.iterator.ExcludeOpenings(p.bulkInodes, tasks, fds, p.deadline, observed.note)
+	}
+	return p.iterator.ExcludeSetObserved(p.bulkInodes, tasks, fds, p.deadline, observed.note)
+}
 func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int, observed *inventoryMatches) map[int]fditer.Singleton {
 	// Small namespaces are cheaper to enumerate directly.
 	if p.doubleInventory && groups < 64 {
@@ -87,7 +94,7 @@ func (p holderProc) bulkExclusions(lim holderLimits, b *holderBudget, groups int
 	if len(p.bulkInodes) == 0 || p.iterator == nil || p.late() {
 		return nil
 	}
-	m, err := p.iterator.ExcludeSetObserved(p.bulkInodes, lim.Tasks-b.tasks, lim.FDs-b.fds, b.deadline, observed.note)
+	m, err := p.exclusions(lim.Tasks-b.tasks, lim.FDs-b.fds, observed)
 	if err != nil {
 		bulkFailures.Add(1)
 		return nil
@@ -136,7 +143,7 @@ func (c HolderCensus) recheckRoster(observed *inventoryMatches) map[int]fditer.S
 	if c.src.doubleInventory {
 		// A leader can acquire a descriptor without changing generation.
 		// Demand a second complete negative, or re-scan the group normally.
-		m, err = c.src.iterator.ExcludeSetObserved(c.src.bulkInodes, c.lim.Tasks, c.lim.FDs, c.deadline, observed.note)
+		m, err = c.src.exclusions(c.lim.Tasks, c.lim.FDs, observed)
 	} else {
 		m, err = c.src.iterator.Roster(c.lim.Tasks, c.deadline)
 	}
