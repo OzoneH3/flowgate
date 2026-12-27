@@ -302,6 +302,13 @@ func RunConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		verdictPacket(p.id, false)
 	})
 	workers.enableFirstProofHolding(e.QueuePolicyEpoch)
+	if e.TryOpening != nil && direction != "incoming" {
+		// Let charged callers rendezvous even on a small CPU allocation.
+		// Pacing can still lend the last turn to stalled openings.
+		workers.mu.Lock()
+		workers.synWidth = AttributionWorkers - 1
+		workers.mu.Unlock()
+	}
 	var receiver *receiveSocket
 	submit := workers.submitWait
 	if copyRange == queueHeaderBytes {

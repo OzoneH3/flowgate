@@ -234,6 +234,9 @@ type Engine struct {
 	Resolve            func(identity.Flow) identity.Attribution
 	// TryResolve, when set, reports false instead of waiting for a busy runtime census.
 	TryResolve func(identity.Flow) (identity.Attribution, bool)
+	// Only the packet worker can opt into a frozen initial TCP observation.
+	// Stored events, census retries and later proofs always take their own path.
+	TryOpening func(identity.Flow) (identity.Attribution, bool)
 	// prefetched holds attributions resolved outside mu for the operation that
 	// currently holds mu (see lockResolved); nil otherwise.
 	prefetched      *prefetchSet
@@ -350,10 +353,14 @@ func (e *Engine) TryObserve(f identity.Flow, token string) (Event, bool) {
 	if e.defaultLoopback(f) {
 		return e.Observe(f, token), true
 	}
-	if e.TryResolve == nil {
+	resolve := e.TryResolve
+	if e.TryOpening != nil && identity.QueuedOpening(f) {
+		resolve = e.TryOpening
+	}
+	if resolve == nil {
 		return e.Observe(f, token), true
 	}
-	a, ok := e.TryResolve(f)
+	a, ok := resolve(f)
 	if !ok {
 		return Event{}, false
 	}

@@ -82,6 +82,47 @@ while True:
 		channels = append(channels, channel)
 		readers = append(readers, reader)
 	}
+	t.Run("worker selection", func(t *testing.T) {
+		const openings = "FLOWGATE_EXPERIMENTAL_OPENINGS"
+		t.Setenv("FLOWGATE_EXPERIMENTAL_RECEIVER", "0")
+		t.Setenv(openings, "0")
+		if QueueOpeningResolver(nil) != nil {
+			t.Fatal("explicit solo override ignored")
+		}
+		if err := os.Unsetenv(openings); err != nil {
+			t.Fatal(err)
+		}
+		resolve := QueueOpeningResolver(nil)
+		if resolve == nil {
+			t.Fatal("verified roster did not enable the initial resolver")
+		}
+		a, ok := resolve(flows[0])
+		if !ok || !a.VisibilityComplete || len(a.Owners) != 1 || a.Owners[0].PID != pids[0] {
+			t.Fatal("solo observation", ok, a.ReasonCode)
+		}
+		t.Setenv("FLOWGATE_EXPERIMENTAL_RECEIVER", "1")
+		if QueueOpeningResolver(nil) != nil {
+			t.Fatal("changed the experimental receiver")
+		}
+	})
+	t.Run("ambiguous member", func(t *testing.T) {
+		sockets, err := Sockets()
+		if err != nil {
+			t.Fatal(err)
+		}
+		matches := receivers(sockets, flows[0])
+		if len(matches) != 1 {
+			t.Fatal("need one initial socket")
+		}
+		competitor := matches[0]
+		competitor.Inode, competitor.Cookie = 0xfffffffe, "deaddeaddeaddead"
+		sockets = append(sockets, competitor)
+		before := bulkPasses.Load()
+		group := observeGroup(flows, MaxResolveBatch, func() ([]Socket, error) { return sockets, nil }, true)
+		if len(group[0].Sockets) != 2 || group[0].Application != nil || bulkPasses.Load() != before {
+			t.Fatal("ambiguous flow selected iterator exclusions or a principal", group[0].ReasonCode)
+		}
+	})
 	for i := range 4 {
 		var refs [2]Attribution
 		solo := func() {

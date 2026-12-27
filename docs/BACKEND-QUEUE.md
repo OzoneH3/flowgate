@@ -149,6 +149,34 @@ operation. It provides no
 authority over a subsequent socket generation, no guaranteed first-byte
 classification and no renewable [Windows UDP proof](WINE-UDP-SHAPING.md).
 
+## Phase 10 initial TCP observations
+
+With both development switches unset, the regular daemon can share the
+first native observation of simultaneous outgoing TCP attempts. This
+requires the verified holder iterator with task roster support in the
+initial PID namespace. Each caller needs a current network namespace,
+a local port and a live output interface from the queue. The worker
+selects this path only when attempting the initial observation. Later
+census work, Wine rechecks, interactive decisions and socket grants
+retain their independent resolution paths. UDP is unchanged.
+
+The ordinary SYN dispatch target on such queues is seven of eight
+general workers. The last worker may still be borrowed during a stall.
+Queue, per-endpoint and time limits stay fixed. A caller waiting for
+the next round occupies its original slot throughout.
+
+The [group protocol](#grouped-tcp-discovery) checks eligibility for
+iterator exclusions separately for each member. Any ambiguous target
+forces the strict reader for the group. Shared dump errors and exhausted
+proof budgets can affect several callers at once. Incomplete evidence
+stays incomplete. The ordinary Wine observer can still check a scoped
+report against its current saved-choice requirements. The older explicit
+grouping experiment keeps its temporary-only unreadable-table restriction.
+A denied grouped diagnostic request (for example EPERM) can refuse a
+group on a restricted kernel even where a solo full dump might work.
+For a guest comparison with independent scans, set
+`FLOWGATE_EXPERIMENTAL_OPENINGS=0` before launch.
+
 ## Phase 6 development gates
 
 Both switches default to off. Use disposable guests. Each can be selected

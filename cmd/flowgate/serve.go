@@ -219,6 +219,7 @@ func serveCommand(args []string) error {
 		},
 	}
 	var wineBatch func([]identity.Flow) []identity.Attribution
+	var packetWines *identity.WineObservers
 	var wineResolve func(identity.Flow) identity.Attribution
 	if *wineHelper != "" {
 		health := readiness.NewRuntimeMonitor()
@@ -241,6 +242,7 @@ func serveCommand(args []string) error {
 			return er
 		}
 		defer wines.Close()
+		packetWines = wines
 		wineResolve = wines.ResolveFresh
 		wineBatch = wines.ResolveShapingTCP
 		socketResolvers = daemon.SocketSessionResolvers{Fresh: wines.ResolveFresh, Observed: wines.ResolveObserved, Group: wines.ResolveFrozenRuntime, Diagnostics: wines.RenewalStatus}
@@ -252,6 +254,7 @@ func serveCommand(args []string) error {
 	} else if len(wineBins) > 0 || len(winePrefixes) > 0 {
 		return fmt.Errorf("Wine runtime/prefix selection requires --wine-helper")
 	}
+	e.TryOpening = identity.QueueOpeningResolver(packetWines)
 	if *shapeDiscover || *shapeInterface != "" {
 		preferences, er := db.ShapingPreferences()
 		if er != nil {

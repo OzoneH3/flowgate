@@ -226,3 +226,87 @@ func TestOpeningFallbackAccounting(t *testing.T) {
 		t.Fatalf("unexpected accounting %+v -> %+v", before, after)
 	}
 }
+
+func TestQueuedOpeningScope(t *testing.T) {
+	f := batchFlow("tcp", "192.0.2.10:40001", "203.0.113.9:443")
+	if QueuedOpening(f) {
+		t.Fatal("missing queue witness")
+	}
+	f = WithQueueOutputInterface(f, 7)
+	if !QueuedOpening(f) {
+		t.Fatal("real queue scope rejected")
+	}
+	for name, change := range map[string]func(*Flow){
+		"incoming":  func(v *Flow) { v.Direction = "incoming" },
+		"udp":       func(v *Flow) { v.Protocol = "udp" },
+		"port":      func(v *Flow) { v.Local = netip.AddrPortFrom(v.Local.Addr(), 0) },
+		"interface": func(v *Flow) { v.Interface++ },
+		"namespace": func(v *Flow) { v.NetNS = "other" },
+		"unknown":   func(v *Flow) { v.NetNS = "" },
+	} {
+		other := f
+		change(&other)
+		if QueuedOpening(other) {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+	if holderIterator.Load() == nil && QueueOpeningResolver(nil) != nil {
+		t.Fatal("enabled without an iterator")
+	}
+}
+
+func TestOpeningRepeatedRowRejectsWholeObservation(t *testing.T) {
+	batchHolderModel(t)
+	rows := batchSockets()[:2]
+	fs := []Flow{batchFlow("tcp", rows[0].Local.String(), rows[0].Remote.String()), batchFlow("tcp", rows[1].Local.String(), rows[1].Remote.String())}
+	for _, fail := range []int{1, 2} {
+		calls := 0
+		out := observeGroup(fs, MaxResolveBatch, func() ([]Socket, error) {
+			calls++
+			if calls == fail {
+				return []Socket{rows[0], rows[1], rows[0]}, nil
+			}
+			return rows, nil
+		}, true)
+		if calls != fail {
+			t.Fatal("retried incomplete evidence", calls)
+		}
+		for _, a := range out {
+			if a.VisibilityComplete || a.Application != nil || a.ReasonCode != ReasonSocketCensusUnavailable {
+				t.Fatalf("pass %d: %+v", fail, a)
+			}
+		}
+	}
+}
+
+func TestOpeningUnreadableTableScope(t *testing.T) {
+	prior := groupOpenings
+	defer func() { groupOpenings = prior }()
+	for _, legacy := range []bool{false, true} {
+		groupOpenings = legacy
+		checkOpeningTable(t, legacy)
+	}
+}
+
+func checkOpeningTable(t *testing.T, legacy bool) {
+	f := batchHolderModel(t)
+	f.fdErr[30] = syscall.EACCES
+	rows := batchSockets()[:2]
+	// No visible holder for these sockets. One stable unreadable table
+	// can inform Wine reporting, but a second failure must revoke the scope.
+	for i := range rows {
+		rows[i].Inode += 100
+	}
+	fs := []Flow{batchFlow("tcp", rows[0].Local.String(), rows[0].Remote.String()), batchFlow("tcp", rows[1].Local.String(), rows[1].Remote.String())}
+	for _, single := range []bool{true, false} {
+		if !single {
+			f.fdErr[20] = syscall.EACCES
+		}
+		out := observeGroup(fs, MaxResolveBatch, func() ([]Socket, error) { return rows, nil }, true)
+		for _, a := range out {
+			if a.singleUnreadableTable != (single && !legacy) || a.Application != nil || a.VisibilityComplete {
+				t.Fatalf("single=%t; scoped=%t complete=%t issues=%v", single, a.singleUnreadableTable, a.VisibilityComplete, a.diagnosticIssues)
+			}
+		}
+	}
+}

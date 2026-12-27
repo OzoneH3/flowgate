@@ -222,3 +222,32 @@ func TestImmediateTrafficDoesNotStarvePendingDecisions(t *testing.T) {
 		t.Fatal("full pending queue changed Allow")
 	}
 }
+
+func TestOnlyFirstPacketObservationMayGroup(t *testing.T) {
+	e, _, a, _ := fixture()
+	f, err := identity.ParseFlow("tcp", "outgoing", "192.0.2.10:40001", "203.0.113.9:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := identity.WithQueueOutputInterface(f, 7)
+	attempts, individual, rechecks := 0, 0, 0
+	e.TryOpening = func(identity.Flow) (identity.Attribution, bool) { attempts++; return identity.Attribution{}, false }
+	e.TryResolve = func(identity.Flow) (identity.Attribution, bool) { individual++; return identity.Attribution{}, false }
+	e.Resolve = func(identity.Flow) identity.Attribution { rechecks++; return *a }
+	for _, v := range []identity.Flow{f, queued} {
+		if _, ok := e.TryObserve(v, "syn"); ok {
+			t.Fatal("busy census produced an event")
+		}
+	}
+	if attempts != 1 || individual != 1 || len(e.events) != 0 {
+		t.Fatal(attempts, individual, len(e.events))
+	}
+	v := e.Observe(queued, "syn")
+	if v.State != "awaiting-decision" || rechecks != 1 || attempts != 1 {
+		t.Fatal(v.State, rechecks, attempts)
+	}
+	a.Fingerprint = "replacement"
+	if _, err := e.Decide(v.ID, "allow", "once", 1000, false); err == nil || rechecks < 2 || attempts != 1 {
+		t.Fatal("later proof used the opening or allowed a replacement", err, rechecks, attempts)
+	}
+}

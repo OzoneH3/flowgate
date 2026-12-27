@@ -37,17 +37,45 @@ type openingCall struct {
 }
 
 func Resolve(f Flow) Attribution {
-	if groupOpenings && queuedOpening(f) {
+	if groupOpenings && QueuedOpening(f) && GroupedOpeningsEnabled() {
 		return openingScans.resolve(f, resolveOpenings, 20*time.Millisecond)
 	}
 	return resolveOne(f)
 }
 
-func queuedOpening(f Flow) bool {
+// QueueOpeningResolver is installed only on the initial packet worker.
+// An explicit experiment keeps its original selection and scheduling.
+func QueueOpeningResolver(wines *WineObservers) func(Flow) (Attribution, bool) {
+	if _, set := os.LookupEnv("FLOWGATE_EXPERIMENTAL_OPENINGS"); set || os.Getenv("FLOWGATE_EXPERIMENTAL_RECEIVER") == "1" || !openingRoster() {
+		return nil
+	}
+	return func(f Flow) (Attribution, bool) {
+		if wines != nil {
+			return wines.resolveDispatch(f, false, resolvePacketOpening)
+		}
+		return resolvePacketOpening(f), true
+	}
+}
+
+func openingRoster() bool {
+	r := holderIterator.Load()
+	return r != nil && r.HasRoster() && link("/proc/self/ns/pid") == initialPIDNamespace
+}
+
+func resolvePacketOpening(f Flow) Attribution {
+	if !QueuedOpening(f) || !openingRoster() {
+		return resolveOne(f)
+	}
+	return openingScans.resolve(f, resolveOpenings, 20*time.Millisecond)
+}
+
+// QueuedOpening checks packet scope, never authority. A copied interface
+// witness alone cannot select grouping on a later interaction or recheck.
+func QueuedOpening(f Flow) bool {
 	if _, ok := f.QueueOutputInterface(); !ok || f.Protocol != "tcp" || f.Direction != "outgoing" || f.Local.Port() == 0 || f.NetNS == "" {
 		return false
 	}
-	return f.NetNS == NetNS() && GroupedOpeningsEnabled()
+	return f.NetNS == NetNS()
 }
 
 func (r *openingRounds) resolve(f Flow, observe func([]Flow) []Attribution, wait time.Duration) Attribution {

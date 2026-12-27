@@ -142,6 +142,7 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 	wanted := make([]map[string]bool, len(flows))
 	union := map[string]bool{}
 	var pending []int
+	useRoster := opening
 	for _, i := range local {
 		w := map[string]bool{}
 		for _, s := range receivers(sockets, flows[i]) {
@@ -155,6 +156,11 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 			diagnosticNoSocket("discovery_batch", flows[i], sockets, begin)
 			continue // no receiver: Resolve returns here without a census
 		}
+		// A union must never make an ambiguous member eligible for
+		// iterator exclusions it could not use on its own.
+		if useRoster && rosterTarget(flows[i], w, out[i].Sockets) == 0 {
+			useRoster = false
+		}
 		wanted[i] = w
 		pending = append(pending, i)
 	}
@@ -163,7 +169,7 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 	}
 	var census HolderCensus
 	var resolved holderIdentities
-	if opening {
+	if useRoster {
 		census, resolved = openingHolders(union)
 	} else {
 		census, resolved = resolveHolderIdentities(union, inspectWithProvenance, nil)
@@ -183,6 +189,10 @@ func observeGroup(flows []Flow, limit int, dump func() ([]Socket, error), openin
 		covered[i] = collectOwners(&out[i], wanted[i], mine)
 		if opening {
 			a := &out[i]
+			// Match the solo Wine report scope only on the ordinary path.
+			// The original opt-in grouping experiment permits temporary
+			// reports only for an unreadable table.
+			a.singleUnreadableTable = !groupOpenings && resolved.singleUnreadableTable
 			if d := a.DescriptorReadFailure; d != nil {
 				copy := *d
 				if d.candidate != nil {
