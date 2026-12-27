@@ -1,7 +1,7 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"flag"
 	"flowgate/internal/essential"
 	"flowgate/internal/hostfirewall"
@@ -9,6 +9,7 @@ import (
 	"flowgate/internal/policy"
 	"flowgate/internal/store"
 	"fmt"
+	"io"
 	"os"
 	"time"
 )
@@ -27,41 +28,70 @@ func protectionLocalCommand(op string, args []string) error {
 		return fmt.Errorf("root required for local guard/recovery")
 	}
 	if op == "protection-guard" {
-		if *desired != "" {
-			b, err := os.ReadFile(*desired)
-			if err != nil {
-				return err
-			}
-			var d struct {
-				Schema int
-				Mode   string
-			}
-			if json.Unmarshal(b, &d) != nil || d.Schema != 1 {
-				return fmt.Errorf("invalid desired mode")
-			}
-			if d.Mode == "monitoring" {
-				return nil
-			}
-			if d.Mode != "incoming" && d.Mode != "both" {
-				return fmt.Errorf("invalid desired mode")
-			}
-		}
-		var bootstrap []policy.BootstrapInterface
-		if *database != "" {
-			rules, err := store.ReadRules(*database)
-			if err != nil {
-				return err
-			}
-			bootstrap = policy.BootstrapFrom(rules, time.Now())
-		}
-		bootstrap, err := essential.GuardBootstrap(bootstrap)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "WARNING: automatic DHCP bootstrap discovery unavailable; retaining saved scopes:", err)
-		}
-		return hostfirewall.InstallGuard(*state, bootstrap...)
+		return bootGuard(*state, *desired, *database, essential.GuardBootstrap, hostfirewall.InstallGuard, os.Stderr)
 	}
 	if err := phasea.RecoverOwned(*state, hostfirewall.PhaseBoundary, func() error { return hostfirewall.RecoverContinuous(*state) }); err != nil {
 		return err
 	}
 	return hostfirewall.RemoveGuard(*state)
+}
+
+// Both systemd entry points run this as a one-shot command before the daemon
+// can roll back a hot journal. Neither optional source may hold up the guard
+// for the unit's entire start timeout. SQLite's busy timeout only bounds locks.
+func optionalBootstrap(limit time.Duration, lookup func() ([]policy.BootstrapInterface, error)) ([]policy.BootstrapInterface, error) {
+	type result struct {
+		scopes []policy.BootstrapInterface
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		scopes, err := lookup()
+		done <- result{scopes, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return nil, r.err
+		}
+		return r.scopes, nil
+	case <-time.After(limit):
+		return nil, context.DeadlineExceeded
+	}
+}
+
+func bootGuard(state, desired, database string, discover func([]policy.BootstrapInterface) ([]policy.BootstrapInterface, error), install func(string, ...policy.BootstrapInterface) error, warnings io.Writer) error {
+	if desired != "" {
+		mode, err := hostfirewall.ReadDesiredProtection(desired)
+		if err != nil {
+			return err
+		}
+		if mode == "monitoring" {
+			return nil
+		}
+	}
+	var saved []policy.BootstrapInterface
+	if database != "" {
+		var err error
+		saved, err = optionalBootstrap(2*time.Second, func() ([]policy.BootstrapInterface, error) {
+			rules, err := store.ReadRules(database)
+			if err != nil {
+				return nil, err
+			}
+			return policy.BootstrapFrom(rules, time.Now()), nil
+		})
+		if err != nil {
+			fmt.Fprintln(warnings, "WARNING: saved DHCP bootstrap unavailable, proceeding without saved scopes:", err)
+		}
+	}
+	// Current non-loopback interfaces have independent DHCP eligibility.
+	// Never infer a saved exception from a failed or partial read.
+	scopes, err := optionalBootstrap(time.Second, func() ([]policy.BootstrapInterface, error) {
+		return discover(saved)
+	})
+	if err != nil {
+		fmt.Fprintln(warnings, "WARNING: automatic DHCP bootstrap discovery unavailable, retaining only saved scopes:", err)
+		scopes = saved
+	}
+	return install(state, scopes...)
 }

@@ -29,20 +29,30 @@ func (m *Evaluation) ConfigureProtection(path string) error {
 		return err
 	}
 	m.desiredPath = path
-	m.desiredMode = "monitoring"
-	b, err := os.ReadFile(path)
+	mode, err := ReadDesiredProtection(path)
 	if os.IsNotExist(err) {
+		m.desiredMode = "monitoring"
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	m.desiredMode = mode
+	return nil
+}
+
+// ReadDesiredProtection validates durable intent only. It never infers
+// monitoring from an absent or unreadable file in the boot guard.
+func ReadDesiredProtection(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
 	var d desiredProtection
 	if len(b) > 4096 || json.Unmarshal(b, &d) != nil || d.Schema != 1 || (!validProfile(d.Mode) && d.Mode != "monitoring") {
-		return fmt.Errorf("invalid desired protection state; refusing implicit monitoring fallback")
+		return "", fmt.Errorf("invalid desired protection state; refusing implicit monitoring fallback")
 	}
-	m.desiredMode = d.Mode
-	return nil
+	return d.Mode, nil
 }
 
 // Caller holds lifecycle mutex. Durability must precede a mode transition.

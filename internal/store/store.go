@@ -56,9 +56,8 @@ func Open(path string) (*Store, error) {
 			return fail(err)
 		}
 	}
-	var check string
-	if err = db.QueryRow("PRAGMA quick_check").Scan(&check); err != nil || check != "ok" {
-		return fail(fmt.Errorf("rule database integrity failure: %s: %v", check, err))
+	if err = checkIntegrity(db); err != nil {
+		return fail(err)
 	}
 	s := &Store{db: db}
 	if _, err = s.Load(); err != nil {
@@ -176,14 +175,39 @@ func (s *Store) Replace(rules []policy.Rule) error {
 	return tx.Commit()
 }
 
+func checkIntegrity(db *sql.DB) error {
+	var check string
+	if err := db.QueryRow("PRAGMA quick_check").Scan(&check); err != nil || check != "ok" {
+		return fmt.Errorf("rule database integrity failure: %s: %v", check, err)
+	}
+	return nil
+}
+
 // ReadRules does not create state or acquire a writer; the boot guard uses only
 // validated preset protocol scopes from an existing root-owned database.
 func ReadRules(path string) ([]policy.Rule, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, fmt.Errorf("rule database must be a private owned regular file")
+	}
 	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(path)+"?mode=ro&_busy_timeout=2000")
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
+	var version int
+	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return nil, err
+	}
+	if version != 1 {
+		return nil, fmt.Errorf("unsupported rule database version %d", version)
+	}
+	if err = checkIntegrity(db); err != nil {
+		return nil, err
+	}
 	s := &Store{db: db}
 	return s.Load()
 }
