@@ -320,6 +320,7 @@ function controller(req, result) {
   logRule('after', { error: result.error_code, inventory: saved().map(versionOf) });
 }
 
+let exiting = false;
 const handler = (monitor) => (s) =>
   s.once('data', (raw) => {
     if (disconnected) {
@@ -366,6 +367,8 @@ const handler = (monitor) => (s) =>
         enforcement: { state: 'stopped' },
         activity: activity(),
       };
+    const reading = req.operation === 'list' || req.operation === 'policy-view';
+    if (exiting) assert.ok(reading, 'unexpected request during teardown: ' + req.operation);
     if (monitor && result.activity) observedSnapshot = result.activity;
     if (req.operation === 'policy-view') result.policy_view = view();
     else if (req.operation !== 'list') {
@@ -378,6 +381,12 @@ const handler = (monitor) => (s) =>
         mutations++;
       else controller(req, result);
     }
+    // Electron may close the last polling socket while app.exit() is running.
+    // Failed writes during the journey or to a mutation must still fail the test.
+    s.once('error', (err) => {
+      if (!exiting || !reading || err.code !== 'EPIPE' || err.syscall !== 'write') throw err;
+      logRule('poll-disconnected-on-exit', { operation: req.operation, monitor });
+    });
     s.end(JSON.stringify(result) + '\n');
   });
 const server = net.createServer(handler(false)),
@@ -1040,6 +1049,7 @@ try {
   throw e;
 } finally {
   if (app) {
+    exiting = true;
     await app.evaluate(({ app }) => app.exit()).catch(() => {});
     await app.close().catch(() => {});
   }
