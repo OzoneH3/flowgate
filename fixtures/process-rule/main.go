@@ -38,9 +38,10 @@ func main() {
 	var mu sync.Mutex
 	var jobs sync.WaitGroup
 	type sendResult struct {
-		Remote string `json:"remote"`
-		Status string `json:"status"`
-		Error  string `json:"error,omitempty"`
+		Remote    string `json:"remote"`
+		Status    string `json:"status"`
+		Error     string `json:"error,omitempty"`
+		ElapsedMS int64  `json:"elapsed_ms"`
 	}
 	var lastSend *sendResult
 	// Open outgoing sends; "close" cancels/closes them while the process stays alive.
@@ -148,6 +149,22 @@ func main() {
 				panic(err)
 			}
 			continue
+		case "mark-close":
+			marker := markers[q.V6]
+			if marker == nil {
+				panic("no open marker socket")
+			}
+			local := marker.LocalAddr().String()
+			if err := marker.Close(); err != nil {
+				panic(err)
+			}
+			delete(markers, q.V6)
+			if err := enc.Encode(map[string]string{"closed": local}); err != nil {
+				panic(err)
+			}
+			continue
+		case "counts":
+			// Return the common receiver counts below.
 		case "settle":
 			jobs.Wait()
 		case "quit":
@@ -232,6 +249,7 @@ func main() {
 				}
 				interval = time.Duration(q.IntervalMS) * time.Millisecond
 			}
+			started := time.Now()
 			ctx, cancel := context.WithTimeout(context.Background(), sendTimeout)
 			mu.Lock()
 			id := nextOpen
@@ -243,7 +261,12 @@ func main() {
 				defer jobs.Done()
 				defer func() { mu.Lock(); delete(open, id); mu.Unlock(); cancel() }()
 				result := sendResult{Remote: net.JoinHostPort(host, strconv.Itoa(port)), Status: "cancelled"}
-				defer func() { mu.Lock(); lastSend = &result; mu.Unlock() }()
+				defer func() {
+					result.ElapsedMS = time.Since(started).Milliseconds()
+					mu.Lock()
+					lastSend = &result
+					mu.Unlock()
+				}()
 				var d net.Dialer
 				c, e := d.DialContext(ctx, key, result.Remote)
 				if e != nil {
@@ -273,6 +296,8 @@ func main() {
 					result.Status, result.Error = "read-failed", err.Error()
 				}
 			}()
+		default:
+			panic("unknown process fixture operation: " + q.Op)
 		}
 		mu.Lock()
 		copy := map[string]int{}

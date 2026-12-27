@@ -102,7 +102,8 @@ def check(g):
  time.sleep(.4)
  undelivered()
  assert not api().get('rules')
- g['ask'](child,'mark-close')
+ closed=g['ask'](child,'mark-close')
+ assert closed=={'closed':sent['local']},(sent,closed)
  log('BLOCKED '+json.dumps(dict(request=held['id'],deadline_before_block=held['deadline'],revision=revision,received=0)))
 
  def zone(zone,action,direction):
