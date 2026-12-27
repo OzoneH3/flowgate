@@ -14,7 +14,6 @@ import (
 	"flowgate/internal/readiness"
 	"flowgate/internal/socketgrant"
 	"fmt"
-	"golang.org/x/sys/unix"
 	"log"
 	"os"
 	"os/exec"
@@ -508,32 +507,25 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 		m.finishWithExpiry(nil, true, context.Cause(ctx) == errEvaluationDeadline)
 		return
 	}
-	var activationGuard guardRecord
+	var activationGuard *guardInspection
 	if continuous {
 		if err := InstallGuard(m.dir, bootstrap...); err != nil {
 			m.finish(err, false)
 			return
 		}
 		var err error
-		activationGuard, err = guardMetadata(m.dir)
+		activationGuard, err = activationGuardState(m.dir)
 		if err != nil {
 			m.finish(err, false)
 			return
 		}
 	}
 	validateGuard := func() error {
-		yes, er := guardOwned(m.dir)
+		actual, er := activationGuardState(m.dir)
 		if er != nil {
 			return er
 		}
-		if !yes {
-			return fmt.Errorf("activation guard disappeared")
-		}
-		actual, er := guardMetadata(m.dir)
-		if er != nil {
-			return er
-		}
-		if actual != activationGuard {
+		if *actual != *activationGuard {
 			return fmt.Errorf("activation guard generation changed")
 		}
 		return nil
@@ -623,7 +615,7 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 				if er := validateGuard(); er != nil {
 					return er
 				}
-				if _, er = nft("delete", "table", "inet", GuardTable); er != nil {
+				if er = batch(fmt.Sprintf("delete table inet handle %d\n", activationGuard.handle)); er != nil {
 					return er
 				}
 			}
@@ -866,23 +858,7 @@ func auditInterception(dir string, record Record, expectedDigest string) (bool, 
 
 // Separate cleanup lock serializes activation, bounded audits and the watchdog.
 func evaluationLock(dir string, fn func() error) error {
-	fd, err := unix.Open(filepath.Join(dir, "cleanup.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) || time.Now().After(deadline) {
-			return fmt.Errorf("evaluation cleanup lock: %w", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	return fn()
+	return cleanupTransaction(dir, false, func(bool) error { return fn() })
 }
 func cleanupEmbedded(dir, token string) error {
 	_, err := completeEmbeddedCleanup(dir, token, false)

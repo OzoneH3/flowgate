@@ -166,3 +166,124 @@ func TestPartialGuardRetryAfterFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestGuardRecoverySelection(t *testing.T) {
+	for _, err := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, errors.Join(syscall.ENOSPC, syscall.EOPNOTSUPP)} {
+		if !guardStorageFailure(err) {
+			t.Fatalf("missed storage failure %v", err)
+		}
+	}
+	for _, err := range []error{syscall.EIO, syscall.EPERM, syscall.ELOOP, syscall.EWOULDBLOCK, errors.Join(syscall.ENOSPC, syscall.EIO)} {
+		if guardStorageFailure(err) {
+			t.Fatalf("unexpected store switch for %v", err)
+		}
+	}
+	if _, err := recoveryDirectory(t.TempDir(), true); err == nil {
+		t.Fatal("alternate state accepted outside installed scope")
+	}
+}
+
+// Opt in only in a disposable guest. The caller must isolate both mounts and
+// networking. Never reuse any installed ownership or firewall state.
+func TestRecoveryGuardInitialStorage(t *testing.T) {
+	parent := os.Getenv("FLOWGATE_PARENT_NETNS")
+	if os.Getenv("FLOWGATE_DISPOSABLE_GUARD_TEST") != "1" || os.Geteuid() != 0 || parent == "" || identity.NetNS() == parent {
+		t.Skip("disposable guest with private network and mounts required")
+	}
+	for _, ns := range []string{"mnt", "net"} {
+		a, err := os.Readlink("/proc/1/ns/" + ns)
+		b, err2 := os.Readlink("/proc/self/ns/" + ns)
+		if err != nil || err2 != nil || a == b {
+			t.Fatal("missing isolation", ns)
+		}
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""))
+	for _, path := range []string{"/run", "/var/lib"} {
+		must(unix.Mount("tmpfs", path, "tmpfs", 0, "mode=0755"))
+		defer unix.Unmount(path, unix.MNT_DETACH)
+	}
+	must(os.Mkdir(guardData, 0700))
+	must(unix.Mount("", "/run", "", unix.MS_REMOUNT|unix.MS_RDONLY, ""))
+	const dir = installedRuntime
+	results := make(chan error, 4)
+	for i := 0; i < cap(results); i++ {
+		go func() { results <- InstallGuard(dir) }()
+	}
+	for i := 0; i < cap(results); i++ {
+		must(<-results)
+	}
+	g, err := activationGuardState(dir)
+	must(err)
+	if g.record.BootID != identity.BootID() || g.record.Handle != g.handle {
+		t.Fatal("missing boot and generation proof")
+	}
+	source, err := recoveryDirectory(dir, false)
+	must(err)
+	for _, mutate := range []func(*guardRecord){
+		func(r *guardRecord) { r.BootID = "previous" },
+		func(r *guardRecord) { r.Handle++ },
+		func(r *guardRecord) { r.Digest = strings.Repeat("a", 64) },
+	} {
+		bad := g.record
+		mutate(&bad)
+		must(saveGuard(source, bad))
+		if InstallGuard(dir) == nil || RemoveGuard(dir) == nil {
+			t.Fatal("accepted invalid proof")
+		}
+		must(saveGuard(source, g.record))
+		got, err := activationGuardState(dir)
+		must(err)
+		if *got != *g {
+			t.Fatal("unverified guard was modified")
+		}
+	}
+	// The same interrupted-publication rule applies on the alternate store.
+	partial := g.record
+	partial.Handle, partial.Digest = 0, ""
+	must(saveGuard(source, partial))
+	_, err = nft("flush", "table", "inet", GuardTable)
+	must(err)
+	if _, err = activationGuardState(dir); err == nil {
+		t.Fatal("incomplete handover accepted")
+	}
+	must(InstallGuard(dir, policy.BootstrapInterface{Name: "new0", IPv4: true}))
+	rebuilt, err := activationGuardState(dir)
+	must(err)
+	if rebuilt.digest != g.digest || rebuilt.handle == g.handle {
+		t.Fatal("retry did not rebuild the original restrictions")
+	}
+	must(RemoveGuard(dir))
+	must(RemoveGuard(dir))
+	must(InstallGuard(dir))
+	before, err := activationGuardState(dir)
+	must(err)
+	must(unix.Mount("", "/run", "", unix.MS_REMOUNT, ""))
+	must(InstallGuard(dir))
+	after, err := activationGuardState(dir)
+	must(err)
+	if *before != *after {
+		t.Fatal("changed live proof after storage restoration")
+	}
+	must(RemoveGuard(dir))
+	must(InstallGuard(dir))
+	primary, err := activationGuardState(dir)
+	must(err)
+	if primary.record.BootID != "" || primary.record.Token == before.record.Token {
+		t.Fatal("failed to resume primary storage")
+	}
+	must(RemoveGuard(dir))
+	// Even a full copy of the retired alternate guard has a new kernel handle.
+	must(batch(guardRules("recovery:" + before.record.Token)))
+	if InstallGuard(dir) == nil || RemoveGuard(dir) == nil {
+		t.Fatal("adopted copied comment and rules")
+	}
+	if yes, err := phaseTablePresent(GuardTable); err != nil || !yes {
+		t.Fatal("replacement table removed", err)
+	}
+}
