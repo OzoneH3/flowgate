@@ -18,6 +18,36 @@ general application permissions, enable protection or grant general access
 to DNS, time servers, a LAN or the Internet. Applications reaching a local
 DNS stub remain subject to explicit same-host rules.
 
+## Boot and recovery
+
+With valid saved Incoming or Both protection, the [boot command](../cmd/flowgate/protection.go)
+limits its read-only lookup of saved DHCP scopes to two seconds and local
+interface discovery to one second. A failed lookup contributes no exceptions.
+The other source can still supply its own scopes. A device that appears late
+can miss DHCP until active protection takes over. If neither source succeeds,
+the guard still runs with no DHCP exceptions. An existing owned guard keeps
+its original scopes across retries.
+
+The temporary guard blocks new TCP and unestablished UDP in both directions
+apart from those exceptions. Existing connections may continue. After a
+verified handover, Incoming leaves outgoing traffic alone and Both applies
+policy in both directions. Monitoring skips guard installation.
+
+FlowGate leaves rollback of interrupted transactions to the daemon writer.
+Protected startup refuses a missing or invalid policy database. Preserve the
+database and its journal together. If the daemon cannot start, the API can
+be unreachable while the guard remains in place. A running service alone
+cannot confirm protection. Check the actual state, requested mode and cleanup
+result separately. Use the [standalone recovery instructions](STANDALONE-RELEASE.md)
+from a local console if needed. Explicit recovery to monitoring removes
+protection and does not repair corrupt policy.
+
+An unreadable or invalid mode file, failed kernel transaction, or inability
+to persist ownership can prevent protection. Check both service logs.
+The [runtime storage fallback](BACKEND-PHASE-9.md) needs writable storage,
+free inodes and usable extended attributes. Preserve those attributes and
+complete verified cleanup with a compatible build before downgrading.
+
 ## Optional service assistance
 
 The administrator [API](API.md#operations) can review upstream DNS and time
