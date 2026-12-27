@@ -172,7 +172,9 @@ func writeAPIResponse(c net.Conn, r *Response) error {
 		return err
 	}
 	// A failed write ends this exchange. Never retry a mutation to send its reply.
-	return json.NewEncoder(c).Encode(r)
+	// Encode once. Passing Response here would marshal the whole reply inside
+	// MarshalJSON and then parse it again in the outer encoder.
+	return json.NewEncoder(c).Encode(r.wireProjection())
 }
 
 func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {

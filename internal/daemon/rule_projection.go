@@ -25,6 +25,12 @@ func nativeShapingIdentity(rule policy.Rule) bool {
 }
 
 func (r Response) MarshalJSON() ([]byte, error) {
+	return json.Marshal(r.wireProjection())
+}
+
+// Keep the socket writer and callers of json.Marshal on the same projection.
+// The alias suppresses Response.MarshalJSON without suppressing nested encoders.
+func (r Response) wireProjection() any {
 	type plain Response
 	project := func(rule policy.Rule) projectedRule {
 		f := rule.Filter
@@ -43,9 +49,9 @@ func (r Response) MarshalJSON() ([]byte, error) {
 		v := project(*r.SavedRule)
 		saved = &v
 	}
-	return json.Marshal(struct {
+	return struct {
 		plain
 		Rules     []projectedRule `json:"rules,omitempty"`
 		SavedRule *projectedRule  `json:"saved_rule,omitempty"`
-	}{plain(r), rules, saved})
+	}{plain(r), rules, saved}
 }
