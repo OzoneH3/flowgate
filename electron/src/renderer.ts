@@ -1113,7 +1113,10 @@ if (promptID) {
     }
     $('activityView').hidden = next !== 'activity';
     $('requestsView').hidden = next !== 'requests';
-    if (next === 'activity') void graph?.update(selected, sequence + ':shown');
+    if (next === 'activity') {
+      ageConnectionStatus();
+      void graph?.update(selected, sequence + ':shown');
+    }
     $('activityTab').setAttribute('aria-selected', String(next === 'activity'));
     $('requestsTab').setAttribute('aria-selected', String(next === 'requests'));
   };
@@ -1737,7 +1740,10 @@ function renderTree() {
         cached.policyRevision = treePolicyRevision;
       }
       const status=cached.node.querySelector<HTMLElement>('.connection-status-slot');
-      if(status) {updateConnectionStatus(status,r);if(!r.inactive) cached.node.title=status.title;}
+      if (status) {
+        updateConnectionStatus(status, r);
+        if (!r.inactive && cached.node.title !== status.title) cached.node.title = status.title;
+      }
       ordered.push(cached.node);
       continue;
     }
@@ -4041,7 +4047,7 @@ if (!promptID) {
   window.addEventListener('flowgate-account-name', () => { if (state) buildTree(); });
 }
 window.flowgate.subscribe(consume);
-if (!promptID) window.setInterval(() => { if(state) refreshUpload(state); }, 400);
+if (!promptID) window.setInterval(() => { if (state && !document.hidden) refreshUpload(state); }, 400);
 window.flowgate.onClock((clock) => {
   const next = advanceClock(state, clock);
   if (next && next !== state) consume(next, 'clock');
@@ -4055,16 +4061,23 @@ void window.flowgate
 
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
+    if (!promptID) ageConnectionStatus();
     void window.flowgate.snapshot().then(consume);
     void graph?.update(selected, sequence + ':resume:' + performance.now());
   }
 });
 
-// Age status locally without replacing rows or starting API/ownership work.
-if (!promptID) window.setInterval(() => {
-  for(const tr of document.querySelectorAll<HTMLElement>('#rows tr')) {
-    const row=allRows(roots).find(r=>r.id===tr.dataset.id);
-    const slot=tr.querySelector<HTMLElement>('.connection-status-slot');
-    if(row&&slot) updateConnectionStatus(slot,row);
+// Only sampled UDP evidence ages between observations. Use the same row
+// bindings as the displayed tree, including after a sort or collapse.
+function ageConnectionStatus() {
+  if (document.hidden || tab !== 'activity') return;
+  for (const { row } of visible) {
+    if (!row.rows.some(r => r.socket.protocol === 'udp' && r.fast_path)) continue;
+    const tr = renderedRows.get(row.id)?.node;
+    const slot = tr?.querySelector<HTMLElement>('.connection-status-slot');
+    if (!tr || !slot) continue;
+    updateConnectionStatus(slot, row);
+    if (!row.inactive && tr.title !== slot.title) tr.title = slot.title;
   }
-},1000);
+}
+if (!promptID) window.setInterval(ageConnectionStatus, 1000);

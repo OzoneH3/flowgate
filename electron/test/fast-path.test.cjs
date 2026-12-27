@@ -87,3 +87,27 @@ test('partial last-verified provenance is not a new app identity or a fast-path 
  assert.equal(partial.runtimeApplication.display_source,'last-verified-partial-snapshot');
  const {appFastPathIndicator}=require('../dist/test/fast-path.cjs');assert.equal(appFastPathIndicator(partial.rows),undefined);
 });
+
+test('stable slots avoid DOM writes but age sampled UDP visuals and accessible labels', () => {
+  const { updateConnectionStatus } = require('../dist/test/status-slot.cjs');
+  const attributes = new Map();
+  let writes = 0;
+  const slot = new Proxy({
+    dataset: {},
+    getAttribute: name => attributes.get(name),
+    setAttribute(name, value) { writes++; attributes.set(name, value); },
+  }, { set(target, name, value) { writes++; target[name] = value; return true; } });
+  const sample = { state: 'in_use', sampled_at: new Date().toISOString(), reason: 'Fresh' };
+  const row = { kind: 'application', rows: [{ socket: { protocol: 'udp', remote: 'host:1' }, fast_path: sample }] };
+  updateConnectionStatus(slot, row);
+  assert.equal(slot.dataset.statusShape, 'in-use');
+  assert.match(attributes.get('aria-label'), /Fresh/);
+  writes = 0;
+  updateConnectionStatus(slot, row);
+  assert.equal(writes, 0);
+  sample.sampled_at = new Date(Date.now() - 5000).toISOString();
+  updateConnectionStatus(slot, row);
+  assert.equal(slot.dataset.statusShape, 'on');
+  assert.match(slot.title, /unknown/);
+  assert.match(attributes.get('aria-label'), /stale/);
+});

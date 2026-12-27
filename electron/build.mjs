@@ -38,6 +38,7 @@ await build({
     'src/endpoint-rules.ts',
     'src/connection-presentation.ts',
     'src/fast-path.ts',
+    'src/status-slot.ts',
     'src/automatic-prompts.ts',
     'src/prompt-state.ts',
     'src/decision-remember.ts',
