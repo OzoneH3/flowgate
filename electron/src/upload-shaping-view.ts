@@ -24,20 +24,22 @@ function adopt(v:UploadView,start:number) { if(v.generation===view.generation &&
   if (reportExpiry>performance.now()) expireTimer=window.setTimeout(paint, Math.ceil(reportExpiry-performance.now())+1);
   leaseDeadline=start+Math.max(0, v.snapshot?.coverage_valid_for_ms||0); }
 function coverageExpired() { return view.snapshot?.coverage_snapshot_expired || performance.now()>=leaseDeadline; }
-const targets=new WeakMap<HTMLElement,UploadTarget>();
-const buttonRows=new WeakMap<HTMLElement,{row:Row,state:ClientState,kind:LimitKind}>();
+// Keyed controls outlive their creating publication. Retain the row and
+// original target, never a separate complete socket census for each button.
+const buttonRows=new WeakMap<HTMLElement,{row:Row,target?:UploadTarget,kind:LimitKind}>();
 function paintAvailability(b:HTMLButtonElement) {
-  const item=buttonRows.get(b);if(!item)return;
-  const reason=shapingUnavailableReason(item.row,latestState||item.state,view,item.kind);
+  const item=buttonRows.get(b);if(!item || !latestState)return;
+  const description=item.target && paintButton(b,item.target);
+  const reason=shapingUnavailableReason(item.row,latestState,view,item.kind);
   const label=item.kind==='priority'?'Traffic priority':item.kind==='download'?'Download limit':'Upload limit';
   // Keep unavailable controls hoverable and focusable so their explanations are reachable.
-  b.setAttribute('aria-disabled',String(!!reason));
+  if (b.getAttribute('aria-disabled') !== String(!!reason)) b.setAttribute('aria-disabled',String(!!reason));
   b.classList.toggle('unavailable',!!reason);
-  b.setAttribute('aria-label',`${label} for ${item.row.label}`);
-  if(reason){
-    b.title=`${label} unavailable · ${reason}`;
-    b.setAttribute('aria-label',`${label} unavailable for ${item.row.label}: ${reason}`);
-  }
+  const title = reason ? `${label} unavailable · ${reason}` : description || '';
+  const name = reason ? `${label} unavailable for ${item.row.label}: ${reason}` : `${label} for ${item.row.label}`;
+  if (b.title !== title) b.title = title;
+  if (b.getAttribute('aria-label') !== name) b.setAttribute('aria-label',name);
+  if (description && b.getAttribute('aria-description') !== description) b.setAttribute('aria-description',description);
 }
 
 const text=<K extends keyof HTMLElementTagNameMap>(tag:K,value:string)=>{const e=document.createElement(tag);e.textContent=value;return e;};
@@ -82,9 +84,7 @@ function paintButton(b:HTMLButtonElement,t:UploadTarget) {
     b.classList.toggle('upload-configured',configured);b.dataset.uploadState=prioritySummary(view,t);
     const lines=schedulerDetails(view,t,performance.now()>=reportExpiry);
     b.dataset.enforcement=lines.some(l=>l.state==='Partial')?'Partial':'';
-    b.title='Traffic priority · '+(lines.map(l=>l.detail).join('\n')||prioritySummary(view,t))+wineNote(t);
-    b.setAttribute('aria-description',b.title);
-    return;
+    return 'Traffic priority · '+(lines.map(l=>l.detail).join('\n')||prioritySummary(view,t))+wineNote(t);
   }
   const direction=(b.dataset.limitDirection || 'upload') as LimitDirection, label=direction==='download'?'Download':'Upload';
   const configured=view.snapshot?.configured_caps.some(c=>c.uid===t.uid&&c.application===t.application && (scopeOf(t)==='all'||scopeOf(c)===scopeOf(t)) && capRate(c,direction)>0)===true;
@@ -94,8 +94,7 @@ function paintButton(b:HTMLButtonElement,t:UploadTarget) {
   const state=['Partial','Error','Unavailable','Applying','Unknown','Idle','Off','Active'].find(
     value=>lines.some(l=>l.state===value));
   b.dataset.enforcement=state || '';
-  b.title=`${label} limit · ${lines.map(l=>l.detail).join('\n') || b.dataset.uploadState}`+wineNote(t);
-  b.setAttribute('aria-description',b.title);
+  return `${label} limit · ${lines.map(l=>l.detail).join('\n') || b.dataset.uploadState}`+wineNote(t);
 }
 const inspectors=new WeakMap<HTMLElement,UploadTarget>();
 function describe(el:HTMLElement,t:UploadTarget) {
@@ -138,9 +137,8 @@ function paint() {
     document.getElementById('uploadControllerError')!.textContent =
       view.snapshot?.last_error || (!view.writable ? view.message : '');
   }
-  for(const b of document.querySelectorAll<HTMLButtonElement>('[data-upload-limit]')) {
-    const t=targets.get(b); if(t)paintButton(b,t);paintAvailability(b);
-  }
+  if (!document.getElementById('activityView')?.hidden)
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-upload-limit]')) paintAvailability(b);
 }
 export function limitGlyph(direction:LimitKind) {
   const span=text('span','');span.className='slot-icon '+(direction==='priority'?'family-priority':direction==='upload'?'family-ul-limit':'family-dl-limit');
@@ -154,9 +152,9 @@ export function limitGlyph(direction:LimitKind) {
 }
 export function refreshUpload(state:ClientState) {
   latestState=state;
-  paint();
   const key=JSON.stringify([state.control.generation,state.control.connected,state.control.permissions?.role,state.control.capabilities?.includes(UPLOAD_CAPABILITY),state.control.capabilities?.includes(DOWNLOAD_CAPABILITY),state.control.capabilities?.includes(PRIORITY_CAPABILITY),state.control.capabilities?.includes(ZONE_CAPABILITY)]);
-  if(key!==context){context=key;view={supported:false,writable:false,message:'Unsupported or awaiting current daemon status.'};paint();last=0;}
+  if(key!==context){context=key;view={supported:false,writable:false,message:'Unsupported or awaiting current daemon status.'};last=0;}
+  paint();
   if(!state.control.connected || !state.control.capabilities?.includes(UPLOAD_CAPABILITY) || state.control.permissions?.role!=='administrator' || flight || Date.now()-last<(view.snapshot?.enforcement ? (view.snapshot.enabled ? 320 : 650) : 1500))return;
   flight=true;last=Date.now();const start=context, sent=performance.now();
   void window.flowgate.uploadStatus().then(v=>{if(start===context){adopt(v,sent);paint();}}).catch(()=>{if(start===context){view={supported:true,writable:false,message:"Upload status unavailable"};paint();}}).finally(()=>{flight=false;});
@@ -175,13 +173,13 @@ function shapingButton(row:Row,state:ClientState,kind:LimitKind) {
   b.dataset.uploadLimit='';b.dataset.limitDirection=kind;
   b.setAttribute('aria-haspopup','dialog');b.setAttribute('aria-expanded','false');
   const dot=text('span','·');dot.className='slot-dot';b.append(dot,limitGlyph(kind));
-  buttonRows.set(b,{row,state,kind});
+  latestState ??= state;
   const target=uploadTarget(row,state);
-  if(target){targets.set(b,target);paintButton(b,target);}
+  buttonRows.set(b,{row,target,kind});
   paintAvailability(b);
   b.onclick=(event)=>{
     event.stopPropagation();
-    if(target && !shapingUnavailableReason(row,latestState||state,view,kind))
+    if(target && latestState && !shapingUnavailableReason(row,latestState,view,kind))
       void open(target,b,kind);
   };
   return b;

@@ -1115,6 +1115,7 @@ if (promptID) {
     if (next === 'activity') {
       if (treeDirty) renderTree();
       else ageConnectionStatus();
+      if (state) refreshUpload(state);
       void graph?.update(selected, sequence + ':shown');
     }
     $('activityTab').setAttribute('aria-selected', String(next === 'activity'));
