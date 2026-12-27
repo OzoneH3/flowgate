@@ -160,8 +160,8 @@ class StateFreshness(unittest.TestCase):
 
     def install(self, operation='install', manifest=None):
         return release['install'](
-            SimpleNamespace(operation=operation, desktop_config=None, import_preferences=None),
-            self.payload, manifest or {'release': NEW, 'files': {}}, {'files': {}},
+            SimpleNamespace(operation=operation, desktop_config=None, import_preferences=None, sha256='d' * 64),
+            self.payload, manifest or {'release': NEW, 'version': '0.1.0', 'files': {}}, {'files': {}},
         )
 
     def save_intent(self, mode):
@@ -217,8 +217,105 @@ class StateFreshness(unittest.TestCase):
         self.assertNotIn('traffic-start', self.operations)
         self.assertFalse((self.data / 'standalone-pending.json').exists())
 
+    def interrupt_first_install(self, entry='rescue'):
+        (self.data / 'standalone.json').unlink()
+        (self.base / 'current').unlink()
+        self.running = False
+        self.state['protection'].update(state='stopped', desired_mode='monitoring')
+        self.state['traffic_monitor'] = {'state': 'stopped'}
+        self.fresh = (self.host, None, None, 'monitoring', None, {}, 1000, '/home/test/.config', None)
+        self.tools = scope['TOOLS']
+        self.tools.mkdir()
+        self.target = self.base / 'releases' / NEW
+        self.receipt = self.data / 'release-receipts' / (NEW + '.json')
+        (self.base / 'gui' / NEW).mkdir(parents=True)
+        (self.data / 'rules.db').write_bytes(b'retained')
+        original = scope['atomic']
+
+        def interrupt(path, data, mode=0o600):
+            if path == self.tools / entry:
+                raise KeyboardInterrupt
+            original(path, data, mode)
+            path.chmod(mode)
+
+        scope.update(preflight=Mock(return_value=self.fresh), check_directory=Mock(),
+                     existing=lambda path: path.is_relative_to(self.root) and release['existing'](path),
+                     digest=lambda path: hashlib.sha256(path.read_bytes()).hexdigest())
+        with patch.dict(scope, atomic=interrupt), self.assertRaises(KeyboardInterrupt):
+            self.install()
+        self.assertEqual(self.pending.read_bytes(), self.receipt.read_bytes())
+        self.host_installer.assert_not_called()
+        return json.loads(self.pending.read_bytes())
+
+    def test_first_install_retry_keeps_intent_and_reuses_original_stamp(self):
+        record = self.interrupt_first_install()
+        for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, 'Retry install'):
+                self.recover()
+            self.assertFalse(self.target.exists())
+            self.assertFalse((self.tools / 'rescue').exists())
+            self.assertEqual(self.pending.read_bytes(), self.receipt.read_bytes())
+        self.install('preflight')
+        self.host_installer.side_effect = RuntimeError('preparation failed')
+        with self.assertRaisesRegex(RuntimeError, 'preparation failed'):
+            self.install()
+        self.assertEqual(self.pending.read_bytes(), self.receipt.read_bytes())
+        self.host_installer.side_effect = self.install_backend
+        self.install()
+        self.assertEqual(self.host_installer.call_args.args[2], record['stamp'])
+        self.assertEqual(json.loads((self.data / 'standalone.json').read_bytes()), {**record, 'phase': 'complete'})
+        self.assertFalse(self.pending.exists())
+        self.assertEqual((self.data / 'rules.db').read_bytes(), b'retained')
+        self.assertNotIn('protection-start', self.operations)
+
+    def test_first_install_retry_after_legacy_manifest_lookup(self):
+        record = self.interrupt_first_install('rescue-release.py')
+        record.pop('archive_sha256')
+        for path in (self.pending, self.receipt):
+            path.write_text(json.dumps(record))
+        self.target.mkdir()
+        self.install('preflight')
+        self.assertTrue(self.target.exists())
+        self.install()
+        self.assertEqual(self.host_installer.call_args.args[2], record['stamp'])
+        self.assertFalse(self.pending.exists())
+
+    def test_first_install_retry_refuses_ambiguous_evidence(self):
+        record = self.interrupt_first_install()
+        original = self.pending.read_bytes()
+        for change in ({'archive_sha256': 'e' * 64}, {'previous': OLD}, {'uid': 1001},
+                       {'desktop_config': '/other'}, {'files': {'extra': 'a' * 64}},
+                       {'phase': 'snapshotting'}, {'stamp': '../elsewhere'}):
+            with self.subTest(change=change):
+                for path in (self.pending, self.receipt):
+                    path.write_text(json.dumps({**record, **change}))
+                with self.assertRaises(RuntimeError):
+                    self.install()
+                self.assertEqual(json.loads(self.pending.read_bytes()), {**record, **change})
+        self.pending.write_bytes(original)
+        with self.assertRaises(RuntimeError):
+            self.install()
+        self.receipt.write_bytes(original)
+        backup = release['recovery_backup'](record)
+        backup.mkdir(parents=True)
+        self.target.mkdir()
+        for path in (backup / 'rollback-files.json', self.target / 'foreign',
+                     self.tools / 'rescue', self.tools / 'rescue-release.py',
+                     self.base / 'rescue' / NEW / 'flowgate'):
+            with self.subTest(path=path):
+                path.write_bytes(b'changed')
+                with self.assertRaises(RuntimeError):
+                    self.install()
+                self.assertEqual(path.read_bytes(), b'changed')
+                self.assertEqual(self.pending.read_bytes(), original)
+                self.assertTrue(backup.exists())
+                self.assertTrue(self.target.exists())
+                path.unlink()
+        self.host_installer.assert_not_called()
+        self.cleaned.assert_not_called()
+
     def test_update_verified_current_skips_activation(self):
-        identity = {'release': OLD, 'version': '0.1.0', 'source': 'a' * 40}
+        identity = {'release': OLD, 'version': '0.1.0', 'source': 'a' * 40, 'files': self.old_manifest['files']}
         self.old_manifest.update(identity)
         gui = self.base / 'gui' / OLD
         gui.mkdir(parents=True)

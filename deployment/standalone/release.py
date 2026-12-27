@@ -773,12 +773,16 @@ def immutable_tree(source, target, expected):
     for path in target.rglob('*'):
         if path.is_symlink():
             raise RuntimeError(f'Unexpected symlink in {target}')
-        if path.is_file():
+        if path.is_dir():
+            check_directory(path, path.lstat())
+        elif path.is_file():
             relative = path.relative_to(target).as_posix()
             entry = expected.get(relative)
             if not entry or digest(secure_file(path)) != entry['sha256'] or stat.S_IMODE(path.stat().st_mode) != entry['mode']:
                 raise RuntimeError(f'Immutable payload differs: {path}')
             paths.add(relative)
+        else:
+            raise RuntimeError(f'Unexpected object in immutable payload: {path}')
     if paths != set(expected):
         raise RuntimeError(f'Incomplete payload: {target}')
 
@@ -789,14 +793,97 @@ def shaping_restart_notice(settings):
     return 'Shaping will pause during the restart. Saved limits and priorities will be verified on startup.'
 
 
+FIRST_INSTALL_RETRY = (
+    'First installation interrupted during preparation. Retry install with the original '
+    'verified archive, administrator and desktop config. Preserve both receipts and all files '
+    'if verification fails.'
+)
+
+
+def verify_first_install(api, pending, record, archive_hash, backend):
+    """Only resume before the first snapshot, with the original transaction intact."""
+    release = record['release']
+    receipt = DATA / 'release-receipts' / (release + '.json')
+    rescue = BASE / 'rescue' / release
+    target = BASE / 'releases' / release
+    for path in (DATA.parent, DATA, receipt.parent, BASE / 'releases', BASE / 'rescue', rescue,
+                 BASE / 'gui', BASE / 'gui' / release, TOOLS.parent, TOOLS):
+        check_directory(path, path.lstat())
+    if DATA.stat().st_mode & 0o077:
+        raise RuntimeError('FlowGate state directory is not private')
+    journal = read_record(pending)
+    if not isinstance(journal, dict) or not isinstance(journal.get('stamp'), str):
+        raise RuntimeError('Invalid first-install journal. Preserve the installation for inspection.')
+    record['stamp'] = journal['stamp']
+    # Older receipts pinned all payload files but did not record the archive digest.
+    if 'archive_sha256' in journal:
+        record['archive_sha256'] = archive_hash
+    backup = recovery_backup(record)
+    if (json.dumps(journal, sort_keys=True) != json.dumps(record, sort_keys=True) or
+            pending.read_bytes() != secure_file(receipt).read_bytes()):
+        raise RuntimeError('First-install receipts or package identity differ. ' + FIRST_INSTALL_RETRY)
+    for path in (BASE / 'current', BASE / '.current-new', DATA / 'standalone.json', Path(api['DROPIN']),
+                 *(Path(p) for p in api['TOOLS'].values()),
+                 *(Path('/etc/systemd/system') / name for name in UNITS)):
+        if existing(path):
+            raise RuntimeError(f'Cannot verify an unpublished first installation. Inspect {path}')
+    # Older recover created an empty directory when looking for a manifest.
+    # install_locked may also have published the complete immutable backend
+    # and allocated an empty backup before the snapshotting transition.
+    empty = []
+    if existing(backup.parent):
+        check_directory(backup.parent, backup.parent.lstat())
+    for path in (target, backup):
+        if not existing(path):
+            continue
+        check_directory(path, path.lstat())
+        if not any(path.iterdir()):
+            empty.append(path)
+            continue
+        if (path == backup or {p.name for p in path.iterdir()} != {*backend['files'], 'manifest.json'}
+                or read_record(path / 'manifest.json') != backend):
+            raise RuntimeError(f'Unexpected installation contents. Preserve and inspect {path}')
+        for name, checksum in backend['files'].items():
+            item = secure_file(path / name)
+            mode = 0o755 if name in backend['executables'] else 0o644
+            if digest(item) != checksum or stat.S_IMODE(item.stat().st_mode) != mode:
+                raise RuntimeError(f'Backend artifact differs. Inspect {item}')
+    if {p.name for p in rescue.iterdir()} != set(record['rescue']):
+        raise RuntimeError(f'Incomplete or unexpected rescue inventory. Inspect {rescue}')
+    for name, expected in record['rescue'].items():
+        path = secure_file(rescue / name)
+        if digest(path) != expected or stat.S_IMODE(path.stat().st_mode) != 0o755:
+            raise RuntimeError(f'Rescue artifact differs. Inspect {path}')
+    for name, expected in (('rescue', RESCUE_ENTRY), ('rescue-release.py', (rescue / 'release.py').read_bytes())):
+        path = TOOLS / name
+        if existing(path) and secure_file(path).read_bytes() != expected:
+            raise RuntimeError(f'Edited rescue file preserved. Inspect {path}')
+    return empty
+
+
 def install(options, payload, manifest, backend):
     api = module(payload / 'backend/install-monitoring.py')
-    if (DATA / 'standalone-pending.json').exists():
+    pending = DATA / 'standalone-pending.json'
+    retry = existing(pending)
+    if retry and (options.operation == 'update' or existing(DATA / 'standalone.json') or existing(BASE / 'current')):
         raise RuntimeError('An interrupted update requires local recovery')
     host, old, before, selected, collector, config, uid, xdg, settings = preflight(
         api, payload / 'backend', backend, options.desktop_config,
         updating=options.operation in ('update', 'preflight'),
     )
+    release = manifest['release']
+    gui_files = {name[4:]: entry for name, entry in manifest['files'].items() if name.startswith('gui/')}
+    gui_payload = BASE / 'gui' / release
+    record = {
+        'release': release, 'previous': old[0].name if old else None,
+        'rescue': {name: digest(payload / 'backend' / name) for name in ('flowgate', 'release.py', 'install-monitoring.py')},
+        'files': backend['files'], 'gui': gui_files, 'uid': uid, 'desktop_config': xdg,
+        'previous_mode': selected, 'phase': 'preparing',
+        'previous_unit_hashes': {name: old[1]['files'][name] for name in UNITS} if old else {},
+    }
+    if retry:
+        empty = verify_first_install(api, pending, record, options.sha256, backend)
+        immutable_tree(gui_payload, gui_payload, gui_files)
     parser = electron_profile_parser()
     if parser is not None:
         electron_profile_exists()
@@ -827,13 +914,11 @@ def install(options, payload, manifest, backend):
             print(f"Already up to date at {manifest['release']}. Current protection: {selected}.")
             return 10  # make update consumes this status to skip the desktop reload.
         raise RuntimeError('This exact release is already installed')
-    release = manifest['release']
     secure_directory(BASE / 'releases')
     for path in api['TOOLS'].values():
         secure_directory(Path(path).parent)
-    gui_files = {name[4:]: entry for name, entry in manifest['files'].items() if name.startswith('gui/')}
-    gui_payload = BASE / 'gui' / release
-    immutable_tree(payload / 'gui', gui_payload, gui_files)
+    if not retry:
+        immutable_tree(payload / 'gui', gui_payload, gui_files)
     desktop(uid, xdg, gui_payload / 'flowgate-ui', '--check-autostart', options.import_preferences)
     # The attachment covers only Electron under the immutable versioned GUI
     # tree. Keeping it across a release switch also covers a verified rollback.
@@ -850,23 +935,23 @@ def install(options, payload, manifest, backend):
         else:
             atomic(dest, src.read_bytes(), 0o755)
 
-    stamp = time.strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8]
-    record = {
-        'release': release, 'previous': old[0].name if old else None, 'stamp': stamp,
-        'rescue': {name: digest(rescue / name) for name in ('flowgate', 'release.py', 'install-monitoring.py')},
-        'files': backend['files'], 'gui': gui_files, 'uid': uid, 'desktop_config': xdg,
-        'previous_mode': selected, 'phase': 'preparing',
-        'previous_unit_hashes': {name: old[1]['files'][name] for name in UNITS} if old else {},
-    }
     if DATA.is_symlink():
         raise RuntimeError('Unsafe state directory')
     secure_directory(DATA.parent)
     DATA.mkdir(mode=0o700, exist_ok=True)
     if DATA.stat().st_uid != 0 or DATA.stat().st_mode & 0o077:
         raise RuntimeError('FlowGate state directory is not private')
-    pending = DATA / 'standalone-pending.json'
-    write_record(DATA / 'release-receipts' / (release + '.json'), record)
-    write_record(pending, record)
+    if retry:
+        for path in empty:
+            path.rmdir()  # Atomic refusal if no longer empty. Never remove contents.
+            fsync_dir(path.parent)
+        print(f"Resuming verified first installation {release} ({record['stamp']}).")
+    else:
+        record['stamp'] = time.strftime('%Y%m%dT%H%M%S') + '-' + uuid.uuid4().hex[:8]
+        if not old:
+            record['archive_sha256'] = options.sha256
+        write_record(DATA / 'release-receipts' / (release + '.json'), record)
+        write_record(pending, record)
     # Keep a fixed rescue entry point even during the first install or a power loss.
     atomic(TOOLS / 'rescue', RESCUE_ENTRY, 0o755)
     atomic(TOOLS / 'rescue-release.py', (rescue / 'release.py').read_bytes(), 0o755)
@@ -1199,7 +1284,8 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
                         else:
                             print(f'FlowGate protection is now active in {mode} mode. '
                                   'Review the current profile under Continuous protection.')
-                clear_pending(pending)
+                if before is not None:
+                    clear_pending(pending)
             raise
 
 
@@ -1469,6 +1555,8 @@ def recover_unchanged(api, host, previous):
 
 
 def recover(options, api, host, record, pending):
+    if pending and record.get('previous') is None and record.get('phase') == 'preparing':
+        raise RuntimeError(FIRST_INSTALL_RETRY)
     if options.rollback:
         if pending:
             raise RuntimeError('An installation is incomplete. Run recover without --rollback for failed-install recovery.')
@@ -1643,7 +1731,7 @@ def main():
                 payload, manifest, backend = unpack(options.bundle, options.sha256, Path(directory))
                 return install(options, payload, manifest, backend)
         pending = DATA / 'standalone-pending.json'
-        receipt = pending if pending.exists() else DATA / 'standalone.json'
+        receipt = pending if existing(pending) else DATA / 'standalone.json'
         if not existing(receipt) and options.operation == 'uninstall':
             remove_electron_profile()
             print('No standalone installation is registered')
