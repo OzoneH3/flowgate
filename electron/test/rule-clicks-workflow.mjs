@@ -1,11 +1,23 @@
-// Labelled synthetic process-policy presentation only. Not enforcement evidence.
+// Opt in on a disposable Wayland desktop with the locked Electron and Playwright
+// dependencies installed. From electron/ run npm run build, then
+// node test/rule-clicks-workflow.mjs. Use an isolated checkout and profile.
+// The real Electron client talks only to these synthetic local Unix sockets.
+// This exercises UI and controller requests. It does not establish enforcement.
+import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { _electron } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import assert from 'node:assert/strict';
-const root = path.resolve(import.meta.dirname, '../..'),
-  run = fs.mkdtempSync(path.join(root, '.workspace/panes-synthetic-'));
+const electron = fs.realpathSync(createRequire(import.meta.url)('electron'));
+const digest = createHash('sha256').update(fs.readFileSync(electron)).digest('hex');
+if (process.env.FLOWGATE_RULE_ELECTRON_SHA256)
+  assert.equal(digest, process.env.FLOWGATE_RULE_ELECTRON_SHA256, 'Unexpected Electron runtime');
+const root = path.resolve(import.meta.dirname, '../..');
+for (const dir of ['.workspace/tmp', 'build/desktop-session'])
+  fs.mkdirSync(path.join(root, dir), { mode: 0o700, recursive: true });
+const run = fs.mkdtempSync(path.join(root, '.workspace/panes-synthetic-'));
 const prefs = path.join(root, 'build/desktop-session/electron-preferences.json'),
   old = fs.existsSync(prefs) ? fs.readFileSync(prefs) : undefined;
 const application = {
@@ -242,6 +254,72 @@ function view() {
     })),
   };
 }
+// Synthetic controller only. A preview cannot authorize a different request.
+// No write is accepted unless the next UI action explicitly expects it.
+let allowEdits = true,
+  deleteSupported = true,
+  expectedWrite,
+  latestPreview;
+const unrelated = [appRule, processRule, scopedRule];
+const unchanged = structuredClone(unrelated);
+const writes = [];
+const saved = () => [...unrelated, ...stoppedRules];
+const versionOf = ({ id, version }) => ({ id, version });
+const logRule = (step, data) =>
+  fs.appendFileSync(path.join(run, 'rule-actions.jsonl'), JSON.stringify({ step, data }) + '\n');
+
+function controller(req, result) {
+  assert.equal(allowEdits, true);
+  assert.equal(req.generation, 'g');
+  const current = stoppedRules.find((r) => r.id === req.id);
+  if (req.operation === 'rule-preview') {
+    latestPreview = req;
+    const source = current || stoppedRules.find((r) => r.id === req.basis_rule_id);
+    assert.ok(source);
+    if (current) assert.equal(req.expected_version, current.version);
+    for (const key of ['application', 'revision', 'uid'])
+      assert.equal(req.rule.filter[key], source.filter[key]);
+    result.saved_rule = {
+      ...req.rule,
+      id: current?.id || 'preview-only',
+      version: (current?.version || 0) + 1,
+    };
+    result.scope_preview = 'SYNTHETIC review of ' + source.id;
+    logRule('preview', req);
+    return;
+  }
+  logRule('write', req);
+  assert.ok(expectedWrite, 'unrequested controller mutation: ' + JSON.stringify(req));
+  const { request, reject } = expectedWrite;
+  expectedWrite = undefined;
+  assert.deepEqual(req, request);
+  writes.push(req);
+  if (reject) {
+    if (reject === 'version_conflict') assert.notEqual(req.expected_version, current.version);
+    result.error_code = reject;
+    result.error = 'SYNTHETIC ' + reject;
+  } else if (req.operation === 'rule-save') {
+    result.saved_rule = {
+      ...req.rule,
+      id: current?.id || 'created-rule',
+      version: (current?.version || 0) + 1,
+      created: current?.created || new Date().toISOString(),
+    };
+    if (current) stoppedRules[stoppedRules.indexOf(current)] = result.saved_rule;
+    else stoppedRules.push(result.saved_rule);
+  } else if (req.operation === 'rule-delete') {
+    assert.equal(current.version, req.expected_version);
+    result.deleted_rule = versionOf(current);
+    stoppedRules.splice(stoppedRules.indexOf(current), 1);
+  } else {
+    assert.equal(req.operation, 'application-rule-delete');
+    result.deleted_rules = stoppedRules.map(versionOf);
+    stoppedRules.length = 0;
+  }
+  assert.deepEqual(unrelated, unchanged);
+  logRule('after', { error: result.error_code, inventory: saved().map(versionOf) });
+}
+
 const handler = (monitor) => (s) =>
   s.once('data', (raw) => {
     if (disconnected) {
@@ -260,18 +338,19 @@ const handler = (monitor) => (s) =>
           'policy-explanations-v1',
           'process-instance-rules-v1',
           'observed-rule-create-v1',
-          'conditional-rule-delete-v1',
+          'stored-ask-v1',
+          ...(deleteSupported ? ['conditional-rule-delete-v1', 'application-rule-delete-v1'] : []),
           'rule-from-basis-v1',
         ],
         permissions: {
           role: 'administrator',
           observation_scope: 'machine',
           policy_scope: 'machine',
-          can_manage_rules: true,
+          can_manage_rules: allowEdits,
           can_decide: false,
         },
         events: [],
-        rules: [appRule, processRule, scopedRule, ...stoppedRules],
+        rules: saved(),
         rule_states: {
           'application-rule': {
             target_scope: 'application',
@@ -289,7 +368,16 @@ const handler = (monitor) => (s) =>
       };
     if (monitor && result.activity) observedSnapshot = result.activity;
     if (req.operation === 'policy-view') result.policy_view = view();
-    else if (req.operation !== 'list') mutations++;
+    else if (req.operation !== 'list') {
+      if (
+        monitor ||
+        !['rule-preview', 'rule-save', 'rule-delete', 'application-rule-delete'].includes(
+          req.operation,
+        )
+      )
+        mutations++;
+      else controller(req, result);
+    }
     s.end(JSON.stringify(result) + '\n');
   });
 const server = net.createServer(handler(false)),
@@ -305,9 +393,260 @@ const wait = async (fn) => {
   }
   throw Error('Timeout ' + fn);
 };
+async function exerciseRuleChanges(page, stopped, shot) {
+  const panel = page.locator('#infoRules');
+  const card = (id) => panel.locator('[data-rule-id="' + id + '"]');
+  const dialog = page.locator('#confirmation');
+  const editor = page.locator('#ruleEditor');
+  const read = () => page.evaluate(async () => (await window.flowgate.snapshot()).control);
+  const hasText = (selector, pattern) =>
+    wait(async () => pattern.test(await page.locator(selector).innerText()));
+  const synced = async () => {
+    const revisions = (rules) =>
+      JSON.stringify(rules.map(versionOf).sort((a, b) => a.id.localeCompare(b.id)));
+    await wait(async () => revisions((await read()).rules) === revisions(saved()));
+    assert.deepEqual(unrelated, unchanged);
+  };
+  const submit = async (button, request, reject) => {
+    const before = writes.length;
+    const prior = structuredClone(saved());
+    expectedWrite = { request: { version: 1, generation: 'g', ...request }, reject };
+    await page.locator(button).click();
+    await wait(() => writes.length === before + 1);
+    if (reject) assert.deepEqual(saved(), prior);
+    else await synced();
+  };
+  const selectApp = async () => {
+    await stopped.locator('.name').click();
+    await hasText('#selectedName', /stopped-fixture/);
+    const list = panel.locator('.rule-details');
+    await list.waitFor();
+    if (!(await list.evaluate((d) => d.open))) await list.locator('summary').click();
+  };
+  const preview = async (source, action, port, disabled = false) => {
+    const creating = !source;
+    const id = source?.id || '';
+    await wait(
+      async () =>
+        latestPreview?.id === id &&
+        latestPreview.expected_version === source?.version &&
+        latestPreview.rule.action === action &&
+        latestPreview.rule.filter.remote_port === port &&
+        latestPreview.rule.disabled === disabled &&
+        (await page.locator('#saveRule').isEnabled()),
+    );
+    assert.match(await page.locator('#editorApplication').innerText(), /stopped-fixture.*incoming/);
+    const scope = await page.locator('#scopeSummary').innerText();
+    assert.match(scope, /Application · all instances/);
+    assert.match(scope, new RegExp(action + ' incoming TCP connections', 'i'));
+    assert.match(scope, new RegExp('any remote address · any local port · remote port ' + port));
+    assert.equal(scope.includes('saved disabled'), disabled);
+    const { rule: candidate, ...header } = latestPreview;
+    assert.deepEqual(header, {
+      version: 1,
+      generation: 'g',
+      operation: 'rule-preview',
+      id,
+      event_id: '',
+      ...(creating ? { basis_rule_id: 'stopped-in-a' } : { expected_version: source.version }),
+    });
+    assert.deepEqual(candidate.filter, {
+      application: 'saved-fixture',
+      revision: 'r',
+      uid: 1000,
+      direction: 'incoming',
+      protocol: 'tcp',
+      remote_address: '*',
+      remote: '',
+      local_port: 0,
+      remote_port: port,
+    });
+    assert.equal(candidate.created, source?.created ?? '0001-01-01T00:00:00Z');
+    assert.equal(candidate.id, id);
+    assert.equal(candidate.version, source?.version ?? 0);
+    assert.equal(candidate.schema, 2);
+    assert.equal(candidate.priority, 100);
+    assert.equal(candidate.executable, '/synthetic/stopped-fixture');
+    assert.equal(candidate.expires, '0001-01-01T00:00:00Z');
+    assert.ok(!candidate.share_with_root);
+    return { ...latestPreview, operation: 'rule-save' };
+  };
+  const save = async (request, reject) => {
+    await submit('#saveRule', request, reject);
+    if (reject) {
+      await hasText('#editorFeedback', new RegExp(reject));
+      assert.ok(await page.locator('#saveRule').isDisabled());
+      return;
+    }
+    await editor.waitFor({ state: 'hidden' });
+    const updated = stoppedRules.find((r) => r.id === (request.id || 'created-rule'));
+    await wait(async () =>
+      (await card(updated.id).locator('.activity-rule-expiry').getAttribute('title')).includes(
+        updated.id + ' · version ' + updated.version,
+      ),
+    );
+    assert.match(await card(updated.id).innerText(), new RegExp(updated.action, 'i'));
+    assert.equal(
+      await card(updated.id).locator('.rule-enabled-state').innerText(),
+      updated.disabled ? 'Disabled' : 'Enabled (stored)',
+    );
+    return updated;
+  };
+  const open = async (r) => {
+    await card(r.id).getByRole('button', { name: 'Advanced…' }).click();
+    await editor.waitFor();
+    assert.equal(await page.locator('#editRemote').inputValue(), String(r.filter.remote_port));
+    assert.equal(await page.locator('#editAction').inputValue(), r.action);
+  };
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await selectApp();
+  assert.match(await card('stopped-in-a').innerText(), /remote port 443\b/);
+  assert.equal(await card('application-rule').count(), 0);
+  await shot('07-stopped-details');
+
+  // Change revision behind a reviewed draft. Its first Save must still name
+  // the old version. Reload is explicit and keeps the entered Block.
+  const source = stoppedRules[0];
+  await open(source);
+  await preview(source, 'allow', 443);
+  await page.selectOption('#editAction', 'block');
+  const stale = await preview(source, 'block', 443);
+  assert.match(await page.locator('#scopeSummary').innerText(), /disconnect verified TCP/);
+  stoppedRules[0] = { ...source, version: 2, priority: 99 };
+  await synced();
+  await save(stale, 'version_conflict');
+  await shot('08-stale-review');
+  await page.locator('#reloadRule').click();
+  const updated = await save(await preview(stoppedRules[0], 'block', 443));
+  assert.equal(updated.version, 3);
+
+  // Create from the selected saved application. Edit only that new rule.
+  await panel.getByRole('button', { name: 'Add rule' }).click();
+  await editor.waitFor();
+  await page.selectOption('#editProtocol', 'tcp');
+  await page.selectOption('#editAction', 'ask');
+  await page.locator('#anyRemote').uncheck();
+  await page.fill('#editRemote', '9443');
+  const added = await save(await preview(undefined, 'ask', 9443));
+  assert.equal(added.id, 'created-rule');
+  await open(added);
+  await page.locator('#editEnabled').uncheck();
+  const off = await save(await preview(added, 'ask', 9443, true));
+  await open(off);
+  await page.locator('#editEnabled').check();
+  await page.selectOption('#editAction', 'allow');
+  const enabled = await save(await preview(off, 'allow', 9443));
+  await shot('09-confirmed-edits');
+  const remove = async () => {
+    await card(enabled.id).getByRole('button', { name: 'Delete…' }).click();
+    await dialog.waitFor();
+    assert.equal(await page.locator('#confirmTitle').innerText(), 'Delete rule');
+    const text = await page.locator('#confirmText').innerText();
+    assert.match(text, /stopped-fixture.*incoming tcp.*9443/);
+    assert.ok(
+      text.includes('Rule ' + enabled.id + ', version ' + enabled.version + ', generation g'),
+    );
+  };
+  const cancel = async () => {
+    const before = writes.length;
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    await synced();
+    assert.equal(writes.length, before);
+    logRule('cancelled', { writes: before });
+  };
+  await remove();
+  await shot('10-delete-cancel');
+  await cancel();
+  const deletion = { operation: 'rule-delete', id: enabled.id, expected_version: enabled.version };
+  await remove();
+  await submit('#confirmYes', deletion, 'forbidden');
+  await hasText('#feedback', /SYNTHETIC forbidden/);
+  await remove();
+  const displayed = await page.locator('#confirmText').innerText();
+  // Native modal dialogs prevent pointer selection underneath them. Deliver a
+  // concurrent selection through the same presentation channel as Activity.
+  const next = await page.locator('#rows tr[data-id^="app:synthetic"]').getAttribute('data-id');
+  await page.evaluate(
+    (selection) => window.flowgate.paneUpdate({ selection, generation: 'g' }),
+    next,
+  );
+  await wait(
+    async () =>
+      (await page.locator('#rows tr[aria-selected=true]').getAttribute('data-id')) === next,
+  );
+  assert.equal(await page.locator('#confirmText').innerText(), displayed);
+  logRule('selection-changed', { next, displayed });
+  await submit('#confirmYes', deletion);
+  await hasText('#feedback', /matching conditional acknowledgement/);
+  await selectApp();
+  assert.equal(await card(enabled.id).count(), 0);
+
+  const all = panel.getByRole('button', { name: 'Delete all app rules…' });
+  await all.click();
+  await hasText('#confirmText', /Delete 3 saved application rules for .*stopped-fixture/);
+  await shot('11-delete-application');
+  await cancel();
+  // A bulk delete cannot quietly switch to a newer rule revision. The main
+  // process detects the changed review before any request reaches the daemon.
+  await all.click();
+  await dialog.waitFor();
+  stoppedRules[1] = { ...stoppedRules[1], version: 2, priority: 98 };
+  await synced();
+  await page.locator('#confirmYes').click();
+  await hasText('#feedback', /Rules or controller changed/);
+  assert.equal(writes.length, 7);
+  assert.equal(stoppedRules.length, 3);
+  logRule('stale-batch-refused', stoppedRules.map(versionOf));
+  deleteSupported = false;
+  await wait(async () => !(await read()).capabilities.includes('conditional-rule-delete-v1'));
+  await wait(() => all.isDisabled());
+  assert.ok(await card('stopped-in-a').getByRole('button', { name: 'Delete…' }).isDisabled());
+  logRule('delete-capability-absent', { writes: writes.length });
+  deleteSupported = true;
+  await wait(() => all.isEnabled());
+  await all.click();
+  await dialog.waitFor();
+  // Revoking editing authority while review is open closes it without dispatch.
+  allowEdits = false;
+  await dialog.waitFor({ state: 'hidden' });
+  await hasText('#feedback', /No rules deleted/);
+  await wait(() => panel.getByRole('button', { name: 'Add rule' }).isDisabled());
+  assert.equal(await panel.locator('.activity-rule-actions').count(), 0);
+  assert.equal(await all.count(), 0);
+  logRule('edit-authority-revoked', { writes: writes.length });
+  await shot('12-read-only');
+  allowEdits = true;
+  await wait(() => all.isEnabled());
+  await all.click();
+  await dialog.waitFor();
+  assert.equal(await page.locator('#confirmYes').innerText(), 'Delete all');
+  await submit('#confirmYes', {
+    operation: 'application-rule-delete',
+    application_rule_delete: {
+      application: 'saved-fixture',
+      uid: 1000,
+      rules: [
+        versionOf(updated),
+        { id: 'stopped-in-b', version: 2 },
+        { id: 'stopped-out', version: 1 },
+      ],
+    },
+  });
+  await hasText('#feedback', /Deleted 3 saved application rules/);
+  await stopped.waitFor({ state: 'detached' });
+  assert.equal(writes.length, 8);
+  assert.deepEqual(saved(), unchanged);
+  await page.locator('#rows tr[data-id^="app:synthetic"] .name').click();
+  assert.equal(await card('application-rule').count(), 1);
+  assert.equal(await card('stopped-in-a').count(), 0);
+  await shot('13-other-app-preserved');
+}
+
 try {
   fs.writeFileSync(prefs, '{}');
   app = await _electron.launch({
+    executablePath: electron,
     chromiumSandbox: true,
     args: [
       '--ozone-platform=wayland',
@@ -324,8 +663,14 @@ try {
       TMPDIR: path.join(root, '.workspace/tmp'),
     },
   });
-  await wait(() => app.windows().some(w => w.url() === 'flowgate://app/index.html'));
-  const page = app.windows().find(w => w.url() === 'flowgate://app/index.html');
+  const actual = await app.evaluate(() => ({
+    path: process.execPath,
+    version: process.versions.electron,
+  }));
+  assert.equal(fs.realpathSync(actual.path), electron);
+  console.log('Electron', JSON.stringify({ ...actual, sha256: digest }));
+  await wait(() => app.windows().some((w) => w.url() === 'flowgate://app/index.html'));
+  const page = app.windows().find((w) => w.url() === 'flowgate://app/index.html');
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   const shot = (name, p = page) => p.screenshot({ path: path.join(run, name + '.png') });
@@ -405,8 +750,9 @@ try {
   await page.locator('[data-undock=info]').click();
 
   const pane = async (kind) => {
-    await wait(async () => app.windows().some((p) => p.url().includes('pane=' + kind)));
-    const p = app.windows().find((p) => p.url().includes('pane=' + kind));
+    const url = 'flowgate://app/pane.html?pane=' + kind;
+    await wait(async () => app.windows().some((p) => p.url() === url));
+    const p = app.windows().find((p) => p.url() === url);
     await p.locator('#paneUnits').waitFor();
     return p;
   };
@@ -416,8 +762,12 @@ try {
   await wait(async () => /stopped-fixture/.test(await info.locator('#selectedName').innerText()));
   const detachedDrafts = await info.evaluate(async () => {
     const selected = await window.flowgate.ruleDraft({ id: 'stopped-in-a' });
-    const basis = await window.flowgate.ruleDraft({ basis: { rule: 'stopped-out', direction: 'incoming' } });
-    const foreign = await window.flowgate.ruleDraft({ id: 'application-rule' }).catch(error => String(error));
+    const basis = await window.flowgate.ruleDraft({
+      basis: { rule: 'stopped-out', direction: 'incoming' },
+    });
+    const foreign = await window.flowgate
+      .ruleDraft({ id: 'application-rule' })
+      .catch((error) => String(error));
     return { id: selected.rule.id, filter: basis.rule.filter, foreign };
   });
   assert.equal(detachedDrafts.id, 'stopped-in-a');
@@ -429,7 +779,70 @@ try {
   await page.locator('[data-undock=chart]').click();
   const chart = await pane('chart');
   chart.on('pageerror', (e) => errors.push(String(e)));
-  assert.equal(app.windows().length, 3);
+  const mainURL = 'flowgate://app/index.html';
+  const idleURL = 'flowgate://app/prompt.html?request=__idle__&generation=__idle__';
+  const windows = () =>
+    app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows().map((w) => ({
+        url: w.webContents.getURL(),
+        visible: w.isVisible(),
+        minimized: w.isMinimized(),
+        id: w.id,
+      })),
+    );
+  const ids = new Map();
+  const verifyWindows = async (panes, visible = true) => {
+    const expected = [
+      mainURL,
+      idleURL,
+      ...panes.map((kind) => 'flowgate://app/pane.html?pane=' + kind),
+    ].sort();
+    await wait(async () => {
+      const current = await windows();
+      return (
+        current.length === expected.length &&
+        current.every(
+          (w) => w.url === idleURL || (w.visible === visible && (!visible || !w.minimized)),
+        )
+      );
+    });
+    const current = await windows();
+    console.log('SYNTHETIC windows', JSON.stringify(current));
+    assert.deepEqual(current.map((w) => w.url).sort(), expected);
+    assert.deepEqual(
+      app
+        .windows()
+        .map((w) => w.url())
+        .sort(),
+      expected,
+    );
+    for (const w of current) {
+      if (!ids.has(w.url)) ids.set(w.url, w.id);
+      assert.equal(w.id, ids.get(w.url), 'window replaced: ' + w.url);
+    }
+    // KWin may map the idle shell. Its request reference and lack of
+    // actionable permission controls are independent of compositor visibility.
+    const idle = app.windows().find((w) => w.url() === idleURL);
+    assert.equal(await idle.getByRole('button', { name: /allow|block/i }).count(), 0);
+  };
+  await verifyWindows(['info', 'chart']);
+  const idle = app.windows().find((w) => w.url() === idleURL);
+  idle.on('pageerror', (e) => errors.push(String(e)));
+  // Isolated negative bridge contract for a nonexistent request. The idle
+  // sender must be refused in main, before any controller operation.
+  await assert.rejects(
+    idle.evaluate(() =>
+      window.flowgate.decide({
+        id: 'synthetic-no-such-request',
+        generation: 'g',
+        action: 'block',
+        scope: 'once',
+      }),
+    ),
+    /Permission presentation is transitioning/,
+  );
+  assert.equal(mutations, 0);
+  console.log('PASS idle decision rejected by main');
   await info.selectOption('#paneUnits', 'Mbit');
   await wait(async () => (await page.locator('#displayUnits').inputValue()) === 'Mbit');
   await chart.selectOption('#paneSource', 'udp');
@@ -456,7 +869,7 @@ try {
   await td.click({ position: { x: tdBox.width - 1, y: tdBox.height - 1 } });
   await info.locator('.quick-popup').waitFor();
   await info.keyboard.press('Escape');
-  await info.locator('.unsupported-family').first().click();
+  await info.locator('.unsupported-family').filter({ hasText: 'Limit' }).click();
   assert.equal(await info.locator('.quick-popup').count(), 0);
   await info.setViewportSize({ width: 330, height: 280 });
   await info.locator('[data-focus="cell:process:outgoing"]').click();
@@ -484,7 +897,10 @@ try {
   await wait(
     async () => (await chart.locator('#graphPause').getAttribute('aria-pressed')) === 'true',
   );
-  await chart.keyboard.press('PageUp');
+  await chart.locator('#trafficCanvas').press('PageUp');
+  await wait(
+    async () => (await chart.locator('#graphPause').getAttribute('aria-pressed')) === 'false',
+  );
   await wait(
     async () =>
       (await page.evaluate(() => window.flowgate.paneSnapshot())).presentation.chart.end !==
@@ -497,11 +913,12 @@ try {
       sampleDown: getComputedStyle(document.querySelector('[data-sample-series=download]')).color,
       sampleUp: getComputedStyle(document.querySelector('[data-sample-series=upload]')).color,
     }));
+  // build.mjs ships signal-deck.css. Check both rendered legends against that palette.
   const expected = {
-    download: 'rgb(156, 204, 101)',
-    upload: 'rgb(244, 67, 54)',
-    sampleDown: 'rgb(156, 204, 101)',
-    sampleUp: 'rgb(244, 67, 54)',
+    download: 'rgb(49, 230, 226)',
+    upload: 'rgb(193, 148, 255)',
+    sampleDown: 'rgb(49, 230, 226)',
+    sampleUp: 'rgb(193, 148, 255)',
   };
   assert.deepEqual(await colors(), expected);
   await chart.screenshot({ path: path.join(run, 'chart-colors-after.png') });
@@ -518,10 +935,16 @@ try {
   await wait(
     async () => !(await page.evaluate(() => window.flowgate.snapshot())).observation.connected,
   );
-  assert.match(await info.locator('#paneEnforcement').innerText(), /disconnected/);
+  await wait(async () =>
+    /Controller disconnected/.test(await info.locator('#paneEnforcement').innerText()),
+  );
+  assert.match(await info.locator('#paneEnforcement').innerText(), /protection unknown/);
   disconnected = false;
   await wait(
     async () => (await page.evaluate(() => window.flowgate.snapshot())).observation.connected,
+  );
+  await wait(async () =>
+    /Firewall stopped/.test(await info.locator('#paneEnforcement').innerText()),
   );
   const history = await page.evaluate(async () =>
     window.flowgate.graph({
@@ -533,29 +956,35 @@ try {
     history.points.some((p) => p.breakBefore),
     'reconnect remains a gap',
   );
-  const mainID = await app.evaluate(
-    ({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html')).id,
-  );
+  const mainID = ids.get(mainURL);
   await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).hide(), mainID);
-  await wait(
-    async () =>
-      await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows().every((w) => !w.isVisible()),
-      ),
-  );
+  await verifyWindows(['info', 'chart'], false);
   await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).show(), mainID);
-  await wait(
-    async () =>
-      await app.evaluate(({ BrowserWindow }) =>
-        BrowserWindow.getAllWindows().every((w) => w.isVisible()),
-      ),
-  );
-  await info.locator('#dockPane').click();
-  await wait(async () => app.windows().length === 2);
+  await verifyWindows(['info', 'chart']);
+  // Closing a native pane can destroy the renderer before Playwright gets
+  // the click reply. Require both the close event and the new pane state.
+  const closePane = async (target, name, kind, expected) => {
+    await Promise.all([
+      target.waitForEvent('close'),
+      target
+        .getByRole('button', { name, exact: true })
+        .click()
+        .catch((error) => {
+          if (
+            !target.isClosed() ||
+            !error.message.includes('Target page, context or browser has been closed')
+          )
+            throw error;
+        }),
+    ]);
+    const { presentation } = await page.evaluate(() => window.flowgate.paneSnapshot());
+    assert.equal(presentation.panes[kind], expected);
+  };
+  await closePane(info, 'Dock', 'info', 'docked');
+  await verifyWindows(['chart']);
   assert.equal(await page.locator('#infoRules').isVisible(), true);
-  await chart.locator('#closePane').click();
-  await wait(async () => app.windows().length === 1);
+  await closePane(chart, 'Close pane', 'chart', 'hidden');
+  await verifyWindows([]);
   await page.locator('.toolbar-window-menu summary').click();
   await page.locator('.toolbar-window-menu [data-pane=chart]').click();
   await wait(async () => await page.locator('#trafficGraph').isVisible());
@@ -565,20 +994,48 @@ try {
   );
   await page.setViewportSize({ width: 860, height: 600 });
   await shot('06-narrow-redocked');
+  assert.equal(mutations, 0);
+  assert.equal(writes.length, 0);
+  assert.equal(latestPreview, undefined);
+  await exerciseRuleChanges(page, stopped, shot);
   assert.deepEqual(errors, []);
   assert.equal(mutations, 0);
   console.log(
     JSON.stringify(
-      { run, synthetic: true, windowsFinal: app.windows().length, mutations, errors },
+      {
+        run,
+        synthetic: true,
+        windowsFinal: app.windows().length,
+        writes: writes.length,
+        unexpected: mutations,
+        errors,
+      },
       null,
       2,
     ),
   );
 } catch (e) {
   if (app) {
-    const p = await app.firstWindow();
-    await p.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {});
-    console.error(await p.locator('body').innerText());
+    const p = app.windows().find((w) => w.url() === 'flowgate://app/index.html');
+    if (p) {
+      await p.screenshot({ path: path.join(run, 'failure.png') }).catch(() => {});
+      console.error(await p.locator('body').innerText());
+    }
+    console.error(
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map((w) => [
+          w.webContents.getURL(),
+          w.isVisible(),
+          w.isMinimized(),
+        ]),
+      ),
+    );
+    for (const pane of app.windows().filter((w) => w.url().includes('pane='))) {
+      console.error(await pane.locator('body').innerText());
+      await pane.screenshot({
+        path: path.join(run, new URL(pane.url()).searchParams.get('pane') + '-failure.png'),
+      });
+    }
   }
   throw e;
 } finally {
