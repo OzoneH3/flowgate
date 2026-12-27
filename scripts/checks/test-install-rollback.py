@@ -186,6 +186,17 @@ class Rollback(unittest.TestCase):
         self.assertNotIsInstance(error.exception, m.RollbackComplete)
         self.assertFalse(self.host.started)
         self.assertIn(('systemctl', 'disable', 'flowgate.service'), self.host.calls)
+    def test_failed_standalone_rollback_reports_uncertainty_and_valid_recovery(self):
+        self.host.fail_old = True
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(RuntimeError):
+            m.install_locked(self.host, self.bundle, 'test', standalone=True)
+        self.assertIn('ROLLBACK FAILED', err.getvalue())
+        self.assertIn('unverified', err.getvalue())
+        self.assertIn('systemctl is-enabled flowgate.service', err.getvalue())
+        self.assertIn('/usr/local/sbin/flowgate-recover', err.getvalue())
+        self.assertNotIn('--recover-stopped', err.getvalue())
+        self.assertNotIn('remains OFF', err.getvalue())
     def test_still_running_new_writer_prevents_database_restore(self):
         self.host.stuck = True
         with self.assertRaises(Exception) as error: self.install()

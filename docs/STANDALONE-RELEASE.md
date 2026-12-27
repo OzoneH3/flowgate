@@ -112,9 +112,27 @@ before parsing its manifest or executing packaged code.
 
 ## What changes during installation
 
-A fresh installation starts monitoring. Upgrades check policy compatibility,
-snapshot the stopped writer’s state and verify monitoring before restoring
-the selected protection mode.
+A fresh install, including a reinstall with retained data, starts in
+monitoring. Existing compatible rules stay saved. Monitoring observes
+traffic without enforcing those rules. The installer does not grant
+essential permissions.
+
+For a packaged update use the same verified commands above with
+`update` in place of the final `install`. A direct update returns 10
+for a verified unchanged installation. An explicit install of the same
+release refuses. A changed update checks compatibility and the running
+build, requests Stop if protected, takes a snapshot after the writer
+exits and verifies the new daemon in monitoring. **Protection is
+interrupted during the switch.** Plan for that interval locally.
+A monitoring update stays in monitoring. A protected update then tries
+to restore Incoming or Both and verifies the active profile in both
+protection and enforcement. Read the final result. A failed restoration
+can leave the new software installed in monitoring.
+
+Retained builds, desktops, rescue copies and machine snapshots under
+`/var/lib/flowgate/backups` can accumulate. Check space on both the
+installation and data filesystems before updating. Keep the receipts,
+matching predecessor and backups together.
 
 **If you use limits or priorities**, the source updater checks the running
 traffic controller and your saved settings before stopping the service.
@@ -147,22 +165,107 @@ for the managed login entry.
 
 ## Recovery and removal
 
-A failed cutover attempts to restore the previous verified release and
-database in monitoring. Stop recovery if ownership checks fail and inspect
-the local report. Run these commands on the installed host.
+Run these commands locally as the enrolled administrator. Use a verified
+release installer if the installed tools are incomplete. Keep the terminal
+output, service logs and backup path. Resolve ownership or compatibility
+errors before retrying. Leave journals, locks, activation records and
+firewall objects intact.
 
-| Goal | Command |
-| --- | --- |
-| Restore monitoring | `sudo /usr/local/sbin/flowgate-recover` |
-| Stop the daemon and remove owned interception | `sudo /usr/local/sbin/flowgate-recover --stop-only` |
-| Switch to a compatible predecessor | `sudo /usr/local/sbin/flowgate-recover --rollback` |
-| Uninstall and retain data | `sudo /usr/local/sbin/flowgate-uninstall` |
-| Also remove system configuration and machine state | `sudo /usr/local/sbin/flowgate-uninstall --purge` |
+| Goal | Command | Verified outcome on success |
+| --- | --- | --- |
+| Recover a completed installation | `sudo /usr/local/sbin/flowgate-recover` | Monitoring saved, owned interception cleared and daemon verified in monitoring |
+| Stop the daemon | `sudo /usr/local/sbin/flowgate-recover --stop-only` | Monitoring saved, daemon stopped and owned interception cleared. Boot enablement unchanged |
+| Switch software | `sudo /usr/local/sbin/flowgate-recover --rollback` | Compatible predecessor with current rules and settings in monitoring |
+| Remove software | `sudo /usr/local/sbin/flowgate-uninstall` | Registered software removed, machine databases, configuration and user preferences retained |
 
-If the wrapper is missing during a partial installation, use
-`sudo /usr/local/libexec/flowgate/rescue`. Recovery that shuts down or
-restarts the backend selects monitoring and checks interception cleanup.
-Verify the mode after recovery.
+The fixed rescue command `sudo /usr/local/libexec/flowgate/rescue` accepts
+the same recovery options if both rescue files are intact. An early
+interruption can precede their publication. From the directory of the
+**independently verified** installer use
+`sudo /usr/bin/python3 -I -B ./flowgate-release.py recover` or replace
+`recover` with `uninstall` for retained-data removal. An older wrapper
+can lack the recovery options below. Use the corrected, verified external
+installer in that case.
+
+### Interrupted first install
+
+1. If recovery reports interrupted preparation, repeat the offline
+   preflight and **install** with the original trusted archive, the same
+   enrolled account and desktop configuration. Verify the installer
+   separately if using a corrected one with an older archive. Keep
+   the original archive digest. Retry validates both receipts, staged
+   desktop, rescue files and any published backend before resuming the
+   original transaction under the installation lock.
+2. If the switch has begun, run recovery first. It checks the recorded
+   installation, required snapshot, tools and units. If publication is
+   incomplete or startup still fails, use the verified external
+   `uninstall` command **without purge** and reinstall. This path requires
+   a verified first installation with no predecessor. It preserves current
+   databases and configuration. If only startup enablement is missing,
+   review the verified installation and follow the enablement check below.
+3. If any evidence differs, stop. Retain the package, state directory,
+   backup and reported paths for administrator inspection. A different
+   archive or a fresh build with the same version cannot prove ownership.
+
+### Failed updates and software rollback
+
+A refusal before cutover can leave the verified predecessor unchanged,
+including active protection, or in monitoring after Stop. Check the actual
+state. Before snapshot completion, ordinary recovery verifies the unchanged
+predecessor or restarts it in monitoring. No database snapshot is applied.
+
+A failed switch attempts to restore the predecessor and the stopped
+writer’s database and configuration in monitoring. A verified rollback
+still means the requested update failed. If rollback also fails, cleanup
+and disabling the service are best effort. Treat enforcement, cleanup and
+boot startup as unknown until verified.
+
+For a pending update with a completed snapshot, ordinary recovery can
+warn that restoring the predecessor would **replace current data**.
+Review the named snapshot, current rules and configuration first.
+Only if you intend to revert that data, use
+`sudo /usr/local/sbin/flowgate-recover --restore-snapshot` or the verified
+external installer with `recover --restore-snapshot`. Later changes,
+including new Blocks, will no longer be active. The rollback saves the
+displaced database files in the backup’s `failed-state` directory or a
+retry directory. Protect these files. If you need the later changes,
+preserve the current data and obtain administrator review before restoring.
+
+For an intentional **software rollback** after a completed update, use
+`--rollback`. It needs a running, settled daemon, a verified predecessor
+and desktop, and compatible state and rule schemas. After `--stop-only`,
+recover monitoring first. Rollback checks current rule documents and
+settings against the stopped writer’s snapshot and ends in monitoring.
+It does not reactivate the previous profile.
+
+**Guard metadata compatibility.** An empty `guard.json` can hold its
+record in the `user.flowgate.guard` extended attribute. Older versions
+may be unable to read it. Preserve the file and its attributes, restore
+free space and complete a verified Stop with the current version before
+downgrading. See [guard storage requirements](BACKEND-PHASE-9.md#local-master-follow-up).
+
+### Verify startup and reactivate explicitly
+
+Check `systemctl is-active flowgate.service`,
+`systemctl is-enabled flowgate.service` and
+`/usr/local/sbin/flowgate-control status` separately. Starting a service
+does not re-enable a disabled unit. After verified recovery, if startup
+is wanted and the verified unit was disabled, an administrator can run
+`sudo systemctl enable flowgate.service` and check again. The daemon
+pulls in its guard. If a first-install receipt remains pending after an
+enablement warning, rerun recovery.
+
+For protection, review the rules, select Incoming or Both, check readiness
+and start protection in the desktop. Alternatively run
+`/usr/local/sbin/flowgate-control incoming` or
+`/usr/local/sbin/flowgate-control both`. These requests can return before
+activation finishes. Recheck status until the desired mode matches the
+intended profile and both protection and enforcement report active with
+that profile. For a live Stop use `/usr/local/sbin/flowgate-control stop`.
+Check for desired monitoring, both states stopped and confirmed cleanup.
+If the API is unavailable, inspect the service logs and use local recovery.
+A saved mode or a successful service start alone cannot establish packet
+delivery or denial.
 
 With the updated recovery tools, active bandwidth controls can stay
 configured. Recovery and uninstall verify the installed helpers, ownership
@@ -179,13 +282,11 @@ verified, keep the journal and recovery tools in place. Inspect the
 reported failure and service log before retrying. An error after shutdown
 can leave protection off. Check the actual mode and cleanup status.
 
-Rollback checks state and rule-schema compatibility before stopping
-protection. It keeps current rules and settings. Restoring an older database
-can discard later edits. Protect the backup and verify a compatible release
-before replacing damaged binaries.
-
 Uninstall stops the managed daemon and desktop and checks cleanup before
-removing owned units and entries. Even `--purge` leaves per-user preferences.
+removing owned units and entries. Ordinary removal retains data. The
+separate `--purge` option intentionally deletes machine configuration,
+databases and backups. It leaves per-user preferences and is unsuitable
+for recovery.
 
 ## Release maintainers
 

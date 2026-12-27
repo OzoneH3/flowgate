@@ -986,7 +986,9 @@ def install(options, payload, manifest, backend):
                 raise RuntimeError(f'Restoring {selected} could not be verified; use local recovery') from exc
     finish_install(record, pending)
     desktop(uid, xdg, Path(FILES['flowgate-ui']), '--migrate-autostart', options.import_preferences)
-    print(f"Installed {release_label(manifest.get('version', release), release)}; protection mode {selected}. Launch with flowgate-ui.")
+    status = ('Monitoring verified. Protection is off.' if selected == 'monitoring'
+              else f'Protection and enforcement verified active for {selected}.')
+    print(f"Installed {release_label(manifest.get('version', release), release)}. {status} Launch with flowgate-ui.")
 
 
 SHAPE_SETTINGS = (
@@ -1381,7 +1383,8 @@ def rollback_build(api, host, record):
     # current launcher. Only remove its verified bytes after the switch.
     if retiring:
         retire_tui(retiring, remove=True)
-    print(f'Selected {release_label(version, previous)} in monitoring with the latest saved rules and settings.')
+    print(f'Selected {release_label(version, previous)} in monitoring with the latest saved rules and settings. '
+          'Protection is off. Start the intended profile explicitly after review.')
     if legacy_rollback:
         print('UDP collector failed as expected: the previous release executes its helper from a noexec mount.')
 
@@ -1609,7 +1612,8 @@ def recover(options, api, host, record, pending):
         verify_first_cutover(api, host, record)
     if options.stop_only:
         cleanup(api, host, record)
-        print('FlowGate stopped; monitoring intent saved and no managed interception remains.')
+        print('FlowGate stopped. Monitoring intent saved and no managed interception remains. '
+              'Boot enablement is unchanged.')
         return
     if pending and record.get('previous') and record.get('phase') != 'complete':
         previous = verified_predecessor(api, host, record)
@@ -1667,7 +1671,8 @@ def recover(options, api, host, record, pending):
         if not first_cutover:
             write_record(DATA / 'release-receipts' / (record['release'] + '.json'), record)
         finish_install(record, pending)
-    print('Monitoring recovered. Protection remains off.')
+    print('Monitoring recovered. Protection is off. Check systemctl is-enabled flowgate.service '
+          'for boot startup. Start protection explicitly after review.')
 
 
 def uninstall(options, api, host, record, pending):

@@ -529,8 +529,11 @@ def install_locked(h,bundle,stamp, *, extra_config=None, verify_extra=None,
   if verify_extra is not None:verify_extra(r)
   final={'generation':r['generation'],'build':r['build'],'protection':r['protection'],'enforcement':r['enforcement'],'traffic_monitor':r.get('traffic_monitor'),'rules':api_inventory(r),'capabilities':r['capabilities'],'permissions':r.get('permissions'),'owned_tables':tables,'daemon_pids':pids,'nm_dropin_installed':h.path(DROPIN).exists()}
   atomic(h,backup/'runtime-final.json',json.dumps(final,indent=2).encode(),0o600)
-  print('INSTALLED IN MONITORING ONLY',name,'generation',r['generation'],'rules',len(final['rules']),'protection stopped; no interception; backup',backup)
-  print('Protection was NOT activated. No essential permissions were applied.')
+  if standalone:
+   print('Intermediate monitoring check passed for',name,'generation',r['generation'],'rules',len(final['rules']),'backup',backup)
+  else:
+   print('INSTALLED IN MONITORING ONLY',name,'generation',r['generation'],'rules',len(final['rules']),'protection stopped; no interception; backup',backup)
+   print('Protection was NOT activated. No essential permissions were applied.')
   return final
  except Exception as install_error:
   print('MONITORING INSTALL FAILED; attempting verified executable/database rollback',file=sys.stderr)
@@ -547,7 +550,11 @@ def install_locked(h,bundle,stamp, *, extra_config=None, verify_extra=None,
    subprocess_safe(h,'systemctl','stop','flowgate.service')
    subprocess_safe(h,'systemctl','disable','flowgate.service')
    subprocess_safe(h,str(release/'flowgate'),'protection-recover','--state','/run/flowgate-enforcement')
-   print('Protection remains OFF, including after reboot. Use --recover-stopped for guarded monitoring-only recovery. Evidence:',backup,file=sys.stderr)
+   print('Cleanup, protection and boot startup are unverified. Inspect the errors above, '
+         'systemctl status flowgate.service and systemctl is-enabled flowgate.service. Evidence:',backup,file=sys.stderr)
+   if standalone:
+    print('Run sudo /usr/local/sbin/flowgate-recover or the verified standalone installer with recover. '
+          'Review any snapshot restore warning before proceeding.',file=sys.stderr)
    raise install_error from rollback_error
   raise RollbackComplete('Update failed; previous executable and database restored and verified in monitoring. Evidence: '+str(backup))from install_error
 
