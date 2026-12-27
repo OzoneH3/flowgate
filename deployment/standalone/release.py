@@ -1490,15 +1490,16 @@ def verified_rollback_snapshot(api, host, record, backup, previous):
     secure_directory(backup)
     snapshot = read_record(backup / 'rollback-files.json')
     install_record = read_record(backup / 'install-record.json')
-    old, manifest = previous
     target = install_record.get('previous_current')
     if (install_record.get('release') != record['release'] or install_record.get('stamp') != record['stamp']
-            or not target or (BASE / target).resolve() != old):
+            or (previous is None and ('previous_current' not in install_record or target is not None))
+            or (previous is not None and (not target or (BASE / target).resolve() != previous[0]))):
         raise RuntimeError('Rollback snapshot does not match the pending transaction')
     enabled = install_record.get('unit_enabled') or {}
     if set(enabled) != set(UNITS) or any(type(value) is not bool for value in enabled.values()):
         raise RuntimeError('Invalid rollback service settings')
-    units = {str(Path('/etc/systemd/system') / name): manifest['files'][name] for name in UNITS}
+    files_before = previous[1]['files'] if previous else record['files']
+    units = {str(Path('/etc/systemd/system') / name): files_before[name] for name in UNITS}
     required = {DATA / name for name in ('rules.db', 'decisions.db')}
     required.update({ETC / 'zones.json', ETC / 'administrator.json', Path(api['DROPIN'])})
     required.update(Path(path) for path in api['TOOLS'].values())
@@ -1507,7 +1508,8 @@ def verified_rollback_snapshot(api, host, record, backup, previous):
         raise RuntimeError('Unsafe or incomplete rollback inventory')
     files = set()
     for name, item in snapshot.items():
-        if name in units and (not isinstance(item, dict) or item.get('sha256') != units[name]):
+        if name in units and (previous or item is not None) and (
+                not isinstance(item, dict) or item.get('sha256') != units[name]):
             raise RuntimeError(f'Rollback unit does not match predecessor: {name}')
         if item is None:
             continue
@@ -1554,6 +1556,47 @@ def recover_unchanged(api, host, previous):
     print(f"Recovered unchanged {old.name}; protection mode {response['protection']['desired_mode']}.")
 
 
+def verify_first_cutover(api, host, record, *, removing=False):
+    """A first cutover has no predecessor to restore. Keep its databases in place."""
+    phase = record.get('phase')
+    if (phase not in ('snapshotting', 'snapshot-ready') or record.get('previous') is not None
+            or record.get('previous_mode') != 'monitoring' or record.get('previous_unit_hashes') != {}
+            or existing(DATA / 'standalone.json')):
+        raise RuntimeError('No verified first cutover. Preserve the installation and receipts for inspection.')
+    backup = recovery_backup(record)
+    receipts = DATA / 'release-receipts'
+    receipt = receipts / (record['release'] + '.json')
+    check_directory(receipts, receipts.lstat())
+    if set(receipts.glob('*.json')) != {receipt} or read_record(receipt) != dict(record, phase='preparing'):
+        raise RuntimeError('First-install receipts differ. Inspect the retained release records.')
+    release = BASE / 'releases' / record['release']
+    check_directory(release, release.lstat())
+    manifest = api['previous_release_for_path'](host, BASE, release)
+    if (manifest['files'] != record['files'] or manifest['release'] != record['release']
+            or {p.name for p in release.iterdir()} != {*record['files'], 'manifest.json'}):
+        raise RuntimeError('First-install backend differs from its receipt')
+    if phase == 'snapshot-ready':
+        verified_rollback_snapshot(api, host, record, backup, None)
+    current = current_release()
+    if current not in (None, release) or (phase == 'snapshotting' and current is not None):
+        raise RuntimeError('Unexpected current release during first installation')
+    files = {**api['TOOLS'], **{name: '/etc/systemd/system/' + name for name in UNITS}}
+    if current is None and (host.daemon_pids() or api['flowgate_tables'](host) or owned_journal()
+                            or any(existing(Path(path)) for path in files.values())):
+        raise RuntimeError('Unverified runtime or managed files before first switch. Inspect before cleanup.')
+    if removing:
+        return
+    if current is None or any(not existing(Path(path)) for path in files.values()):
+        raise RuntimeError('First installation incomplete. Run the verified external installer with '
+                           'uninstall (without --purge), then reinstall with the retained data.')
+    for name, path in files.items():
+        if digest(secure_file(Path(path))) != record['files'][name]:
+            raise RuntimeError(f'Edited managed file preserved: {path}')
+    gui = BASE / 'gui' / record['release']
+    check_directory(gui, gui.lstat())
+    immutable_tree(gui, gui, record['gui'])
+
+
 def recover(options, api, host, record, pending):
     if pending and record.get('previous') is None and record.get('phase') == 'preparing':
         raise RuntimeError(FIRST_INSTALL_RETRY)
@@ -1561,6 +1604,9 @@ def recover(options, api, host, record, pending):
         if pending:
             raise RuntimeError('An installation is incomplete. Run recover without --rollback for failed-install recovery.')
         return rollback_build(api, host, record)
+    first_cutover = pending and record.get('previous') is None and record.get('phase') != 'complete'
+    if first_cutover:
+        verify_first_cutover(api, host, record)
     if options.stop_only:
         cleanup(api, host, record)
         print('FlowGate stopped; monitoring intent saved and no managed interception remains.')
@@ -1571,16 +1617,23 @@ def recover(options, api, host, record, pending):
         phase = record.get('phase')
         if phase in ('preparing', 'snapshotting'):
             recover_unchanged(api, host, previous)
-        else:
+        elif phase == 'snapshot-ready':
             if not existing(backup / 'rollback-files.json'):
                 raise RuntimeError('Required rollback snapshot is missing; predecessor left running if available')
             snapshot, enabled = verified_rollback_snapshot(api, host, record, backup, previous)
+            if not getattr(options, 'restore_snapshot', False) and (
+                    existing(DATA / 'rules.db') or existing(backup / 'rules.db')):
+                raise RuntimeError(f'Recovery would replace current databases and configuration with {backup}. '
+                                   'Later edits, including Blocks, would leave active policy. Inspect the snapshot '
+                                   'and current data first. Use recover --restore-snapshot only to authorize this restore.')
             cleanup(api, host, record)
             launcher = Path(FILES['flowgate-ui'])
             if existing(launcher) and not (BASE / 'gui' / record['previous']).is_dir():
                 desktop(record['uid'], record['desktop_config'], launcher, '--restore-autostart')
             api['rollback'](host, backup, DATA, BASE, previous, snapshot, enabled)
             print(f'Restored {previous[0].name} and its saved database in monitoring.')
+        else:
+            raise RuntimeError('Unknown interrupted update phase. Preserve the transaction for inspection.')
         clear_pending(pending)
         return
     selected = BASE / 'releases' / record['release']
@@ -1602,15 +1655,28 @@ def recover(options, api, host, record, pending):
     host.run('systemctl', 'start', 'flowgate.service')
     response = api['wait_monitoring'](host, manifest, api['rule_inventory'](DATA / 'rules.db'))
     verify_recovered_shaping(host, response, previous_shape)
+    if first_cutover:
+        try:
+            enabled = host.run('systemctl', 'is-enabled', 'flowgate.service').strip()
+        except subprocess.CalledProcessError:
+            enabled = None
+        if enabled != 'enabled':
+            raise RuntimeError('Monitoring verified but boot startup is not confirmed. Inspect systemctl is-enabled '
+                               'flowgate.service, enable the verified service and retry recovery, or uninstall.')
     if pending:
-        write_record(DATA / 'release-receipts' / (record['release'] + '.json'), record)
+        if not first_cutover:
+            write_record(DATA / 'release-receipts' / (record['release'] + '.json'), record)
         finish_install(record, pending)
     print('Monitoring recovered. Protection remains off.')
 
 
 def uninstall(options, api, host, record, pending):
     if pending:
-        raise RuntimeError('Resolve the interrupted install before uninstalling')
+        if options.purge or record.get('previous') is not None:
+            raise RuntimeError('Resolve the interrupted install before uninstalling or purging')
+        if record.get('phase') == 'preparing':
+            raise RuntimeError(FIRST_INSTALL_RETRY)
+        verify_first_cutover(api, host, record, removing=True)
     electron_profile_exists()
     files = {Path(dst): record['files'][name] for name, dst in api['TOOLS'].items()}
     files.update({Path('/etc/systemd/system') / name: record['files'][name] for name in UNITS})
@@ -1692,6 +1758,8 @@ def uninstall(options, api, host, record, pending):
             shutil.rmtree(root)
     else:
         (DATA / 'standalone.json').unlink(missing_ok=True)
+    if pending:
+        clear_pending(pending)
     print('FlowGate services and registered standalone releases removed. Legacy releases and user preferences retained.')
 
 
@@ -1709,6 +1777,8 @@ def main():
     mode = command.add_mutually_exclusive_group()
     mode.add_argument('--stop-only', action='store_true')
     mode.add_argument('--rollback', action='store_true')
+    mode.add_argument('--restore-snapshot', action='store_true',
+                      help='Authorize replacing current data with the verified interrupted-update snapshot')
     sub.add_parser('uninstall').add_argument('--purge', action='store_true')
     options = parser.parse_args()
     if os.sys.version_info < (3, 9):
@@ -1737,6 +1807,13 @@ def main():
             print('No standalone installation is registered')
             return
         record = read_record(receipt)
+        if (not isinstance(record, dict) or not isinstance(record.get('release'), str)
+                or not RELEASE_ID.fullmatch(record['release']) or not isinstance(record.get('rescue'), dict)
+                or not record['rescue'].get('install-monitoring.py')):
+            raise RuntimeError(f'Invalid installation receipt. Preserve and inspect {receipt}')
+        if (getattr(options, 'restore_snapshot', False) and
+                (receipt != pending or not record.get('previous') or record.get('phase') != 'snapshot-ready')):
+            raise RuntimeError('No interrupted update snapshot is awaiting recovery')
         rescue = BASE / 'rescue' / record['release'] / 'install-monitoring.py'
         if digest(secure_file(rescue)) != record['rescue']['install-monitoring.py']:
             raise RuntimeError('Rescue installer failed verification')

@@ -862,10 +862,10 @@ class StateFreshness(unittest.TestCase):
         self.assertEqual(json.loads(self.pending.read_text())['previous_mode'], 'both')
         self.assertNotIn('systemctl-stop', self.operations)
 
-    def recover(self):
+    def recover(self, *, restore_snapshot=False):
         pending = self.pending if self.pending.exists() else None
         receipt = pending or self.data / 'standalone.json'
-        release['recover'](SimpleNamespace(rollback=False, stop_only=False),
+        release['recover'](SimpleNamespace(rollback=False, stop_only=False, restore_snapshot=restore_snapshot),
                            self.api, self.host, json.loads(receipt.read_text()), pending)
 
     def interrupt(self, point):
@@ -939,6 +939,41 @@ class StateFreshness(unittest.TestCase):
     def test_interrupted_immediately_after_snapshot_creation(self):
         self.interrupt('after-snapshot')
         self.assert_recovery_repeatable('rollback')
+
+    def test_interrupted_update_does_not_replace_later_rules_without_authorization(self):
+        self.interrupt('after-snapshot')
+        rules = self.data / 'rules.db'
+        rules.write_bytes(b'current rules with later edits')
+        with self.assertRaisesRegex(RuntimeError, '--restore-snapshot'):
+            self.recover()
+        self.assertEqual(rules.read_bytes(), b'current rules with later edits')
+        self.assertTrue(self.pending.exists())
+        self.cleaned.assert_not_called()
+        self.assertNotIn('rollback', self.operations)
+        self.recover(restore_snapshot=True)
+        self.assertIn('rollback', self.operations)
+        self.assertFalse(self.pending.exists())
+
+    def test_first_cutover_requires_matching_receipt_and_distinct_recovery_path(self):
+        record = self.interrupt_first_install()
+        self.target.mkdir()
+        manifest = {'release': NEW, 'files': {}}
+        (self.target / 'manifest.json').write_text(json.dumps(manifest))
+        self.api['previous_release_for_path'].return_value = manifest
+        self.api['flowgate_tables'] = Mock(return_value=[])
+        partial = dict(record, phase='snapshotting')
+        self.pending.write_text(json.dumps(partial))
+        with self.assertRaisesRegex(RuntimeError, 'without --purge'):
+            self.recover()
+        self.cleaned.assert_not_called()
+        release['verify_first_cutover'](self.api, self.host, partial, removing=True)
+        with self.assertRaisesRegex(RuntimeError, 'snapshot directory is missing'):
+            release['verify_first_cutover'](self.api, self.host, dict(partial, phase='snapshot-ready'), removing=True)
+        self.receipt.write_text(json.dumps(dict(record, uid=1234)))
+        with self.assertRaisesRegex(RuntimeError, 'receipts differ'):
+            release['verify_first_cutover'](self.api, self.host, partial, removing=True)
+        self.assertTrue(self.pending.exists())
+        self.assertEqual((self.data / 'rules.db').read_bytes(), b'retained')
 
     def test_missing_required_snapshot_does_not_stop_running_predecessor(self):
         self.interrupt('missing-snapshot')
