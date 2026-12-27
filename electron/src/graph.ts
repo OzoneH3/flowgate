@@ -1,3 +1,4 @@
+import { setLiveText } from './live-text';
 import { displayAmount, type DisplayUnit } from './display-units';
 import type { GraphPoint, GraphView, Source } from './history';
 import { chartDefaults, type ChartSettings } from './pane-model';
@@ -256,7 +257,7 @@ export class TrafficGraph {
   }
   private sync() {
     const pause = this.header.querySelector<HTMLButtonElement>('#graphPause')!;
-    pause.textContent = this.settings.paused ? '▶' : '❚❚';
+    setLiveText(pause, this.settings.paused ? '▶' : '❚❚');
     pause.title = this.settings.paused
       ? 'Resume chart'
       : 'Pause chart';
@@ -396,20 +397,21 @@ export class TrafficGraph {
     }
     for (const key of ['download', 'upload'] as const) {
       const node = values.querySelector<HTMLElement>(`[data-series="${key}"]`)!;
-      node.textContent = `${key === 'download' ? 'Download' : 'Upload'} (${displayAmount(key === 'download' ? latest?.downloaded : latest?.uploaded, false, this.unit)}${latest?.partial ? ' *' : ''})`;
+      setLiveText(node, `${key === 'download' ? 'Download' : 'Upload'} (${displayAmount(key === 'download' ? latest?.downloaded : latest?.uploaded, false, this.unit)}${latest?.partial ? ' *' : ''})`);
       node.setAttribute('aria-pressed', String(this.settings[key]));
       node.title = `${this.source.toUpperCase()} socket measurements · ${current ? 'current' : 'historical/unavailable'} rate: ${displayAmount(key === 'download' ? current?.down : current?.up, true, this.unit)}.`;
     }
     const selection = this.header.querySelector<HTMLElement>('.graph-selection')!;
-    selection.textContent = selection.title = v.label;
+    setLiveText(selection, v.label);
+    selection.title = v.label;
     const status = !v.connected
       ? 'Observer disconnected — history retained; gaps'
       : !latest
         ? 'No observed samples in this source/window'
         : latest.note;
-    this.header.querySelector('#graphStatus')!.textContent =
-      `${this.settings.paused ? 'Paused' : this.settings.end !== undefined ? 'Historical' : 'Live'} · ${Math.round(this.settings.seconds)} s · ${status}${latest?.partial ? ' · Partial coverage' : ''}${v.limited ? ' · History shortened by memory bound' : ''}`;
-    this.header.querySelector('#graphContext')!.textContent = v.message;
+    setLiveText(this.header.querySelector('#graphStatus')!,
+      `${this.settings.paused ? 'Paused' : this.settings.end !== undefined ? 'Historical' : 'Live'} · ${Math.round(this.settings.seconds)} s · ${status}${latest?.partial ? ' · Partial coverage' : ''}${v.limited ? ' · History shortened by memory bound' : ''}`);
+    setLiveText(this.header.querySelector('#graphContext')!, v.message);
     this.sync();
     this.sample();
     this.canvas.setAttribute(

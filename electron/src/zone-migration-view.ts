@@ -1,3 +1,4 @@
+import { setLiveText } from './live-text';
 import {
   zoneLabel,
   zoneDefinitionDetails,
@@ -244,10 +245,10 @@ export function setupZoneMigration() {
   document.querySelector('#rulesView .filterbar')!.append(button);
   return {
     update(next: ClientState, selected: string) {
-      definitionText.textContent = zoneDefinitionDetails(next.control.networkZones);
+      setLiveText(definitionText, zoneDefinitionDetails(next.control.networkZones));
       const rule = next.control.rules?.find((r) => r.id === selected);
       const unresolved = state?.phase === 'unknown' && state.target;
-      button.textContent = unresolved ? 'Check migration result…' : 'Review automatic scope…';
+      setLiveText(button, unresolved ? 'Check migration result…' : 'Review automatic scope…');
       button.hidden =
         !unresolved &&
         (!next.control.capabilities?.includes(ZONE_MIGRATION_CAPABILITY) ||

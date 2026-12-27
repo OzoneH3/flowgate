@@ -1,3 +1,4 @@
+import { setLiveText } from './live-text';
 import { connectionAnalysisPanel, setupConnectionAnalysis } from './connection-analysis-view';
 import { setupInspectorTabs } from './inspector-tabs';
 import { setupUDP } from './udp-view';
@@ -1274,9 +1275,11 @@ function buildTree() {
   renderInfo();
   const counts = activityRowCounts(roots);
   const detailedSummary = a ? `${counts.displayed} displayed / ${a.rows.length} observed sockets · ${counts.lifecycle} closing TCP · ${counts.unresolved} unresolved/shared · ${a.complete ? 'Complete census' : 'Partial visibility'}` : state.observation.message;
-  $('footerSummary').textContent = $('activitySummary').textContent = a
+  const summary = a
     ? `${counts.displayed}/${a.rows.length} sockets · ${counts.lifecycle} closing · ${counts.unresolved} unresolved · ${a.complete ? 'Complete' : 'Partial visibility'}`
     : state.observation.message;
+  setLiveText($('footerSummary'), summary);
+  setLiveText($('activitySummary'), summary);
   $('activitySummary').title = $('footerSummary').title = [detailedSummary, a?.collected, ...new Set(a?.issues)]
     .filter(Boolean)
     .join(' · ');
@@ -1409,21 +1412,21 @@ function updateFirewallStatus() {
     : firewall.countdown === 'confirming expiry' ? 'Firewall status is being rechecked.'
     : 'Firewall: ' + (firewall.status === 'Both' ? 'active in both directions' :
        firewall.status === 'Incoming' ? 'active for incoming traffic' : firewall.status) + '.' });
-  status.textContent = 'FW: ' + (firewall.countdown || firewall.status);
+  setLiveText(status, 'FW: ' + (firewall.countdown || firewall.status));
   status.title = firewall.detail;
   status.setAttribute('aria-label', 'Firewall: ' + (firewall.countdown || firewall.status));
   const health = document.getElementById('runtimeHealth');
   if (health) {
     const badge = runtimeBadge(!!state?.control.connected, state?.control.runtimeChecks);
     health.hidden = !badge;
-    health.textContent = badge?.text || '';
+    setLiveText(health, badge?.text || '');
     health.title = badge?.title || '';
   }
   const queue = document.getElementById('queueHealth');
   if (queue) {
     const warning = queueHealthWarning(!!state?.control.connected, state?.control.queueHealth);
     queue.hidden = !warning;
-    queue.textContent = warning?.text || '';
+    setLiveText(queue, warning?.text || '');
     queue.title = warning?.tooltip ?? '';
   }
   const queueLive = document.getElementById('queueDiagnosticsLive');
@@ -1731,13 +1734,13 @@ function renderTree() {
           if (cell.className !== className) cell.className = className;
           const text = displayMetric(value, rateMode === 'rate'),
             span = cell.querySelector('.rate-value')!;
-          if (span.textContent !== text) span.textContent = text;
+          setLiveText(span, text);
           cell.title = `${measurementSource.toUpperCase()} · ${value.known}/${value.count} measured sockets${value.mixed ? ' · incompatible measurement sources' : ''}`;
         }
         for (const [index, key] of (['downloaded', 'uploaded'] as Metric[]).entries()) {
           const cell = cached.node.cells[index + 6],
             text = displayMetric(totalValues[index]);
-          if (cell.textContent !== text) cell.textContent = text;
+          setLiveText(cell, text);
         }
         cached.presentation = cellPresentation;
       }
@@ -1966,7 +1969,7 @@ function renderInfo() {
   const r = liveRow || (retained ? { ...retained, rows: [], children: [] } : undefined);
   $('activityDetails').hidden = !r || r.kind === 'overview';
   activityPolicy?.update(r, state);
-  $('infoProperties').textContent =
+  setLiveText($('infoProperties'),
     r?.kind === 'socket'
       ? 'Connection properties'
       : r?.kind === 'process'
@@ -1975,7 +1978,7 @@ function renderInfo() {
           ? 'Application properties'
           : r?.kind === 'launch'
             ? 'Launch properties'
-            : 'Overview';
+            : 'Overview');
   const selectedApp = r?.process?.application || r?.displayApplication;
   const rawPath = r?.process?.executable || r?.displayApplication?.executable || '';
   const pathText = selectedApp?.display_executable || rawPath.replace(/ \(deleted\)$/, '');
@@ -3817,7 +3820,7 @@ function renderAboutBuild() {
   if (!el) return;
   // guiBuild() may resolve before the first state publication.
   const v = headerVersion(guiBuild, state?.control.connected ? state.control.daemonBuild : undefined);
-  el.textContent = v.title + (v.mismatch ? '\nThe GUI and daemon are running different builds.' : '');
+  setLiveText(el, v.title + (v.mismatch ? '\nThe GUI and daemon are running different builds.' : ''));
 }
 function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   if (!acceptsPublication(state, next)) return;
@@ -3847,10 +3850,10 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
     const controller = state.control.connected && state.control.mode !== 'isolated-lab'
       ? firewallPresentation(state.control).label + ' · ' + state.control.message
       : state.control.message;
-    controlStatus.textContent =
+    setLiveText(controlStatus,
       controller +
       (state.control.connected && state.control.readOnly ? ' · read-only' : '') +
-      (degraded ? ' · ' + degraded.text : '');
+      (degraded ? ' · ' + degraded.text : ''));
     controlStatus.title = [
       controller,
       firewallPresentation(state.control).detail,
@@ -3869,7 +3872,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
         ? STATUS_SLOTS.map((slot) => slot.label).join(' · ') + '. Shaping and firewall rules are separate.'
         : 'Compatibility inventory (listed rules; no backend summary).';
     if(udpPanel)udpPanel.count();
-    else $('pendingCount').textContent = String(state.control.events.filter(awaiting).length);
+    else setLiveText($('pendingCount'), String(state.control.events.filter(awaiting).length));
     const stamp =
       state.observation.generation + ':' + (state.observation.activity?.sequence ?? 'offline');
     if (stamp !== sequence) {
@@ -3927,7 +3930,7 @@ function renderPermissionResults() {
   const button = $<HTMLButtonElement>('resultsAttention');
   if (button) {
     button.hidden = attention.length === 0;
-    button.textContent = `${attention.length} permission result${attention.length === 1 ? '' : 's'} to review`;
+    setLiveText(button, `${attention.length} permission result${attention.length === 1 ? '' : 's'} to review`);
     button.onclick = () => {
       $('requestsTab').click();
       $('permissionResultsView')?.scrollIntoView({ block: 'nearest' });

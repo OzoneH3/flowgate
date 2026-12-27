@@ -1,3 +1,4 @@
+import { setLiveText } from './live-text';
 import { accountLabel } from './accounts';
 import { measurementIndicator, updateUDPIndicators } from './udp-indicators';
 import { DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_SCALES } from './automatic-prompts';
@@ -701,10 +702,10 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
         u = state?.observation.connected ? state.observation.activity?.udp : undefined;
       const label = e.mode === 'daemon' ? e.state : u?.state || 'unavailable';
       updateUDPIndicators({measurement: measurementIndicator(e, u)});
-      $('extendedStatus').textContent =
+      setLiveText($('extendedStatus'),
         e.mode === 'daemon'
           ? `${e.state}${e.partial ? ' · partial coverage' : ''} · Measurements: ${e.canView ? 'permitted' : 'not authorized'} · Collector control: ${e.canControl ? 'permitted' : 'read-only'}. ${e.message} ${extendedError}`
-          : `Legacy path · UDP ${label} · ${u?.reason || 'No collector snapshot'} · ${extendedError || e.message}`;
+          : `Legacy path · UDP ${label} · ${u?.reason || 'No collector snapshot'} · ${extendedError || e.message}`);
       $<HTMLButtonElement>('extendedEnable').disabled = !e.canEnable;
       $<HTMLButtonElement>('extendedStop').disabled = !e.canStop;
     } catch (e) {
@@ -795,7 +796,7 @@ function updateButtons() {
       : previewNeedsRefresh
         ? 'Refresh required · draft kept'
         : '';
-  $('previewRule').textContent = previewNeedsRefresh ? 'Refresh preview' : 'Preview';
+  setLiveText($('previewRule'), previewNeedsRefresh ? 'Refresh preview' : 'Preview');
   if (draft?.observed) {
     $<HTMLInputElement>('editPriority').disabled = true;
     if ($<HTMLSelectElement>('createScope').value === 'application')
@@ -872,13 +873,13 @@ function renderFirewallMenu({ control: c, firewallMenu }: ClientState) {
   const unsupported = c.mode === 'daemon-monitor' || c.backendMode === 'daemon-monitor';
   const fw = firewallPresentation(c);
   const remaining = Date.parse(c.enforcement?.stops_at || '') - (c.serverNow ?? Date.now());
-  $('evaluationStatus').textContent = unsupported
+  setLiveText($('evaluationStatus'), unsupported
     ? 'Five-minute evaluation is not supported by this connection.'
     : fw.active
       ? [fw.label, remaining > 0 ? Math.ceil(remaining / 1000) + 's' : '', c.enforcement?.detail,
           e.phase === 'idle' ? 'Independent controller. Closing FlowGate leaves it running.' : e.message]
           .filter(Boolean).join(' · ')
-      : fw.label + (e.phase === 'active' ? '' : ' · ' + e.message);
+      : fw.label + (e.phase === 'active' ? '' : ' · ' + e.message));
   $('evalCancel').hidden = !e.starting;
   $<HTMLButtonElement>('evalStart').disabled =
     unsupported || e.busy || (c.connected && !c.readOnly) || e.phase === 'active';
@@ -1142,12 +1143,12 @@ async function setupSizing() {
     const read = ++statusRead;
     const s = await window.flowgate.backgroundStatus();
     if (read !== statusRead) return;
-    $('keepInTrayHelp').textContent = s.trayPending ? 'Checking desktop tray availability.' : s.trayAvailable
+    setLiveText($('keepInTrayHelp'), s.trayPending ? 'Checking desktop tray availability.' : s.trayAvailable
       ? 'When enabled, closing hides this window and requests stay monitored. Use File to quit the UI.'
-      : 'This preference takes effect only when a tray is available.';
-    $('backgroundStatus').textContent =
+      : 'This preference takes effect only when a tray is available.');
+    setLiveText($('backgroundStatus'),
       (s.trayPending ? '' : s.trayAvailable ? 'Tray available. ' : 'Tray unavailable: closing will quit instead. ') +
-      s.notifications;
+      s.notifications);
   };
   window.flowgate.onBackgroundStatusChanged(refresh);
   document.addEventListener('visibilitychange', refresh);

@@ -78,6 +78,7 @@ await build({
     'src/publication.ts',
     'src/row-structure.ts',
     'src/keyed-rows.ts',
+    'src/live-text.ts',
     'src/protection-model.ts',
     'src/essential-model.ts',
     'src/essential.ts',

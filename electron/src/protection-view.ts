@@ -1,3 +1,4 @@
+import { setLiveText } from './live-text';
 import type { ProtectionView, ProtectionProfile } from './protection-model';
 // Compact controls in the existing firewall menu; selection never starts protection.
 export function setupProtectionControls() {
@@ -13,24 +14,24 @@ export function setupProtectionControls() {
   const render = (v: ProtectionView) => {
     if (value?.tokens?.generation !== v.tokens?.generation) error = '';
     value = v;
-    $('protectionLabel').textContent = !v.connected || v.supported
+    setLiveText($('protectionLabel'), !v.connected || v.supported
       ? v.label
-      : 'Continuous protection unavailable in this daemon';
-    $('protectionMessage').textContent = [
+      : 'Continuous protection unavailable in this daemon');
+    setLiveText($('protectionMessage'), [
       error,
       !v.connected || v.supported ? v.message : 'Bounded evaluation below is a separate explicit mode.',
     ]
       .filter(Boolean)
-      .join(' ');
+      .join(' '));
     $<HTMLButtonElement>('protectionStart').disabled = submitted || !v.canStart;
     $<HTMLButtonElement>('protectionStop').disabled = submitted || !v.canStop;
     $<HTMLButtonElement>('protectionCheck').disabled = submitted || !v.canCheck;
     $<HTMLSelectElement>('protectionProfile').disabled = submitted || v.busy || !v.canCheck;
-    $('protectionDesired').textContent = v.status
+    setLiveText($('protectionDesired'), v.status
       ? `Requested: ${v.status.desired_mode} · Actual: ${v.status.state} · Cleanup: ${v.status.cleanup}`
-      : '';
-    $('protectionFailure').textContent = v.status?.failure_policy || '';
-    $('protectionConnections').textContent = v.status?.existing_connections || '';
+      : '');
+    setLiveText($('protectionFailure'), v.status?.failure_policy || '');
+    setLiveText($('protectionConnections'), v.status?.existing_connections || '');
     const list = $('protectionChecks'),
       checks = v.status?.readiness.checks || [];
     const stamp = JSON.stringify(checks);

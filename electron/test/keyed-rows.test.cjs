@@ -37,3 +37,26 @@ test('click then arrow selection touches only the changed Activity rows', () => 
   selectKeyedRow(rows, selected, 'app');
   assert.deepEqual([...active], ['app']);
 });
+
+test('live metrics update their text node in place and clear unavailable values', () => {
+  const { setLiveText } = require('../dist/test/live-text.cjs');
+  let writes = 0, replacements = 0, value = '34 KB';
+  const child = {
+    nodeType: 3, nextSibling: null,
+    get nodeValue() { return value; },
+    set nodeValue(text) { writes++; value = text; },
+  };
+  const cell = {
+    firstChild: child,
+    get textContent() { return value; },
+    set textContent(text) { replacements++; value = text; },
+  };
+  setLiveText(cell, '34 KB');
+  setLiveText(cell, '35 KB');
+  assert.equal(writes, 1);
+  assert.equal(value, '35 KB');
+  assert.equal(replacements, 0);
+  setLiveText(cell, '');
+  assert.equal(value, '');
+  assert.equal(replacements, 1);
+});

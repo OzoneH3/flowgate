@@ -1,3 +1,4 @@
+import { setLiveText } from './live-text';
 import type { UDPFrame, UDPIntent, UDPResult } from './udp-desk';
 import { permissionIndicator, updateUDPIndicators } from './udp-indicators';
 import type { Consent, Outcome, Preview, Review, Scope, State } from './temporary-udp';
@@ -286,7 +287,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
     revision++;
   }
   function count() {
-    document.getElementById('pendingCount')!.textContent = String(ordinaryCount() + promptCount);
+    setLiveText(document.getElementById('pendingCount')!, String(ordinaryCount() + promptCount));
   }
   function open(next?: Page) {
     chooseTab('requests');
@@ -345,20 +346,20 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
     entry.classList.toggle('udp-attention', !!promptCount);
     entry.classList.toggle('udp-live', active > 0 && !promptCount && fresh);
     reviewBtn.hidden = !r;
-    reviewBtn.textContent = r
+    setLiveText(reviewBtn, r
       ? `${r.state === 'waiting' ? 'Watching' : 'Unidentified'} · ${live ? timeLabel(watch) : 'Refreshing'}`
-      : '';
+      : '');
     reviewBtn.classList.toggle('udp-attention', !!promptCount);
     queue.hidden = !promptCount;
     row.setAttribute('aria-selected', String(page === 'review' && !inspector.hidden));
     if (promptCount && r) {
-      endpoint.textContent =
+      setLiveText(endpoint,
         r.peers.length > 1
           ? r.peers.length + ' addresses · ' + r.port
-          : (r.flows[0]?.remote ?? 'Port ' + r.port);
-      deadline.textContent = timeLabel(watch) + ' left';
+          : (r.flows[0]?.remote ?? 'Port ' + r.port));
+      setLiveText(deadline, timeLabel(watch) + ' left');
     }
-    activeBtn.textContent = `Active (${n})`;
+    setLiveText(activeBtn, `Active (${n})`);
     activeBtn.disabled = !s?.actions.includes('permissions');
     historyBtn.disabled = !s?.actions.includes('outcomes');
     count();
