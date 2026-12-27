@@ -9,9 +9,12 @@ import struct
 import subprocess
 import sys
 import time
-from lablib import localhost_ask_rules
-
 ROOT = Path(__file__).resolve().parents[2]
+# scripts/build.sh desktop prepares both fixtures. An explicitly selected
+# candidate must also be the image that the running namespace daemon uses.
+os.environ.setdefault('FLOWGATE_TEST_BINARY', str(ROOT / 'build/flowgate'))
+from lablib import localhost_ask_rules, start_receiver_daemon
+
 RUN = Path(sys.argv[1]).resolve()
 assert RUN.is_relative_to(ROOT / '.workspace')
 assert os.environ['FLOWGATE_PARENT_NETNS'] != os.readlink('/proc/self/ns/net')
@@ -37,8 +40,13 @@ def start_backend():
     global backend
     for name in ('control.sock', 'control.sock.monitor'):
         (RUN / name).unlink(missing_ok=True)
-    backend = spawn([str(ROOT / '.workspace/flowgate'), 'serve-lab','--rules',localhost_ask_rules('incoming'), '--socket', str(RUN / 'control.sock'),
-                     '--parent-netns', os.environ['FLOWGATE_PARENT_NETNS'], '--timeout', TIMEOUT], 'backend.log')
+    with (RUN / 'backend.log').open('a') as output:
+        backend = start_receiver_daemon(
+            'desktop', 'serve-lab', '--rules', localhost_ask_rules('incoming'),
+            '--socket', str(RUN / 'control.sock'), '--parent-netns',
+            os.environ['FLOWGATE_PARENT_NETNS'], '--timeout', TIMEOUT,
+            stdout=output, stderr=output)
+    children.append(backend)
     end = time.monotonic() + 8
     while time.monotonic() < end:
         if backend.poll() is not None:
@@ -52,7 +60,7 @@ def start_backend():
 control = socket.socket(socket.AF_UNIX)
 try:
     for port in range(41001, 41009):
-        spawn([str(ROOT / '.workspace/flowgate-demo-receiver'), f'127.0.0.1:{port}'], f'receiver-{port}.log')
+        spawn([str(ROOT / 'build/flowgate-demo-receiver'), f'127.0.0.1:{port}'], f'receiver-{port}.log')
     end = time.monotonic() + 5
     while not all('READY' in (RUN / f'receiver-{p}.log').read_text() for p in range(41001,41009)):
         if time.monotonic() > end: raise RuntimeError('receiver startup timeout')
