@@ -149,10 +149,19 @@ test('tray distinguishes a disconnected queue from a verified zero and refreshes
     };
     check('2 pending · Monitoring only · protection stopped', 2);
     control.connected = false;
-    check('Pending count unknown · Protection · disconnected / unknown', 'unknown');
+    check('Pending count unknown · Controller disconnected · protection unknown', 'unknown');
     control.connected = true;
     check('2 pending · Monitoring only · protection stopped', 2);
     control.events = [];
     check('0 pending · Monitoring only · protection stopped', 0);
+    control.protection = { state: 'active', profile: 'incoming', cleanup: 'pending' };
+    check('0 pending · Incoming protection · active', 0);
+    control.protection = { state: 'degraded', cleanup: 'unconfirmed' };
+    check('0 pending · Protection degraded · cleanup incomplete', 0);
+    control.protection = undefined;
+    control.enforcement = { state: 'active', profile: 'both' };
+    check('0 pending · Protection unconfirmed', 0);
+    control.capabilities = [];
+    check('0 pending · Incoming + outgoing protection · active', 0);
   } finally { instance.close(); }
 });

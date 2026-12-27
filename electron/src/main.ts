@@ -13,6 +13,7 @@ import { matchesApplicationZone } from './application-zones';
 import { ruleStatus } from './rule-status';
 import { Essential } from './essential';
 import { Protection } from './protection';
+import { firewallPresentation } from './protection-model';
 import { placeKDEPrompt, resizeKDEPrompt, PROMPT_TITLE, promptTitle } from './prompt-placement';
 import { activateKDEMain } from './kwin';
 import { AutomaticPrompts, MIN_PROMPT_TIME_MS, DEFAULT_PROMPT_SCALE, isPromptScale, PROMPT_MIN_HEIGHT, PROMPT_SCALES, compactPromptBounds, boundDecision, groupOf, inputSettled, queuedRemember, type QueuedRememberSelection } from './automatic-prompts';
@@ -452,11 +453,19 @@ function cardRef(sender: Electron.WebContents) {
 }
 function senderState(sender: Electron.WebContents, state: ClientState) {
   const ref = cardRef(sender);
-  return ref ? promptState(state, ref) : state;
+  if (ref) return promptState(state, ref);
+  // One publication drives both the badge and the open menu. The permission
+  // document and detached panes never receive these action tokens.
+  if (sender !== main.webContents) return state;
+  return { ...state, firewallMenu: {
+    protection: protection.view(state.control),
+    evaluation: evaluation.view(state),
+  } };
 }
 let backend: Backend;
 let temporaryUDP: UDPDesk | undefined;
 let evaluation: Evaluation;
+let protection: Protection;
 let background: Background;
 let quitting = false;
 const sessionExit = new SessionExit(kdeSessionEnding, () => app.quit());
@@ -475,6 +484,7 @@ function publishPanes(publication?: ClientState) {
   const key = JSON.stringify([
     paneModel.value.revision,
     c.snapshotStarted,
+    firewallPresentation(c).label,
     c.policy?.snapshot.sequence,
     c.connected,
     c.generation,
@@ -827,6 +837,8 @@ app.whenReady().then(async () => {
   });
   backend = new Backend(observer!, controller, (state, clockOnly) => {
     if (clockOnly) {
+      if (detached.size && (state.control.evaluation?.stops_at || state.control.enforcement?.stops_at))
+        publishPanes(state);
       for (const w of windows) {
         if (!receivesBackendUpdates(w)) continue;
         const ref = cardRef(w.webContents);
@@ -1167,7 +1179,7 @@ app.whenReady().then(async () => {
     if (e.sender !== main.webContents) throw Error('Review zone migrations in the main window');
     return action(value);
   });
-  const protection = new Protection(backend);
+  protection = new Protection(backend);
   ipcMain.handle('protection:state', (e) => {
     trusted(e);
     return protection.view();

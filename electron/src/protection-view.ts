@@ -8,17 +8,17 @@ export function setupProtectionControls() {
   document.querySelector('#controlMenu .menu-panel')!.prepend(section);
   const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   let value: ProtectionView | undefined,
-    busy = false,
     submitted = false,
     error = '';
   const render = (v: ProtectionView) => {
+    if (value?.tokens?.generation !== v.tokens?.generation) error = '';
     value = v;
-    $('protectionLabel').textContent = v.supported
+    $('protectionLabel').textContent = !v.connected || v.supported
       ? v.label
       : 'Continuous protection unavailable in this daemon';
     $('protectionMessage').textContent = [
       error,
-      v.supported ? v.message : 'Bounded evaluation below is a separate explicit mode.',
+      !v.connected || v.supported ? v.message : 'Bounded evaluation below is a separate explicit mode.',
     ]
       .filter(Boolean)
       .join(' ');
@@ -45,34 +45,13 @@ export function setupProtectionControls() {
       );
     }
   };
-  const refresh = async () => {
-    if (busy || document.hidden) return;
-    busy = true;
-    try {
-      render(await window.flowgate.protectionState());
-    } catch (e) {
-      error = String(e);
-      if (value) render({ ...value, canStart: false, canStop: false, canCheck: false });
-    } finally {
-      busy = false;
-    }
-  };
   const act = async (action: 'status' | 'start' | 'stop') => {
-    if (submitted) return;
-    // A fresh UI model validates the exact session; main validates again before sending.
-    const current = await window.flowgate.protectionState();
-    if (submitted) return;
-    if (
-      !current.tokens ||
-      !(action === 'start'
-        ? current.canStart
-        : action === 'stop'
-          ? current.canStop
-          : current.canCheck)
-    ) {
-      render(current);
+    // Bind to what was displayed. The main process revalidates the action
+    // against its latest generation and session before sending anything.
+    const current = value;
+    if (submitted || !current?.tokens ||
+        !(action === 'start' ? current.canStart : action === 'stop' ? current.canStop : current.canCheck))
       return;
-    }
     const tokens = {
       ...current.tokens,
       profile: $<HTMLSelectElement>('protectionProfile').value as ProtectionProfile,
@@ -83,10 +62,10 @@ export function setupProtectionControls() {
     try {
       await window.flowgate.protection(action, tokens);
     } catch (e) {
-      error = String(e);
+      if (value?.tokens?.generation === tokens.generation) error = String(e);
     } finally {
       submitted = false;
-      await refresh();
+      if (value) render(value);
     }
   };
   for (const [id, action] of [
@@ -98,6 +77,7 @@ export function setupProtectionControls() {
       void act(action).catch((e) => {
         $('protectionMessage').textContent = String(e);
       });
-  setInterval(() => void refresh(), 500);
-  void refresh();
+  for (const id of ['protectionCheck', 'protectionStart', 'protectionStop', 'protectionProfile'])
+    $<HTMLButtonElement>(id).disabled = true;
+  return render;
 }

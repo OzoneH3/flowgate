@@ -445,6 +445,7 @@ export interface ViewEvent extends RequestEvent {
   attempt?: Attempt;
 }
 export interface ClientState {
+  firewallMenu?: { protection: ProtectionView; evaluation: EvaluationState };
   prompt?: {
     pendingRequests: number;
     pendingGroups: number;

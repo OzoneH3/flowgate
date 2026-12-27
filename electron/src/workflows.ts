@@ -7,6 +7,8 @@ import { setupShapingDefaults } from './shaping-defaults-view';
 import { setupEndpointPermissions } from './endpoint-view';
 import { canManageEndpoints, ENDPOINT_SCOPE, ENDPOINT_PRECEDENCE, ENDPOINT_LIFETIME } from './endpoint-policy';
 import { setupZoneMigration } from './zone-migration-view';
+import { firewallPresentation } from './protection-model';
+import { evaluationLabel } from './evaluation-model';
 import { setupProtectionControls } from './protection-view';
 import { ZONE_CAPABILITY, zoneLabel, zoneRuleLabel } from './network-zones';
 import { ANY_PROTOCOL_CAPABILITY, PROCESS_CAPABILITY, targetLabel } from './process-rules';
@@ -37,6 +39,7 @@ let endpointUI: ReturnType<typeof setupEndpointPermissions> | undefined;
 let migrationUI: ReturnType<typeof setupZoneMigration> | undefined;
 let editRevision = 0;
 let accessState = '';
+let renderProtection: ReturnType<typeof setupProtectionControls>;
 let editorSource: RuleSource = {};
 let stayInActivity = false;
 let editorChanged = false;
@@ -590,7 +593,7 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   evaluation.className = 'evaluationbar';
   evaluation.innerHTML = `<select id="evalProfile" aria-label="Evaluation profile"><option value="incoming">Incoming only</option><option value="both" disabled>Both directions · support not advertised</option></select><button id="evalStart">Start 5-minute evaluation…</button><button id="evalStop">Stop evaluation</button><button id="evalCancel" hidden>Cancel authentication</button><button id="evalStatus">Status</button><button id="evalRecover">Recovery…</button><span id="evaluationStatus" role="status"></span>`;
   document.querySelector('#controlMenu .menu-panel')!.append(evaluation);
-  setupProtectionControls();
+  renderProtection = setupProtectionControls();
   setupConnectionChecks($('controlMenu').querySelector<HTMLElement>('.menu-panel')!);
   migrationUI = setupZoneMigration();
   setupRuleEditor(ruleTab);
@@ -646,46 +649,8 @@ export function setupWorkflows(chooseTab: (s: string) => void) {
   $('evalStop').onclick = () => void evaluate('stop');
   $('evalCancel').onclick = () => void evaluate('cancel');
   $('evalStatus').onclick = () => void evaluate('status');
-  let evalBusy = false;
-  setInterval(async () => {
-    if (evalBusy || document.hidden) return;
-    evalBusy = true;
-    try {
-      const e = await window.flowgate.evaluationState();
-      if (e.mode === 'daemon') {
-        renderDaemonEvaluation(e);
-        return;
-      }
-      const c = state?.control,
-        active = c?.connected && c.enforcement;
-      const remaining = active
-        ? Math.max(
-            0,
-            Math.ceil(
-              (Date.parse(active.stops_at) - (state.control.serverNow ?? Date.now())) / 1000,
-            ),
-          )
-        : 0;
-      $('evaluationStatus').textContent = active
-        ? `${active.state} · ${active.profile} · ${remaining}s · ${active.detail} · ${e.phase === 'idle' ? 'Independent controller; closing FlowGate leaves it running.' : e.message}`
-        : `${e.phase === 'stopped' ? 'Cleanup confirmed' : 'Enforcement state unknown'} · ${e.message}`;
-      $('evalCancel').hidden = !e.starting;
-      $<HTMLButtonElement>('evalStart').disabled =
-        e.busy || !!(c?.connected && !c.readOnly) || e.phase === 'active';
-      $<HTMLSelectElement>('evalProfile').disabled = $<HTMLButtonElement>('evalStart').disabled;
-      for (const id of ['evalStop', 'evalStatus', 'evalRecover'])
-        $<HTMLButtonElement>(id).disabled =
-          e.busy || c?.mode === 'daemon-monitor' || c?.backendMode === 'daemon-monitor';
-      if (c?.mode === 'daemon-monitor' || c?.backendMode === 'daemon-monitor') {
-        $<HTMLButtonElement>('evalStart').disabled = true;
-        $<HTMLSelectElement>('evalProfile').disabled = true;
-        $('evaluationStatus').textContent =
-          'Independent non-enforcing daemon · stored policy only. Evaluation transitions are not supported by this connection.';
-      }
-    } finally {
-      evalBusy = false;
-    }
-  }, 500);
+  for (const id of ['evalStart', 'evalStop', 'evalStatus', 'evalRecover'])
+    $<HTMLButtonElement>(id).disabled = true;
   const tools = node('div', '');
   tools.className = 'extendedbar';
   tools.innerHTML = `<button id="extendedEnable">Start UDP measurement…</button><button id="extendedStop">Stop UDP measurement…</button><span id="extendedStatus" role="status"></span>`;
@@ -895,7 +860,37 @@ export function updateRuleEditor(next: ClientState) {
   state = next;
   updateButtons();
 }
+function renderFirewallMenu({ control: c, firewallMenu }: ClientState) {
+  if (!firewallMenu) return;
+  renderProtection(firewallMenu.protection);
+  const e = firewallMenu.evaluation;
+  if (e.mode === 'daemon') {
+    // The existing clock can advance between full status publications.
+    const remaining = e.status && Date.parse(e.status.stops_at) - (c.serverNow ?? Date.now());
+    renderDaemonEvaluation(e.status?.state === 'active' && remaining !== undefined
+      ? { ...e, label: evaluationLabel(e.status, remaining) } : e);
+    return;
+  }
+  const unsupported = c.mode === 'daemon-monitor' || c.backendMode === 'daemon-monitor';
+  const fw = firewallPresentation(c);
+  const remaining = Date.parse(c.enforcement?.stops_at || '') - (c.serverNow ?? Date.now());
+  $('evaluationStatus').textContent = unsupported
+    ? 'Five-minute evaluation is not supported by this connection.'
+    : fw.active
+      ? [fw.label, remaining > 0 ? Math.ceil(remaining / 1000) + 's' : '', c.enforcement?.detail,
+          e.phase === 'idle' ? 'Independent controller. Closing FlowGate leaves it running.' : e.message]
+          .filter(Boolean).join(' · ')
+      : fw.label + (e.phase === 'active' ? '' : ' · ' + e.message);
+  $('evalCancel').hidden = !e.starting;
+  $<HTMLButtonElement>('evalStart').disabled =
+    unsupported || e.busy || (c.connected && !c.readOnly) || e.phase === 'active';
+  $<HTMLSelectElement>('evalProfile').disabled = $<HTMLButtonElement>('evalStart').disabled;
+  for (const id of ['evalStop', 'evalStatus', 'evalRecover'])
+    $<HTMLButtonElement>(id).disabled = e.busy || unsupported;
+}
+
 export function updateWorkflows(next: ClientState) {
+  renderFirewallMenu(next);
   updateRuleEditor(next);
   endpointUI?.update(next);
   const rules = state.control.rules || [],
@@ -955,9 +950,7 @@ export function updateWorkflows(next: ClientState) {
         ? 'Controller disconnected. Displayed rules may be stale; mutations disabled.'
         : access === 'readonly'
           ? 'Read-only controller; mutations disabled.'
-          : state.control.enforcement?.state === 'stopped'
-            ? 'Stored rules editable · protection stopped.'
-            : 'Connected. Rule changes require a backend preview.',
+          : 'Stored rules editable. Rule changes require a backend preview.',
     );
   }
   const confirmation = $<HTMLDialogElement>('confirmation');

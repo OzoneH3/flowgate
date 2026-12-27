@@ -1,3 +1,4 @@
+import { firewallPresentation } from './protection-model';
 import { accountLabel } from './accounts';
 import { uploadButton, priorityButton, enforcementInspector } from "./upload-shaping-view";
 import { isWineConsentSchema, runtimeWitness } from './protocol';
@@ -444,7 +445,7 @@ export class ActivityPolicy {
       canManageRules(c),
       c.generation,
       c.connected,
-      c.enforcement,
+      firewallPresentation(c).label,
       c.rule_states,
       c.capabilities,
       this.popup,
@@ -632,11 +633,9 @@ export class ActivityPolicy {
     wrap.append(links, enforcementInspector(row, this.state!));
     const p = inv.processPolicy;
     const notes: string[] = [];
-    if (!c.connected) notes.push('Controller disconnected');
-    else if (c.enforcement?.state === 'stopped') {
-      /* overall status already visible */
-    } else if (c.enforcement?.state !== 'active')
-      notes.push(`Firewall ${c.enforcement?.state || 'state unknown'}`);
+    const firewall = firewallPresentation(c);
+    if (!firewall.active && !['Monitoring', 'Stopped', 'Off'].includes(firewall.status))
+      notes.push(firewall.label);
     if (p?.state === 'inactive' || p?.state === 'unavailable')
       notes.push(`PID ${p.target.pid} · ${p.reason}`);
     if (!inv.available) notes.push(inv.reason);

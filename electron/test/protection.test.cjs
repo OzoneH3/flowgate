@@ -273,3 +273,54 @@ test('a regressing control revision cannot preserve a verified shield', async (t
   await backend.pollControl();
   assert.match(protection.view().label, /active/);
 });
+
+test('open menu follows the published frame and a Stop click stays bound to its displayed session', async () => {
+  const { buildSync } = require('esbuild');
+  const vm = require('node:vm');
+  const [{ text }] = buildSync({
+    entryPoints: [path.join(__dirname, '../src/protection-view.ts')],
+    bundle: true, format: 'cjs', write: false,
+  }).outputFiles;
+  const elements = {};
+  const element = id => elements[id] ||= { dataset: {}, replaceChildren() {} };
+  const module = {exports: {}};
+  const calls = [], ack = Promise.withResolvers();
+  vm.runInNewContext(text, {
+    module,
+    document: {
+      getElementById: element, createElement: () => ({}), querySelector: () => ({prepend() {}}),
+    },
+    window: {flowgate: {protection: async (action, tokens) => {
+      calls.push([action, tokens.generation, tokens.protectionId]);
+      await ack.promise;
+    }}},
+  });
+  const render = module.exports.setupProtectionControls();
+  const backend = { controller: 'controller' };
+  const p = new Protection(backend);
+  const c = { connected: false, generation: '', capabilities: [] };
+  render(p.view(c));
+  assert.match(element('protectionLabel').textContent, /disconnected/);
+  c.connected = true;
+  render(p.view(c));
+  assert.match(element('protectionLabel').textContent, /unavailable in this daemon/);
+  Object.assign(c, {
+    generation: 'one', capabilities: ['continuous-firewall-v1'],
+    protection: { ...status(), id: 'a'.repeat(32), state: 'active', desired_mode: 'both' },
+    permissions: {can_control_protection: true},
+  });
+  render(p.view(c));
+  assert.match(element('protectionLabel').textContent, /outgoing.*active/);
+  element('protectionStop').onclick();
+  element('protectionStop').onclick();
+  c.generation = 'two';
+  c.protection = { ...status(), state: 'failed', reason: 'Failed during startup' };
+  render(p.view(c));
+  assert.match(element('protectionLabel').textContent, /failed/);
+  assert.match(element('protectionMessage').textContent, /Failed during startup/);
+  ack.resolve();
+  await new Promise(setImmediate);
+  assert.equal(element('protectionStop').disabled, true);
+  assert.match(element('protectionLabel').textContent, /failed/);
+  assert.deepEqual(calls, [['stop', 'one', 'a'.repeat(32)]]);
+});

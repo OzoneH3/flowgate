@@ -224,6 +224,7 @@ test('a control-only update reuses the publication and sends full pane state onl
   const context = vm.createContext({
     main, windows: [main, window(2), window(3)], promptRefs: new Map([[3, {}]]),
     quitting: false, paneModel: { value: { revision: 1 } },
+    firewallPresentation: require('../dist/test/protection-model.cjs').firewallPresentation,
     backend: { view: () => assert.fail('must reuse the same state publication') },
   });
   vm.runInContext(code, context);
@@ -232,9 +233,19 @@ test('a control-only update reuses the publication and sends full pane state onl
   emit(2);
   context.paneModel.value.revision++;
   emit(3);
+  const control = {
+    connected: true, snapshotStarted: 3, serverNow: 2000,
+    enforcement: { state: 'active', profile: 'incoming', stops_at: new Date(5000).toISOString() },
+  };
+  context.publishPanes({control});
+  control.serverNow = 4000;
+  context.publishPanes({control});
+  control.serverNow = 5000;
+  context.publishPanes({control});
   assert.deepEqual(calls, [
     [1, 'pane:frame', 1], [2, 'pane:frame', 1], [2, 'pane:frame', 2],
     [1, 'pane:frame', 3], [2, 'pane:frame', 3],
+    [2, 'pane:frame', 3], [2, 'pane:frame', 3],
   ]);
 });
 
