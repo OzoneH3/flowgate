@@ -9,6 +9,8 @@ import (
 	"flowgate/internal/daemon"
 )
 
+const maxListAge = 4 * time.Second
+
 type result struct {
 	temporary *udpCommand
 	query     daemon.Request
@@ -26,6 +28,7 @@ type client struct {
 	reading, again, waiting              bool
 	sampling, readingLimits, readingPage bool
 	revision                             string
+	obsoleteGeneration                   string
 }
 
 func newClient(path string) *client {
@@ -75,6 +78,15 @@ func (c *client) apply(m *model, v result, now time.Time) {
 		return
 	}
 	r := v.reply
+	// A generation-bound refusal invalidates the displayed snapshot before
+	// the next list. Neither a wake hint nor a late reply to a retired
+	// generation has that authority.
+	if m.live && v.query.Operation != "pending-wait" && v.query.Generation == m.generation &&
+		r.Version == 1 && r.Generation != "" && r.Generation != m.generation &&
+		r.Error != "" && (r.ErrorCode == "generation_conflict" || r.ErrorCode == "stale_generation") {
+		c.obsoleteGeneration = m.generation
+		m.disconnect("Daemon changed · waiting for a current snapshot")
+	}
 	switch v.query.Operation {
 	case "decision-preview":
 		m.acceptDecisionPreview(v, now)
@@ -154,11 +166,18 @@ func (c *client) apply(m *model, v result, now time.Time) {
 		switch {
 		case v.err != nil:
 			m.disconnect(v.err.Error())
-		case r.Version != 1 || r.Generation == "" || r.Stopping || now.Sub(v.started) > 4*time.Second ||
-			(!r.SnapshotAt.IsZero() && now.Sub(r.SnapshotAt) > 4*time.Second):
+		case r.Version != 1 || r.Generation == "" || r.Generation == c.obsoleteGeneration ||
+			r.Stopping || r.Error != "" || r.ErrorCode != "" || now.Sub(v.started) > maxListAge ||
+			(!r.SnapshotAt.IsZero() && now.Sub(r.SnapshotAt) > maxListAge):
 			m.disconnect("No current daemon snapshot")
 		default:
+			c.obsoleteGeneration = ""
 			m.update(r, now)
+			// Receiving a delayed list does not renew its evidence.
+			m.limitUntil(v.started.Add(maxListAge))
+			if !r.SnapshotAt.IsZero() {
+				m.limitUntil(r.SnapshotAt.Add(maxListAge))
+			}
 			m.temporary.bind(c.path, r, m.readOnly)
 			// A traffic query can be slow or unavailable. Never hold a
 			// time-sensitive permission prompt behind it.

@@ -168,7 +168,7 @@ func (m *model) checkSelection() {
 }
 
 func (m *model) expire(now time.Time) {
-	if m.live && now.Sub(m.updated) > 4*time.Second {
+	if m.live && now.Sub(m.updated) > maxListAge {
 		m.disconnect("Daemon is slow to respond · retrying")
 	}
 	if m.protectionExpired(now) {

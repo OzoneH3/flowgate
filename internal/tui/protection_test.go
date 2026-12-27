@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -115,5 +116,85 @@ func TestBoundedProtectionCannotOutliveEvaluation(t *testing.T) {
 	m.expire(r.Evaluation.StopsAt)
 	if !m.live || m.mode != unconfirmed {
 		t.Fatal("an elapsed deadline confirms neither protection nor monitoring")
+	}
+}
+
+func TestProtectionSnapshotAge(t *testing.T) {
+	now := time.Now()
+	for _, delay := range []string{"request", "snapshot"} {
+		t.Run(delay, func(t *testing.T) {
+			r := protectionList("active", "both", "both", "pending")
+			v := result{query: daemon.Request{Operation: "list"}, reply: r, started: now}
+			if delay == "request" {
+				v.started = now.Add(-3 * time.Second)
+			} else {
+				v.reply.SnapshotAt = now.Add(-3 * time.Second)
+			}
+			var m model
+			var c client
+			c.apply(&m, v, now)
+			if m.mode != "Active · both ways" {
+				t.Fatal(m.mode)
+			}
+			m.expire(now.Add(1100 * time.Millisecond))
+			if m.mode != unconfirmed {
+				t.Fatal("late list extended status freshness", m.mode)
+			}
+		})
+	}
+}
+
+func TestProtectionDisconnectAndGenerationConflict(t *testing.T) {
+	now := time.Now()
+	r := protectionList("active", "both", "both", "pending")
+	pending := requests(now)
+	r.Mode, r.ReadOnly, r.Permissions, r.Events = "daemon-monitor", false, pending.Permissions, pending.Events
+	var m model
+	var c client
+	list := result{query: daemon.Request{Operation: "list"}, reply: r, started: now}
+	offline := result{query: list.query, err: errors.New("unavailable"), started: now}
+	checkOffline := func() {
+		t.Helper()
+		s, _ := m.render(minWidth, minHeight, now)
+		if m.live || m.mode != "" || m.card != nil || len(m.pending) != 0 || !strings.Contains(plain(s), "DISCONNECTED") {
+			t.Fatal(plain(s))
+		}
+	}
+	c.apply(&m, offline, now)
+	checkOffline()
+	c.apply(&m, list, now)
+	m.openCard(0)
+	c.apply(&m, offline, now)
+	checkOffline()
+	c.apply(&m, list, now)
+	m.openCard(0)
+	if m.mode != "Active · both ways" || m.card == nil {
+		t.Fatal("no current review")
+	}
+	conflict := result{query: daemon.Request{Operation: "decision-preview", Generation: "one", ID: m.card.ID},
+		reply: daemon.Response{Version: 1, Generation: "two", ErrorCode: "generation_conflict", Error: "Daemon changed"}}
+	hint := conflict
+	hint.query.Operation = "pending-wait"
+	c.apply(&m, hint, now)
+	if !m.live || m.card == nil {
+		t.Fatal("a wake hint invalidated the current list")
+	}
+	c.reading = true
+	c.apply(&m, conflict, now)
+	checkOffline()
+	c.apply(&m, list, now) // Older list already in flight.
+	checkOffline()
+	list.reply = protectionList("stopped", "incoming", "monitoring", "confirmed")
+	list.reply.Generation = "two"
+	c.apply(&m, list, now)
+	c.apply(&m, conflict, now) // Late response to a previous generation.
+	if !m.live || m.mode != "Monitoring only" || m.card != nil {
+		t.Fatal("fresh generation did not replace the old review and status")
+	}
+	list.reply = protectionList("active", "incoming", "incoming", "pending")
+	list.reply.Generation = "two"
+	c.apply(&m, list, now)
+	if m.mode != "Active · incoming only" {
+		t.Fatal(m.mode)
 	}
 }
