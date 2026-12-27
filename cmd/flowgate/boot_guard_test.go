@@ -160,3 +160,135 @@ func TestBootGuardBoundsStalledLookup(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestProtectedRestoreNeverReplacesMissingOrInvalidPolicy(t *testing.T) {
+	for _, mode := range []string{"both", "incoming", "monitoring"} {
+		for _, kind := range []string{"missing", "empty", "corrupt", "unsupported", "incomplete", "orphan"} {
+			t.Run(mode+"/"+kind, func(t *testing.T) {
+				dir := t.TempDir()
+				desired, path := filepath.Join(dir, "mode"), filepath.Join(dir, "rules.db")
+				writeBootFile(t, desired, fmt.Sprintf(`{"schema":1,"mode":%q}`, mode))
+				switch kind {
+				case "empty":
+					writeBootFile(t, path, "")
+				case "corrupt":
+					writeBootFile(t, path, strings.Repeat("damaged", 100))
+				case "unsupported":
+					savedBootstrap(t, path)
+					mutateBootDB(t, path, "PRAGMA user_version=9")
+				case "incomplete":
+					savedBootstrap(t, path)
+					mutateBootDB(t, path, "DROP TABLE rules")
+				case "orphan":
+					writeBootFile(t, path+"-journal", "preserve")
+				}
+				before, readErr := os.ReadFile(path)
+				db, err := openDaemonPolicy(path, desired)
+				if db != nil {
+					db.Close()
+				}
+				if mode == "monitoring" && kind == "missing" {
+					if err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				if err == nil || db != nil {
+					t.Fatal("accepted invalid policy")
+				}
+				after, afterErr := os.ReadFile(path)
+				if !bytes.Equal(before, after) || os.IsNotExist(readErr) != os.IsNotExist(afterErr) {
+					t.Fatal("database modified")
+				}
+				if kind == "orphan" {
+					if b, err := os.ReadFile(path + "-journal"); err != nil || string(b) != "preserve" {
+						t.Fatal("lost journal")
+					}
+				}
+			})
+		}
+	}
+}
+
+// Capture SQLite's actual spilled pages and journal while the transaction
+// is idle. No live writer or lock accompanies the interrupted copy.
+func TestBootGuardBeforeSQLiteRollback(t *testing.T) {
+	dir := t.TempDir()
+	desired, src, path := filepath.Join(dir, "mode"), filepath.Join(dir, "src.db"), filepath.Join(dir, "rules.db")
+	writeBootFile(t, desired, `{"schema":1,"mode":"both"}`)
+	savedBootstrap(t, src)
+	db, err := store.OpenExclusive(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, revision, err := db.DecisionTimeout()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = db.SaveDecisionTimeout(14, revision); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := sql.Open("sqlite3", "file:"+url.PathEscape(src)+"?mode=rw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	writer.SetMaxOpenConns(1)
+	if _, err = writer.Exec("PRAGMA journal_mode=delete; PRAGMA synchronous=FULL; PRAGMA cache_size=2; BEGIN IMMEDIATE; DELETE FROM rules; UPDATE decision_timeout SET seconds=22; WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<90) INSERT INTO rules SELECT i,zeroblob(8000) FROM n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "-journal"} {
+		b, err := os.ReadFile(src + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if suffix != "" && !bytes.HasPrefix(b, []byte{0xd9, 0xd5, 5, 0xf9, 0x20, 0xa1, 0x63, 0xd7}) {
+			t.Fatal("expected a hot journal")
+		}
+		if err = os.WriteFile(path+suffix, b, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = writer.Exec("ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 2; attempt++ {
+		var warn bytes.Buffer
+		installed := false
+		err = bootGuard(dir, desired, path, func(saved []policy.BootstrapInterface) ([]policy.BootstrapInterface, error) { return saved, nil }, func(_ string, scopes ...policy.BootstrapInterface) error {
+			installed = true
+			if len(scopes) != 0 {
+				t.Fatal("used unverified scopes")
+			}
+			return nil
+		}, &warn)
+		if err != nil || !installed || !strings.Contains(warn.String(), "saved DHCP bootstrap unavailable") {
+			t.Fatal(err, warn.String())
+		}
+		if _, err = os.Stat(path + "-journal"); err != nil {
+			t.Fatal("guard removed journal", err)
+		}
+	}
+	db, err = openDaemonPolicy(path, desired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rules, err := db.Load()
+	if err != nil || len(rules) != 1 || rules[0].ID != "saved" || len(policy.BootstrapFrom(rules, time.Now())) != 1 {
+		t.Fatal("policy not restored", rules, err)
+	}
+	if seconds, rev, err := db.DecisionTimeout(); err != nil || seconds != 14 || rev != revision+1 {
+		t.Fatal("settings not restored", seconds, rev, err)
+	}
+	if _, err = os.Stat(path + "-journal"); !os.IsNotExist(err) {
+		t.Fatal("rollback incomplete", err)
+	}
+	if other, err := openDaemonPolicy(path, desired); err == nil {
+		other.Close()
+		t.Fatal("second writer accepted")
+	}
+}

@@ -116,7 +116,11 @@ func serveCommand(args []string) error {
 			defer close()
 		}
 	}
-	db, err := store.OpenExclusive(*database)
+	desired := ""
+	if *allowProtection {
+		desired = *protectionState
+	}
+	db, err := openDaemonPolicy(*database, desired)
 	if err != nil {
 		return err
 	}
@@ -420,6 +424,21 @@ func serveCommand(args []string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// A fresh monitoring installation can create policy. An existing durable
+// request for protection must never be handed over to an empty replacement.
+func openDaemonPolicy(database, desired string) (*store.Store, error) {
+	if desired != "" {
+		mode, err := hostfirewall.ReadDesiredProtection(desired)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
+		if err == nil && mode != "monitoring" {
+			return store.OpenExistingExclusive(database)
+		}
+	}
+	return store.OpenExclusive(database)
 }
 
 // A failed start can precede guard installation. The same degraded state

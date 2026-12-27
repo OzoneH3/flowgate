@@ -21,17 +21,72 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	if st, err := os.Lstat(path); err == nil && (!st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0) {
+	return open(path, false, true)
+}
+
+// OpenExclusive locks the database inode for the lifetime of the daemon.
+func OpenExclusive(path string) (*Store, error) {
+	return open(path, true, true)
+}
+
+// OpenExistingExclusive allows normal SQLite rollback under the writer lock,
+// but never initializes an absent or incomplete policy during protected restore.
+func OpenExistingExclusive(path string) (*Store, error) {
+	return open(path, true, false)
+}
+
+func open(path string, exclusive, create bool) (*Store, error) {
+	st, err := os.Lstat(path)
+	fresh := os.IsNotExist(err) && create
+	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if fresh {
+		// Sidecars may be the only remaining recovery information.
+		for _, suffix := range []string{"-journal", "-wal", "-shm"} {
+			if _, e := os.Lstat(path + suffix); !os.IsNotExist(e) {
+				return nil, fmt.Errorf("cannot establish fresh rule database: check %s", path+suffix)
+			}
+		}
+		flags |= os.O_CREATE | os.O_EXCL
+	} else if err != nil {
+		return nil, err
+	} else if !st.Mode().IsRegular() || st.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("rule database must be a private regular file")
+	} else if !exclusive {
+		return openSQLite(path, false)
 	}
-	// Precreate without following a symlink. The caller supplies a private owned directory.
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err == nil {
-		f.Close()
-	} else if !os.IsExist(err) {
+
+	f, err := os.OpenFile(path, flags, 0600)
+	if err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(path)+"?_busy_timeout=2000&_synchronous=FULL")
+	if !exclusive {
+		f.Close()
+		return openSQLite(path, true)
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("another daemon owns this rule database: %w", err)
+	}
+	if current, err := os.Lstat(path); err != nil || !sameDatabase(f, current) {
+		f.Close()
+		return nil, fmt.Errorf("rule database changed while acquiring ownership")
+	}
+	s, err := openSQLite(path, fresh)
+	if err != nil {
+		f.Close()
+	} else {
+		s.owner = f
+	}
+	return s, err
+}
+
+func sameDatabase(f *os.File, current os.FileInfo) bool {
+	locked, err := f.Stat()
+	return err == nil && locked.Mode().IsRegular() && locked.Mode().Perm()&0077 == 0 && os.SameFile(locked, current)
+}
+
+func openSQLite(path string, fresh bool) (*Store, error) {
+	db, err := sql.Open("sqlite3", "file:"+url.PathEscape(path)+"?mode=rw&_busy_timeout=2000&_synchronous=FULL")
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +96,7 @@ func Open(path string) (*Store, error) {
 	if err = db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return fail(err)
 	}
-	if version != 0 && version != 1 {
+	if version != 1 && !(fresh && version == 0) {
 		return fail(fmt.Errorf("unsupported rule database version %d", version))
 	}
 	if version == 0 {
@@ -66,27 +121,6 @@ func Open(path string) (*Store, error) {
 	return s, nil
 }
 
-// OpenExclusive is for authoritative privileged writers. Lock the database
-// inode, not an independently replaceable state path; Open remains for readers
-// and existing test tools. All daemon writer entrypoints use this method.
-func OpenExclusive(path string) (*Store, error) {
-	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
-	if err != nil {
-		return nil, err
-	}
-	owner := os.NewFile(uintptr(fd), path)
-	if err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		owner.Close()
-		return nil, fmt.Errorf("another daemon owns this rule database: %w", err)
-	}
-	s, err := Open(path)
-	if err != nil {
-		owner.Close()
-		return nil, err
-	}
-	s.owner = owner
-	return s, nil
-}
 func (s *Store) Close() error {
 	err := s.db.Close()
 	if s.owner != nil {
