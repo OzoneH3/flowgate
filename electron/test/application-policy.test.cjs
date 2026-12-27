@@ -485,3 +485,32 @@ test('clicking a different row after a policy refresh uses the clicked identity'
   assert.match(f.host.querySelector('.quick-popup').textContent, /Other stopped app/);
   assert.equal(find(f.host, 'qs:first:allow'), null);
 });
+
+test('bulk deletion requires matching displayed and saved app rule versions, even in a partial policy view', () => {
+  const first = ref('first', 'allow', 'scoped'), second = ref('second', 'block', 'scoped');
+  const f = setup([first], null, ['application-rule-delete-v1']);
+  const button = () => find(f.host, 'delete-app-rules');
+  const refresh = () => f.policy.update(f.row, state);
+  assert.equal(button().disabled, false);
+  state.control.policy.complete = false;
+  state.control.rules.push(stored(second));
+  refresh();
+  assert.equal(button().disabled, true, 'the second saved rule is absent from the displayed policy');
+  assert.match(f.host.textContent, /displayed rules/i);
+  state.control.rules.pop();
+  refresh();
+  assert.equal(button().disabled, false);
+  state.control.policy.applications[0].outgoing.rules.push(second);
+  refresh();
+  assert.equal(button().disabled, true, 'the displayed second rule is missing in the saved inventory');
+  state.control.policy.applications[0].outgoing.rules.pop();
+  state.control.rules[0].version++;
+  refresh();
+  assert.equal(button().disabled, true, 'the displayed version is no longer current');
+  state.control.policy.applications[0].outgoing.rules[0].version = '2';
+  refresh();
+  assert.equal(button().disabled, false);
+  state.control.policy.applications[0].outgoing.rules[0].scope.uid++;
+  refresh();
+  assert.equal(button().disabled, true, 'the displayed account is different');
+});

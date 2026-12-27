@@ -134,6 +134,30 @@ export function selectionInventory(row: Row, state: ClientState) {
         ])
       : visibleStored;
   const rules = row.applicationZone ? unfilteredRules.filter(r=>matchesApplicationZone(r.scope,row.applicationZone!)) : unfilteredRules;
+  const inactive = row.inactive;
+  const inventory = row.kind === 'application' && !row.applicationZone && fallback.available
+    ? [...fallback.incoming, ...fallback.outgoing] : [];
+  const deleteRules = inventory.filter(rule =>
+    deletableApplicationRule(rule) && (!inactive || inactiveRuleMatches(inactive, rule)),
+  );
+  // The policy pane can show a partial batch. An additional saved rule or
+  // a newer version in the inventory was never part of that review.
+  let deleteMatches = true;
+  if (deleteRules.length) {
+    const saved = new Map(inventory.map(r => [r.id, r]));
+    const displayed = new Set<string>();
+    for (const ref of [...rules, ...maskedRules]) {
+      if (ref.scope.process || ref.scope.all_programs || ref.scope.all_uids) continue;
+      const rule = saved.get(ref.id);
+      if (!rule || ref.version !== String(rule.version) ||
+          ref.scope.application !== rule.filter.application || ref.scope.uid !== rule.filter.uid) {
+        deleteMatches = false;
+        break;
+      }
+      displayed.add(ref.id);
+    }
+    deleteMatches &&= deleteRules.every(r => displayed.has(r.id));
+  }
   const candidates =
     (app || processPolicy) &&
     (row.policyRows || row.rows).filter(
@@ -153,6 +177,8 @@ export function selectionInventory(row: Row, state: ClientState) {
     zone,
     zoneFallback,
     rules,
+    deleteRules,
+    deleteMatches,
     maskedRules,
     available: authoritative ? !!app || !!processPolicy || !!zone : fallback.available,
     complete: authoritative && !!state.control.policy?.complete,
@@ -431,6 +457,8 @@ export class ActivityPolicy {
       row.process?.id,
       row.socket?.initiation,
       inv.rules,
+      inv.deleteMatches,
+      inv.deleteRules.map(r => [r.id, r.version]),
       inv.basis,
       inv.maskedRules,
       inv.available,
@@ -702,12 +730,7 @@ export class ActivityPolicy {
       );
       wrap.append(details);
     }
-    const inactive = row.inactive;
-    const rules = row.kind === 'application' && !row.applicationZone && inv.fallback.available
-      ? [...inv.fallback.incoming, ...inv.fallback.outgoing].filter((rule) =>
-          deletableApplicationRule(rule) && (!inactive || inactiveRuleMatches(inactive, rule)),
-        )
-      : [];
+    const rules = inv.deleteRules;
     if (rules.length && canManageRules(c)) {
       const footer = el('div', '', 'app-rule-footer');
       const remove = button('Delete all app rules…', 'delete-app-rules');
@@ -715,7 +738,9 @@ export class ActivityPolicy {
         ? 'This controller cannot delete app rules together.'
         : rules.length > MAX_APPLICATION_RULES
           ? `Too many app rules to delete together (maximum ${MAX_APPLICATION_RULES}).`
-          : '';
+          : !inv.deleteMatches
+            ? 'The displayed rules differ from the saved rules. Refresh before deleting them together.'
+            : '';
       remove.disabled = !!reason || this.hasOutstandingAction();
       remove.onclick = () => this.delegate
         ? this.delegate({ kind: 'delete-app-rules' })
