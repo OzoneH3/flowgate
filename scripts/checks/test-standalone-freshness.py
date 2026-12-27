@@ -262,6 +262,39 @@ class StateFreshness(unittest.TestCase):
         self.assertFalse(self.pending.exists())
         self.assertEqual(self.host_installer.call_count, 2)
 
+    def test_prior_preparation_refusal_does_not_strand_later_cutover(self):
+        self.interrupt_first_install(None)
+        first = json.loads(self.receipt.read_bytes())
+        first['files'] = dict(first['rescue'])
+        self.receipt.write_text(json.dumps(first))
+        second = '0.1.0-cccccccccccc'
+        def interrupt(host, path, stamp, *, before_quiesce, **kwargs):
+            before_quiesce()
+            raise KeyboardInterrupt
+        self.host_installer.side_effect = interrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.install(manifest={'release': second, 'files': {}})
+        record = json.loads(self.pending.read_bytes())
+        self.assertEqual(record['phase'], 'snapshotting')
+        target = self.base / 'releases' / second
+        target.mkdir()
+        (target / 'manifest.json').write_text('{}')
+        self.api['previous_release_for_path'].return_value = {'release': second, 'files': {}}
+        self.api['flowgate_tables'] = Mock(return_value=[])
+        with self.assertRaisesRegex(RuntimeError, 'without --purge'):
+            self.recover()
+        verify = release['verify_first_cutover']
+        verify(self.api, self.host, record, removing=True)
+        self.receipt.write_text(json.dumps(dict(first, phase='complete')))
+        with self.assertRaisesRegex(RuntimeError, 'Unexpected retained'):
+            verify(self.api, self.host, record, removing=True)
+        self.receipt.write_text(json.dumps(first))
+        (self.base / 'rescue' / NEW / 'flowgate').write_bytes(b'changed')
+        with self.assertRaisesRegex(RuntimeError, 'Retained rescue differs'):
+            verify(self.api, self.host, record, removing=True)
+        self.assertEqual(json.loads(self.pending.read_bytes()), record)
+        self.cleaned.assert_not_called()
+
     def test_first_install_retry_keeps_intent_and_reuses_original_stamp(self):
         record = self.interrupt_first_install()
         for _ in range(2):
@@ -973,6 +1006,16 @@ class StateFreshness(unittest.TestCase):
         self.recover(restore_snapshot=True)
         self.assertIn('rollback', self.operations)
         self.assertFalse(self.pending.exists())
+
+    def test_external_recovery_saves_edits_with_legacy_bundled_installer(self):
+        self.interrupt('after-snapshot')
+        backup = release['recovery_backup'](json.loads(self.pending.read_bytes()))
+        self.etc.mkdir(exist_ok=True)
+        zones = self.etc / 'zones.json'
+        zones.write_bytes(b'changed zones')
+        self.recover(restore_snapshot=True)
+        saved, = backup.glob('before-restore-*')
+        self.assertEqual((saved / zones.relative_to('/')).read_bytes(), b'changed zones')
 
     def test_emergency_stop_uses_cleanup_checks_even_if_first_cutover_incomplete(self):
         record = dict(self.interrupt_first_install(), phase='snapshot-ready')

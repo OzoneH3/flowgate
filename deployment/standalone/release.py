@@ -800,6 +800,34 @@ FIRST_INSTALL_RETRY = (
 )
 
 
+def earlier_first_attempts(record):
+    """A caught pre-switch refusal can retain its own immutable release and rescue."""
+    receipts = DATA / 'release-receipts'
+    check_directory(receipts, receipts.lstat())
+    scripts = set()
+    for path in receipts.glob('*.json'):
+        if path.stem == record['release']:
+            continue
+        entry = read_record(path)
+        if (not RELEASE_ID.fullmatch(path.stem) or not isinstance(entry, dict)
+                or entry.get('release') != path.stem or entry.get('phase') != 'preparing'
+                or 'previous' not in entry or entry['previous'] is not None
+                or entry.get('previous_mode') != 'monitoring' or entry.get('previous_unit_hashes') != {}
+                or not isinstance(entry.get('stamp'), str) or not isinstance(entry.get('files'), dict)
+                or not isinstance(entry.get('rescue'), dict)
+                or set(entry['rescue']) != {'flowgate', 'release.py', 'install-monitoring.py'}):
+            raise RuntimeError(f'Unexpected retained first-install receipt. Inspect {path}')
+        recovery_backup(entry)  # Validate the original transaction stamp.
+        rescue = BASE / 'rescue' / path.stem
+        check_directory(rescue, rescue.lstat())
+        if ({p.name for p in rescue.iterdir()} != set(entry['rescue']) or any(
+                digest(secure_file(rescue / name)) != value or entry['files'].get(name) != value
+                for name, value in entry['rescue'].items())):
+            raise RuntimeError(f'Retained rescue differs from its receipt. Inspect {rescue}')
+        scripts.add(entry['rescue']['release.py'])
+    return scripts
+
+
 def verify_first_install(api, pending, record, archive_hash, backend):
     """Only resume before the first snapshot, with the original transaction intact."""
     release = record['release']
@@ -861,9 +889,12 @@ def verify_first_install(api, pending, record, archive_hash, backend):
         path = secure_file(rescue / name)
         if digest(path) != expected or stat.S_IMODE(path.stat().st_mode) != 0o755:
             raise RuntimeError(f'Rescue artifact differs. Inspect {path}')
+    earlier = earlier_first_attempts(record)
     for name, expected in (('rescue', RESCUE_ENTRY), ('rescue-release.py', (rescue / 'release.py').read_bytes())):
         path = TOOLS / name
         if existing(path) and secure_file(path).read_bytes() != expected:
+            if name == 'rescue-release.py' and digest(path) in earlier:
+                continue
             raise RuntimeError(f'Edited rescue file preserved. Inspect {path}')
     return empty
 
@@ -1578,8 +1609,8 @@ def verify_first_cutover(api, host, record, *, removing=False):
     backup = recovery_backup(record)
     receipts = DATA / 'release-receipts'
     receipt = receipts / (record['release'] + '.json')
-    check_directory(receipts, receipts.lstat())
-    if set(receipts.glob('*.json')) != {receipt} or read_record(receipt) != dict(record, phase='preparing'):
+    earlier_first_attempts(record)
+    if not existing(receipt) or read_record(receipt) != dict(record, phase='preparing'):
         raise RuntimeError('First-install receipts differ. Inspect the retained release records.')
     release = BASE / 'releases' / record['release']
     check_directory(release, release.lstat())
@@ -1823,6 +1854,9 @@ def main():
                 return install(options, payload, manifest, backend)
         pending = DATA / 'standalone-pending.json'
         receipt = pending if existing(pending) else DATA / 'standalone.json'
+        if not existing(receipt) and any((DATA / 'release-receipts').glob('*.json')):
+            raise RuntimeError('No active installation record. Retained release receipts and files preserved. '
+                               'Inspect the preparation failure and retry a verified install before removal.')
         if not existing(receipt) and options.operation == 'uninstall':
             remove_electron_profile()
             print('No standalone installation is registered')

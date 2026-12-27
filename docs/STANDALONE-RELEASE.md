@@ -198,8 +198,7 @@ interruption can precede their publication. From the directory of the
    the original archive digest. The archive supplies the installed tools,
    so completing an older installation still installs its older recovery
    script. Keep the corrected external installer available. Retry validates
-   both receipts, staged
-   desktop, rescue files and any published backend before resuming the
+   both receipts, staged desktop, rescue files and any published backend before resuming the
    original transaction under the installation lock.
 2. If the switch has begun, run recovery first. It checks the recorded
    installation, required snapshot, tools and units. If publication is
@@ -211,6 +210,14 @@ interruption can precede their publication. From the directory of the
 3. If any evidence differs, stop. Retain the package, state directory,
    backup and reported paths for administrator inspection. A different
    archive or a fresh build with the same version cannot prove ownership.
+
+A caught refusal **before** the switch can instead leave retained release
+receipts with no active or pending installation. Correct the reported
+cause and install a verified build. In this case a different build is
+permitted. Earlier preparation receipts remain separate from the new
+transaction. Recovery checks their rescue identities. Uninstall verifies
+the registered trees before removing them. Without a current or pending
+installation, the files are preserved for review.
 
 ### Failed updates and software rollback
 
