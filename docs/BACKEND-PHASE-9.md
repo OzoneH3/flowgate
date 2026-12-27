@@ -32,10 +32,31 @@ or copy it without its attributes. Older versions cannot recover this
 form of the record. Complete a verified Stop with the current version
 before downgrading.
 
-This fallback requires a writable filesystem, available inodes and
-support for user attributes. If neither storage method works, startup
-reports failure. Do not assume filtering is active or remove a table
-based on its name.
+The attribute path requires writable storage, free inodes and user
+attributes. On installed systems with the EN-1R correction, if the first
+record still cannot be published because of capacity, quota or a
+read-only runtime filesystem, the guard can instead use
+`/var/lib/flowgate/guard-recovery/<hex network namespace>/guard.json`.
+This requires a trusted root-only data directory and durable storage for
+the record. A lock on that directory precedes the runtime cleanup lock.
+Only guard operations can proceed with the common lock alone when the
+runtime lock cannot be created and is verified absent.
+
+The recovery comment selects a single store. A random private token, boot
+ID and network namespace bind the initial publication. A successful
+installation also verifies the ruleset digest and kernel table handle.
+Returning storage never switches an existing guard to another record.
+The next new installation prefers runtime storage. A failed final write
+still requires the exact-owner, zero-exception rebuild on retry. Do not
+discard either record, even when it appears stale.
+
+If both stores are unusable before the first publication, the guard
+cannot be installed and new traffic can pass. Neither a fixed token
+reused across boots nor the kernel table name proves the generation,
+and neither can store a digest for the newly installed rules. Unsafe
+state, contested locks, a foreign table or a failed kernel operation
+can also prevent protection. Check the service errors and use local
+[recovery](STANDALONE-RELEASE.md).
 
 One isolated Linux 6.12 guest run at `2e51c70c` filled the runtime tmpfs
 before restoring saved protection. The guard survived the subsequent

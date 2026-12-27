@@ -260,7 +260,43 @@ recover monitoring first. Rollback checks current rule documents and
 settings against the stopped writer’s snapshot and ends in monitoring.
 It does not reactivate the previous profile.
 
-**Guard metadata compatibility.** An empty `guard.json` can hold its
+### Missing or damaged protection mode
+
+A fresh installation publishes schema 1 monitoring before the installed
+service starts. Only the committed `/var/lib/flowgate/protection.json`
+is authoritative. A change interrupted before rename leaves the previous
+mode in force. After rename the new file governs. A leftover temporary
+file, a policy database and a previous daemon do not select a profile.
+An existing valid file needs no migration. An ordinary update requires
+the committed mode to agree with the settled daemon.
+
+Use a local console. Inspect `journalctl -b -u flowgate-guard -u flowgate`.
+When intent cannot be validated, a verified temporary guard can remain
+while the unit fails and the API is unavailable. New inbound connections,
+outbound TCP and UDP and DHCP can be blocked. For a known-good restoration,
+keep the failed service stopped, preserve damaged state privately, restore
+the verified root-owned mode file atomically from a trusted matching
+backup and restore storage. Reset the failed units and start
+`flowgate.service`. Verify the desired and active profile separately.
+
+For an explicit return to monitoring on a completed installation, run
+`sudo /usr/local/sbin/flowgate-recover --stop-only`. This intentionally
+disables protection. Recovery saves damaged regular bytes privately as
+`/var/lib/flowgate/protection.saved-*` before replacement. If preservation
+fails, or the path is a symlink, directory or special file, resolve the
+storage or restore the trusted configuration locally before retrying.
+Verify successful cleanup, then use `sudo systemctl reset-failed flowgate.service flowgate-guard.service`
+and `sudo /usr/local/sbin/flowgate-recover`. Check monitoring and the
+policy inventory before reactivating a profile. Preserve a damaged policy
+and all sidecars together. Recover known-good policy before resuming the
+writer. For pending installations follow the transaction instructions above.
+
+**Guard metadata compatibility.** A guard published using the private
+`/var/lib/flowgate/guard-recovery` store requires the corrected binary.
+Restore runtime storage and retry the service for a verified handover,
+or complete a verified Stop with that binary before rollback or downgrade.
+Never remove a firewall table, journal or ownership file manually.
+ An empty `guard.json` can hold its
 record in the `user.flowgate.guard` extended attribute. Older versions
 may be unable to read it. Preserve the file and its attributes, restore
 free space and complete a verified Stop with the current version before

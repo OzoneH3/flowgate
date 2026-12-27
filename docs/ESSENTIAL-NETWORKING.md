@@ -49,11 +49,14 @@ result separately. Use the [standalone recovery instructions](STANDALONE-RELEASE
 from a local console if needed. Explicit recovery to monitoring removes
 protection and does not repair corrupt policy.
 
-An unreadable or invalid mode file, failed kernel transaction, or inability
-to persist ownership can prevent protection. Check both service logs.
-The [runtime storage fallback](BACKEND-PHASE-9.md) needs writable storage,
-free inodes and usable extended attributes. Preserve those attributes and
-complete verified cleanup with a compatible build before downgrading.
+An installed system requires an explicit committed mode, including on the
+first start in monitoring. If that mode is missing, invalid, unsafe or
+unsupported, startup attempts a temporary guard and fails the unit. It
+does not start a policy writer or expose a normal protection API. A new
+guard in this state grants no DHCP exceptions. An existing verified guard
+keeps its rules. DHCP and new remote management connections can be lost.
+Use a local console. A failed unit alone proves neither filtering nor
+cleanup. Consult both service logs and the [guard storage requirements](BACKEND-PHASE-9.md#local-master-follow-up).
 
 ## Optional service assistance
 
