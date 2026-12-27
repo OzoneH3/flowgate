@@ -50,13 +50,35 @@ The next new installation prefers runtime storage. A failed final write
 still requires the exact-owner, zero-exception rebuild on retry. Do not
 discard either record, even when it appears stale.
 
-If both stores are unusable before the first publication, the guard
-cannot be installed and new traffic can pass. Neither a fixed token
-reused across boots nor the kernel table name proves the generation,
-and neither can store a digest for the newly installed rules. Unsafe
-state, contested locks, a foreign table or a failed kernel operation
-can also prevent protection. Check the service errors and use local
-[recovery](STANDALONE-RELEASE.md).
+If both file stores run out of space, inodes or quota, or are read-only,
+installed root services can publish the same two-stage proof in the Linux
+root user keyring. Rejection of the attribute write after a capacity
+failure also qualifies. With no live table, a damaged unused secondary
+record is preserved in place and the kernel can hold the new generation.
+Directory safety checks and the common data lock still apply.
+
+The user key is directly linked to UID 0's user keyring, with owner-only
+permissions and no timer. It is shared across private service sessions.
+One slot per boot and network namespace holds a fresh nonce before the
+atomic create. The guard verifies the key and link, then records and
+checks the installed handle and ruleset digest. A pre-record without a
+table can be reused with a new nonce. A pre-record with its matching live
+table requires the same atomic rebuild as an interrupted file publication.
+No other proof can substitute for the one selected by a live table.
+Neither a comment nor a key name authorizes cleanup.
+
+Restart and handover verify that same proof even after capacity returns.
+Verified Stop and handover retire the key after deleting the exact guard.
+A crash between deletion and unlink can leave a reusable slot. Reboot
+clears both the kernel table and key. No installation secret, persistent
+migration or running key holder is required.
+
+This last path requires Linux user keys, root access to the user keyring
+and available key quota. Unsafe paths, unavailable locks, a foreign table,
+denied key operations or failed kernel transactions can prevent protection.
+When no proof can be published, new traffic may pass. Loss of proof with a
+live table prevents automatic cleanup. Check both unit logs and follow
+[local recovery](STANDALONE-RELEASE.md).
 
 One isolated Linux 6.12 guest run at `2e51c70c` filled the runtime tmpfs
 before restoring saved protection. The guard survived the subsequent

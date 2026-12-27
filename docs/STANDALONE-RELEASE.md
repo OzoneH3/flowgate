@@ -293,10 +293,19 @@ writer. For pending installations follow the transaction instructions above.
 
 **Guard metadata compatibility.** A guard published using the private
 `/var/lib/flowgate/guard-recovery` store requires the corrected binary.
-Restore runtime storage and retry the service for a verified handover,
-or complete a verified Stop with that binary before rollback or downgrade.
+The last fallback uses a private, boot-bound Linux user key. Installing
+or upgrading the binary enables it without provisioning a secret or
+changing any system permissions. A verified emergency guard in the
+journal covers the temporary startup rules only. Check normal protection
+independently. Restore storage and retry the service for a verified handover,
+or complete a verified Stop with the publishing version before rollback,
+downgrade or uninstall. Older binaries cannot release a kernel-backed guard.
+If key access is denied, restore the required access first. If the key
+itself has been lost, preserve durable state, restore working storage and
+boot from a local console with the current version to establish a new
+generation. Verify enforcement before relying on connectivity.
 Never remove a firewall table, journal or ownership file manually.
- An empty `guard.json` can hold its
+An empty `guard.json` can hold its
 record in the `user.flowgate.guard` extended attribute. Older versions
 may be unable to read it. Preserve the file and its attributes, restore
 free space and complete a verified Stop with the current version before
