@@ -46,3 +46,30 @@ FLOWGATE_UDP_GUEST=isolated-pair python3 client.py ./api.test /run/phase-case/ma
 * `WatchExpiry` spends a full watch lifetime without traffic. Allow more than 120 seconds.
 
 Repeat with `--socket-authorization` for the separate accelerated configuration. Match the random run tag in each client log to the independent peer's receipt records and the client's response labels. Require live positive controls alongside expected absences. A successful IPC response cannot substitute for either log. All addresses, interface names, MACs and service ports here belong only to the fixture.
+
+## Reply idle and natural expiry
+
+Run the additional case on the same isolated pair, with a fresh enrolled
+daemon and the independent receiver from above.
+
+```sh
+FLOWGATE_UDP_GUEST=isolated-pair python3 client.py ./api.test /run/phase-case/main.sock ReplyIdle
+```
+
+The client explicitly requests a custom duration eight seconds beyond the
+advertised reply-idle limit. It checks the granted scope, permission ID,
+epoch and daemon timestamps. Only local status reads occur during the idle
+window. The peer sends the same reply before and after that window. After
+the idle rejection a fresh permitted send restores replies on the same
+socket. The test then requires natural expiry in the inventory and history,
+a denied send, fresh approval, explicit End and another denied send. Allow
+the actual grant duration plus setup and cleanup. The guest test timeout is
+180 seconds. This opt-in API for unidentified traffic is independent of
+ordinary identified UDP Once and of extended traffic monitoring.
+
+When qualifying an archive, extract its backend without running the
+installer. Use that exact flowgate executable in the invocation above.
+Record its SHA-256, confirm the build and executable digest in the Go
+test output, and require a named PASS for the selected case. Build the
+test client from the corresponding source revision. Do not rebuild the
+daemon for this check.
