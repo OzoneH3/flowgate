@@ -4,7 +4,7 @@ For a while durations: acceptance with real private receivers.
 Imported only by scripts/acceptance/process-rules-isolated.py --queue-reconcile inside
 scripts/lab.sh. Same primary API as Electron. Never touches the host.
 """
-import json,os,shutil,subprocess,time
+import hashlib,json,os,shutil,subprocess,time
 
 def check(g):
     api,wait,log,RUN,ask,infos,children,NATIVE=[g[k] for k in ('api','wait','log','RUN','ask','infos','children','NATIVE')]
@@ -26,8 +26,12 @@ def check(g):
     def state(ev):return next((v['state'] for v in events() if v['id']==ev['id']),None)
     def event(ev):return next((v for v in events() if v['id']==ev['id']),None)
     def delivered_after(before,n=1,seconds=4):
-        try:wait(lambda:len(peer())>=before+n,seconds);return True
-        except AssertionError:return False
+        end=time.monotonic()+seconds
+        while len(peer())<before+n:
+            if time.monotonic()>=end:
+                return False
+            time.sleep(.05)
+        return True
     def decide(ev,action,scope='once',**kw):return api('decide',generation=gen(),id=ev['id'],action=action,scope=scope,**kw)
     def deny(*evs):
         for ev in evs:
@@ -75,7 +79,7 @@ def check(g):
     wait(lambda:sum(1 for x in peer() if x.startswith('udp'))>=udp_before+3,8)
     assert len(tuple_events(u1))==1 and state(u1)=='allowed',tuple_events(u1)
     udp_delivered=sum(1 for x in peer() if x.startswith('udp'))-udp_before
-    log('PASS Allow Once delivered only its TCP flow (no settled ids); retransmits never re-prompted; Once on the UDP tuple delivered %d later datagrams of that tuple within its 30 s lease with no new request; distinct connection %s, other destination and sibling stayed pending'%(udp_delivered,t2['flow']['local']))
+    log('PASS Allow Once delivered only its TCP flow (no settled ids); retransmits never re-prompted; %d UDP datagrams received after Once approval within its 30 s lease, no new request (held and subsequent sends counted together); distinct connection %s, other destination and sibling stayed pending'%(udp_delivered,t2['flow']['local']))
     tcp=lambda:sum(1 for x in peer() if x.startswith('tcp'))
     before=tcp();deny(t2,t3,sb);time.sleep(1.0)
     assert tcp()==before,'Deny once delivered a TCP connection'
@@ -162,23 +166,154 @@ def check(g):
     log('PASS exited PID %d: request-for-a-while refused process_ended (no lease); Remember saved rule %s for future launches'%(gi['pid'],rule['id']))
     d=api('rule-delete',generation=gen(),id=rule['id'],expected_version=rule['version']);assert not d.get('error'),d
 
-    # 6. Updated executable: previous_revision_rules shown, never applied.
-    upd=str(RUN/'native-upd');shutil.copy2(NATIVE,upd)
+    # 6. Ordinary application permission follows a verified update. The
+    # stored revision is historical. A process permission must never follow.
+    def digest(path):
+        with open(path,'rb') as binary:
+            return hashlib.file_digest(binary,'sha256').hexdigest()
+    def update(path,tag):
+        # Alter only disposable copies. An ELF trailer changes the bytes while
+        # leaving this synthetic receiver runnable. Hashes document the change,
+        # not a trust decision or a signature check by the product.
+        previous=os.stat(path)
+        old_hash=digest(path)
+        shutil.copy2(NATIVE,path+'.new')
+        with open(path+'.new','ab') as compiled:
+            compiled.write(tag)
+        os.replace(path+'.new',path)
+        assert not os.path.samestat(previous,os.stat(path))
+        changed=digest(path)
+        assert old_hash!=changed
+        log('UPDATE fixture SHA256 %s -> %s'%(old_hash,changed))
+    def attempt(child,info,timeout=9000):
+        before=len(peer())
+        ev=send(child,info['pid'],'tcp','10.79.0.2',43000,timeout_ms=timeout)
+        assert ev['flow']['remote']=='10.79.0.2:43000' and ev['flow']['protocol']=='tcp',ev
+        return ev,before
+    def review_attempt(ev,process):
+        assert ev['state']=='awaiting-decision',ev
+        fields=dict(address=False,port=False,protocol=False,process=process)
+        q=dict(generation=gen(),id=ev['id'],action='allow',scope='persistent',
+               network_zone='any',zone_revision=api()['network_zones']['revision'],remember=fields)
+        pv=api('decision-preview',**q)
+        assert not pv.get('error') and pv['decision_preview']['replaces'] is None,pv
+        return dict(q,preview_token=pv['decision_preview']['token'])
+    def remember_attempt(ev,process):
+        ack=api('decide',**review_attempt(ev,process))
+        assert not ack.get('error') and ack['decision']['state']=='allowed',ack
+        return ack['saved_rule']
+    def delivered(child,before):
+        assert ask(child,'settle')['last_send']['status']=='received'
+        assert len(peer())==before+1,peer()[before:]
+    def independent(child,ev,before):
+        assert ev['state']=='awaiting-decision' and ev['rule']=='default-ask',ev
+        r=decide(ev,'block')
+        assert not r.get('error') and r['decision']['state']=='blocked',r
+        assert ask(child,'settle')['last_send']['status']!='received'
+        assert len(peer())==before,peer()[before:]
+    def rule_result(ev,rule,before):
+        action=rule['action']
+        assert ev['state']==('allowed' if action=='allow' else 'blocked') and ev['rule']==rule['id'],ev
+        generation=gen()
+        row=wait(lambda:next((r for r in g['lab'].history(api,generation)
+                              if r.get('request_id')==ev['id'] and r['kind']=='final'),None),5)
+        for key in ('direction','protocol','local','remote'):
+            assert row['flow'][key]==ev['flow'][key],row
+        decision=row['decision']
+        assert decision['source']=='rule' and decision['action']==action,row
+        assert decision['rule']['id']==rule['id'] and decision['rule']['version']==str(rule['version']),row
+        assert row['verdict']['state']==('accept_submitted' if action=='allow' else 'drop_submitted'),row
+        after=len(peer())
+        assert after==before+int(action=='allow'),peer()[before:]
+        log('UPDATE %s %s v%s %s %s to %s, receiver %d -> %d'%
+            (action,rule['id'],rule['version'],row['verdict']['state'],ev['flow']['local'],ev['flow']['remote'],before,after))
+    upd=str(RUN/'native-upd')
+    shutil.copy2(NATIVE,upd)
+    prior,pi=launch(upd,45110)
+    ended,prior_count=attempt(prior,pi)
+    review=review_attempt(ended,False)
+    quit(prior,pi['pid'])
+    update(upd,b'pending-replacement')
     uc,ui=launch(upd,45120)
-    y=send(uc,ui['pid'],'tcp','10.79.0.2',43000,timeout_ms=9000)
-    fields=dict(address=False,port=False,protocol=False,process=False);rev=api()['network_zones']['revision']
-    pv=api('decision-preview',generation=gen(),id=y['id'],action='allow',scope='persistent',network_zone='any',zone_revision=rev,remember=fields);assert not pv.get('error'),pv
-    r=api('decide',generation=gen(),id=y['id'],action='allow',scope='persistent',network_zone='any',zone_revision=rev,remember=fields,preview_token=pv['decision_preview']['token']);assert not r.get('error'),r
-    old=r['saved_rule'];quit(uc,ui['pid'])
-    tmp=str(RUN/'native-upd.new');shutil.copy2(NATIVE,tmp);os.utime(tmp,(time.time()+5,time.time()+5));os.replace(tmp,upd) # "self-update": new inode
+    y,before=attempt(uc,ui)
+    assert y['id']!=ended['id'] and y['state']=='awaiting-decision'
+    assert y['attribution']['application']['key']==ended['attribution']['application']['key']
+    assert y['attribution']['application']['revision']!=ended['attribution']['application']['revision']
+    refused=api('decide',**review)
+    assert refused.get('error_code') in ('connection_ended','identity_changed'),refused
+    assert not refused.get('saved_rule') and not api().get('rules') and state(y)=='awaiting-decision'
+    assert len(peer())==before==prior_count
+    log('PASS old reviewed request refused with %s, replacement remained pending without any delivery'%refused['error_code'])
+    old=remember_attempt(y,False)
+    delivered(uc,before)
+    original=y['attribution']['application']
+    assert old['follows_updates'] and old['executable']==original['executable']==upd,old
+    assert old['filter']['application']==original['key'] and old['filter']['revision']==original['revision'],old
+    assert not old['filter'].get('process') and old['filter']['direction']=='outgoing'
+    quit(uc,ui['pid'])
+    update(upd,b'allow-replacement')
     uc2,ui2=launch(upd,45130)
-    z=send(uc2,ui2['pid'],'tcp','10.79.0.2',43000,timeout_ms=9000)
-    assert z['state']=='awaiting-decision',('rule for the earlier revision applied',z)
-    ze=event(z);save('previous-revision-event.json',ze)
-    prev=ze.get('previous_revision_rules') or [];assert [p2['id'] for p2 in prev]==[old['id']] and prev[0]['action']=='allow' and prev[0]['revision']==old['filter']['revision']!=ze['attribution']['application']['revision'],prev
-    deny(z);quit(uc2,ui2['pid'])
-    d=api('rule-delete',generation=gen(),id=old['id'],expected_version=old['version']);assert not d.get('error'),d
-    log('PASS executable replaced: new revision prompted (old rule %s not applied); event.previous_revision_rules named it (display only)'%old['id'])
+    z,before=attempt(uc2,ui2)
+    current=z['attribution']['application']
+    assert current['kind']==original['kind']=='native' and current['executable']==upd,current
+    assert current['key']==original['key'] and current['revision']!=original['revision'],current
+    assert z['attribution']['owners'][0]['uid']==old['filter']['uid']
+    assert z['state']=='allowed' and z['rule']==old['id'],z
+    delivered(uc2,before)
+    rule_result(z,old,before)
+    save('updated-application-event.json',z)
+    assert not z.get('previous_revision_rules') and api()['rules']==[old],z
+    # The same bytes at a different verified path do not inherit the Allow.
+    alternate=str(RUN/'native-alternate')
+    shutil.copy2(upd,alternate)
+    assert digest(upd)==digest(alternate)
+    clone,ci=launch(alternate,45125)
+    unrelated,before=attempt(clone,ci,2000)
+    other_app=unrelated['attribution']['application']
+    assert other_app['key']!=current['key'] and other_app['executable']!=upd
+    independent(clone,unrelated,before)
+    quit(clone,ci['pid'])
+    disabled=g['edit'](old,disabled=True)
+    assert disabled['id']==old['id'] and disabled['version']==old['version']+1
+    stale=api('rule-delete',generation=gen(),id=old['id'],expected_version=old['version'])
+    assert stale.get('error_code')=='version_conflict' and api()['rules']==[disabled],stale
+    again,before=attempt(uc2,ui2,2500)
+    independent(uc2,again,before)
+    log('PASS verified update kept application Allow, one receiver delivery, other path and disabled rule stayed isolated, stale delete refused')
+    block=g['edit'](disabled,disabled=False,action='block')
+    assert block['id']==old['id'] and block['version']==disabled['version']+1 and block['follows_updates'],block
+    quit(uc2,ui2['pid'])
+    update(upd,b'block-replacement')
+    uc2,ui2=launch(upd,45135)
+    blocked,before=attempt(uc2,ui2,2000)
+    after_update=blocked['attribution']['application']
+    assert after_update['kind']=='native' and after_update['executable']==upd and after_update['key']==original['key']
+    assert after_update['revision'] not in (original['revision'],current['revision'])
+    assert blocked['attribution']['owners'][0]['uid']==block['filter']['uid']
+    assert ask(uc2,'settle')['last_send']['status']!='received'
+    rule_result(blocked,block,before)
+    assert api()['rules']==[block]
+    g['delete'](block)
+    # A new process with the same stable application key still needs a new decision.
+    p,before=attempt(uc2,ui2)
+    pinned=remember_attempt(p,True)
+    bound=pinned['filter']['process']
+    assert not pinned['follows_updates'] and bound['pid']==ui2['pid'] and bound['session']==gen(),pinned
+    delivered(uc2,before)
+    quit(uc2,ui2['pid'])
+    wait(lambda:api()['rule_states'][pinned['id']]['state']=='inactive')
+    update(upd,b'process-replacement')
+    uc3,ui3=launch(upd,45140)
+    next_event,before=attempt(uc3,ui3,2500)
+    newest=next_event['attribution']['application']
+    assert newest['key']==current['key'] and newest['revision']!=after_update['revision'],newest
+    assert not next_event.get('previous_revision_rules'),next_event
+    save('previous-revision-event.json',next_event)
+    independent(uc3,next_event,before)
+    quit(uc3,ui3['pid'])
+    g['delete'](pinned)
+    assert not api().get('rules')
+    log('PASS prior process Allow retired, replacement at same path prompted, independent Block reached no receiver, all rules removed')
     for c in launched:
         if c.poll() is None:c.terminate();c.wait(5)
     (RUN/'queue-reconcile-result.json').write_text(json.dumps(dict(passed=True,host_actions=False),indent=2)+'\n')
