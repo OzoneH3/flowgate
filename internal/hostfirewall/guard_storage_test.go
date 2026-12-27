@@ -168,12 +168,12 @@ func TestPartialGuardRetryAfterFlush(t *testing.T) {
 }
 
 func TestGuardRecoverySelection(t *testing.T) {
-	for _, err := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, errors.Join(syscall.ENOSPC, syscall.EOPNOTSUPP)} {
+	for _, err := range []error{syscall.ENOSPC, syscall.EDQUOT, syscall.EROFS, errors.Join(syscall.ENOSPC, syscall.EOPNOTSUPP), errors.Join(syscall.EDQUOT, errGuardAttributeDenied)} {
 		if !guardStorageFailure(err) {
 			t.Fatalf("missed storage failure %v", err)
 		}
 	}
-	for _, err := range []error{syscall.EIO, syscall.EPERM, syscall.ELOOP, syscall.EWOULDBLOCK, errors.Join(syscall.ENOSPC, syscall.EIO)} {
+	for _, err := range []error{syscall.EIO, syscall.EPERM, syscall.ELOOP, syscall.EWOULDBLOCK, errors.Join(syscall.ENOSPC, syscall.EIO), errors.Join(syscall.ENOSPC, syscall.EPERM), errGuardAttributeDenied, errUnsafeGuard} {
 		if guardStorageFailure(err) {
 			t.Fatalf("unexpected store switch for %v", err)
 		}

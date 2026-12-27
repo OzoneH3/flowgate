@@ -29,6 +29,8 @@ const GuardTable = "flowgate_guard"
 const guardAttribute = "user.flowgate.guard"
 const maxGuardBytes = 4096
 
+var errUnsafeGuard = errors.New("unsafe guard ownership metadata")
+
 type guardRecord struct {
 	Token  string `json:"token"`
 	NetNS  string `json:"netns"`
@@ -45,7 +47,7 @@ func guardMetadata(dir string) (guardRecord, error) {
 		return r, err
 	}
 	if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
-		return r, fmt.Errorf("unsafe guard ownership metadata")
+		return r, errUnsafeGuard
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -54,7 +56,7 @@ func guardMetadata(dir string) (guardRecord, error) {
 	defer f.Close()
 	opened, err := f.Stat()
 	if err != nil || !os.SameFile(st, opened) {
-		return r, fmt.Errorf("guard ownership file changed during open")
+		return r, fmt.Errorf("%w: guard ownership file changed during open", errUnsafeGuard)
 	}
 	var b []byte
 	if opened.Size() == 0 {
@@ -101,6 +103,11 @@ func saveGuardAttribute(f *os.File, b []byte, writeErr error) error {
 		return errors.Join(writeErr, err)
 	}
 	if err := unix.Fsetxattr(int(f.Fd()), guardAttribute, b, unix.XATTR_CREATE); err != nil {
+		// A sandbox can reject the attribute syscall even when the file
+		// itself is trusted. Only classify this specific failed operation.
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.ENOSYS) {
+			err = fmt.Errorf("%w: %w", errGuardAttributeDenied, err)
+		}
 		return errors.Join(writeErr, err)
 	}
 	got, err := readGuardAttribute(f)
@@ -308,16 +315,25 @@ func publishGuardOwner(dir string, r *guardRecord, secondary bool, primaryErr er
 	}
 	r.BootID = identity.BootID()
 	source, err := recoveryDirectory(dir, true)
+	if err != nil && !guardStorageFailure(err) {
+		return guardSource{}, errors.Join(primaryErr, err)
+	}
 	if err == nil {
 		// Preserve parked evidence that is no longer readable or valid.
 		if prior, readErr := guardMetadata(source); readErr == nil && prior.BootID == "" {
 			err = fmt.Errorf("misplaced guard metadata")
 		} else if readErr != nil && !errors.Is(readErr, syscall.ENOENT) {
+			if errors.Is(readErr, errUnsafeGuard) || errors.Is(readErr, syscall.ELOOP) {
+				return guardSource{}, errors.Join(primaryErr, readErr)
+			}
 			err = readErr
 		}
 	}
 	if err == nil {
 		err = saveGuard(source, *r)
+		if err != nil && !guardStorageFailure(err) {
+			return guardSource{}, errors.Join(primaryErr, err)
+		}
 	}
 	if err == nil {
 		log.Printf("runtime guard storage unavailable (%v); using boot-bound recovery record", primaryErr)
@@ -367,6 +383,9 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 				return fmt.Errorf("guard recovery lock unavailable")
 			}
 			if r.Digest != "" {
+				if source.key != 0 {
+					log.Print("existing emergency guard verified with kernel ownership")
+				}
 				return nil
 			}
 			// Interrupted publication. Never adopt the live contents as a

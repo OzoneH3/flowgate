@@ -99,5 +99,8 @@ func bootGuard(state, desired, database string, discover func([]policy.Bootstrap
 		fmt.Fprintln(warnings, "WARNING: automatic DHCP bootstrap discovery unavailable, retaining only saved scopes:", err)
 		scopes = saved
 	}
-	return install(state, scopes...)
+	if err := install(state, scopes...); err != nil {
+		return fmt.Errorf("guard installation unconfirmed; traffic may be unfiltered, local recovery required: %w", err)
+	}
+	return nil
 }

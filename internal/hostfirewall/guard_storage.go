@@ -18,13 +18,15 @@ const (
 	recoveryPrefix   = "flowgate:guard:recovery:"
 )
 
+var errGuardAttributeDenied = errors.New("guard ownership attribute rejected")
+
 // Only capacity and read-only failures before the first kernel batch permit
 // publication elsewhere. Never interpret a lock, trust or nft error this way.
 func guardStorageFailure(err error) bool {
 	// saveGuardAttribute retains the initial write error alongside its own.
 	if group, ok := err.(interface{ Unwrap() []error }); ok {
 		causes := group.Unwrap()
-		if len(causes) != 2 || !(errors.Is(causes[1], syscall.EOPNOTSUPP) || guardStorageFailure(causes[1])) {
+		if len(causes) != 2 || !(errors.Is(causes[1], syscall.EOPNOTSUPP) || errors.Is(causes[1], errGuardAttributeDenied) || guardStorageFailure(causes[1])) {
 			return false
 		}
 		err = causes[0]
