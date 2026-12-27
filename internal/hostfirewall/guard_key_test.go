@@ -8,8 +8,10 @@ import (
 	"flowgate/internal/policy"
 	"golang.org/x/sys/unix"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -48,6 +50,21 @@ func TestKernelGuardEmergency(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if os.Getenv("FLOWGATE_TEST_NONROOT_GROUP") == "1" {
+		if os.Getegid() == 0 {
+			t.Fatal("expected a non-root effective group")
+		}
+		if _, err := guardKeyName(installedRuntime); err == nil {
+			t.Fatal("accepted unusable guard key group")
+		}
+		return
+	}
+	child := exec.Command("/proc/self/exe", "-test.run=^TestKernelGuardEmergency$")
+	child.Env = append(os.Environ(), "FLOWGATE_TEST_NONROOT_GROUP=1")
+	child.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 0, Gid: 1}}
+	if out, err := child.CombinedOutput(); err != nil {
+		t.Fatalf("group check: %v: %s", err, out)
+	}
 	must(unix.Mount("", "/", "", unix.MS_PRIVATE|unix.MS_REC, ""))
 	for _, path := range []string{"/run", "/var/lib"} {
 		must(unix.Mount("tmpfs", path, "tmpfs", 0, "mode=0755"))
@@ -67,6 +84,64 @@ func TestKernelGuardEmergency(t *testing.T) {
 		}
 	}
 	absent()
+	// Additional run under the guest's add_key EDQUOT syscall filter.
+	if os.Getenv("FLOWGATE_TEST_KEY_EDQUOT") == "1" {
+		if err := InstallGuard(dir); !errors.Is(err, unix.EDQUOT) || !strings.Contains(err.Error(), "root guard keyring") {
+			t.Fatalf("expected key quota refusal: %v", err)
+		}
+		absent()
+		if live, e := phaseTablePresent(GuardTable); e != nil || live {
+			t.Fatal("published without proof", e)
+		}
+		return
+	}
+	// A corrupt unused secondary record must survive kernel publication.
+	must(unix.Mount("", "/var/lib", "", unix.MS_REMOUNT, ""))
+	alt, err := recoveryDirectory(dir, true)
+	must(err)
+	parked := filepath.Join(alt, "guard.json")
+	must(os.WriteFile(parked, []byte("{"), 0600))
+	must(os.Chmod(parked, 0644))
+	if err := InstallGuard(dir); !errors.Is(err, errUnsafeGuard) {
+		t.Fatalf("accepted unsafe record: %v", err)
+	}
+	absent()
+	must(os.Chmod(parked, 0600))
+	before, err := os.Stat(parked)
+	must(err)
+	must(InstallGuard(dir))
+	// Lose the key between the last inspection and its retirement. A
+	// missing key at inspection time is tested separately below.
+	must(cleanupTransaction(dir, true, func(_ bool) error {
+		live, e := activationGuardState(dir)
+		if e != nil {
+			return e
+		}
+		if live.source.key == 0 {
+			t.Fatal("expected kernel proof")
+		}
+		if _, e = unix.KeyctlInt(unix.KEYCTL_UNLINK, live.source.key, unix.KEY_SPEC_USER_KEYRING, 0, 0); e != nil {
+			return e
+		}
+		return live.remove()
+	}))
+	if live, e := phaseTablePresent(GuardTable); e != nil || live {
+		t.Fatal("guard still present", e)
+	}
+	must(RemoveGuard(dir))
+	absent()
+	after, err := os.Stat(parked)
+	must(err)
+	data, err := os.ReadFile(parked)
+	must(err)
+	if !os.SameFile(before, after) || string(data) != "{" {
+		t.Fatal("damaged record replaced")
+	}
+	// Start the original two read-only store case with a clean tmpfs.
+	must(unix.Mount("tmpfs", "/var/lib", "tmpfs", 0, "mode=0755"))
+	defer unix.Unmount("/var/lib", unix.MNT_DETACH)
+	must(os.Mkdir(guardData, 0700))
+	must(unix.Mount("", "/var/lib", "", unix.MS_REMOUNT|unix.MS_RDONLY, ""))
 	// Simulate exit after the private pre-record but before kernel creation.
 	prior := guardRecord{Token: decisionlog.NewRecordID(), NetNS: identity.NetNS(), BootID: identity.BootID()}
 	id, err := publishGuardKey(dir, prior)

@@ -435,7 +435,10 @@ func (g *guardInspection) remove() error {
 	}
 	if g.source.key != 0 {
 		if _, err := unix.KeyctlInt(unix.KEYCTL_UNLINK, g.source.key, unix.KEY_SPEC_USER_KEYRING, 0, 0); err != nil {
-			return fmt.Errorf("guard key retirement unconfirmed: %w", err)
+			// The table delete committed. Failing here would abort a
+			// healthy handover and skip Stop's absence check. A leftover
+			// slot is treated like interruption after delete.
+			log.Printf("guard key retirement failed after table deletion: %v", err)
 		}
 	}
 	return nil

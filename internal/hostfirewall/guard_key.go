@@ -22,7 +22,7 @@ const guardKeyPermissions = 0x001f0000
 // sessions. Scope its single replaceable record to this boot and netns.
 func guardKeyName(dir string) (string, error) {
 	boot, ns := identity.BootID(), identity.NetNS()
-	if filepath.Clean(dir) != installedRuntime || os.Geteuid() != 0 || os.Getuid() != 0 || boot == "" || ns == "" {
+	if filepath.Clean(dir) != installedRuntime || os.Geteuid() != 0 || os.Getuid() != 0 || os.Getegid() != 0 || boot == "" || ns == "" {
 		return "", fmt.Errorf("kernel guard requires installed scope and root boot identity")
 	}
 	return "flowgate.guard.v1:" + boot + ":" + ns, nil
@@ -109,10 +109,12 @@ func publishGuardKey(dir string, r guardRecord) (int, error) {
 		return 0, fmt.Errorf("invalid initial kernel guard record")
 	}
 	id, err := findGuardKey(name)
+	created := false
 	switch {
 	case errors.Is(err, unix.ENOKEY):
 		b, _ := json.Marshal(r)
 		id, err = createGuardKey(name, b)
+		created = err == nil
 	case err == nil:
 		if _, err = readGuardKey(id); err == nil {
 			err = updateGuardKey(id, r)
@@ -122,6 +124,12 @@ func publishGuardKey(dir string, r guardRecord) (int, error) {
 		return 0, err
 	}
 	if err = verifyGuardKey(dir, id, r); err != nil {
+		// No table has been published. Only withdraw our own newly
+		// linked serial, never a pre-existing or replacement record.
+		if created {
+			_, unlinkErr := unix.KeyctlInt(unix.KEYCTL_UNLINK, id, unix.KEY_SPEC_USER_KEYRING, 0, 0)
+			err = errors.Join(err, unlinkErr)
+		}
 		return 0, err
 	}
 	return id, nil
