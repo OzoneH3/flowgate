@@ -37,7 +37,7 @@ func TestBoundNeverDelaysNextSlot(t *testing.T) {
 	}
 }
 func TestBadInput(t *testing.T) {
-	for _, s := range []string{"x %d 25 0", "x %d 401 20", "x %d 10 0", "x %d 10 91", "bad/tag %d 1 1", "x %d 2 3 extra", "x %d -4 5"} {
+	for _, s := range []string{"x %d 25 0", "x %d 801 20", "x %d 800 46", "x %d 10 0", "x %d 10 91", "bad/tag %d 1 1", "x %d 2 3 extra", "x %d -4 5"} {
 		if _, err := execute(fmt.Sprintf(s, time.Now().Add(time.Second).UnixNano())); err == nil {
 			t.Fatal(s)
 		}

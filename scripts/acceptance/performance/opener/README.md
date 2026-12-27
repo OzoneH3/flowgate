@@ -17,8 +17,10 @@ required for the tests.
 
 The sender announces web on stdout. For each stdin line supply a unique
 tag, a guest Unix nanosecond start time up to five seconds ahead, arrivals
-per second (1–400) and whole seconds (1–90), separated by spaces. It
-returns one JSON object with StartUs and a Sent array indexed by sequence.
+per second (1–800) and whole seconds (1–90), separated by spaces.
+The per-run limit is 36,000 arrivals.
+Use rates above 400 only after a lower-rate control.
+The sender returns one JSON object with StartUs and a Sent array indexed by sequence.
 Goal, Dispatch, Start, Connect and End are microseconds relative to the
 agreed start. Each operation uses an independent connection, four seconds
 for dial and up to four more for echo. The exact payload is

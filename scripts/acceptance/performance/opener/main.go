@@ -92,8 +92,8 @@ func execute(line string) (result, error) {
 	var tag string
 	var ns int64
 	var rate, d int
-	if _, err := fmt.Sscan(line, &tag, &ns, &rate, &d); err != nil || len(strings.Fields(line)) != 4 || len(tag) > 100 || strings.Contains(tag, "/") || rate < 1 || rate > 400 || d < 1 || d > 90 {
-		return result{}, fmt.Errorf("expected tag start_ns rate[1..400] seconds[1..90]")
+	if _, err := fmt.Sscan(line, &tag, &ns, &rate, &d); err != nil || len(strings.Fields(line)) != 4 || len(tag) > 100 || strings.Contains(tag, "/") || rate < 1 || rate > 800 || d < 1 || d > 90 || rate*d > 36000 {
+		return result{}, fmt.Errorf("expected tag start_ns rate[1..800] seconds[1..90] (at most 36000 arrivals)")
 	}
 	now := time.Now()
 	if ns <= now.UnixNano() || ns > now.Add(time.Second*5).UnixNano() {
