@@ -499,6 +499,11 @@ function publishPanes(publication?: ClientState) {
     if (w === main) {
       if (mainPresentationRevision === frame.presentation.revision) continue;
       mainPresentationRevision = frame.presentation.revision;
+      // The selected row can itself contain the entire socket census.
+      // Activity resolves the selection against its own state publication.
+      const { row: _row, ...presentation } = frame.presentation;
+      w.webContents.send('pane:frame', { presentation });
+      continue;
     }
     w.webContents.send('pane:frame', frame);
   }

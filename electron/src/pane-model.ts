@@ -31,6 +31,7 @@ export interface PaneFrame {
   presentation: Presentation;
   state: ClientState;
 }
+export type PaneUpdate = PaneFrame | Pick<PaneFrame, 'presentation'>;
 export interface PresentationPatch {
   selection?: string;
   generation?: string;

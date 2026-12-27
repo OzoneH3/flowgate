@@ -543,7 +543,7 @@ export interface Bridge {
     action: 'undock' | 'dock' | 'close' | 'open',
   ): Promise<void>;
   paneRule(action: import('./pane-model').PaneRuleAction): Promise<void>;
-  onPaneFrame(fn: (frame: import('./pane-model').PaneFrame) => void): () => void;
+  onPaneFrame(fn: (frame: import('./pane-model').PaneUpdate) => void): () => void;
   onPaneRule(fn: (action: import('./pane-model').PaneRuleAction) => void): () => void;
   applicationMetadata(
     keys: string[],

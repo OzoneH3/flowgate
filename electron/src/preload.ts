@@ -20,7 +20,7 @@ const api: Bridge = {
   paneControl: (kind, action) => ipcRenderer.invoke('pane:control', kind, action),
   paneRule: (action) => ipcRenderer.invoke('pane:rule', action),
   onPaneFrame: (fn) => {
-    const listener = (_e: unknown, frame: import('./pane-model').PaneFrame) => fn(frame);
+    const listener = (_e: unknown, frame: import('./pane-model').PaneUpdate) => fn(frame);
     ipcRenderer.on('pane:frame', listener);
     return () => ipcRenderer.removeListener('pane:frame', listener);
   },

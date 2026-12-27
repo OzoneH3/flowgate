@@ -1337,7 +1337,12 @@ function applyPanes() {
       layout.value = '';
     else layout.value = info === 'hidden' ? 'activity' : chart === 'docked' ? 'chart' : 'plain';
   }
-  void graph?.update(selected, sequence + ':panes');
+  // Observation changes already refresh the chart in renderInfo. A pane
+  // revision alone needs history only when the chart becomes visible.
+  const host = $('trafficGraph');
+  const reopening = host.hidden && chart === 'docked';
+  host.hidden = chart !== 'docked';
+  if (reopening) void graph?.update(selected, sequence + ':dock:' + presentation?.revision);
 }
 function setPane(key: 'info' | 'chart', open: boolean) {
   void window.flowgate.paneControl(key, open ? 'dock' : 'close').catch(message);
@@ -3960,7 +3965,7 @@ function renderPermissionResults() {
   for (const row of existing.values()) row.remove();
   $('permissionResultsView').hidden = list.length === 0;
 }
-function consumePresentation(frame: PaneFrame) {
+function consumePresentation(frame: Pick<PaneFrame, 'presentation'>) {
   if (promptID || (presentation && frame.presentation.revision < presentation.revision)) return;
   const old = presentation;
   presentation = frame.presentation;

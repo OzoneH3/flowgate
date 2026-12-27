@@ -217,13 +217,22 @@ test('a control-only update reuses the publication and sends full pane state onl
   ), { loader: 'ts' });
   const calls = [];
   const window = id => ({
-    webContents: { id, send: (channel, frame) => calls.push([id, channel, frame.state.control.snapshotStarted]) },
+    webContents: { id, send: (channel, frame) => {
+      if (id === 1) {
+        assert(!('state' in frame));
+        assert(!('row' in frame.presentation));
+        calls.push([id, channel, frame.presentation.revision]);
+      } else {
+        assert.equal(frame.presentation.row.id, 'overview');
+        calls.push([id, channel, frame.state.control.snapshotStarted]);
+      }
+    } },
     isDestroyed: () => false, isVisible: () => true, isMinimized: () => false,
   });
   const main = window(1);
   const context = vm.createContext({
     main, windows: [main, window(2), window(3)], promptRefs: new Map([[3, {}]]),
-    quitting: false, paneModel: { value: { revision: 1 } },
+    quitting: false, paneModel: { value: { revision: 1, row: {id:'overview'} } },
     firewallPresentation: require('../dist/test/protection-model.cjs').firewallPresentation,
     backend: { view: () => assert.fail('must reuse the same state publication') },
   });
@@ -244,7 +253,7 @@ test('a control-only update reuses the publication and sends full pane state onl
   context.publishPanes({control});
   assert.deepEqual(calls, [
     [1, 'pane:frame', 1], [2, 'pane:frame', 1], [2, 'pane:frame', 2],
-    [1, 'pane:frame', 3], [2, 'pane:frame', 3],
+    [1, 'pane:frame', 2], [2, 'pane:frame', 3],
     [2, 'pane:frame', 3], [2, 'pane:frame', 3],
   ]);
 });
