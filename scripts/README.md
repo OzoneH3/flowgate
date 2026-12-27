@@ -39,6 +39,7 @@ launch terminal.
 | [UDP harness](../docs/DAEMON-UDP.md#isolated-checks) | Isolated daemon and collector behavior |
 | [Proton harness](../docs/PROTON-LAUNCHER-REGRESSION.md) | Launcher, program and prefix separation with a receiver |
 | [GUI inventory](../electron/inventory/README.md) | Packaged desktop presentation against a fixture API |
+| [Desktop and receiver acceptance](acceptance/README.md) | Opt-in rule clicks, UDP monitoring and idle expiry, Qt and unavailable zones |
 
 Read the relevant runner before use. Some checks require private Linux
 namespaces, a graphical session or an explicitly privileged kernel fixture.
