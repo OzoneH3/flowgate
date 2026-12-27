@@ -96,12 +96,15 @@ def outgoing(name,proto,v6,allowed,rule=None):
  return lab.probe(api,wait,count,send,'outgoing',proto,v6,infos[name]['pid'],port,allowed,rule,settle=settle)
 def ready_snapshot():
  return lab.ready(api,backend,RUN/'daemon.log')
-def start(zone_flip=False):
+def start(zone_flip=False, *, test_net_zone=None):
  global backend,generation
  with (RUN/'daemon.log').open('a')as f:
   args=[BIN,'serve','--socket',API,'--database',str(RUN/'data/rules.db'),'--uid','0','--administrator']if a.hold and not a.hold_enforcement else[BIN,'host-start','--state',str(RUN/'state'),'--socket',API,'--database',str(RUN/'data/rules.db'),'--uid','0','--administrator','--profile','both','--duration','300s','--timeout','60s'if a.hold_enforcement else'20s'if a.app_policy or a.ask or a.remember_ended or a.request_rule or a.sandbox_identity or a.for_a_while or a.provenance or a.queue_reconcile or a.local_pair else'4s']
   if a.continuous:args=[BIN,'serve','--socket',API,'--database',str(RUN/'data/rules.db'),'--uid','0','--administrator','--allow-protection','--protection-state',str(RUN/'data/desired.json'),'--allow-evaluation','--evaluation-state',str(RUN/'state'),'--decision-timeout','12s']
   if a.zones:args+=['--zone-local','fd79::/64'if zone_flip else'10.79.0.0/24','--zone-internet','10.79.0.0/24'if zone_flip else'fd79::/64']
+  if test_net_zone:
+   assert a.zones_unknown and test_net_zone in ('local','internet')
+   args+=['--zone-'+test_net_zone,'192.0.2.2/32']
   backend=subprocess.Popen(args,stdout=f,stderr=f)
  if not a.hold:
   state=ready_snapshot()

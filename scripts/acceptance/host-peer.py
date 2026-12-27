@@ -46,6 +46,13 @@ for raw in sys.stdin:
                 for udp_port in (43001,44001):
                     u=socket.socket(fam,socket.SOCK_DGRAM);u.bind((addr,udp_port));threading.Thread(target=udp_echo,args=(u,),daemon=True).start()
             answer={'ok':True}
+        elif op=='listen-test-net':
+            # Only the unknown-zone lab assigns this address to fgpeer.
+            listener=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+            listener.bind(('192.0.2.2',43000))
+            listener.listen()
+            threading.Thread(target=listen,args=(listener,),daemon=True).start()
+            answer={'ok':True}
         elif op=='ping':
             subprocess.run(['ping','-6' if v6 else '-4','-c','1','-W','2','fd79::1' if v6 else '10.79.0.1'],check=True,stdout=subprocess.DEVNULL);answer={'ok':True}
         elif op=='udp':

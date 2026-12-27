@@ -186,17 +186,223 @@ def check(g):
  log('PASS Decision Log zone scope/target snapshots, stale revision refusal and fresh review, final rules0')
 
 def check_unknown(g):
- import time
- api,run,log,cmd,wait=[g[k]for k in ['api','RUN','log','cmd','wait']]
- cmd('nsenter','--net=/proc/'+str(g['peer'].pid)+'/ns/net','ip','addr','add','10.80.0.2/32','dev','fgpeer')
- cmd('ip','route','add','10.80.0.2/32','dev','fghost')
- gen=api()['generation'];revision=api()['network_zones']['revision'];d=dict(direction='incoming',protocol='*',action='allow',remote_address='*',local_port=0,remote_port=0,disabled=False,expires='0001-01-01T00:00:00Z');target=dict(zone='local',scope='machine')
- p=api('zone-rule-preview',generation=gen,zone_revision=revision,zone_target=target,observed_draft=d);assert not p.get('error'),p
- v=p['zone_preview'];s=api('zone-rule-save',generation=gen,zone_revision=revision,zone_target=target,observed_draft=d,preview_token=v['token']);assert not s.get('error'),s
- before=g['received']('alpha','udp4');g['remote']('udp',port=g['infos']['alpha']['ports']['udp4'],source_address='10.80.0.2')
- def pending():
-  return next((x for x in api().get('events',[])if x['flow']['remote'].startswith('10.80.0.2:')and x['state']=='awaiting-decision'),None)
- event=wait(pending);assert event['flow']['network_scope']['state']=='unavailable';assert not event['flow']['network_scope'].get('zone');assert event['rule']=='default-ask';assert g['received']('alpha','udp4')==before
- r=api('decide',generation=gen,id=event['id'],action='block',scope='once');assert not r.get('error'),r;time.sleep(.5);assert g['received']('alpha','udp4')==before
- (run/'unknown-peer.json').write_text(json.dumps(event,indent=2));g['delete'](s['saved_rule']);assert api().get('rules',[])==[]
- log('PASS routed private peer outside configured Local does not inherit LocalAllow; explicit unknown/Ask then Deny, receiver count unchanged; rules0')
+    """Incoming UDP and outgoing TCP from a routed peer without an automatic classification."""
+    api, wait, lab, cmd = (g[k] for k in ('api', 'wait', 'lab', 'cmd'))
+    host = '192.0.2.2'
+    port = g['infos']['alpha']['ports']['udp4']
+    child = g['children']['alpha']
+    received = lambda: g['received']('alpha', 'udp4')
+    initial = g['ready_snapshot']()
+    gen = initial['generation']
+    revision = initial['network_zones']['revision']
+    rules = {}
+    seen = set()
+
+    def inventory():
+        state = api()
+        assert lab.writable(state) and state['generation'] == gen
+        assert lab.documents(state.get('rules') or []) == rules
+        return state
+
+    def request(zone, direction='incoming'):
+        draft = dict(direction=direction, protocol='*', action='allow', remote_address='*',
+                     local_port=0, remote_port=0, disabled=False, expires='0001-01-01T00:00:00Z')
+        return dict(generation=gen, zone_revision=revision, observed_draft=draft,
+                    zone_target=dict(zone=zone, scope='machine'))
+
+    def preview(q):
+        result = api('zone-rule-preview', **q)
+        assert not result.get('error'), result
+        review = result['zone_preview']
+        assert review['network_zones']['revision'] == revision and review['token']
+        f = review['rule']['filter']
+        assert f['zone_model'] == 'automatic-peer-v1' and f['network_zone'] == q['zone_target']['zone']
+        assert f['all_programs'] and f['all_uids'] and f['direction'] == q['observed_draft']['direction']
+        assert f['protocol'] == '*' and review['rule']['action'] == 'allow'
+        return review
+
+    inventory()
+    q = request('local')
+    old = preview(q)
+    # Private 10/8 addresses are Local even when routed. Keep that positive
+    # control alongside a special-use peer, with no route outside this lab.
+    for ip in ('10.80.0.2', host):
+        cmd('nsenter', '--net=/proc/%d/ns/net' % g['peer'].pid,
+            'ip', 'addr', 'add', ip+'/32', 'dev', 'fgpeer')
+        cmd('ip', 'route', 'add', ip+'/32', 'via', '10.79.0.2', 'dev', 'fghost')
+    marker = '192.0.2.1/32'
+    cmd('ip', 'addr', 'add', marker, 'dev', 'fghost')
+    wait(lambda: any(a['prefix'] == marker for a in inventory()['network_zones']['network']['addresses']))
+    revision = g['ready_snapshot']()['network_zones']['revision']
+    assert revision != q['zone_revision']
+    stale = api('zone-rule-save', preview_token=old['token'], **q)
+    assert stale.get('error_code') == 'zone_conflict' and not stale.get('saved_rule'), stale
+    inventory()
+    lab.report('zone-stale', old=q['zone_revision'], current=revision, refused=stale['error_code'])
+
+    def save(zone, direction):
+        fresh = request(zone, direction)
+        review = preview(fresh)
+        assert review['token'] != old['token']
+        result = api('zone-rule-save', preview_token=review['token'], **fresh)
+        assert not result.get('error') and not result.get('replayed'), result
+        saved = result['saved_rule']
+        assert saved == dict(review['rule'], follows_updates=False)
+        rules[saved['id']] = saved
+        inventory()
+        return saved
+
+    g['remote']('listen-test-net')
+    allows = {(zone, direction): save(zone, direction)
+              for zone in ('local', 'internet') for direction in ('incoming', 'outgoing')}
+    tcp_log = g['RUN'] / 'tcp-markers.jsonl'
+
+    def tcp_receipts():
+        if not tcp_log.exists():
+            return []
+        return [json.loads(line) for line in tcp_log.read_text().splitlines(keepends=True)
+                if line.endswith('\n')]
+
+    def restart(zone=None, *, changed=True):
+        nonlocal gen, revision
+        g['stop']()
+        state = g['start'](test_net_zone=zone)
+        assert state['generation'] != gen
+        new = state['network_zones']['revision']
+        assert (new != revision) == changed, (revision, new, zone)
+        gen, revision = state['generation'], new
+        inventory()
+
+    def probe(ip, zone, rule=None, *, remember=False, tcp=False):
+        direction, protocol = ('outgoing', 'tcp') if tcp else ('incoming', 'udp')
+        count = (lambda: len(tcp_receipts())) if tcp else received
+        before = count()
+        state = inventory()
+        assert state['network_zones']['revision'] == revision
+        prior = {e['id'] for e in state.get('events', [])}
+        previous_udp = g['ask'](child, 'last-udp')
+        if tcp:
+            remote = ip + ':43000'
+            g['ask'](child, 'send', protocol='tcp', host=ip, port=43000, timeout_ms=2000)
+        else:
+            source_port = 56000 + len(seen)
+            sent = g['remote']('udp', port=port, source_address=ip, source_port=source_port)
+            assert sent['source'] == [ip, source_port]
+            remote = '%s:%d' % (ip, source_port)
+
+        def current():
+            state = inventory()
+            assert state['network_zones']['revision'] == revision
+            matches = [e for e in state.get('events', []) if e['id'] not in seen | prior
+                       and e['flow']['direction'] == direction and e['flow']['protocol'] == protocol
+                       and e['flow']['remote'] == remote]
+            assert len(matches) <= 1
+            return matches[0] if matches else None
+
+        event = wait(current)
+        pair = event['flow']['local'], remote
+        address, service = pair[0].rsplit(':', 1)
+        assert address == '10.79.0.1' and (int(service) > 0 if tcp else int(service) == port), pair
+        event_id = event['id']
+        scope = event['flow']['network_scope']
+        assert scope['revision'] == revision and scope['source'] == 'automatic-peer-v1'
+        assert scope['state'] == ('known' if zone else 'unavailable') and scope.get('zone') == zone, scope
+        owner, = event['attribution']['owners']
+        app = event['attribution']['application']
+        assert owner['pid'] == child.pid and owner['uid'] == 0 and owner['executable'] == g['NATIVE']
+        assert app['key'] and app['revision'] == owner['executable_revision']
+        saved = None
+        if rule:
+            assert event['state'] == 'allowed' and event['rule'] == rule['id'], event
+        else:
+            assert event['state'] == 'awaiting-decision' and event['rule'] == 'default-ask', event
+            assert count() == before and not zone
+            review = dict(generation=gen, id=event_id, action='allow', scope='persistent',
+                          zone_revision=revision, remember=dict(address=False, port=False, protocol=False, process=False))
+            for invalid in ('local', 'internet'):
+                denied = api('decision-preview', network_zone=invalid, **review)
+                assert denied.get('error_code') == 'zone_mismatch' and not denied.get('decision_preview'), denied
+                pending = current()
+                assert pending['id'] == event_id and pending['state'] == 'awaiting-decision'
+                assert count() == before
+            if remember:
+                draft = api('decision-preview', network_zone='any', **review)['decision_preview']
+                assert current()['id'] == event_id and count() == before
+                result = api('decide', network_zone='any', preview_token=draft['token'], **review)
+                saved = result['saved_rule']
+                f = saved['filter']
+                assert not f.get('network_zone') and f['application'] == app['key'] and f['uid'] == 0
+                assert f['direction'] == direction and saved['action'] == 'allow'
+                rules[saved['id']] = saved
+            else:
+                result = api('decide', generation=gen, id=event_id, action='block', scope='once')
+                assert not result.get('saved_rule')
+            assert not result.get('error') and result['decision']['id'] == event_id, result
+            assert result['decision']['state'] == ('allowed' if remember else 'blocked')
+            inventory()
+        seen.add(event_id)
+
+        def final():
+            return next((r for r in lab.history(api, gen)
+                         if r.get('request_id') == event_id and r['kind'] == 'final'), None)
+        row = wait(final)
+        assert row['generation'] == gen and row['principal_uid'] == 0 and row['application']['key'] == app['key']
+        assert all(row['flow'][k] == event['flow'][k] for k in ('local', 'remote', 'direction', 'protocol'))
+        assert row['flow']['network_scope']['revision'] == revision
+        decision = row['decision']
+        winner = rule or saved
+        assert decision['source'] == ('rule' if rule else 'user')
+        assert decision['action'] == ('allow' if winner else 'block')
+        if not rule:
+            assert decision['scope'] == ('persistent' if remember else 'once')
+        if winner:
+            assert decision['rule']['id'] == winner['id'] and decision['rule']['version'] == str(winner['version']), row
+        assert row['verdict']['state'] == ('accept_submitted' if rule else 'deferred'), row
+        if tcp:
+            result = g['ask'](child, 'settle')['last_send']
+            assert result['remote'] == remote, result
+            if winner:
+                assert result['status'] == 'received', result
+                marker = tcp_receipts()[before]
+                assert marker['payload'] == 'process-fixture'
+                assert marker['local'] == [ip, 43000] and marker['remote'] == [address, int(service)], marker
+            else:
+                assert result['status'] == 'dial-failed' and result['elapsed_ms'] >= 2000, result
+                assert result['error'].endswith(('i/o timeout', 'deadline exceeded')), result
+        if winner:
+            wait(lambda: count() >= before+1)
+        else:
+            time.sleep(.5)  # Original negative observation window.
+        assert count() == before + int(bool(winner))
+        observed = g['ask'](child, 'last-udp')
+        if not tcp and winner:
+            assert observed == dict(count=before+1, endpoints=list(pair)), observed
+        else:
+            assert observed == previous_udp, observed
+        assert row['application']['revision'] == app['revision']
+        lab.report('zone-proof', generation=gen, revision=revision, scope=scope, request=event_id,
+                   application=app, pid=child.pid, uid=owner['uid'], endpoints=pair, protocol=protocol,
+                   direction=direction, observed_rule=event['rule'], decision=decision, verdict=row['verdict'],
+                   receiver=(marker if winner else None) if tcp else observed,
+                   sequence=row['sequence'], before=before, after=count())
+        return saved
+
+    probe('10.80.0.2', 'local', allows['local', 'incoming'])
+    probe(host, None)
+    probe(host, None, tcp=True)
+    for zone in ('local', 'internet'):
+        restart(zone)
+        probe(host, zone, allows[zone, 'incoming'])
+        probe(host, zone, allows[zone, 'outgoing'], tcp=True)
+    restart()
+    any_udp = probe(host, None, remember=True)
+    any_tcp = probe(host, None, remember=True, tcp=True)
+    restart(changed=False)
+    probe(host, None, any_udp)
+    probe(host, None, any_tcp, tcp=True)
+    for rule in (any_udp, any_tcp, *allows.values()):
+        g['delete'](rule)
+        del rules[rule['id']]
+        inventory()
+    assert not api().get('rules') and len(seen) == 11 and received() == 5 and len(tcp_receipts()) == 4
+    g['log']('PASS routed Local control, unavailable peer denied, reviewed custom scopes and explicit Any, restart and cleanup')

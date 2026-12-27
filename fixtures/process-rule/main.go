@@ -48,6 +48,7 @@ func main() {
 	open := map[int]context.CancelFunc{}
 	nextOpen := 0
 	counts := map[string]int{}
+	lastUDP := map[string][2]string{}
 	ports := map[string]int{}
 	count := func(k string) { mu.Lock(); counts[k]++; mu.Unlock() }
 	for _, family := range []string{"4", "6"} {
@@ -96,7 +97,10 @@ func main() {
 							return
 						}
 						if n > 0 {
-							count(k)
+							mu.Lock()
+							counts[k]++
+							lastUDP[k] = [2]string{u.LocalAddr().String(), a.String()}
+							mu.Unlock()
 							u.WriteTo(b[:n], a)
 						}
 					}
@@ -160,6 +164,18 @@ func main() {
 			}
 			delete(markers, q.V6)
 			if err := enc.Encode(map[string]string{"closed": local}); err != nil {
+				panic(err)
+			}
+			continue
+		case "last-udp":
+			key := "udp4"
+			if q.V6 {
+				key = "udp6"
+			}
+			mu.Lock()
+			n, pair := counts[key], lastUDP[key]
+			mu.Unlock()
+			if err := enc.Encode(map[string]any{"count": n, "endpoints": pair}); err != nil {
 				panic(err)
 			}
 			continue
