@@ -2,6 +2,11 @@ package hostfirewall
 
 import (
 	"errors"
+	"flowgate/internal/identity"
+	"flowgate/internal/readiness"
+	"fmt"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -47,5 +52,97 @@ func TestEarlyStopFinishesRecoveryGuard(t *testing.T) {
 				t.Fatal("guard failure reported as clean")
 			}
 		})
+	}
+}
+
+func TestContinuousShutdownDuringPreflightIsNotStop(t *testing.T) {
+	for _, mode := range []string{"incoming", "both"} {
+		m := configuredProtection(t)
+		m.desiredMode = mode
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		m.probe = func() []readiness.Check { close(entered); <-release; return nil }
+		removed := false
+		m.removeStopGuard = func(string) error { removed = true; return nil }
+		if err := m.Restore(); err != nil {
+			t.Fatal(err)
+		}
+		<-entered
+		m.mu.Lock()
+		m.cancel()
+		m.mu.Unlock()
+		close(release)
+		m.Close()
+		s := m.ProtectionStatus()
+		if removed || s.DesiredMode != mode || s.State != "degraded" || s.Cleanup != "unconfirmed" || s.ReasonCode == "stopped" {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestStopRetryRequiresClaimedRecord(t *testing.T) {
+	for _, claimed := range []bool{false, true} {
+		m := configuredProtection(t)
+		m.desiredMode = "both"
+		m.continuous = true
+		m.instanceSaved = claimed
+		m.status.ID = "0123456789abcdef0123456789abcdef"
+		m.status.State = "degraded"
+		m.status.Cleanup = "unconfirmed"
+		removed := false
+		m.removeStopGuard = func(string) error { removed = true; return nil }
+		if _, err := m.ProtectionStop(m.status.ID); err != nil {
+			t.Fatal(err)
+		}
+		m.Close()
+		s := m.ProtectionStatus()
+		if s.DesiredMode != "monitoring" || removed == claimed || claimed && (s.Cleanup != "unconfirmed" || s.State != "degraded") || !claimed && (s.Cleanup != "confirmed" || s.State != "stopped") {
+			t.Fatal(s)
+		}
+	}
+}
+
+// Requires a disposable guest namespace. Remove the fixture guard in the
+// handover window, after the main table was committed but before publication.
+func TestLostBootGuardDuringHandover(t *testing.T) {
+	parent := os.Getenv("FLOWGATE_PARENT_NETNS")
+	if os.Geteuid() != 0 || parent == "" || parent == identity.NetNS() {
+		t.Skip("isolated receiver namespace required")
+	}
+	m := configuredProtection(t)
+	defer m.Close()
+	m.desiredMode = "both"
+	m.probe = func() []readiness.Check { return nil }
+	m.prepare = func() (string, error) { return "", nil }
+	m.afterInstall = func() error {
+		if owned, err := guardOwned(m.dir); err != nil || !owned {
+			return fmt.Errorf("fixture guard missing: %v", err)
+		}
+		_, err := nft("delete", "table", "inet", GuardTable)
+		return err
+	}
+	if err := m.Restore(); err != nil {
+		t.Fatal(err)
+	}
+	s := waitEvaluation(t, m, "degraded")
+	if !strings.Contains(s.Reason, "activation guard disappeared") || s.Cleanup != "unconfirmed" || m.ProtectionStatus().DesiredMode != "both" {
+		t.Fatal(s)
+	}
+	if yes, err := guardOwned(m.dir); err != nil || !yes {
+		t.Fatal("failed handover did not re-guard", err)
+	}
+	if err := RemoveGuard(m.dir); err == nil {
+		t.Fatal("released guard with main table present")
+	}
+	if _, err := m.ProtectionStop(s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if stopped := waitEvaluation(t, m, "stopped"); stopped.Cleanup != "confirmed" {
+		t.Fatal(stopped)
+	}
+	for _, table := range []string{Table, GuardTable} {
+		if present, err := phaseTablePresent(table); err != nil || present {
+			t.Fatal("residual table", table, err)
+		}
 	}
 }

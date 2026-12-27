@@ -38,6 +38,7 @@ type Evaluation struct {
 	dir, socket, database string
 	status                daemon.EvaluationStatus
 	stopRequested         bool
+	instanceSaved         bool               // current lifecycle published its ownership record
 	removeStopGuard       func(string) error // test seam for exact-owned cleanup
 	cancel                context.CancelFunc
 	done                  chan struct{}
@@ -173,6 +174,7 @@ func (m *Evaluation) start(expected, request, profile string, continuous bool) (
 	}
 	m.socketFailure = nil
 	m.stopRequested = false
+	m.instanceSaved = false
 	m.continuous = continuous
 	m.status.Profile = profile
 	m.status.DurationSeconds = 300
@@ -226,10 +228,17 @@ func (m *Evaluation) stop(expected string, continuous bool) (daemon.EvaluationSt
 		m.status.State = "stopping"
 		m.status.ReasonCode = "cleanup_retry"
 		m.status.Reason = "Retrying cleanup of this exact owned evaluation"
+		claimed := m.instanceSaved
 		go func() {
 			err := cleanupEmbedded(m.dir, id)
-			if continuous && os.IsNotExist(err) {
-				err = nil
+			// Preflight can end before any record exists. Only tolerate
+			// that absence, never a missing record after claiming resources
+			// or an ENOENT from a later cleanup step. RemoveGuard below
+			// still has to verify that no main table remains.
+			if continuous && !claimed && os.IsNotExist(err) {
+				if _, statErr := os.Lstat(filepath.Join(m.dir, "instance.json")); os.IsNotExist(statErr) {
+					err = nil
+				}
 			}
 			if err == nil {
 				err = m.releaseSocketSession()
@@ -276,6 +285,11 @@ func (m *Evaluation) finishWithExpiry(err error, clean, expired bool) {
 }
 
 func (m *Evaluation) finishLocked(err error, clean, expired bool) {
+	// Cancellation during preflight can be daemon shutdown. Only a
+	// persisted Stop can turn requested protection into monitoring.
+	if m.continuous && m.desiredMode != "monitoring" && err == nil {
+		err = errors.New("continuous activation interrupted, protection unconfirmed")
+	}
 	// Serialize the last gate transition with Stop and the next Start. A
 	// failed consumer keeps its crash barrier, a deliberate Stop removes it
 	// only after owned main-table and accelerator cleanup is confirmed.
@@ -507,6 +521,23 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 			return
 		}
 	}
+	validateGuard := func() error {
+		yes, er := guardOwned(m.dir)
+		if er != nil {
+			return er
+		}
+		if !yes {
+			return fmt.Errorf("activation guard disappeared")
+		}
+		actual, er := guardMetadata(m.dir)
+		if er != nil {
+			return er
+		}
+		if actual != activationGuard {
+			return fmt.Errorf("activation guard generation changed")
+		}
+		return nil
+	}
 	exe, err := m.prepare()
 	if err != nil {
 		m.finish(err, true)
@@ -534,6 +565,9 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 		finish(err, true)
 		return
 	}
+	m.mu.Lock()
+	m.instanceSaved = true
+	m.mu.Unlock()
 	if !continuous {
 		if err = startEmbeddedWatch(exe, m.dir, id); err != nil {
 			r.State = "stopped"
@@ -586,12 +620,11 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 				return er
 			}
 			if continuous {
-				if yes, er := guardOwned(m.dir); er != nil {
+				if er := validateGuard(); er != nil {
 					return er
-				} else if yes {
-					if _, er = nft("delete", "table", "inet", GuardTable); er != nil {
-						return er
-					}
+				}
+				if _, er = nft("delete", "table", "inet", GuardTable); er != nil {
+					return er
 				}
 			}
 			if phasea.Live != nil {
@@ -726,23 +759,6 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 	// A post-preflight compatibility race is still returned before claim or
 	// installation. Never classify joined teardown/integrity errors as refusals.
 	if _, unsupported := err.(*unsupportedEstablishedTCP); unsupported && refuseCleanly && !activated && !auditFailed && stopErr == nil && ctx.Err() == nil {
-		validateGuard := func() error {
-			yes, er := guardOwned(m.dir)
-			if er != nil {
-				return er
-			}
-			if !yes {
-				return fmt.Errorf("activation guard disappeared")
-			}
-			actual, er := guardMetadata(m.dir)
-			if er != nil {
-				return er
-			}
-			if actual != activationGuard {
-				return fmt.Errorf("activation guard generation changed")
-			}
-			return nil
-		}
 		handled, refusalErr := m.finishUnsupported(id, err, validateGuard, func() error {
 			if er := cleanupEmbedded(m.dir, id); er != nil {
 				return er

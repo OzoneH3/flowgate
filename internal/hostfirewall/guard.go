@@ -226,8 +226,25 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 		return saveGuard(dir, r)
 	})
 }
+
+// RemoveGuard completes Stop or explicit recovery. Handover uses its own
+// locked path with a verified active table. A missing or stopped instance
+// record alone cannot prove cleanup of the main interception table.
 func RemoveGuard(dir string) error {
+	check := func() error {
+		present, err := phaseTablePresent(Table)
+		if err != nil {
+			return err
+		}
+		if present {
+			return fmt.Errorf("interception table still present, refusing to release guard")
+		}
+		return nil
+	}
 	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		if err := check(); err != nil {
+			return err
+		}
 		yes, er := guardOwned(dir)
 		if er != nil {
 			return er
@@ -240,6 +257,9 @@ func RemoveGuard(dir string) error {
 		return err
 	}
 	return evaluationLock(dir, func() error {
+		if err := check(); err != nil {
+			return err
+		}
 		yes, err := guardOwned(dir)
 		if err != nil || !yes {
 			return err
