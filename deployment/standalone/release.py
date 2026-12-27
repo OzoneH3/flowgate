@@ -652,6 +652,49 @@ def shaping_status(host, generation, *, starting=False, retiring=False):
         time.sleep(.2)
 
 
+def protection_intent(path, *, preserve=False):
+    """Match the daemon's exact two-field format before replacing durable intent."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if preserve:
+        secure_directory(path.parent)
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError(f'Non-regular protection intent preserved at {path}. Inspect locally before recovery.')
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW), 'rb') as current:
+        opened = os.fstat(current.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+            raise RuntimeError('Protection intent changed during open')
+        data = current.read(4097)
+        if len(data) <= 4096 and opened.st_uid == os.geteuid() and not opened.st_mode & 0o022:
+            try:
+                # Reject duplicate fields, aliases, boolean schema and non-UTF8 input.
+                pairs = json.loads(data.decode('utf-8'), object_pairs_hook=tuple)
+                if isinstance(pairs, tuple) and len(pairs) == 2:
+                    obj = dict(pairs)
+                    if (type(obj.get('schema')) is int and obj['schema'] == 1
+                            and obj.get('mode') in ('monitoring', 'incoming', 'both')):
+                        return obj['mode']
+            except (ValueError, RecursionError):
+                pass
+        if not preserve:
+            raise RuntimeError('Invalid protection intent. Use explicit local recovery.')
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='protection.saved-', delete=False) as saved:
+            saved.write(data)
+            shutil.copyfileobj(current, saved)
+            saved.flush()
+            os.fsync(saved.fileno())
+        fsync_dir(path.parent)
+        print(f'Preserved damaged protection intent at {saved.name}')
+        return None
+
+
+def require_intent(mode):
+    if protection_intent(DATA / 'protection.json') != mode:
+        raise RuntimeError('Missing or changed protection intent. Use explicit local recovery.')
+
+
 def preflight(api, backend_dir, backend, desktop_config, *, updating=False):
     host = standalone_host(api)
     former = current_release()
@@ -694,6 +737,7 @@ def preflight(api, backend_dir, backend, desktop_config, *, updating=False):
         selected = response['protection']['desired_mode']
         if selected not in ('monitoring', 'incoming', 'both') or not check_mode(api, host, response, selected):
             raise RuntimeError('Current protection is not settled')
+        require_intent(selected)
         live = response['build']
         if live.get('source') != old[1]['source'] or live.get('executable_sha256') != old[1]['files']['flowgate'] or live.get('modified') is not False:
             raise RuntimeError('Running backend does not match the current release')
@@ -1146,6 +1190,7 @@ def verify_before_switch(api, host, before, settings, protection, manifest):
         _, fresh = host.api()
         if fresh['generation'] != before['generation'] or fresh['protection'] != protection:
             raise RuntimeError('daemon or protection changed')
+        require_intent(protection['desired_mode'])
         if api['api_inventory'](fresh) != api['api_inventory'](before):
             raise RuntimeError('rules changed')
         old_collector = before.get('traffic_monitor') or {}
@@ -1229,6 +1274,7 @@ def restore_on_refusal(api, host, before, stopped, selected, intent):
         return mode in ('monitoring', 'incoming', 'both') and check_mode(api, host, response, mode)
 
     status = wait_for(host, generation, settled)
+    require_intent(status['protection']['desired_mode'])
     if (intent.writes() != 1 or status['protection']['desired_mode'] != 'monitoring'
             or status['protection']['id'] != stopped['id']):
         return status['protection']['desired_mode']
@@ -1271,6 +1317,8 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
             write_record(pending, record)
 
         def snapshot_ready():
+            if before is not None:
+                require_intent('monitoring')
             if intent is not None and intent.writes() != 1:
                 raise PreflightChanged('Protection intent changed before shutdown completed.')
             shape = settings['shaping'] if settings else {}
@@ -1484,6 +1532,7 @@ def cleanup(api, host, record):
     rescue = BASE / 'rescue' / record['release'] / 'flowgate'
     if digest(secure_file(rescue)) != record['rescue']['flowgate']:
         raise RuntimeError('Rescue executable failed verification')
+    protection_intent(DATA / 'protection.json', preserve=True)
     atomic(DATA / 'protection.json', MONITORING)
     # Stop the consumer first. A legacy Requires edge may still bind
     # NetworkManager to the guard during an interrupted first migration.

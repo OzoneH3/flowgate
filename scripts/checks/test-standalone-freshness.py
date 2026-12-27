@@ -66,6 +66,7 @@ class StateFreshness(unittest.TestCase):
         self.old.mkdir(parents=True)
         (self.base / 'current').symlink_to(self.old)
         self.data.mkdir(mode=0o700)
+        self.save_intent('both')
         self.old_manifest = {'source': 'a' * 40,
                              'files': {name: 'a' * 64 for name in ('flowgate', *release['UNITS'])}}
         self.running = True
@@ -166,7 +167,8 @@ class StateFreshness(unittest.TestCase):
 
     def save_intent(self, mode):
         src = self.data / 'next-intent'
-        src.write_text(json.dumps({'mode': mode}))
+        src.write_text(json.dumps({'schema': 1, 'mode': mode}))
+        src.chmod(0o600)
         src.replace(self.data / 'protection.json')
 
     def cleanup(self, *args):
@@ -219,6 +221,7 @@ class StateFreshness(unittest.TestCase):
 
     def interrupt_first_install(self, entry='rescue'):
         (self.data / 'standalone.json').unlink()
+        (self.data / 'protection.json').unlink()
         (self.base / 'current').unlink()
         self.running = False
         self.state['protection'].update(state='stopped', desired_mode='monitoring')
@@ -706,6 +709,81 @@ class StateFreshness(unittest.TestCase):
 
         self.host.run.side_effect = command
 
+    def test_update_requires_unchanged_unambiguous_intent_before_stop(self):
+        path = self.data / 'protection.json'
+        for data in (None, b'', b'{"schema":true,"mode":"both"}', b'{"schema":1,"mode":"incoming"}',
+                     b'{"schema":1,"mode":"both","mode":"both"}', b'{"schema":1,"mode":"both","x":1}'):
+            with self.subTest(data=data):
+                if data is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(data)
+                self.assert_refused('protection intent')
+                self.assertEqual(path.read_bytes() if path.exists() else None, data)
+        self.assertFalse(list(self.data.glob('protection.saved-*')))
+
+    def test_damaged_intent_after_stop_is_not_overwritten_on_refusal(self):
+        path = self.data / 'protection.json'
+        self.change_before_quiesce = lambda: path.write_bytes(b'broken')
+        with self.assertRaisesRegex(RuntimeError, 'protection intent'):
+            self.install()
+        self.assertEqual(path.read_bytes(), b'broken')
+        self.assertNotIn('protection-start', self.operations)
+        self.assertNotIn('systemctl-stop', self.operations)
+        self.assertTrue(self.pending.exists())
+
+    def test_recovery_preserves_damaged_regular_intent_and_retries(self):
+        self.recovery_fixture()
+        path = self.data / 'protection.json'
+        damaged = b'{"schema":1,"mode":"monitoring","mode":"both"}' + b' ' * 8192
+        path.write_bytes(damaged)
+        release['cleanup'](self.api, self.host, self.old_manifest)
+        self.assertEqual(path.read_bytes(), release['MONITORING'])
+        saved, = self.data.glob('protection.saved-*')
+        self.assertEqual(saved.read_bytes(), damaged)
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        scope['fsync_dir'].assert_called_with(self.data)
+        release['cleanup'](self.api, self.host, self.old_manifest)
+        self.assertEqual(list(self.data.glob('protection.saved-*')), [saved])
+
+    def test_recovery_refuses_unsafe_or_unpreservable_intent_before_stop(self):
+        self.recovery_fixture()
+        path = self.data / 'protection.json'
+        path.write_bytes(b'damaged')
+        with patch.dict(scope, fsync_dir=Mock(side_effect=OSError('storage unavailable'))):
+            with self.assertRaisesRegex(OSError, 'storage unavailable'):
+                release['cleanup'](self.api, self.host, self.old_manifest)
+        self.assertEqual(path.read_bytes(), b'damaged')
+        path.unlink()
+        target = self.data / 'target'
+        target.write_bytes(b'sentinel')
+        path.symlink_to(target)
+        with self.assertRaisesRegex(RuntimeError, 'Non-regular'):
+            release['cleanup'](self.api, self.host, self.old_manifest)
+        self.assertTrue(path.is_symlink())
+        self.assertEqual(target.read_bytes(), b'sentinel')
+        path.unlink()
+        os.mkfifo(path)
+        with self.assertRaisesRegex(RuntimeError, 'Non-regular'):
+            release['cleanup'](self.api, self.host, self.old_manifest)
+        self.assertTrue(path.is_fifo())
+        self.assertNotIn(('systemctl', 'stop', 'flowgate.service'), self.operations)
+
+    def test_legacy_recovery_preserves_damaged_intent_before_stop(self):
+        path = self.data / 'protection.json'
+        data = b'{"schema":1,"mode":"both","mode":"monitoring"}'
+        path.write_bytes(data)
+        mapping = {'/usr/local/lib/flowgate/current': self.old, '/var/lib/flowgate/protection.json': path}
+        def verify(*args, **kwargs):
+            saved, = self.data.glob('protection.saved-*')
+            self.assertEqual(saved.read_bytes(), data)
+            self.assertEqual(json.loads(path.read_bytes()), {'schema': 1, 'mode': 'monitoring'})
+        code = compile((ROOT / 'deployment/recover.py').read_text(), 'legacy-recovery', 'exec')
+        with patch('pathlib.Path', side_effect=mapping.__getitem__), patch('os.geteuid', return_value=0), \
+                patch('subprocess.run', side_effect=verify) as run:
+            exec(code, {})
+        self.assertEqual(run.call_count, 4)
+
     def test_recover_verified_live_shaping_restarts_in_monitoring(self):
         self.recovery_fixture()
         before = deepcopy(self.shape)
@@ -796,7 +874,7 @@ class StateFreshness(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'helper changed'):
                 release['cleanup'](self.api, self.host, self.old_manifest)
         self.host.run.assert_not_called()
-        self.assertFalse((self.data / 'protection.json').exists())
+        self.assertEqual(release['protection_intent'](self.data / 'protection.json'), 'both')
 
     def test_recovery_never_adopts_new_owner_during_shutdown(self):
         self.recovery_fixture()
@@ -832,6 +910,7 @@ class StateFreshness(unittest.TestCase):
         self.host.run.assert_not_called()
 
     def test_recheck_edit_while_monitoring_refuses_before_service_stop(self):
+        self.save_intent('monitoring')
         self.before['protection'] = {'id': 'already-stopped', 'state': 'stopped', 'desired_mode': 'monitoring'}
         self.state = deepcopy(self.before)
         self.change = lambda: self.checks.update(enabled=False, revision='2')
