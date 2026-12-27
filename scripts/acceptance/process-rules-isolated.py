@@ -3,16 +3,19 @@
 Run through scripts/lab.sh. Never opens host endpoints or deployed executable.
 """
 import argparse,json,os,pathlib,socket,subprocess,time,sys,shutil
+import process_lab as lab
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 p=argparse.ArgumentParser();p.add_argument('--binary',required=True);p.add_argument('--native',required=True);p.add_argument('--run',required=True);p.add_argument('--hold',action='store_true');p.add_argument('--any-protocol',action='store_true');p.add_argument('--zones',action='store_true');p.add_argument('--automatic-zones',action='store_true');p.add_argument('--legacy-zone-fixture',action='store_true');p.add_argument('--zones-unknown',action='store_true');p.add_argument('--remember-zones',action='store_true');p.add_argument('--hold-enforcement',action='store_true',help='with --hold, bounded private incoming+outgoing interception for prompt acceptance');p.add_argument('--continuous',action='store_true',help='held daily lifecycle candidate; monitoring initially, UI owns Start/Stop');p.add_argument('--other',action='store_true',help='held third executable identity');p.add_argument('--app-policy',action='store_true',help='NetLimiter application Allow/Deny receiver acceptance');p.add_argument('--remember-ended',action='store_true',help='real outgoing retry/socket-close Remember regression');p.add_argument('--request-rule',action='store_true',help='future application rule from an ended request after requester exit');p.add_argument('--ask',action='store_true',help='stored Ask receiver acceptance');p.add_argument('--for-a-while',action='store_true',help='For a while process lease receiver acceptance');p.add_argument('--provenance',action='store_true',help='SIMULATED umu/Proton launch provenance, grouping and permission-target acceptance');p.add_argument('--queue-reconcile',action='store_true',help='queue reconciliation, Once retransmission, ended-request For a while and durations receiver acceptance');p.add_argument('--sandbox-identity',action='store_true',help='rule from an ENDED request of a sandboxed (private mount namespace) process; relaunch in a new namespace');p.add_argument('--local-pair',action='store_true',help='same-host connection pairs: exact reversed tuple, decide-pair, receiver delivery (both directions intercepted)');a=p.parse_args()
 if a.continuous and not a.hold:p.error('--continuous requires --hold')
 if a.hold_enforcement and not a.hold:p.error('--hold-enforcement requires --hold')
-if a.zones_unknown or a.remember_zones or a.app_policy or a.ask:a.zones=True
+if a.zones_unknown or a.remember_zones or a.app_policy or a.ask or a.local_pair:a.zones=True
 if a.app_policy or a.ask or a.remember_ended or a.request_rule or a.for_a_while or a.queue_reconcile:a.other=True
-assert os.environ['FLOWGATE_PARENT_NETNS']!=os.readlink('/proc/self/ns/net')
+if not __debug__ or not os.getenv('FLOWGATE_PARENT_NETNS') or os.environ['FLOWGATE_PARENT_NETNS']==os.readlink('/proc/self/ns/net'):
+ raise SystemExit('Use the private network namespace lab with Python assertions enabled')
 RUN=pathlib.Path(a.run).resolve();assert RUN.is_relative_to(ROOT/'.workspace');RUN.mkdir(mode=0o700,parents=True)
 for d in ['api','data','state']:(RUN/d).mkdir(mode=0o711 if d=='api' and a.continuous else 0o700)
 BIN=str(pathlib.Path(a.binary).resolve());assert BIN!=str(ROOT/'.workspace/flowgate');NATIVE=str(pathlib.Path(a.native).resolve());API=str(RUN/'api/control.sock')
+lab.preflight(BIN,NATIVE,API)
 backend=peer=None;children={};infos={}
 def cmd(*args):return subprocess.check_output(args,text=True,stderr=subprocess.STDOUT)
 def wait(fn,seconds=12):
@@ -21,7 +24,7 @@ def wait(fn,seconds=12):
   v=fn()
   if v:return v
   time.sleep(.05)
- raise AssertionError('timeout')
+ raise AssertionError(f'timeout after {seconds}s at {fn.__code__.co_filename}:{fn.__code__.co_firstlineno}')
 def api(op='list',readonly=False,**fields):
  with socket.socket(socket.AF_UNIX)as s:
   s.settimeout(10);s.connect(API+('.monitor'if readonly else ''));s.sendall((json.dumps(dict(version=1,operation=op,**fields))+'\n').encode());b=b''
@@ -47,40 +50,54 @@ def target(name):
  return wait(find)
 def create(name,scope,direction,protocol,action):
  draft=dict(target_scope=scope,direction=direction,protocol=protocol,action=action,remote_address='*',local_port=0,remote_port=0,disabled=False,expires='0001-01-01T00:00:00Z')
- pv=api('observed-rule-preview',generation=api()['generation'],observed_target=target(name),observed_draft=draft);assert not pv.get('error'),pv
- sv=api('observed-rule-save',generation=api()['generation'],preview_token=pv['observed_preview']['token'],observed_draft=draft);assert not sv.get('error'),sv
+ pv=api('observed-rule-preview',generation=generation,observed_target=target(name),observed_draft=draft);assert not pv.get('error'),pv
+ sv=api('observed-rule-save',generation=generation,preview_token=pv['observed_preview']['token'],observed_draft=draft);assert not sv.get('error'),sv
  (RUN/'example-preview.json').write_text(json.dumps(pv,indent=2));return sv['saved_rule']
 def edit(r,**changes):
- candidate=dict(r,**changes);out=api('rule-save',generation=api()['generation'],id=r['id'],expected_version=r['version'],rule=candidate);assert not out.get('error'),out;return out['saved_rule']
+ candidate=dict(r,**changes);out=api('rule-save',generation=generation,id=r['id'],expected_version=r['version'],rule=candidate);assert not out.get('error'),out;return out['saved_rule']
 def delete(r):
- out=api('rule-delete',generation=api()['generation'],id=r['id'],expected_version=r['version']);assert not out.get('error'),out
+ out=api('rule-delete',generation=generation,id=r['id'],expected_version=r['version']);assert not out.get('error'),out
 def received(name,key):return ask(children[name],'counts')['counts'].get(key,0)
-def incoming(name,proto,v6,allowed):
- key=proto+('6'if v6 else'4');port=infos[name]['ports'][key];before=received(name,key)
- remote(proto,port=port,v6=v6)
- if allowed:wait(lambda:received(name,key)==before+1)
- else:
-  time.sleep(.4);assert received(name,key)==before,(name,key,'unexpected delivery')
-  wait(lambda:any(v['flow']['local'].endswith(':'+str(port))and v['state']=='blocked'for v in api().get('events',[])))
+def incoming(name,proto,v6,allowed,rule=None):
+ key=proto+('6'if v6 else'4');port=infos[name]['ports'][key]
+ def send():return remote(proto,port=port,v6=v6)['source'][1]
+ row=lab.probe(api,wait,lambda:received(name,key),send,'incoming',proto,v6,infos[name]['pid'],port,allowed,rule)
  if proto=='tcp':remote('close',port=port,v6=v6)
-def outgoing(name,proto,v6,allowed):
- f=RUN/'peer-received.log';before=len(f.read_text().splitlines())if f.exists()else 0
- ask(children[name],'send',protocol=proto,v6=v6);ask(children[name],'settle')
- if allowed:wait(lambda:f.exists()and len(f.read_text().splitlines())==before+1)
- else:
-  time.sleep(.4);assert(len(f.read_text().splitlines())if f.exists()else 0)==before
-  pid=infos[name]['pid'];wait(lambda:any(v['flow']['direction']=='outgoing'and v['flow']['protocol']==proto and v['state']=='blocked'and any(o['pid']==pid for o in v['attribution']['owners'])for v in api().get('events',[])))
+ return row
+def outgoing(name,proto,v6,allowed,rule=None):
+ f=RUN/'peer-received.log'
+ def count():return len(f.read_text().splitlines())if f.exists()else 0
+ def send():
+  ask(children[name],'send',protocol=proto,v6=v6)
+  result=ask(children[name],'settle')['last_send']
+  assert (result['status']=='received')==allowed,result
+ return lab.probe(api,wait,count,send,'outgoing',proto,v6,infos[name]['pid'],43000 if proto=='tcp'else 43001,allowed,rule)
+def ready_snapshot():
+ return lab.ready(api,backend,RUN/'daemon.log')
 def start(zone_flip=False):
- global backend
+ global backend,generation
  with (RUN/'daemon.log').open('a')as f:
   args=[BIN,'serve','--socket',API,'--database',str(RUN/'data/rules.db'),'--uid','0','--administrator']if a.hold and not a.hold_enforcement else[BIN,'host-start','--state',str(RUN/'state'),'--socket',API,'--database',str(RUN/'data/rules.db'),'--uid','0','--administrator','--profile','both','--duration','300s','--timeout','60s'if a.hold_enforcement else'20s'if a.app_policy or a.ask or a.remember_ended or a.request_rule or a.sandbox_identity or a.for_a_while or a.provenance or a.queue_reconcile or a.local_pair else'4s']
   if a.continuous:args=[BIN,'serve','--socket',API,'--database',str(RUN/'data/rules.db'),'--uid','0','--administrator','--allow-protection','--protection-state',str(RUN/'data/desired.json'),'--allow-evaluation','--evaluation-state',str(RUN/'state'),'--decision-timeout','12s']
   if a.zones:args+=['--zone-local','fd79::/64'if zone_flip else'10.79.0.0/24','--zone-internet','10.79.0.0/24'if zone_flip else'fd79::/64']
   backend=subprocess.Popen(args,stdout=f,stderr=f)
+ if not a.hold:
+  state=ready_snapshot()
+  generation=state['generation']
+  assert os.path.samefile(f'/proc/{backend.pid}/exe',BIN)
+  required={'process-instance-rules-v1','observed-rule-create-v1'}
+  for enabled,cap in [(a.local_pair,'local-pair-v1'),(a.ask,'stored-ask-v1'),(a.zones,'policy-explanations-v1'),
+                      (a.app_policy,'application-policy-v1'),(a.queue_reconcile,'queue-reconcile-v1'),
+                      (a.remember_ended,'decision-remember-fields-v1')]:
+   if enabled:required.add(cap)
+  missing=required-set(state['capabilities'])
+  assert not missing,('unsupported fixture capabilities',missing)
+  lab.report('controller-ready',generation=state['generation'],revision=state['network_zones']['revision'],permissions=state['permissions'])
+  return state
  def ready():
   if backend.poll()is not None:raise RuntimeError((RUN/'daemon.log').read_text())
   try:return api()
-  except(OSError,ValueError):return None
+  except(FileNotFoundError,ConnectionRefusedError):return None
  return wait(ready)
 def stop():
  if backend and backend.poll()is None:
@@ -94,6 +111,7 @@ try:
  peer=subprocess.Popen(['unshare','--net','python3',str(ROOT/'scripts/acceptance/host-peer.py'),str(RUN)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
  wait(lambda:os.readlink(f'/proc/{peer.pid}/ns/net')!=os.readlink('/proc/self/ns/net'))
  cmd('ip','link','add','fghost','type','veth','peer','name','fgpeer');cmd('ip','link','set','fgpeer','netns',str(peer.pid));cmd('ip','link','set','fghost','up');cmd('ip','addr','add','10.79.0.1/24','dev','fghost');cmd('ip','-6','addr','add','fd79::1/64','dev','fghost','nodad');remote('setup')
+ lab.wait_addresses(peer.pid)
  cmd('nft','add','table','inet','unrelated_fixture');cmd('nft','add','chain','inet','unrelated_fixture','track','{ type filter hook input priority 0; policy accept; }');cmd('nft','add','rule','inet','unrelated_fixture','track','ct','state','established','counter')
  for name,port in [('alpha',45000),('beta',45010)]+([('other',45020)]if a.other else []):
   executable=NATIVE
@@ -223,14 +241,17 @@ try:
     app=create('alpha','application',direction,proto,'block');pa=create('alpha','process',direction,proto,'allow')
     send=incoming if direction=='incoming'else outgoing
     for v6 in [False,True]:
-     send('alpha',proto,v6,True);send('beta',proto,v6,False)
+     send('alpha',proto,v6,True,pa);send('beta',proto,v6,False,app)
     app=edit(app,action='allow');pa=edit(pa,action='block')
     # Separate attempts/ports and tokens; admitted TCP sockets intentionally retain admission.
     for v6 in [False,True]:
-     send('alpha',proto,v6,False);send('beta',proto,v6,True)
-    pa=edit(pa,disabled=True);send('alpha',proto,False,True)
-    pa=edit(pa,disabled=False);send('alpha',proto,False,False)
-    delete(pa);send('alpha',proto,False,True)
+     blocked=send('alpha',proto,v6,False,pa)
+     if direction=='incoming' and proto=='udp' and v6:
+      lab.verify_eviction(api,wait,cmd,blocked,lambda:received('alpha','udp6'))
+     send('beta',proto,v6,True,app)
+    pa=edit(pa,disabled=True);send('alpha',proto,False,True,app)
+    pa=edit(pa,disabled=False);send('alpha',proto,False,False,pa)
+    delete(pa);send('alpha',proto,False,True,app)
     assert any(r['id']==app['id']for r in api()['rules']);delete(app)
     log('PASS '+direction+' '+proto+' IPv4/6 process Allow/Block, sibling isolation, application fallback, override, disable/enable/delete')
   # Actual process exit and different-executable exec retire pins and never affect sibling rule.
@@ -243,7 +264,12 @@ try:
   view=api('policy-view',generation=generation);assert all(x['state']=='inactive'for x in view['policy_view']['processes']if x['target']['instance_id'])
   records=wait(lambda:(lambda r:r if any(x.get('decision',{}).get('rule',{}).get('target_scope')=='process'for x in r['decision_log']['records'])else None)(api('decision-log',decision_query={'limit':100})))
   (RUN/'decision-example.json').write_text(json.dumps(next(x for x in records['decision_log']['records']if x.get('decision',{}).get('rule',{}).get('target_scope')=='process'),indent=2))
-  before=api()['rules'];stop();start();assert api()['generation']!=generation and api()['rules']==before and all(v['state']=='inactive'for v in api()['rule_states'].values())
+  before=lab.documents(api()['rules']);original=generation;stop();restarted=start()
+  assert restarted['generation']!=original
+  assert lab.documents(restarted['rules'])==before
+  assert set(restarted['rule_states'])==set(before)=={pa['id'],pb['id']}
+  assert all(v['state']=='inactive'for v in restarted['rule_states'].values())
+  lab.report('restart',generation=restarted['generation'],rules=sorted(before))
   log('PASS actual exit/exec invalidation, sibling independence, Decision Log immutable process snapshot, restart persistence inactive; no PID reuse claim')
 except Exception:
  if (RUN/'daemon.log').exists():print((RUN/'daemon.log').read_text()[-8000:],file=sys.stderr)

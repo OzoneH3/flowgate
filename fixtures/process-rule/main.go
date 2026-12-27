@@ -105,12 +105,14 @@ func main() {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.Encode(map[string]any{"pid": os.Getpid(), "ports": ports})
+	markers := make(map[bool]net.Conn)
 	scan := bufio.NewScanner(os.Stdin)
 	for scan.Scan() {
 		var q struct {
 			Op        string `json:"op"`
 			TimeoutMS int    `json:"timeout_ms"`
 			Protocol  string `json:"protocol"`
+			Marker    string `json:"marker"`
 			V6        bool   `json:"v6"`
 			// Optional explicit destination inside the private fixture prefixes.
 			Host string `json:"host"`
@@ -121,6 +123,31 @@ func main() {
 		}
 		json.Unmarshal(scan.Bytes(), &q)
 		switch q.Op {
+		case "mark":
+			parent := os.Getenv("FLOWGATE_PARENT_NETNS")
+			current, err := os.Readlink("/proc/self/ns/net")
+			if parent == "" || err != nil || parent == current || len(q.Marker) == 0 || len(q.Marker) > 40 {
+				panic("private marker fixture only")
+			}
+			marker := markers[q.V6]
+			if marker == nil {
+				network, address := "udp4", "10.79.0.2:43001"
+				if q.V6 {
+					network, address = "udp6", "[fd79::2]:43001"
+				}
+				marker, err = net.Dial(network, address)
+				markers[q.V6] = marker
+				if err != nil {
+					panic(err)
+				}
+			}
+			if n, err := marker.Write([]byte(q.Marker)); err != nil || n != len(q.Marker) {
+				panic("marker write")
+			}
+			if err := enc.Encode(map[string]any{"marker": q.Marker, "local": marker.LocalAddr().String(), "remote": marker.RemoteAddr().String()}); err != nil {
+				panic(err)
+			}
+			continue
 		case "settle":
 			jobs.Wait()
 		case "quit":

@@ -1,0 +1,84 @@
+"""Negative controls for the isolated process-rule receiver checks."""
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'acceptance'))
+import process_lab as lab
+
+
+def state():
+    return dict(mode='host-enforcement', generation='g', read_only=False,
+                permissions=dict(role='administrator', can_decide=True, can_manage_rules=True),
+                enforcement=dict(state='active'), network_zones=dict(
+                    network_state='ready', revision='r', network=dict(addresses=[dict(flags=128)])))
+
+
+class ProcessLab(unittest.TestCase):
+    def test_controller_not_just_socket(self):
+        s = state()
+        self.assertTrue(lab.writable(s))
+        for changes in (dict(read_only=True), dict(generation=''),
+                        dict(enforcement=dict(state='starting')), dict(permissions={})):
+            self.assertFalse(lab.writable(dict(s, **changes)))
+        s['network_zones']['network']['addresses'][0]['flags'] |= 64
+        self.assertFalse(lab.writable(s))
+
+    def test_persistence_requires_every_document_once(self):
+        rules = [dict(id='b', version=1), dict(id='a', version=1)]
+        self.assertEqual(lab.documents(rules), lab.documents(rules[::-1]))
+        self.assertNotEqual(lab.documents(rules), lab.documents([rules[0], dict(id='a', version=2)]))
+        with self.assertRaisesRegex(AssertionError, 'duplicate rule'):
+            lab.documents([rules[0], rules[0]])
+
+    def exercise(self, *, stale=False, prior='new', revision='r', receipts=0):
+        flow = dict(direction='incoming', protocol='udp', local='10.79.0.1:45001',
+                    remote='10.79.0.2:50000')
+        event = dict(id='new', state='blocked', flow=flow, rule='rule',
+                     attribution=dict(owners=[dict(pid=123)]))
+        rule = dict(id='rule', version=2)
+        final = dict(kind='final', request_id=prior, generation='g', sequence='1',
+                     flow=dict(flow, family='ipv4', network_scope=dict(revision='r')),
+                     decision=dict(source='rule', rule=dict(id='rule', version='2'), action='block'),
+                     verdict=dict(state='drop_submitted'))
+        calls = 0
+
+        def api(op='list', **_):
+            nonlocal calls
+            if op == 'decision-log':
+                return dict(generation='g', decision_log=dict(records=[final]))
+            calls += 1
+            reply = state()
+            if calls > 1:
+                reply['network_zones']['revision'] = revision
+            reply['events'] = [event] if stale or calls > 1 else []
+            return reply
+
+        def poll(fn):
+            value = fn()
+            if value is None:
+                raise TimeoutError('no matching evidence')
+            return value
+
+        counts = iter([0] + [receipts] * 5)
+        with patch.object(lab.time, 'sleep'), patch.object(lab, 'report'):
+            return lab.probe(api, poll, lambda: next(counts), lambda: 50000, 'incoming',
+                             'udp', False, 123, 45001, False, rule)
+
+    def test_live_and_history_are_separate(self):
+        self.assertEqual(self.exercise()['request_id'], 'new')
+        with self.assertRaises(TimeoutError):
+            self.exercise(stale=True)
+        with self.assertRaises(TimeoutError):
+            self.exercise(prior='other')
+        with self.assertRaisesRegex(AssertionError, 'unexpected revision'):
+            self.exercise(revision='changed')
+
+    def test_drop_record_does_not_override_delivery(self):
+        with self.assertRaisesRegex(AssertionError, 'unexpected delivery'):
+            self.exercise(receipts=1)
+
+
+if __name__ == '__main__':
+    unittest.main()
