@@ -131,7 +131,7 @@ func saveGuard(dir string, r guardRecord) error {
 }
 
 func guardRules(token string, bootstrap ...policy.BootstrapInterface) string {
-	return scopedBootstrap(strings.ReplaceAll(`add table inet flowgate_guard { comment "flowgate:guard:TOKEN"; }
+	return scopedBootstrap(strings.ReplaceAll(`create table inet flowgate_guard { comment "flowgate:guard:TOKEN"; }
 add chain inet flowgate_guard input { type filter hook input priority 9; policy accept; }
 add chain inet flowgate_guard output { type filter hook output priority 9; policy accept; }
 add rule inet flowgate_guard input meta nfproto ipv4 udp sport 67 udp dport 68 accept
@@ -146,60 +146,61 @@ add rule inet flowgate_guard input meta l4proto { tcp, udp } drop
 add rule inet flowgate_guard output meta l4proto { tcp, udp } drop
 `, "TOKEN", token), GuardTable, bootstrap)
 }
-func guardOwned(dir string) (bool, error) {
-	b, err := nft("-j", "list", "tables")
-	if err != nil {
-		return false, err
-	}
-	var v struct {
-		Objects []map[string]json.RawMessage `json:"nftables"`
-	}
-	if err = json.Unmarshal(b, &v); err != nil {
-		return false, err
-	}
-	for _, o := range v.Objects {
-		if t, ok := o["table"]; ok {
-			var x struct{ Name, Family string }
-			json.Unmarshal(t, &x)
-			if x.Name == GuardTable && x.Family == "inet" {
-				b, err = nft("-j", "list", "table", "inet", GuardTable)
-				if err != nil {
-					return false, err
-				}
-				var z struct {
-					Objects []map[string]json.RawMessage `json:"nftables"`
-				}
-				if err = json.Unmarshal(b, &z); err != nil {
-					return false, err
-				}
-				for _, p := range z.Objects {
-					if t, ok := p["table"]; ok {
-						var x struct{ Comment string }
-						json.Unmarshal(t, &x)
-						r, er := guardMetadata(dir)
-						if er != nil {
-							return false, fmt.Errorf("unrecorded guard; refusing: %w", er)
-						}
-						if x.Comment == "flowgate:guard:"+r.Token {
-							if r.Digest != "" {
-								d, er := tableDigestFor(GuardTable)
-								if er != nil {
-									return false, er
-								}
-								if d != r.Digest {
-									return false, fmt.Errorf("recorded guard structure changed; refusing automatic removal")
-								}
-							}
-							return true, nil
-						}
-					}
-				}
-				return false, fmt.Errorf("guard name occupied without exact FlowGate ownership; not modified")
-			}
-		}
-	}
-	return false, nil
+
+// The initial private record proves ownership but has no structural digest
+// until the creating batch and second metadata write have both completed.
+type guardInspection struct {
+	record guardRecord
+	handle uint64
+	digest string
 }
+
+func inspectGuard(dir string) (*guardInspection, error) {
+	present, err := phaseTablePresent(GuardTable)
+	if err != nil || !present {
+		return nil, err
+	}
+	b, err := nft("-j", "list", "table", "inet", GuardTable)
+	if err != nil {
+		return nil, err
+	}
+	var listing struct {
+		Objects []struct {
+			Table *struct {
+				Family, Name, Comment string
+				Handle                uint64
+			} `json:"table"`
+		} `json:"nftables"`
+	}
+	if err = json.Unmarshal(b, &listing); err != nil {
+		return nil, err
+	}
+	r, err := guardMetadata(dir)
+	if err != nil {
+		return nil, fmt.Errorf("unrecorded guard; refusing: %w", err)
+	}
+	for _, object := range listing.Objects {
+		t := object.Table
+		if t == nil || t.Family != "inet" || t.Name != GuardTable || t.Comment != "flowgate:guard:"+r.Token {
+			continue
+		}
+		digest, err := digestTableJSON(b)
+		if err != nil {
+			return nil, err
+		}
+		if r.Digest != "" && digest != r.Digest {
+			return nil, fmt.Errorf("recorded guard structure changed; refusing automatic removal")
+		}
+		return &guardInspection{record: r, handle: t.Handle, digest: digest}, nil
+	}
+	return nil, fmt.Errorf("guard name occupied without exact FlowGate ownership; not modified")
+}
+
+func guardOwned(dir string) (bool, error) {
+	current, err := inspectGuard(dir)
+	return current != nil, err
+}
+
 func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -208,21 +209,42 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 		return err
 	}
 	return evaluationLock(dir, func() error {
-		yes, err := guardOwned(dir)
-		if err != nil || yes {
-			return err
-		}
-		r := guardRecord{Token: decisionlog.NewRecordID(), NetNS: identity.NetNS()}
-		if err = saveGuard(dir, r); err != nil {
-			return err
-		}
-		if err = batch(guardRules(r.Token, bootstrap...)); err != nil {
-			return err
-		}
-		r.Digest, err = tableDigestFor(GuardTable)
+		current, err := inspectGuard(dir)
 		if err != nil {
 			return err
 		}
+		var r guardRecord
+		var replace string
+		if current == nil {
+			r = guardRecord{Token: decisionlog.NewRecordID(), NetNS: identity.NetNS()}
+			if err = saveGuard(dir, r); err != nil {
+				return err
+			}
+		} else {
+			r = current.record
+			if r.Digest != "" {
+				return nil
+			}
+			// Interrupted publication. Never adopt the live contents as a
+			// baseline. Replace only this exact owned handle atomically and
+			// grant no new exceptions while the prior scopes are unknown.
+			if current.handle == 0 {
+				return fmt.Errorf("cannot verify incomplete guard handle")
+			}
+			replace = fmt.Sprintf("delete table inet handle %d\n", current.handle)
+			bootstrap = nil
+		}
+		if err = batch(replace + guardRules(r.Token, bootstrap...)); err != nil {
+			return err
+		}
+		installed, err := inspectGuard(dir)
+		if err != nil {
+			return err
+		}
+		if installed == nil || installed.record != r || current != nil && installed.handle == current.handle {
+			return fmt.Errorf("cannot verify newly installed guard")
+		}
+		r.Digest = installed.digest
 		return saveGuard(dir, r)
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
+	"flowgate/internal/policy"
 	"golang.org/x/sys/unix"
 	"os"
 	"path/filepath"
@@ -120,5 +121,48 @@ func TestGuardRecordWriteFailures(t *testing.T) {
 	}
 	if _, err = guardMetadata(dir); err == nil {
 		t.Fatal("empty record accepted")
+	}
+}
+
+// A final metadata write can fail after nft commits. Reproduce the resulting
+// private pre-record and then flush the owned test table. A token match alone
+// must never let that empty table stand in for the required guard.
+func TestPartialGuardRetryAfterFlush(t *testing.T) {
+	parent := os.Getenv("FLOWGATE_PARENT_NETNS")
+	if os.Geteuid() != 0 || parent == "" || parent == identity.NetNS() {
+		t.Skip("isolated receiver namespace required")
+	}
+	dir := t.TempDir()
+	if err := InstallGuard(dir); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := inspectGuard(dir)
+	if err != nil || initial == nil || initial.record.Digest == "" {
+		t.Fatal(initial, err)
+	}
+	r := initial.record
+	r.Digest = ""
+	if err = saveGuard(dir, r); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = nft("flush", "table", "inet", GuardTable); err != nil {
+		t.Fatal(err)
+	}
+	if err = InstallGuard(dir, policy.BootstrapInterface{Name: "new0", IPv4: true}); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := inspectGuard(dir)
+	if err != nil || recovered == nil || recovered.handle == initial.handle || recovered.record != initial.record {
+		t.Fatal("missing or widened recovery guard", recovered, err)
+	}
+	if err = InstallGuard(dir); err != nil {
+		t.Fatal(err)
+	}
+	again, err := inspectGuard(dir)
+	if err != nil || again == nil || *again != *recovered {
+		t.Fatal("unexpected second replacement", again, err)
+	}
+	if err = RemoveGuard(dir); err != nil {
+		t.Fatal(err)
 	}
 }

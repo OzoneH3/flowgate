@@ -25,8 +25,15 @@ limits its read-only lookup of saved DHCP scopes to two seconds and local
 interface discovery to one second. A failed lookup contributes no exceptions.
 The other source can still supply its own scopes. A device that appears late
 can miss DHCP until active protection takes over. If neither source succeeds,
-the guard still runs with no DHCP exceptions. An existing owned guard keeps
-its original scopes across retries.
+the guard still runs with no DHCP exceptions. A verified guard with a saved
+ruleset digest keeps its original scopes across retries.
+
+If the kernel installed a guard but the final digest could not be saved,
+startup reports failure. After restoring storage, retrying installation
+atomically rebuilds that exact owned table without DHCP exceptions until
+handover. This requires a matching private record, network namespace, table
+token and kernel handle. A mismatch against a stored digest still stops
+automatic recovery. Never remove a table based only on its name.
 
 The temporary guard blocks new TCP and unestablished UDP in both directions
 apart from those exceptions. Existing connections may continue. After a
