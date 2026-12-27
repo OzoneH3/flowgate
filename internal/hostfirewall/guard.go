@@ -65,6 +65,11 @@ func guardMetadata(dir string) (guardRecord, error) {
 	if err != nil {
 		return r, err
 	}
+	return decodeGuardRecord(b)
+}
+
+func decodeGuardRecord(b []byte) (guardRecord, error) {
+	var r guardRecord
 	if len(b) > maxGuardBytes || json.Unmarshal(b, &r) != nil || !validNonce(r.Token) || r.NetNS == "" || r.NetNS != identity.NetNS() {
 		return r, fmt.Errorf("invalid guard token/namespace metadata")
 	}
@@ -156,9 +161,47 @@ add rule inet flowgate_guard output meta l4proto { tcp, udp } drop
 `, "TOKEN", token), GuardTable, bootstrap)
 }
 
+// A live table selects exactly one proof source. Never try another
+// source after a missing, invalid or changed proof.
+type guardSource struct {
+	dir string
+	key int
+}
+
+func (src guardSource) read() (guardRecord, error) {
+	if src.key != 0 {
+		return readGuardKey(src.key)
+	}
+	return guardMetadata(src.dir)
+}
+
+func (src guardSource) finish(dir string, initial, final guardRecord) error {
+	if src.key != 0 {
+		if err := verifyGuardKey(dir, src.key, initial); err != nil {
+			return err
+		}
+		if err := updateGuardKey(src.key, final); err != nil {
+			return err
+		}
+		return verifyGuardKey(dir, src.key, final)
+	}
+	if err := saveGuard(src.dir, final); err != nil {
+		return err
+	}
+	proof, err := guardMetadata(src.dir)
+	if err != nil {
+		return err
+	}
+	if proof != final {
+		return fmt.Errorf("guard ownership publication changed")
+	}
+	return nil
+}
+
 // The initial private record proves ownership but has no structural digest
 // until the creating batch and second metadata write have both completed.
 type guardInspection struct {
+	source guardSource
 	record guardRecord
 	handle uint64
 	digest string
@@ -190,23 +233,30 @@ func inspectGuard(dir string) (*guardInspection, error) {
 			continue
 		}
 		// The comment only selects a store. It never proves ownership.
-		source, prefix := dir, "flowgate:guard:"
-		recovery := strings.HasPrefix(t.Comment, recoveryPrefix)
-		if recovery {
-			source, err = recoveryDirectory(dir, false)
-			if err != nil {
-				return nil, fmt.Errorf("unrecorded guard; refusing: %w", err)
+		source, prefix := guardSource{dir: dir}, "flowgate:guard:"
+		switch {
+		case strings.HasPrefix(t.Comment, kernelGuardPrefix):
+			prefix = kernelGuardPrefix
+			name, e := guardKeyName(dir)
+			if e != nil {
+				return nil, e
 			}
+			source.key, err = findGuardKey(name)
+		case strings.HasPrefix(t.Comment, recoveryPrefix):
 			prefix = recoveryPrefix
+			source.dir, err = recoveryDirectory(dir, false)
 		}
-		r, err := guardMetadata(source)
+		if err != nil {
+			return nil, fmt.Errorf("unrecorded guard; refusing: %w", err)
+		}
+		r, err := source.read()
 		if err != nil {
 			return nil, fmt.Errorf("unrecorded guard; refusing: %w", err)
 		}
 		if t.Comment != prefix+r.Token {
 			continue
 		}
-		if recovery {
+		if prefix == recoveryPrefix || prefix == kernelGuardPrefix {
 			if r.BootID == "" || r.BootID != identity.BootID() || t.Handle == 0 || (r.Handle != 0 && r.Handle != t.Handle) {
 				return nil, fmt.Errorf("guard recovery boot or generation mismatch")
 			}
@@ -220,7 +270,7 @@ func inspectGuard(dir string) (*guardInspection, error) {
 		if r.Digest != "" && digest != r.Digest {
 			return nil, fmt.Errorf("recorded guard structure changed; refusing automatic removal")
 		}
-		return &guardInspection{record: r, handle: t.Handle, digest: digest}, nil
+		return &guardInspection{source: source, record: r, handle: t.Handle, digest: digest}, nil
 	}
 	return nil, fmt.Errorf("guard name occupied without exact FlowGate ownership; not modified")
 }
@@ -246,20 +296,20 @@ func activationGuardState(dir string) (*guardInspection, error) {
 
 // A store is chosen exactly once, before the create batch. With a live
 // guard, only the matching source can complete or release its publication.
-func publishGuardOwner(dir string, r *guardRecord, secondary bool, primaryErr error) (string, error) {
+func publishGuardOwner(dir string, r *guardRecord, secondary bool, primaryErr error) (guardSource, error) {
 	if primaryErr == nil {
 		primaryErr = saveGuard(dir, *r)
 	}
 	if primaryErr == nil {
-		return dir, nil
+		return guardSource{dir: dir}, nil
 	}
 	if !secondary || !guardStorageFailure(primaryErr) {
-		return "", primaryErr
+		return guardSource{}, primaryErr
 	}
+	r.BootID = identity.BootID()
 	source, err := recoveryDirectory(dir, true)
 	if err == nil {
-		// With no live table, a prior generation may be superseded. Preserve
-		// unreadable or inconsistent evidence for explicit review.
+		// Preserve parked evidence that is no longer readable or valid.
 		if prior, readErr := guardMetadata(source); readErr == nil && prior.BootID == "" {
 			err = fmt.Errorf("misplaced guard metadata")
 		} else if readErr != nil && !errors.Is(readErr, syscall.ENOENT) {
@@ -267,14 +317,18 @@ func publishGuardOwner(dir string, r *guardRecord, secondary bool, primaryErr er
 		}
 	}
 	if err == nil {
-		r.BootID = identity.BootID()
 		err = saveGuard(source, *r)
 	}
-	if err != nil {
-		return "", fmt.Errorf("guard ownership unavailable; traffic may be unfiltered: %w", errors.Join(primaryErr, err))
+	if err == nil {
+		log.Printf("runtime guard storage unavailable (%v); using boot-bound recovery record", primaryErr)
+		return guardSource{dir: source}, nil
 	}
-	log.Printf("runtime guard storage unavailable (%v); using boot-bound recovery record", primaryErr)
-	return source, nil
+	id, keyErr := publishGuardKey(dir, *r)
+	if keyErr != nil {
+		return guardSource{}, fmt.Errorf("guard ownership unavailable; traffic may be unfiltered: %w", errors.Join(primaryErr, err, fmt.Errorf("root guard keyring: %w", keyErr)))
+	}
+	log.Printf("guard storage unavailable (%v, %v); using kernel ownership", primaryErr, err)
+	return guardSource{dir: dir, key: id}, nil
 }
 
 func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
@@ -293,7 +347,7 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 		return err
 	}
 	return cleanupTransaction(dir, true, func(secondary bool) error {
-		source := dir
+		var source guardSource
 		current, err := inspectGuard(dir)
 		if err != nil {
 			return err
@@ -308,14 +362,9 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 			}
 		} else {
 			r = current.record
-			if r.BootID != "" {
-				if !secondary {
-					return fmt.Errorf("guard recovery lock unavailable")
-				}
-				source, err = recoveryDirectory(dir, false)
-				if err != nil {
-					return err
-				}
+			source = current.source
+			if r.BootID != "" && !secondary {
+				return fmt.Errorf("guard recovery lock unavailable")
 			}
 			if r.Digest != "" {
 				return nil
@@ -330,7 +379,9 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 			bootstrap = nil
 		}
 		token := r.Token
-		if r.BootID != "" {
+		if source.key != 0 {
+			token = "kernel:" + token
+		} else if r.BootID != "" {
 			token = "recovery:" + token
 		}
 		if err = batch(replace + guardRules(token, bootstrap...)); err != nil {
@@ -340,25 +391,35 @@ func InstallGuard(dir string, bootstrap ...policy.BootstrapInterface) error {
 		if err != nil {
 			return err
 		}
-		if installed == nil || installed.record != r || current != nil && installed.handle == current.handle {
+		if installed == nil || installed.source != source || installed.record != r || current != nil && installed.handle == current.handle {
 			return fmt.Errorf("cannot verify newly installed guard")
 		}
 		r.Digest = installed.digest
 		if r.BootID != "" {
 			r.Handle = installed.handle
 		}
-		if err = saveGuard(source, r); err != nil {
+		if err = source.finish(dir, installed.record, r); err != nil {
 			return err
 		}
-		proof, err := guardMetadata(source)
-		if err != nil {
-			return err
-		}
-		if proof != r {
-			return fmt.Errorf("guard ownership publication changed")
+		if source.key != 0 {
+			log.Print("emergency guard verified with kernel ownership; restore storage for normal protection")
 		}
 		return nil
 	})
+}
+
+// The proof may only be retired after the exact table was deleted. An
+// interruption here leaves a bounded, replaceable slot with no live table.
+func (g *guardInspection) remove() error {
+	if err := batch(fmt.Sprintf("delete table inet handle %d\n", g.handle)); err != nil {
+		return err
+	}
+	if g.source.key != 0 {
+		if _, err := unix.KeyctlInt(unix.KEYCTL_UNLINK, g.source.key, unix.KEY_SPEC_USER_KEYRING, 0, 0); err != nil {
+			return fmt.Errorf("guard key retirement unconfirmed: %w", err)
+		}
+	}
+	return nil
 }
 
 // RemoveGuard completes Stop or explicit recovery. Handover uses its own
@@ -409,7 +470,7 @@ func RemoveGuard(dir string) error {
 		if g.handle == 0 {
 			return fmt.Errorf("cannot verify guard handle")
 		}
-		if err = batch(fmt.Sprintf("delete table inet handle %d\n", g.handle)); err != nil {
+		if err = g.remove(); err != nil {
 			return err
 		}
 		if yes, err := phaseTablePresent(GuardTable); err != nil {

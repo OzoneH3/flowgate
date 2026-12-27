@@ -615,7 +615,7 @@ func (m *Evaluation) run(ctx context.Context, id string, fromMonitoring bool) {
 				if er := validateGuard(); er != nil {
 					return er
 				}
-				if er = batch(fmt.Sprintf("delete table inet handle %d\n", activationGuard.handle)); er != nil {
+				if er = activationGuard.remove(); er != nil {
 					return er
 				}
 			}
