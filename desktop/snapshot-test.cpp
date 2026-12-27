@@ -55,7 +55,10 @@ private slots:
     QVERIFY(server.listen(dir.path() + "/s"));
     QString generation = "first", revision = "9007199254740992";
     bool hold = false, dropDecision = false, host = false;
-    int ruleChanges = 0;
+    bool mutation = false, readOnly = false, statusAvailable = true;
+    constexpr qint64 listedVersion = 9007199254740993LL;
+    QString refusal;
+    int ruleRequests = 0, ruleChanges = 0;
     QJsonArray ruleRows;
     int decisions = 0;
     QList<QPair<QPointer<QLocalSocket>, QJsonObject>> held;
@@ -69,13 +72,30 @@ private slots:
     };
     QJsonArray events{event("a"), event("b")};
     auto reply = [&] {
-      return QJsonObject{{"version", 1}, {"generation", generation},
+      QJsonArray capabilities{"request-list-snapshot-v1"};
+      if (host) capabilities.append("conditional-rule-delete-v1");
+      if (mutation) capabilities.append("conditional-rule-mutation-v1");
+      // Only a writable host peer can change its own durable rules.
+      QJsonObject permissions{{"role", "user"}, {"observation_scope", "self"},
+        {"policy_scope", "self"}, {"can_manage_rules", host && !readOnly},
+        {"can_manage_machine_rules", false}, {"can_decide", !readOnly},
+        {"can_view_measurements", host}, {"can_control_traffic", false},
+        {"can_control_protection", false}, {"can_control_evaluation", false}};
+      QJsonObject r{{"version", 1}, {"generation", generation},
         {"server_time", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
         {"snapshot_revision", revision},
         {"snapshot_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)},
-        {"read_only", false}, {"mode", host ? "host-enforcement" : "isolated-lab"}, {"events", events},
-        {"rules", ruleRows}, {"enforcement", QJsonObject{{"state", "active"}, {"profile", "both"}}},
-        {"capabilities", QJsonArray{"request-list-snapshot-v1"}}};
+        {"read_only", readOnly}, {"mode", host ? "host-enforcement" : "isolated-lab"},
+        {"peer_uid", 1000}, {"permissions", permissions}, {"capabilities", capabilities}};
+      if (host && statusAvailable)
+        r["enforcement"] = QJsonObject{{"state", "active"}, {"profile", "both"}};
+      return r;
+    };
+    auto list = [&] {
+      auto r = reply();
+      r["events"] = events;
+      r["rules"] = ruleRows;
+      return r;
     };
     auto send = [](QLocalSocket *s, const QJsonObject &r) {
       s->write(QJsonDocument(r).toJson(QJsonDocument::Compact) + '\n');
@@ -90,15 +110,31 @@ private slots:
         const auto q = QJsonDocument::fromJson(*bytes).object();
         bytes->clear();
         if (q["operation"] == "list") {
-          if (hold) held.append({s, reply()});
-          else send(s, reply());
+          if (hold) held.append({s, list()});
+          else send(s, list());
         } else if (q["operation"] == "rule") {
-          ++ruleChanges;
+          ++ruleRequests;
+          QVERIFY(host && statusAvailable && mutation && !readOnly);
+          const auto row = ruleRows[0].toObject();
+          const QJsonObject expected{{"version", 1}, {"operation", "rule"},
+            {"id", row["id"]}, {"generation", generation},
+            {"action", "enable"}, {"expected_version", listedVersion}};
+          QCOMPARE(q, expected);
+          QCOMPARE(q["expected_version"].toInteger(), listedVersion);
           revision = "10";
-          auto row = ruleRows[0].toObject();
-          row["disabled"] = false;
-          ruleRows = QJsonArray{row};
-          send(s, reply());
+          auto r = reply();
+          if (!refusal.isEmpty()) {
+            r["error"] = refusal;
+            if (refusal == "not authorized") r["error_code"] = "forbidden";
+          } else {
+            ++ruleChanges;
+            auto saved = row;
+            saved["disabled"] = false;
+            saved["version"] = listedVersion + 1;
+            ruleRows = QJsonArray{saved};
+            r["saved_rule"] = saved;
+          }
+          send(s, r);
         } else if (q["operation"] == "decide") {
           ++decisions;
           if (dropDecision) { s->abort(); return; }
@@ -164,30 +200,74 @@ private slots:
     events = QJsonArray{};
     revision = "2";
     hold = false;
-    for (const auto &h : held) if (h.first) send(h.first, reply());
+    for (const auto &h : held) if (h.first) send(h.first, list());
     held.clear();
     window.refresh();
     QTRY_COMPARE(pending->rowCount(), 0);
 
     // Rule mutations use the same ordering fence as decisions.
     host = true;
-    generation = "rules";
-    revision = "9";
-    ruleRows = QJsonArray{QJsonObject{{"id", "r"}, {"action", "allow"},
-        {"disabled", true}, {"expires", "0001-01-01T00:00:00Z"}}};
-    window.refresh();
     auto *rules = window.findChild<QTableWidget *>("rules");
     auto *enable = window.findChild<QPushButton *>("enableRule");
-    QVERIFY(rules && enable);
-    QTRY_COMPARE(rules->rowCount(), 1);
-    rules->selectRow(0);
+    auto *disable = window.findChild<QPushButton *>("disableRule");
+    auto *result = window.findChild<QLabel *>("result");
+    QVERIFY(rules && enable && disable && result);
+    auto selectDisabled = [&](const QString &id) {
+      generation = "generation-" + id;
+      revision = "9";
+      ruleRows = QJsonArray{QJsonObject{{"id", id}, {"version", listedVersion}, {"action", "allow"},
+          {"filter", QJsonObject{{"uid", 1000}, {"application", "synthetic"},
+                                  {"direction", "outgoing"}, {"protocol", "tcp"}}},
+          {"disabled", true}, {"expires", "0001-01-01T00:00:00Z"}}};
+      window.refresh();
+      QTRY_COMPARE(rules->rowCount(), 1);
+      QTRY_COMPARE(rules->item(0, 0)->data(Qt::UserRole).toString(), id);
+      QCOMPARE(rules->item(0, 6)->text(), QString("Disabled"));
+      rules->selectRow(0);
+    };
+    // Delete support alone must never authorize enable or disable.
+    for (QString id : {"missing-mutation", "read-only", "missing-status"}) {
+      mutation = id != "missing-mutation";
+      readOnly = id == "read-only";
+      statusAvailable = id != "missing-status";
+      selectDisabled(id);
+      if (!mutation)
+        QVERIFY(enable->toolTip().contains("conditional-rule-mutation-v1"));
+      QVERIFY(!enable->isEnabled() && !disable->isEnabled());
+      enable->click();
+      disable->click();
+      QCOMPARE(ruleRequests, 0);
+    }
+    mutation = true;
+    readOnly = false;
+    statusAvailable = true;
+    QCOMPARE(ruleRequests, 0);
+    // A daemon can refuse an operation or reject the caller's authority
+    // after listing. Neither error may acknowledge or change the rule.
+    for (QString error : {"unknown operation", "not authorized"}) {
+      refusal = error;
+      selectDisabled(error == "unknown operation" ? "unsupported" : "forbidden");
+      QTRY_VERIFY(enable->isEnabled());
+      const int before = ruleRequests;
+      enable->click();
+      QTRY_COMPARE(result->text(), error);
+      revision = "11";
+      window.refresh();
+      QTest::qWait(600); // One automatic poll must not retry a refusal.
+      QCOMPARE(ruleRequests, before + 1);
+      QCOMPARE(ruleChanges, 0);
+      QCOMPARE(rules->item(0, 6)->text(), QString("Disabled"));
+    }
+    QCOMPARE(ruleRequests, 2);
+    refusal.clear();
+    selectDisabled("rules");
     QTRY_VERIFY(enable->isEnabled());
     hold = true;
     window.refresh();
     QTRY_VERIFY(!held.isEmpty());
     enable->click();
     QTRY_COMPARE(ruleChanges, 1);
-    QTRY_VERIFY(window.findChild<QLabel *>("result")->text().contains("acknowledged"));
+    QTRY_COMPARE(result->text(), QString("Rule change acknowledged"));
     for (const auto &h : held) if (h.first) send(h.first, h.second);
     held.clear();
     hold = false;
@@ -197,11 +277,13 @@ private slots:
     revision = "9";
     auto old = ruleRows[0].toObject();
     old["disabled"] = true;
+    old["version"] = listedVersion;
     ruleRows = QJsonArray{old};
     window.refresh();
     QTest::qWait(600);
     QVERIFY(rules->item(0, 6)->text().startsWith("Enabled"));
     QCOMPARE(ruleChanges, 1);
+    QCOMPARE(ruleRequests, 3);
   }
 };
 QTEST_MAIN(SnapshotTest)
