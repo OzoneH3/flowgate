@@ -14,3 +14,26 @@ test('one invalidated row does not move every following sibling (controlled nega
  assert(reconcile(false)>900,'negative control reproduces the displaced-sibling race');
  assert.equal(reconcile(true),0);
 });
+
+test('click then arrow selection touches only the changed Activity rows', () => {
+  const { selectKeyedRow } = require('../dist/test/keyed-rows.cjs');
+  const active = new Set(['overview']);
+  let writes = 0;
+  const rows = new Map(['overview', 'app', 'next', 'other'].map(id => [id, {
+    node: { setAttribute(name, value) {
+      writes++;
+      assert.equal(name, 'aria-selected');
+      if (value === 'true') active.add(id);
+      else active.delete(id);
+    } },
+  }]));
+  let selected = selectKeyedRow(rows, 'overview', 'app');
+  selected = selectKeyedRow(rows, selected, 'next');
+  assert.deepEqual([...active], ['next']);
+  assert.equal(selectKeyedRow(rows, selected, selected), 'next');
+  assert.equal(writes, 4);
+  selected = selectKeyedRow(rows, selected, 'filtered');
+  assert.equal(active.size, 0);
+  selectKeyedRow(rows, selected, 'app');
+  assert.deepEqual([...active], ['app']);
+});

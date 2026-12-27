@@ -11,7 +11,7 @@ import {uploadButton, priorityButton, refreshUpload, openUploadLimits} from "./u
 import { setupObservedUsage, showObservedUsage, updateObservedUsage } from './observed-usage-view';
 import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
-import { replaceKeyedRow } from './keyed-rows';
+import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { rowStructure } from './row-structure';
 import { acceptsPublication } from './publication';
 import { firewallPresentation } from './protection-model';
@@ -853,13 +853,11 @@ function statusStrip(r: Row) {
     button.onclick = (event) => {
       event.stopPropagation();
       if (inherited) return;
-      selected = r.id;
+      selected = selectKeyedRow(renderedRows, selected, r.id);
       void window.flowgate.paneUpdate({
         selection: selected,
         generation: state.observation.generation,
       });
-      for (const tr of document.querySelectorAll<HTMLElement>('#rows tr'))
-        tr.setAttribute('aria-selected', String(tr.dataset.id === selected));
       renderInfo();
       if (presentation?.panes.info !== 'docked') showFloatingRuleStatus();
       activityPolicy?.activateForRow(r, state, direction, button);
@@ -1238,13 +1236,10 @@ if (promptID) {
     e.preventDefault();
     if (index >= 0) {
       const next = visible[index].row;
-      selected = next.id;
-      renderTree();
+      selected = selectKeyedRow(renderedRows, selected, next.id);
       renderInfo();
       reopenInfo(next);
-      document
-        .querySelector('tr[aria-selected="true"]')
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      renderedRows.get(selected)?.node.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   };
 }
@@ -1711,6 +1706,10 @@ function renderTree() {
     ]);
     const cached = renderedRows.get(r.id);
     if (cached?.signature === rowSignature) {
+      // A click can have changed the DOM since this signature was produced.
+      const active = String(selected === r.id);
+      if (cached.node.getAttribute('aria-selected') !== active)
+        cached.node.setAttribute('aria-selected', active);
       if (cached.presentation !== cellPresentation) {
         for (const [index, key] of rateKeys().entries()) {
           const value = rateValues[index],
@@ -1757,9 +1756,7 @@ function renderTree() {
     tr.setAttribute('aria-selected', String(selected === r.id));
     if (r.children.length) tr.setAttribute('aria-expanded', String(expanded.has(r.id)));
     const selectTreeRow = () => {
-      selected = r.id;
-      for (const row of document.querySelectorAll<HTMLElement>('#rows tr'))
-        row.setAttribute('aria-selected', String(row.dataset.id === selected));
+      selected = selectKeyedRow(renderedRows, selected, r.id);
       renderInfo();
       reopenInfo(r);
       $('tree').focus();
@@ -1850,8 +1847,8 @@ function renderTree() {
     if(clickable) {
       (led as HTMLButtonElement).type='button';
       led.onclick=(event)=>{
-        event.stopPropagation();selected=r.id;
-        for(const row of document.querySelectorAll<HTMLElement>('#rows tr')) row.setAttribute('aria-selected',String(row.dataset.id===selected));
+        event.stopPropagation();
+        selected = selectKeyedRow(renderedRows, selected, r.id);
         renderInfo();void window.flowgate.paneControl('info','open').catch(message);
       };
     } else led.setAttribute('aria-hidden','true');
