@@ -1,13 +1,16 @@
 package hostfirewall
 
 import (
+	"bytes"
 	"encoding/json"
 	"flowgate/internal/daemon"
 	"flowgate/internal/decisionlog"
 	"flowgate/internal/phasea"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 type desiredProtection struct {
@@ -22,6 +25,12 @@ func validProfile(p string) bool { return p == "incoming" || p == "both" }
 // ConfigureProtection does not activate or mutate firewall state. Only explicit
 // configuration installs this API; administrator authority is still required.
 func (m *Evaluation) ConfigureProtection(path string) error {
+	return m.ConfigureProtectionState(path, false)
+}
+
+// Installed services require the committed file. Only direct, unprovisioned
+// sessions may initialize monitoring before the first administrative choice.
+func (m *Evaluation) ConfigureProtectionState(path string, required bool) error {
 	if !filepath.IsAbs(path) {
 		return fmt.Errorf("desired protection path must be absolute")
 	}
@@ -30,7 +39,7 @@ func (m *Evaluation) ConfigureProtection(path string) error {
 	}
 	m.desiredPath = path
 	mode, err := ReadDesiredProtection(path)
-	if os.IsNotExist(err) {
+	if !required && os.IsNotExist(err) {
 		m.desiredMode = "monitoring"
 		return nil
 	}
@@ -44,15 +53,70 @@ func (m *Evaluation) ConfigureProtection(path string) error {
 // ReadDesiredProtection validates durable intent only. It never infers
 // monitoring from an absent or unreadable file in the boot guard.
 func ReadDesiredProtection(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	if err := daemon.SecureDirectory(filepath.Dir(path)); err != nil {
+		return "", err
+	}
+	st, err := os.Lstat(path)
 	if err != nil {
 		return "", err
 	}
-	var d desiredProtection
-	if len(b) > 4096 || json.Unmarshal(b, &d) != nil || d.Schema != 1 || (!validProfile(d.Mode) && d.Mode != "monitoring") {
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", fmt.Errorf("unsafe desired protection file")
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(st, opened) || opened.Mode() != st.Mode() || opened.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return "", fmt.Errorf("desired protection file changed during open")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 4097))
+	if err != nil {
+		return "", err
+	}
+	d, ok := decodeDesired(b)
+	if !ok {
 		return "", fmt.Errorf("invalid desired protection state; refusing implicit monitoring fallback")
 	}
 	return d.Mode, nil
+}
+
+// Struct decoding accepts duplicate keys and aliases such as "Mode".
+// There must be exactly one unambiguous schema and mode, in either order.
+func decodeDesired(b []byte) (desiredProtection, bool) {
+	var d desiredProtection
+	if len(b) > 4096 {
+		return d, false
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return d, false
+	}
+	for i := 0; i < 2; i++ {
+		key, err := dec.Token()
+		if err != nil {
+			return d, false
+		}
+		switch key {
+		case "schema":
+			if dec.Decode(&d.Schema) != nil || d.Schema != 1 {
+				return d, false
+			}
+		case "mode":
+			if dec.Decode(&d.Mode) != nil || (!validProfile(d.Mode) && d.Mode != "monitoring") {
+				return d, false
+			}
+		default:
+			return d, false
+		}
+	}
+	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
+		return d, false
+	}
+	_, err := dec.Token()
+	return d, d.Schema == 1 && d.Mode != "" && err == io.EOF
 }
 
 // Caller holds lifecycle mutex. Durability must precede a mode transition.

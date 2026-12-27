@@ -29,6 +29,7 @@ class LaunchEnvironment(unittest.TestCase):
   _,args,env=self.launch({})
   self.assertEqual(env,{'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LANG':'C.UTF-8','NOTIFY_SOCKET':'@fixture'})
   self.assertEqual(args[1],'serve');self.assertIn('--restore-udp',args);self.assertIn('--allow-protection',args)
+  self.assertIn('--require-protection-state',args)
  def test_only_explicit_profile_directory_is_forwarded(self):
   _,args,env=self.launch({'FLOWGATE_PROFILE_DIR':'/private/profile;literal'})
   self.assertEqual(env['FLOWGATE_PROFILE_DIR'],'/private/profile;literal')

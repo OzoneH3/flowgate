@@ -62,6 +62,7 @@ func serveCommand(args []string) error {
 	temporaryUDP := fs.Bool("temporary-udp", false, "allow administrator-reviewed temporary outgoing UDP on the enrolled interfaces (default Block)")
 	socketAuthorization := fs.Bool("socket-authorization", false, "opt-in connection-lifetime socket-bound IPv4 UDP output authorization; requires supported build and continuous protection")
 	allowProtection := fs.Bool("allow-protection", false, "explicit selected administrator authority for continuous Start/Stop")
+	requireIntent := fs.Bool("require-protection-state", false, "refuse startup without installed protection intent")
 	protectionState := fs.String("protection-state", "/var/lib/flowgate/protection.json", "durable desired protection mode")
 	restoreUDP := fs.Bool("restore-udp", false, "restore previously authorized machine UDP monitoring independently of firewall")
 	notify := fs.Bool("systemd-notify", false, "send readiness only after policy and desired enforcement initialized")
@@ -120,7 +121,10 @@ func serveCommand(args []string) error {
 	if *allowProtection {
 		desired = *protectionState
 	}
-	db, err := openDaemonPolicy(*database, desired)
+	if *requireIntent && (!*allowProtection || !filepath.IsAbs(desired)) {
+		return fmt.Errorf("installed protection requires an absolute --protection-state and --allow-protection")
+	}
+	db, err := openDaemonPolicy(*database, desired, *requireIntent)
 	if err != nil {
 		return err
 	}
@@ -327,7 +331,7 @@ func serveCommand(args []string) error {
 		if err = e.RepairMigratedEssential(); err != nil {
 			fmt.Fprintln(os.Stderr, "WARNING: essential migration metadata repair failed; affected permissions remain inactive:", err)
 		}
-		if err = evaluation.ConfigureProtection(*protectionState); err != nil {
+		if err = evaluation.ConfigureProtectionState(*protectionState, *requireIntent); err != nil {
 			return err
 		}
 		e.Protection = evaluation
@@ -428,10 +432,10 @@ func serveCommand(args []string) error {
 
 // A fresh monitoring installation can create policy. An existing durable
 // request for protection must never be handed over to an empty replacement.
-func openDaemonPolicy(database, desired string) (*store.Store, error) {
+func openDaemonPolicy(database, desired string, required bool) (*store.Store, error) {
 	if desired != "" {
 		mode, err := hostfirewall.ReadDesiredProtection(desired)
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && (required || !os.IsNotExist(err)) {
 			return nil, err
 		}
 		if err == nil && mode != "monitoring" {

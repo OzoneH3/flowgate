@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"flowgate/internal/essential"
 	"flowgate/internal/hostfirewall"
@@ -64,7 +65,12 @@ func bootGuard(state, desired, database string, discover func([]policy.Bootstrap
 	if desired != "" {
 		mode, err := hostfirewall.ReadDesiredProtection(desired)
 		if err != nil {
-			return err
+			// Installed units cannot enter monitoring by guessing at a missing
+			// file. With no trusted intent, allow no optional bootstrap scopes.
+			if guardErr := install(state); guardErr != nil {
+				return fmt.Errorf("protection intent unavailable and guard unconfirmed; traffic may be unfiltered, local recovery required: %w", errors.Join(err, guardErr))
+			}
+			return fmt.Errorf("protection intent unavailable; temporary guard verified, normal protection unavailable, local recovery required: %w", err)
 		}
 		if mode == "monitoring" {
 			return nil

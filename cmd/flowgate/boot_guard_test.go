@@ -143,7 +143,7 @@ func TestBootGuardRequiresValidIntentAndForwardsFailure(t *testing.T) {
 			return nil, nil
 		}, func(string, ...policy.BootstrapInterface) error { installed = true; return denied }, &warn)
 		active := body == `{"schema":1,"mode":"both"}`
-		if active != installed || active != discovered || errors.Is(err, denied) != active || (err == nil) != strings.Contains(body, "monitoring") || (warn.Len() > 0) != active {
+		if wantGuard := !strings.Contains(body, "monitoring"); wantGuard != installed || active != discovered || errors.Is(err, denied) != wantGuard || (err == nil) != strings.Contains(body, "monitoring") || (warn.Len() > 0) != active {
 			t.Fatalf("%s %v %v %v", body, installed, discovered, err)
 		}
 	}
@@ -183,7 +183,7 @@ func TestProtectedRestoreNeverReplacesMissingOrInvalidPolicy(t *testing.T) {
 					writeBootFile(t, path+"-journal", "preserve")
 				}
 				before, readErr := os.ReadFile(path)
-				db, err := openDaemonPolicy(path, desired)
+				db, err := openDaemonPolicy(path, desired, true)
 				if db != nil {
 					db.Close()
 				}
@@ -272,7 +272,7 @@ func TestBootGuardBeforeSQLiteRollback(t *testing.T) {
 			t.Fatal("guard removed journal", err)
 		}
 	}
-	db, err = openDaemonPolicy(path, desired)
+	db, err = openDaemonPolicy(path, desired, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,7 +287,7 @@ func TestBootGuardBeforeSQLiteRollback(t *testing.T) {
 	if _, err = os.Stat(path + "-journal"); !os.IsNotExist(err) {
 		t.Fatal("rollback incomplete", err)
 	}
-	if other, err := openDaemonPolicy(path, desired); err == nil {
+	if other, err := openDaemonPolicy(path, desired, true); err == nil {
 		other.Close()
 		t.Fatal("second writer accepted")
 	}
