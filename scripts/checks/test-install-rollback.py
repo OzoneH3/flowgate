@@ -126,6 +126,24 @@ class Rollback(unittest.TestCase):
         self.assertTrue(all(json.loads(intent)['mode'] == 'monitoring' for _, intent in self.host.started_states))
         self.assertIn(('systemctl', 'enable', 'flowgate.service'), self.host.calls)
         self.assertNotIn(('systemctl', 'enable', 'flowgate-guard.service'), self.host.calls)
+    def test_rollback_preserves_configuration_edited_after_snapshot(self):
+        edited = {'zones.json': b'{"local":["10.1.0.0/16"]}', 'administrator.json': b'{"uid":2345}'}
+        rollback = m.rollback
+        def late_edit(*args):
+            for name, value in edited.items():
+                self.host.path('/etc/flowgate/' + name).write_bytes(value)
+            return rollback(*args)
+        with patch.object(m, 'rollback', late_edit), self.assertRaises(m.RollbackComplete):
+            self.install()
+        failed = self.base / 'var/lib/flowgate/backups/SRC-monitoring-test/failed-state'
+        displaced = json.loads((failed / 'replaced.json').read_bytes())
+        for name, value in edited.items():
+            saved = displaced[str(self.host.path('/etc/flowgate/' + name))]
+            self.assertEqual((failed / saved['file']).read_bytes(), value)
+            self.assertEqual(saved['sha256'], hashlib.sha256(value).hexdigest())
+        self.assertEqual(self.host.path('/etc/flowgate/zones.json').read_bytes(), self.zones)
+        self.assertFalse(self.host.path('/etc/flowgate/administrator.json').exists())
+
     def test_backup_error_restarts_unchanged_original_and_keeps_final_edit(self):
         with patch.object(m, 'snapshot_database', side_effect=OSError('backup disk full')):
             with self.assertRaises(m.RollbackComplete): self.install()

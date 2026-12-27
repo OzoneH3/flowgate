@@ -273,6 +273,34 @@ def reset_failed_units(h):
             h.run('systemctl', 'reset-failed', unit)
 
 
+def preserve_displaced_files(h, failed, data, snapshot):
+    """Keep edits made after the snapshot, including files absent before install."""
+    inventory = {}
+    for destination, entry in snapshot.items():
+        path = h.path(destination)
+        if path in (data / 'rules.db', data / 'decisions.db'):
+            continue
+        if path.is_symlink() or (path.exists() and (not path.is_file() or not h.root_owned(path.stat()))):
+            raise RuntimeError('Unsafe rollback destination: ' + destination)
+        if path.exists():
+            contents = path.read_bytes()
+            mode = stat.S_IMODE(path.stat().st_mode)
+            if entry and sha(contents) == entry['sha256'] and mode == entry['mode']:
+                continue
+            name = 'replaced-' + str(len(inventory))
+            atomic(h, failed / name, contents, 0o600)
+            inventory[destination] = {'file': name, 'sha256': sha(contents), 'mode': mode}
+        elif entry:
+            inventory[destination] = None
+    atomic(h, failed / 'replaced.json', json.dumps(inventory, indent=2).encode(), 0o600)
+    for directory in (failed, failed.parent):
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
 def rollback(h, backup, data, base, previous, snapshot, unit_enabled):
     """Called only after the failed writer is stopped and interception is absent."""
     release, manifest = previous
@@ -293,6 +321,7 @@ def rollback(h, backup, data, base, previous, snapshot, unit_enabled):
             path = data / (db + suffix)
             if path.exists():
                 atomic(h, failed / path.name, path.read_bytes(), 0o600)
+    preserve_displaced_files(h, failed, data, snapshot)
     # Stopped writers only: stale WAL/SHM must never accompany the restored DB.
     for db in ['rules.db', 'decisions.db']:
         for suffix in ['-wal', '-shm', '-journal']:
@@ -536,7 +565,10 @@ def install_locked(h,bundle,stamp, *, extra_config=None, verify_extra=None,
    print('Protection was NOT activated. No essential permissions were applied.')
   return final
  except Exception as install_error:
-  print('MONITORING INSTALL FAILED; attempting verified executable/database rollback',file=sys.stderr)
+  if previous is None:
+   print('Monitoring installation failed. No verified predecessor is available. Machine data retained.',file=sys.stderr)
+  else:
+   print('MONITORING INSTALL FAILED; attempting verified executable/database rollback',file=sys.stderr)
   try:
    h.run('systemctl','stop','flowgate.service')
    if h.daemon_pids():raise RuntimeError('Failed daemon still running; refusing database restore')
@@ -546,15 +578,18 @@ def install_locked(h,bundle,stamp, *, extra_config=None, verify_extra=None,
    response=rollback(h,backup,data,base,previous,snapshot,unit_enabled)
    print('ROLLBACK VERIFIED; previous release restored in monitoring:',response['build']['source'],'Evidence:',backup,file=sys.stderr)
   except Exception as rollback_error:
-   print('ROLLBACK FAILED:',rollback_error,file=sys.stderr)
+   if previous is not None:print('ROLLBACK FAILED:',rollback_error,file=sys.stderr)
+   else:print('First installation incomplete.',rollback_error,file=sys.stderr)
    subprocess_safe(h,'systemctl','stop','flowgate.service')
    subprocess_safe(h,'systemctl','disable','flowgate.service')
    subprocess_safe(h,str(release/'flowgate'),'protection-recover','--state','/run/flowgate-enforcement')
    print('Cleanup, protection and boot startup are unverified. Inspect the errors above, '
          'systemctl status flowgate.service and systemctl is-enabled flowgate.service. Evidence:',backup,file=sys.stderr)
    if standalone:
-    print('Run sudo /usr/local/sbin/flowgate-recover or the verified standalone installer with recover. '
-          'Review any snapshot restore warning before proceeding.',file=sys.stderr)
+    print('Use the verified standalone installer with recover. '
+          'If the switch completed, sudo /usr/local/sbin/flowgate-recover is also available.',file=sys.stderr)
+    if previous is None:print('If startup cannot be repaired, use uninstall without --purge to retain data.',file=sys.stderr)
+    else:print('Review any snapshot restore warning before proceeding.',file=sys.stderr)
    raise install_error from rollback_error
   raise RollbackComplete('Update failed; previous executable and database restored and verified in monitoring. Evidence: '+str(backup))from install_error
 

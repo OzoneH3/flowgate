@@ -241,15 +241,32 @@ class StateFreshness(unittest.TestCase):
         scope.update(preflight=Mock(return_value=self.fresh), check_directory=Mock(),
                      existing=lambda path: path.is_relative_to(self.root) and release['existing'](path),
                      digest=lambda path: hashlib.sha256(path.read_bytes()).hexdigest())
+        if entry is None:
+            self.host_installer.side_effect = RuntimeError('preparation refused')
+            with self.assertRaisesRegex(RuntimeError, 'preparation refused'):
+                self.install()
+            return
         with patch.dict(scope, atomic=interrupt), self.assertRaises(KeyboardInterrupt):
             self.install()
         self.assertEqual(self.pending.read_bytes(), self.receipt.read_bytes())
         self.host_installer.assert_not_called()
         return json.loads(self.pending.read_bytes())
 
+    def test_caught_preparation_failure_does_not_pin_a_new_attempt(self):
+        self.interrupt_first_install(None)
+        self.assertFalse(self.pending.exists())
+        self.assertTrue(self.receipt.exists())
+        self.assertEqual((self.data / 'rules.db').read_bytes(), b'retained')
+        self.host_installer.side_effect = self.install_backend
+        self.install(manifest={'release': '0.1.0-cccccccccccc', 'files': {}})
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.host_installer.call_count, 2)
+
     def test_first_install_retry_keeps_intent_and_reuses_original_stamp(self):
         record = self.interrupt_first_install()
         for _ in range(2):
+            with self.assertRaisesRegex(RuntimeError, NEW):
+                self.install(manifest={'release': '0.1.0-cccccccccccc', 'files': {}})
             with self.assertRaisesRegex(RuntimeError, 'Retry install'):
                 self.recover()
             self.assertFalse(self.target.exists())
@@ -909,7 +926,7 @@ class StateFreshness(unittest.TestCase):
         }))
 
     def assert_recovery_repeatable(self, first_action):
-        self.recover()
+        self.recover(restore_snapshot=first_action == 'rollback')
         self.assertFalse(self.pending.exists())
         self.assertTrue(self.running)
         self.assertEqual((self.base / 'current').resolve(), self.old)
@@ -938,6 +955,9 @@ class StateFreshness(unittest.TestCase):
 
     def test_interrupted_immediately_after_snapshot_creation(self):
         self.interrupt('after-snapshot')
+        with self.assertRaisesRegex(RuntimeError, '--restore-snapshot'):
+            self.recover()
+        self.cleaned.assert_not_called()
         self.assert_recovery_repeatable('rollback')
 
     def test_interrupted_update_does_not_replace_later_rules_without_authorization(self):
@@ -954,6 +974,17 @@ class StateFreshness(unittest.TestCase):
         self.assertIn('rollback', self.operations)
         self.assertFalse(self.pending.exists())
 
+    def test_emergency_stop_uses_cleanup_checks_even_if_first_cutover_incomplete(self):
+        record = dict(self.interrupt_first_install(), phase='snapshot-ready')
+        self.pending.write_text(json.dumps(record))
+        (self.base / 'current').symlink_to(self.target)
+        self.receipt.write_text('{}')
+        with patch.dict(scope, verify_first_cutover=Mock(side_effect=RuntimeError('bad backup or desktop'))):
+            release['recover'](SimpleNamespace(stop_only=True, rollback=False),
+                               self.api, self.host, record, self.pending)
+        self.cleaned.assert_called_once_with(self.api, self.host, record)
+        self.assertEqual(json.loads(self.pending.read_bytes()), record)
+
     def test_first_cutover_requires_matching_receipt_and_distinct_recovery_path(self):
         record = self.interrupt_first_install()
         self.target.mkdir()
@@ -963,6 +994,8 @@ class StateFreshness(unittest.TestCase):
         self.api['flowgate_tables'] = Mock(return_value=[])
         partial = dict(record, phase='snapshotting')
         self.pending.write_text(json.dumps(partial))
+        with self.assertRaisesRegex(RuntimeError, 'requires recover'):
+            self.install()
         with self.assertRaisesRegex(RuntimeError, 'without --purge'):
             self.recover()
         self.cleaned.assert_not_called()

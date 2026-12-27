@@ -806,14 +806,18 @@ def verify_first_install(api, pending, record, archive_hash, backend):
     receipt = DATA / 'release-receipts' / (release + '.json')
     rescue = BASE / 'rescue' / release
     target = BASE / 'releases' / release
-    for path in (DATA.parent, DATA, receipt.parent, BASE / 'releases', BASE / 'rescue', rescue,
-                 BASE / 'gui', BASE / 'gui' / release, TOOLS.parent, TOOLS):
+    for path in (DATA.parent, DATA, receipt.parent):
         check_directory(path, path.lstat())
     if DATA.stat().st_mode & 0o077:
         raise RuntimeError('FlowGate state directory is not private')
     journal = read_record(pending)
-    if not isinstance(journal, dict) or not isinstance(journal.get('stamp'), str):
+    if (not isinstance(journal, dict) or not isinstance(journal.get('stamp'), str)
+            or not isinstance(journal.get('release'), str) or not RELEASE_ID.fullmatch(journal['release'])):
         raise RuntimeError('Invalid first-install journal. Preserve the installation for inspection.')
+    if journal.get('phase') != 'preparing' or journal.get('previous') is not None:
+        raise RuntimeError('An interrupted switch requires recover before another installation')
+    if journal['release'] != release:
+        raise RuntimeError(f"Pending first installation requires the verified archive for {journal['release']}.")
     record['stamp'] = journal['stamp']
     # Older receipts pinned all payload files but did not record the archive digest.
     if 'archive_sha256' in journal:
@@ -822,6 +826,9 @@ def verify_first_install(api, pending, record, archive_hash, backend):
     if (json.dumps(journal, sort_keys=True) != json.dumps(record, sort_keys=True) or
             pending.read_bytes() != secure_file(receipt).read_bytes()):
         raise RuntimeError('First-install receipts or package identity differ. ' + FIRST_INSTALL_RETRY)
+    for path in (BASE / 'releases', BASE / 'rescue', rescue, BASE / 'gui', BASE / 'gui' / release,
+                 TOOLS.parent, TOOLS):
+        check_directory(path, path.lstat())
     for path in (BASE / 'current', BASE / '.current-new', DATA / 'standalone.json', Path(api['DROPIN']),
                  *(Path(p) for p in api['TOOLS'].values()),
                  *(Path('/etc/systemd/system') / name for name in UNITS)):
@@ -964,7 +971,7 @@ def install(options, payload, manifest, backend):
 
     try:
         switch_release(api, host, before, settings, selected, old[1] if old else None,
-                       payload / 'backend', record, pending, config, verify_extra)
+                       payload / 'backend', record, pending, config, verify_extra, resumed=retry)
     except api['RollbackComplete']:
         clear_pending(pending)
         raise RuntimeError('Previous release and database restored in monitoring') from None
@@ -1218,7 +1225,7 @@ def restore_on_refusal(api, host, before, stopped, selected, intent):
 
 
 def switch_release(api, host, before, settings, selected, manifest, bundle, record, pending,
-                   config, verify_extra):
+                   config, verify_extra, *, resumed=False):
     with (IntentWrites() if selected != 'monitoring' else nullcontext()) as intent:
         expected = (before or {}).get('protection')
         stop_attempted = False
@@ -1286,7 +1293,9 @@ def switch_release(api, host, before, settings, selected, manifest, bundle, reco
                         else:
                             print(f'FlowGate protection is now active in {mode} mode. '
                                   'Review the current profile under Continuous protection.')
-                if before is not None:
+                # A caught refusal before quiescing ends a new attempt. A retry
+                # must never discard the earlier interrupted transaction.
+                if not resumed:
                     clear_pending(pending)
             raise
 
@@ -1607,14 +1616,14 @@ def recover(options, api, host, record, pending):
         if pending:
             raise RuntimeError('An installation is incomplete. Run recover without --rollback for failed-install recovery.')
         return rollback_build(api, host, record)
-    first_cutover = pending and record.get('previous') is None and record.get('phase') != 'complete'
-    if first_cutover:
-        verify_first_cutover(api, host, record)
     if options.stop_only:
         cleanup(api, host, record)
         print('FlowGate stopped. Monitoring intent saved and no managed interception remains. '
               'Boot enablement is unchanged.')
         return
+    first_cutover = pending and record.get('previous') is None and record.get('phase') != 'complete'
+    if first_cutover:
+        verify_first_cutover(api, host, record)
     if pending and record.get('previous') and record.get('phase') != 'complete':
         previous = verified_predecessor(api, host, record)
         backup = recovery_backup(record)
@@ -1625,12 +1634,19 @@ def recover(options, api, host, record, pending):
             if not existing(backup / 'rollback-files.json'):
                 raise RuntimeError('Required rollback snapshot is missing; predecessor left running if available')
             snapshot, enabled = verified_rollback_snapshot(api, host, record, backup, previous)
-            if not getattr(options, 'restore_snapshot', False) and (
-                    existing(DATA / 'rules.db') or existing(backup / 'rules.db')):
+            if not getattr(options, 'restore_snapshot', False):
                 raise RuntimeError(f'Recovery would replace current databases and configuration with {backup}. '
                                    'Later edits, including Blocks, would leave active policy. Inspect the snapshot '
                                    'and current data first. Use recover --restore-snapshot only to authorize this restore.')
             cleanup(api, host, record)
+            if 'preserve_displaced_files' not in api:
+                # A corrected external bootstrap can recover older releases
+                # whose bundled installer saves only the displaced databases.
+                saved = backup / ('before-restore-' + uuid.uuid4().hex)
+                for destination in snapshot:
+                    path = Path(destination)
+                    if path.parent != DATA and existing(path):
+                        atomic(saved / path.relative_to('/'), secure_file(path).read_bytes())
             launcher = Path(FILES['flowgate-ui'])
             if existing(launcher) and not (BASE / 'gui' / record['previous']).is_dir():
                 desktop(record['uid'], record['desktop_config'], launcher, '--restore-autostart')

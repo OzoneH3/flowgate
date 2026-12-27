@@ -165,8 +165,11 @@ for the managed login entry.
 
 ## Recovery and removal
 
-Run these commands locally as the enrolled administrator. Use a verified
-release installer if the installed tools are incomplete. Keep the terminal
+Run these commands locally as the enrolled administrator. **During an
+interrupted update an older installed wrapper or rescue script can restore
+an older database on plain recovery without asking.** If the installed
+version is older or uncertain, use the corrected, independently verified
+external installer below before running any recovery command. Keep the terminal
 output, service logs and backup path. Resolve ownership or compatibility
 errors before retrying. Leave journals, locks, activation records and
 firewall objects intact.
@@ -183,9 +186,8 @@ the same recovery options if both rescue files are intact. An early
 interruption can precede their publication. From the directory of the
 **independently verified** installer use
 `sudo /usr/bin/python3 -I -B ./flowgate-release.py recover` or replace
-`recover` with `uninstall` for retained-data removal. An older wrapper
-can lack the recovery options below. Use the corrected, verified external
-installer in that case.
+`recover` with `uninstall` for retained-data removal. Options such as
+`--stop-only` follow `recover`.
 
 ### Interrupted first install
 
@@ -193,7 +195,10 @@ installer in that case.
    preflight and **install** with the original trusted archive, the same
    enrolled account and desktop configuration. Verify the installer
    separately if using a corrected one with an older archive. Keep
-   the original archive digest. Retry validates both receipts, staged
+   the original archive digest. The archive supplies the installed tools,
+   so completing an older installation still installs its older recovery
+   script. Keep the corrected external installer available. Retry validates
+   both receipts, staged
    desktop, rescue files and any published backend before resuming the
    original transaction under the installation lock.
 2. If the switch has begun, run recovery first. It checks the recorded
@@ -228,8 +233,18 @@ Only if you intend to revert that data, use
 external installer with `recover --restore-snapshot`. Later changes,
 including new Blocks, will no longer be active. The rollback saves the
 displaced database files in the backup’s `failed-state` directory or a
-retry directory. Protect these files. If you need the later changes,
-preserve the current data and obtain administrator review before restoring.
+retry directory. The private `replaced.json` inventory maps displaced
+configuration and other files to their saved copies. With an older
+bundled installer the corrected external tool saves the non-database
+files separately under `before-restore-*` in the same backup.
+
+There is no automatic merge. To keep later edits, use the corrected
+external installer with `recover --stop-only`, verify the service is
+inactive and have the administrator back up the stopped
+`/var/lib/flowgate` and `/etc/flowgate` trees, including database sidecars,
+ownership, permissions and attributes, to private storage. Verify the copy
+before deciding whether to restore the earlier snapshot. Keep the pending
+transaction and the originals intact during review.
 
 For an intentional **software rollback** after a completed update, use
 `--rollback`. It needs a running, settled daemon, a verified predecessor
