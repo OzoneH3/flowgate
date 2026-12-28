@@ -240,3 +240,19 @@ test('missing publication breaks aggregate even with a stable measured contribut
   assert.equal(p.breakDownBefore, true);
   assert.match(p.note, /Missing observation/);
 });
+test('a truncated list cannot create an aggregate rate dip, and authority changes purge history',()=>{
+  const f=fixture();
+  f.send([row('s'),row('other')]);
+  f.send([row('s'),row('other')]);
+  f.send([row('s')],{activity:{complete:false,issues:['Activity truncated at 3 MiB snapshot budget']}});
+  const app='app:app|r|uid:1000';
+  const latest=()=>f.view(app).points.filter(p=>p.source==='tcp').at(-1);
+  assert(latest().partial);
+  assert(latest().breakBefore);
+  assert.match(f.view('other').message,/partial/);
+  f.send([row('s'),row('other')]);
+  assert(latest().breakBefore);
+  f.send([row('s')],{context:2});
+  assert.equal(f.view('other').points.length,0);
+  assert.equal(f.view('s').points.at(-1).up,undefined);
+});

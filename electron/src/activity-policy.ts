@@ -449,7 +449,14 @@ export class ActivityPolicy {
       this.popup = undefined;
     if (Number.isFinite(state.control.serverNow)) this.skew = state.control.serverNow! - Date.now();
     this.host.hidden = !row || row.kind === 'overview' || row.kind === 'program' || row.kind === 'launch' || row.kind === 'inactive-group';
-    if (this.host.hidden || !row) return;
+    if (this.host.hidden || !row) {
+      if (this.signature) {
+        this.host.replaceChildren();
+        this.signature = '';
+      }
+      if (this.timer) this.tick();
+      return;
+    }
     const inv = selectionInventory(row, state),
       c = state.control;
     const signature = JSON.stringify([

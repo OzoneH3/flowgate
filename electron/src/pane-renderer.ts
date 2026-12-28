@@ -90,6 +90,8 @@ function consume(next: PaneFrame) {
       !acceptsPublication(frame.state, next.state))
   )
     return;
+  if (frame?.state.observation.context !== next.state.observation.context ||
+      (frame?.state.observation.activity && !next.state.observation.activity)) graph?.clear();
   frame = next;
   if (kind === 'info') {
     refreshUpload(next.state);
@@ -223,5 +225,5 @@ function consume(next: PaneFrame) {
 }
 window.addEventListener('flowgate-account-name', () => { if (frame) consume(frame); });
 window.flowgate.onPaneFrame(frame => { if ('state' in frame) consume(frame); });
-if(kind === "info") window.setInterval(()=>{if(frame)refreshUpload(frame.state);},400);
+if(kind === "info") window.setInterval(()=>{if(frame && !document.hidden)refreshUpload(frame.state);},400);
 void window.flowgate.paneSnapshot().then(consume).catch(message);

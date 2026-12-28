@@ -344,6 +344,23 @@ export class TrafficGraph {
       (p) => p.at > at,
     );
   }
+  // A paused or hidden plot is still a copy of the previous caller's data.
+  clear() {
+    this.request++;
+    this.view = undefined;
+    this.signature = '';
+    this.canvas.width = this.canvas.width;
+    this.canvas.setAttribute('aria-label', 'Activity unavailable');
+    const sample = this.host.querySelector<HTMLElement>('#graphSample')!;
+    sample.hidden = true;
+    sample.querySelector('span')!.replaceChildren();
+    for (const node of this.header.querySelectorAll<HTMLElement>(
+      '.graph-selection, #graphStatus, #graphContext, [data-series]',
+    )) {
+      node.title = '';
+      node.textContent = '';
+    }
+  }
   async update(id: string, stamp: string) {
     this.lastId = id;
     this.lastStamp = stamp;
@@ -363,7 +380,7 @@ export class TrafficGraph {
       this.view = view;
       this.draw();
     } catch (e) {
-      this.header.querySelector('#graphStatus')!.textContent = String(e);
+      if (request === this.request) this.header.querySelector('#graphStatus')!.textContent = String(e);
     }
   }
   private draw() {

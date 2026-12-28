@@ -137,3 +137,30 @@ test('clock-only pane observations reuse indexed hierarchy and presentation revi
   p.update({ unit: 'autoBit' }, true, state);
   assert(p.value.revision > revision);
 });
+
+test('partial omission does not rebind the same socket ID to a replacement application',()=>{
+  const p=new PaneModel();
+  let sequence=0;
+  function observe(key, context=0) {
+    const proc={id:'p',pid:88,start_ticks:'10',uid:42,executable:'/fixture/'+key,
+      application:{name:key,key,revision:'r',executable:'/fixture/'+key}};
+    const row={id:'socket-1',owners:['p'],socket:{protocol:'tcp',state:1,local:'[::1]:1',remote:'[::1]:2'},traffic:{}};
+    const s={control:{},observation:{generation:'g',connected:true,context,activity:{
+      sequence:++sequence,complete:!!key,rows:key?[row]:[],processes:key?{p:proc}:{}}}};
+    p.observe(s);
+    return s;
+  }
+  const first=observe('alpha');
+  p.update({generation:'g',selection:'socket-1'},true,first);
+  observe('');
+  assert.equal(p.value.row,undefined);
+  assert.equal(p.value.selection,'socket-1');
+  observe('alpha');
+  assert.equal(p.value.row.id,'socket-1');
+  observe('beta');
+  assert.equal(p.value.selection,'overview');
+  const current=observe('beta');
+  p.update({generation:'g',selection:'socket-1'},true,current);
+  observe('beta',1);
+  assert.equal(p.value.selection,'overview');
+});

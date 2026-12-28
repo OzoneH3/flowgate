@@ -13,7 +13,7 @@ const sock = (id, owner, remote) => ({ id, owners: [owner], ownership_category: 
 
 test('rules for programs that are not running produce inactive rows at the bottom', () => {
   const firefox = app('kf', 'rf', '/usr/lib/firefox/firefox');
-  const activity = { processes: { p1: live('p1', 10, firefox) }, rows: [sock('s1', 'p1', '1.1.1.1:443')] };
+  const activity = { complete: true, processes: { p1: live('p1', 10, firefox) }, rows: [sock('s1', 'p1', '1.1.1.1:443')] };
   const rules = [
     rule('r1', 'kf', 'rf', '/usr/lib/firefox/firefox'), // running: no inactive row
     rule('r2', 'kc', 'rc', '/usr/bin/curl'),
@@ -245,4 +245,14 @@ test('adding a rule for a not-running program: same identity only; new-rule save
   assert.equal(sameNewRule({ ...reviewed, action: 'allow' }, reviewed), false);
   assert.equal(sameNewRule({ ...reviewed, filter: { ...reviewed.filter, revision: 'r2' } }, reviewed), false);
   assert.equal(sameNewRule({ ...reviewed, filter: { ...reviewed.filter, uid: 0 } }, reviewed), false);
+});
+
+test('stored rules alone cannot prove termination in a partial Activity inventory', () => {
+  const rules = [rule('saved', 'app', 'rev', '/fixture/application')];
+  for (const issues of [[], ['Activity truncated at 3 MiB snapshot budget'], ['socket diagnostic capacity exceeded']]) {
+    const roots = activityTree({complete:false,issues,rows:[],processes:{}}, rules);
+    const group = roots.find(r => r.kind === 'inactive-group');
+    assert.equal(group.label, 'Not observed (1)');
+    assert.equal(group.children[0].inactive.key, 'app');
+  }
 });

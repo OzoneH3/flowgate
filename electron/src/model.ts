@@ -667,7 +667,7 @@ export function activityTree(activity: Activity, rules: Rule[] | undefined, quer
   const id = 'inactive-applications';
   for (const row of inactive) row.parent = id;
   return [...grouped.filter(r => !inactive.includes(r)),
-    {id, kind: 'inactive-group', label: `Not running (${inactive.length})`, rows: [], children: inactive}];
+    {id, kind: 'inactive-group', label: `${activity.complete ? 'Not running' : 'Not observed'} (${inactive.length})`, rows: [], children: inactive}];
 }
 
 // A held or recently ended request can outlive the socket census. Preserve its
@@ -797,4 +797,23 @@ export function groupProgramAccounts(rows: Row[]): Row[] {
     replacements.set(children[0], group);
   }
   return rows.flatMap(row => replacements.has(row) ? [replacements.get(row)!] : removed.has(row) ? [] : [row]);
+}
+
+// A socket may outlive its original owners. Keep selection only while both
+// the socket and its ownership evidence match, independent of rates/state.
+export function socketSelection(row: Row, activity: Activity) {
+  if (!row.socket) return;
+  const { owners, socket: s, runtime_application: runtime } = row.socket;
+  return JSON.stringify([row.id, row.parent, s.protocol, s.local, s.remote, s.uid,
+    s.inode, s.netns, s.cookie, runtime?.application.key, runtime?.application.revision,
+    [...owners].sort().map(id => {
+      const p = activity.processes[id];
+      return [id, p?.pid, p?.start_ticks, p?.uid, p?.application.key, p?.application.revision];
+    })]);
+}
+
+export function truncatedActivity(activity: Activity) {
+  return !activity.complete && activity.issues?.some(issue =>
+    issue === 'Activity truncated at 3 MiB snapshot budget' ||
+    issue === 'socket diagnostic capacity exceeded' || issue === 'Process row limit reached');
 }

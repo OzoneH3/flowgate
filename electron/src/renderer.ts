@@ -122,6 +122,8 @@ import {
   flatten,
   allRows,
   activityTree,
+  socketSelection,
+  truncatedActivity,
   sum,
   endpoint,
   trafficDetails,
@@ -148,11 +150,14 @@ let state: ClientState;
 let frameTime: { source: 'state' | 'clock'; observedAtMs: number };
 let updateConnectionAnalysis: ReturnType<typeof setupConnectionAnalysis> | undefined;
 let selected = 'overview';
+let selectedSocket: { id: string; identity: string } | undefined;
+let recoveryScroll: number | undefined;
+let lastSeen: { label: string; depth: number }[] | undefined;
 let presentation: Presentation | undefined;
 let selectionPending = '';
 function syncSelection() {
   if (
-    !state ||
+    !state?.observation.activity ||
     selectionPending === selected ||
     (presentation?.selection === selected &&
       presentation.generation === state.observation.generation)
@@ -1260,7 +1265,11 @@ function buildTree() {
     roots = [overview(a, children, hostLabel), ...observationGroups, ...inactive];
   }
   const all = allRows(roots);
-  const r = all.find((r) => r.id === selected);
+  let r = all.find((r) => r.id === selected);
+  if (a && r && selectedSocket?.id === selected && socketSelection(r, a) !== selectedSocket.identity) {
+    selected = 'overview';
+    r = roots[0];
+  }
   if (r) {
     let parent = r.parent;
     while (parent) {
@@ -1277,7 +1286,7 @@ function buildTree() {
   const counts = activityRowCounts(roots);
   const detailedSummary = a ? `${counts.displayed} displayed / ${a.rows.length} observed sockets · ${counts.lifecycle} closing TCP · ${counts.unresolved} unresolved/shared · ${a.complete ? 'Complete census' : 'Partial visibility'}` : state.observation.message;
   const summary = a
-    ? `${counts.displayed}/${a.rows.length} sockets · ${counts.lifecycle} closing · ${counts.unresolved} unresolved · ${a.complete ? 'Complete' : 'Partial visibility'}`
+    ? `${counts.displayed}/${a.rows.length} sockets · ${counts.lifecycle} closing · ${counts.unresolved} unresolved · ${a.complete ? 'Complete' : truncatedActivity(a) ? 'Partial · list truncated' : 'Partial visibility'}`
     : state.observation.message;
   setLiveText($('footerSummary'), summary);
   setLiveText($('activitySummary'), summary);
@@ -1686,8 +1695,22 @@ let treeDirty = false;
 function renderTree() {
   // Keep the model, footer and open reviews current on other tabs. Only the
   // hidden table can wait, and callers expect its rows as soon as the tab opens.
-  treeDirty = tab !== 'activity';
+  treeDirty = tab !== 'activity' && !!state?.observation.activity;
   if (treeDirty) return;
+  if (lastSeen) {
+    visible = [];
+    if (!renderedRows.size) return;
+    renderedRows.clear();
+    // Text only. A last-seen label cannot be a rule target or a live rate.
+    $('rows').replaceChildren(...lastSeen.map(({ label, depth }) => {
+      const row = element('tr');
+      const name = element('td', label, `name depth-${depth}`);
+      name.colSpan = $('headers').childElementCount;
+      row.append(name);
+      return row;
+    }));
+    return;
+  }
   for (const th of document.querySelectorAll<HTMLElement>('#headers th:not(.col-filler)')) {
     const key = th.className.replace('col-', '');
     const actual =
@@ -1765,7 +1788,7 @@ function renderTree() {
     tr.dataset.id = r.id;
     if (r.inactive) {
       tr.classList.add('inactive-app');
-      tr.title = `Not running · ${r.inactive.rules} stored rule${r.inactive.rules === 1 ? '' : 's'}${r.inactive.earlierVersion ? ' · earlier version of a running program' : ''}\n${r.inactive.executable}`;
+      tr.title = `${state.observation.activity?.complete ? 'Not running' : 'Not observed'} · ${r.inactive.rules} stored rule${r.inactive.rules === 1 ? '' : 's'}${r.inactive.earlierVersion ? ' · earlier version of a running program' : ''}\n${r.inactive.executable}`;
     }
     tr.setAttribute('aria-level', String(depth + 1));
     tr.setAttribute('aria-selected', String(selected === r.id));
@@ -1939,6 +1962,10 @@ function renderTree() {
   for (let i = 0; i < ordered.length; i++)
     if (body.children[i] !== ordered[i]) body.insertBefore(ordered[i], body.children[i] || null);
   while (body.children.length > ordered.length) body.lastElementChild!.remove();
+  if (state?.observation.activity && recoveryScroll !== undefined) {
+    $('tree').parentElement!.scrollTop = recoveryScroll;
+    recoveryScroll = undefined;
+  }
   if (focusedPolicy)
     for (const row of body.querySelectorAll<HTMLElement>('tr'))
       if (row.dataset.id === focusedPolicy.id)
@@ -1958,10 +1985,16 @@ function renderInfo() {
   const info = element('dl');
   const commit = () => updateInspector(info, JSON.stringify([selected, state.control.generation]));
   const liveRow = allRows(roots).find((r) => r.id === selected);
+  if (selectedSocket?.id !== selected) selectedSocket = undefined;
+  if (liveRow && state.observation.activity) {
+    const identity = socketSelection(liveRow, state.observation.activity);
+    selectedSocket = identity ? { id: selected, identity } : undefined;
+  }
   if (liveRow && ['process', 'socket'].includes(liveRow.kind))
     retainedSelection = { generation: state.control.generation, row: liveRow };
   else if (
     liveRow ||
+    !state.observation.activity?.complete ||
     retainedSelection?.row.id !== selected ||
     retainedSelection.generation !== state.control.generation
   )
@@ -2032,7 +2065,9 @@ function renderInfo() {
     field(
       info,
       'Selection',
-      selected
+      !state.observation.activity ? state.observation.message
+        : !state.observation.activity.complete ? 'Not in this partial list. The item may still be active.'
+        : selected
         ? 'Selected socket is no longer visible.'
         : 'Select an application, process or connection.',
     );
@@ -3825,6 +3860,27 @@ function renderAboutBuild() {
 }
 function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   if (!acceptsPublication(state, next)) return;
+  if (!promptID && state && state.observation !== next.observation) {
+    const old = state.observation, current = next.observation;
+    const changed = old.context !== current.context || old.generation !== current.generation;
+    if (changed || (old.activity && !current.activity)) {
+      graph?.clear();
+      retainedSelection = undefined;
+      if (old.activity && !current.activity)
+        recoveryScroll = $('tree').parentElement!.scrollTop;
+    }
+    if (changed) {
+      selected = 'overview';
+      selectedSocket = undefined;
+      selectionPending = '';
+      expanded.clear();
+      expanded.add('overview');
+      lastSeen = undefined;
+    }
+    if (!current.lastVerifiedAt) lastSeen = undefined;
+    else if (!changed && old.activity?.collected === current.lastVerifiedAt && !treeDirty)
+      lastSeen = visible.map(({ row, depth }) => ({ label: row.label, depth }));
+  }
   state = next;
   frameAt = performance.now();
   frameTime = { source, observedAtMs: Date.now() };
@@ -3874,8 +3930,9 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
         : 'Compatibility inventory (listed rules; no backend summary).';
     if(udpPanel)udpPanel.count();
     else setLiveText($('pendingCount'), String(state.control.events.filter(awaiting).length));
-    const stamp =
-      state.observation.generation + ':' + (state.observation.activity?.sequence ?? 'offline');
+    const o = state.observation;
+    const stamp = JSON.stringify([o.context, o.generation, o.activity?.sequence,
+      o.activity?.complete, o.activity ? undefined : o.message, o.lastVerifiedAt]);
     if (stamp !== sequence) {
       sequence = stamp;
       buildTree();

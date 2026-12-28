@@ -1,5 +1,5 @@
 import { performance } from 'node:perf_hooks';
-import { hierarchy, allRows, overview } from './model';
+import { truncatedActivity, hierarchy, allRows, overview } from './model';
 import type { ClientState, SocketRow } from './protocol';
 export type Source = 'tcp' | 'udp';
 export interface GraphPoint {
@@ -54,6 +54,7 @@ export class TrafficHistory {
   private previous = new Map<string, Previous>();
   private stamp = '';
   private generation = '';
+  private context = 0;
   private sequence = 0;
   private udpGeneration = '';
   private udpState = '';
@@ -61,6 +62,8 @@ export class TrafficHistory {
   private sampleAt = 0;
   private collectedAt = 0;
   private connected = false;
+  private complete = false;
+  private truncated = false;
   private revision = 0;
   private started: number;
   constructor(
@@ -71,6 +74,15 @@ export class TrafficHistory {
   }
   observe(observation: ClientState['observation']) {
     const now = this.clock();
+    if ((observation.context ?? 0) !== this.context) {
+      this.context = observation.context ?? 0;
+      this.entries.clear();
+      this.previous.clear();
+      this.started = now;
+      this.stamp = '';
+      this.connected = false;
+      this.revision++;
+    }
     if (!observation.connected || !observation.activity) {
       if (this.connected) {
         this.connected = false;
@@ -84,7 +96,7 @@ export class TrafficHistory {
                 at: now,
                 source,
                 partial: false,
-                note: 'Observer disconnected',
+                note: observation.paused ? 'Sampling paused' : 'Activity unavailable',
                 breakBefore: true,
               });
             e.active = false;
@@ -126,6 +138,9 @@ export class TrafficHistory {
     this.generation = observation.generation;
     this.sequence = a.sequence;
     this.connected = true;
+    this.complete = a.complete;
+    const wasTruncated = this.truncated;
+    this.truncated = !!truncatedActivity(a);
     this.last = now;
     this.revision++;
     const udpChanged =
@@ -208,6 +223,7 @@ export class TrafficHistory {
       entry.label = row.label;
       entry.seen = now;
       entry.active = true;
+      const partialGroup = row.kind !== 'socket' && (wasTruncated || this.truncated);
       const unique = [...new Map(row.rows.map((s) => [s.id, s])).values()];
       for (const source of ['tcp', 'udp'] as Source[]) {
         const points = unique
@@ -228,7 +244,7 @@ export class TrafficHistory {
         const knownUp = points.filter((p) => p.up !== undefined),
           knownDown = points.filter((p) => p.down !== undefined);
         const partial =
-          points.some((p) => p.partial) ||
+          (row.kind !== 'socket' && !a.complete) || points.some((p) => p.partial) ||
           knownUp.length < points.length ||
           knownDown.length < points.length;
         const notes = [...new Set(points.filter((p) => p.note !== 'Measured').map((p) => p.note))];
@@ -249,9 +265,9 @@ export class TrafficHistory {
           // continuous sockets. Check each direction's contributing rates: a
           // download-only observation cannot establish upload continuity.
           // Global gaps mark every constituent, so they still break both lines.
-          breakBefore: points.every((p) => p.breakBefore),
-          breakUpBefore: knownUp.every((p) => p.breakBefore),
-          breakDownBefore: knownDown.every((p) => p.breakBefore),
+          breakBefore: partialGroup || points.every((p) => p.breakBefore),
+          breakUpBefore: partialGroup || knownUp.every((p) => p.breakBefore),
+          breakDownBefore: partialGroup || knownDown.every((p) => p.breakBefore),
           note: notes.join(' · ').slice(0, 512) || 'Measured',
         });
       }
@@ -264,7 +280,7 @@ export class TrafficHistory {
             at: now,
             source,
             partial: false,
-            note: 'Socket/group absent',
+            note: a.complete ? 'Socket/group absent' : 'Not in partial Activity',
             breakBefore: true,
           });
       }
@@ -318,7 +334,9 @@ export class TrafficHistory {
           : !this.connected
             ? 'Observer disconnected — history retained'
             : !e.active
-              ? 'Selection no longer observed — closed history retained briefly'
+              ? this.complete ? 'Selection no longer observed — closed history retained briefly'
+                : 'Selection missing from partial Activity'
+              : this.truncated ? 'Truncated Activity · listed sockets only'
               : 'All observed sockets; table filters do not change graph membership',
     };
   }

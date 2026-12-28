@@ -1,5 +1,5 @@
 import { isDisplayUnit, type DisplayUnit } from './display-units';
-import { activityTree, allRows, overview, networkOverviews, type Row } from './model';
+import { socketSelection, activityTree, allRows, overview, networkOverviews, type Row } from './model';
 import type { ClientState } from './protocol';
 export type PaneKind = 'info' | 'chart';
 export type PaneMode = 'docked' | 'detached' | 'hidden';
@@ -111,6 +111,8 @@ export class PaneModel {
   private activityStamp = '';
   private rows = new Map<string, Row>();
   private boundSelection = '';
+  private socketTarget?: string;
+  private context = 0;
   constructor(unit: DisplayUnit = 'autoByte') {
     this.value = {
       revision: 0,
@@ -124,14 +126,17 @@ export class PaneModel {
   }
   observe(state: ClientState) {
     const g = state.observation.generation;
-    if (this.value.generation && g !== this.value.generation) {
+    const context = state.observation.context ?? 0;
+    if (this.context !== context || (this.value.generation && g !== this.value.generation)) {
+      this.context = context;
+      this.socketTarget = undefined;
       this.value.selection = 'overview';
       this.value.row = undefined;
       this.value.chart = chartDefaults();
     }
     this.value.generation = g;
     const a = state.observation.activity;
-    const stamp = JSON.stringify([g, state.observation.connected, a?.sequence, a?.collected, state.control.rules?.map((r) => [r.id, r.version]),state.control.networkZones?.revision]);
+    const stamp = JSON.stringify([g, context, state.observation.connected, a?.complete, a?.sequence, a?.collected, state.control.rules?.map((r) => [r.id, r.version]),state.control.networkZones?.revision]);
     const changed = stamp !== this.activityStamp;
     if (changed) {
       this.activityStamp = stamp;
@@ -142,9 +147,19 @@ export class PaneModel {
       );
     }
     if (changed || this.boundSelection !== this.value.selection) {
+      if (this.value.selection !== this.boundSelection) this.socketTarget = undefined;
+      let row = this.rows.get(this.value.selection);
+      if (row && a) {
+        const target = socketSelection(row, a);
+        if (this.socketTarget && target !== this.socketTarget) {
+          this.value.selection = 'overview';
+          row = this.rows.get('overview');
+          this.socketTarget = undefined;
+        } else this.socketTarget = target;
+      }
       this.boundSelection = this.value.selection;
-      const row = this.rows.get(this.value.selection);
       if (row) this.value.row = { ...row, children: [] };
+      else if (!a?.complete) this.value.row = undefined;
       else if (this.value.row) this.value.row = { ...this.value.row, rows: [], children: [] };
       this.value.revision++;
     }
