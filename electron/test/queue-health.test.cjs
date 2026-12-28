@@ -136,3 +136,69 @@ test('Both listeners report shared work once and retain the binding of each rece
   kernel.queue_drops=-1;
   assert.equal(parseQueueHealth(raw).state,'unavailable');
 });
+
+// Active gauge shapes from a paired administrator list in a disposable Phase 12 guest.
+// The envelope, session identifiers and timestamps are test values.
+test('Go primary and secondary gauge records parse without turning readiness into a warning',()=>{
+  const primary={
+  'lane_holds': 3685,
+  'lane_udp_overtakes': 1142,
+  'lane_fifo_turns': 801,
+  'reserved_mixed': true,
+  'lane_reserved_turns': 1105,
+  'mixed_lanes': true,
+  'kernel': {
+    'sampled_at': now,
+    'packets': 0,
+    'queue_drops': 0,
+    'user_drops': 0,
+    'sequence': 6888
+  },
+  'attribution_peak': 36,
+  'handoff_recoveries': '0',
+  'handoff_refusals': '0',
+  'receive_pauses': '0',
+  'receive_pause_total_ns': '0',
+  'receive_pause_max_ns': '0',
+  'admission_waits': '2170',
+  'admitted_after_wait': '2170',
+  'endpoint_refusals': '0',
+  'global_refusals': '0',
+  'first_proof_admissions': '6',
+  'first_proof_denied_tails_reclaimed': '0',
+  'first_proof_history_rows': 5,
+  'first_proof_history_evictions': '0',
+  'first_proof_history_full_observations': '0',
+  'attribution_packets': 0,
+  'attribution_bytes': 0,
+  'census_packets': 0,
+  'census_bytes': 0,
+  'active_workers': 0,
+  'retained_packets': 0,
+  'retained_bytes': 0
+}, secondary={
+  'kernel': {
+    'sampled_at': now,
+    'packets': 0,
+    'queue_drops': 0,
+    'user_drops': 0,
+    'sequence': 3202
+  },
+  'attribution_packets': 0,
+  'attribution_bytes': 0,
+  'census_packets': 0,
+  'census_bytes': 0,
+  'active_workers': 0,
+  'retained_packets': 0,
+  'retained_bytes': 0
+};
+  const parsed=parseQueueHealth({...admin,state:'ready',sessions:[
+    {...admin.sessions[0],gauges:primary},
+    {...admin.sessions[0],queue:102,generation:'b'.repeat(32),gauges:secondary},
+  ]});
+  assert.equal(parsed.state,'ready');
+  assert.equal(parsed.sessions[0].gauges.admission_waits,primary.admission_waits);
+  assert.equal(parsed.sessions[1].kernel.queue_drops,secondary.kernel.queue_drops);
+  assert.match(queueHealthNow(true,parsed),/Shared: No packets/);
+  assert.equal(queueHealthWarning(true,parsed),undefined);
+});
