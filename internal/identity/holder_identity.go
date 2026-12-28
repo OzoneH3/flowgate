@@ -245,9 +245,13 @@ func inspectHolderLinks(c HolderCensus, inspect func(int) (Process, error),
 		}
 		return false
 	}
-	classes := map[string][]inspectedHolder{}
+	classes := make(map[string][]inspectedHolder, min(len(c.wanted), len(c.Holders)))
 	inspections := map[holderInspectionKey]*holderInspection{}
-	for _, h := range c.Holders {
+	// Census order groups holders by TGID. A sole entry cannot share
+	// an inspection with another socket. Unordered inputs keep the
+	// general path, including the final shared-table bookend.
+	ordered := slices.IsSortedFunc(c.Holders, func(a, b Holder) int { return a.TGID - b.TGID })
+	for index, h := range c.Holders {
 		if late() {
 			fail("time_limit")
 			return out
@@ -333,7 +337,10 @@ func inspectHolderLinks(c HolderCensus, inspect func(int) (Process, error),
 			failSocket(h, "runtime_worker_unverified")
 			continue
 		}
-		if h.Proven && reusableHolderMetadata(p) {
+		repeated := !ordered ||
+			index > 0 && c.Holders[index-1].TGID == h.TGID ||
+			index+1 < len(c.Holders) && c.Holders[index+1].TGID == h.TGID
+		if repeated && h.Proven && reusableHolderMetadata(p) {
 			copyHolder := h
 			copyHolder.Members = slices.Clone(h.Members)
 			inspections[inspectionKey(h)] = &holderInspection{holder: copyHolder, before: before, process: p, selected: f, holders: []Holder{h}}
@@ -486,6 +493,10 @@ func inspectHolderLinks(c HolderCensus, inspect func(int) (Process, error),
 		out.SocketIssues[socket] = "holder_appeared"
 	}
 	for socket, hs := range classes {
+		if len(hs) == 1 {
+			out.Owners[socket] = []Process{holderRepresentative(hs)}
+			continue
+		}
 		groups := map[int][]inspectedHolder{}
 		for _, h := range hs {
 			groups[h.holder.TGID] = append(groups[h.holder.TGID], h)
@@ -717,6 +728,9 @@ func exactNativeHolder(p Process) bool {
 
 func holderRepresentative(group []inspectedHolder) Process {
 	p := group[0].process
+	if len(group) == 1 && p.PID == p.ThreadGroup {
+		return p
+	}
 	var members []HolderMember
 	for _, h := range group {
 		if h.process.PID == h.holder.TGID || (p.PID != h.holder.TGID && h.process.PID < p.PID) {

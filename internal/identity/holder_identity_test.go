@@ -303,3 +303,40 @@ func TestHolderIdentityRecheckFailureScope(t *testing.T) {
 		t.Fatalf("global uncertainty missing: %+v", out)
 	}
 }
+
+func TestSingletonHolderObservationOrder(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		for _, withdraw := range []bool{false, true} {
+			id := 100
+			if worker {
+				id++
+			}
+			f := newHolderIdentityFixture([]int{id})
+			var trace string
+			f.read = func(h Holder, m HolderMember) (holderTaskFacts, error) { trace += "F"; return f.facts[m.TID], nil }
+			f.inspect = func(tid int) (Process, error) { trace += "I"; return f.processes[tid], nil }
+			f.fd = func(path, target string) bool { trace += "D"; return true }
+			f.check = func() HolderRecheck {
+				trace += "R"
+				if withdraw {
+					return HolderRecheck{Groups: map[int]string{100: "membership_changed"}}
+				}
+				return HolderRecheck{}
+			}
+			out := f.run()
+			if trace != "FIFDR" || out.Complete == withdraw {
+				t.Fatalf("trace %s result %+v", trace, out)
+			}
+			ps, ok := out.Owners["socket:[1]"]
+			if withdraw {
+				if ok || out.SocketIssues["socket:[1]"] != "membership_changed" {
+					t.Fatalf("withdrawn holder: %+v", out)
+				}
+				continue
+			}
+			if len(ps) != 1 || ps[0].PID != id || (ps[0].HolderWitness != "") != worker {
+				t.Fatalf("wrong representative: %+v", out)
+			}
+		}
+	}
+}
