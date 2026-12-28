@@ -112,3 +112,27 @@ test('summary-only, absent, malformed and disconnected diagnostics do not invent
   assert.equal(bad.text,'Queue health unavailable');
   assert.match(bad.tooltip,/unavailable/i);
 });
+test('Both listeners report shared work once and retain the binding of each recent cause', () => {
+  const kernel = { sampled_at: now, packets: 9, queue_drops: 23, user_drops: 4, sequence: 132 };
+  const tcp = live({ retained_deadline_rejections: '2' });
+  const primary = live({ receive_failures: '1' });
+  const raw = { ...primary, counter_units: {...primary.counter_units,...tcp.counter_units}, sessions: [
+    {...tcp.sessions[0], queue: 102, gauges: { attribution_packets:0, retained_packets:0, kernel }},
+    {...primary.sessions[0], gauges: { attribution_packets:3, retained_packets:8, mixed_lanes:true,
+      receive_pause_total_ns:'18446744073709551615', ...Object.fromEntries(Array.from({length:15},(_,i)=>['g'+i,i])) }},
+  ]};
+  const h = parseQueueHealth(raw);
+  const warning = queueHealthWarning(true,h);
+  assert.equal(warning.text,'TCP · Held packets expired');
+  assert.match(warning.tooltip,/Shared: 3 in owner lookup, 8 held/);
+  assert.match(warning.tooltip,/Queue 101 · UDP and shared work/);
+  assert.match(warning.tooltip,/Queue receive failures/);
+  assert.match(warning.title,/23 queue drops, 4 userspace delivery drops/);
+  assert.doesNotMatch(warning.title,/No packets in owner/);
+  assert.equal(queueHealthWarning(true,{...h,state:'ready'}),undefined);
+  raw.sessions[0].stopped_at=now;
+  const single=queueHealthWarning(true,parseQueueHealth(raw));
+  assert.doesNotMatch(single.tooltip,/expired|TCP|Shared/);
+  kernel.queue_drops=-1;
+  assert.equal(parseQueueHealth(raw).state,'unavailable');
+});

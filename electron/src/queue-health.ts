@@ -6,6 +6,7 @@ export interface QueueHealth {
   sessions?: {
     generation: string; direction: string; queue: number; started_at: string; stopped_at?: string;
     last_issue_at?: string; counters: Record<string, string>; recent_counters?: Record<string, string>;
+    kernel?: { sampled_at: string; packets: number; queue_drops: number; user_drops: number };
     last_admission_mask?: number; saturated: boolean; gauges: Record<string, number | string>;
   }[];
   counter_units?: Record<string, string>;
@@ -16,6 +17,8 @@ const decimal = (v: unknown): v is string => typeof v === 'string' && /^(0|[1-9]
 const unavailable: QueueHealth = { state: 'unavailable', malformed: true };
 // These cumulative first-proof totals are uint64 decimal strings on the wire.
 const decimalGauges = new Set([
+  'handoff_recoveries', 'handoff_refusals', 'receive_pauses', 'receive_pause_total_ns',
+  'receive_pause_max_ns', 'admission_waits', 'admitted_after_wait', 'endpoint_refusals', 'global_refusals',
   'first_proof_admissions', 'first_proof_denied_tails_reclaimed',
   'first_proof_history_evictions', 'first_proof_history_full_observations',
 ]);
@@ -51,7 +54,7 @@ export function parseQueueHealth(raw: unknown): QueueHealth | undefined {
   out.counter_units = units;
   out.sessions = [];
   for (const s of raw.sessions) {
-    if (!object(s) || typeof s.generation !== 'string' || !/^[a-f0-9]{32}$/.test(s.generation) || typeof s.direction !== 'string' || !['incoming', 'outgoing', 'both'].includes(s.direction) || !Number.isInteger(s.queue) || Number(s.queue) < 0 || Number(s.queue) > 65535 || !stamp(s.started_at) || (s.stopped_at !== undefined && !stamp(s.stopped_at)) || (s.last_issue_at !== undefined && !stamp(s.last_issue_at)) || !object(s.counters) || Object.keys(s.counters).length > 32 || typeof s.saturated !== 'boolean' || !object(s.gauges) || Object.keys(s.gauges).length > 16) return unavailable;
+    if (!object(s) || typeof s.generation !== 'string' || !/^[a-f0-9]{32}$/.test(s.generation) || typeof s.direction !== 'string' || !['incoming', 'outgoing', 'both'].includes(s.direction) || !Number.isInteger(s.queue) || Number(s.queue) < 0 || Number(s.queue) > 65535 || !stamp(s.started_at) || (s.stopped_at !== undefined && !stamp(s.stopped_at)) || (s.last_issue_at !== undefined && !stamp(s.last_issue_at)) || !object(s.counters) || Object.keys(s.counters).length > 32 || typeof s.saturated !== 'boolean' || !object(s.gauges) || Object.keys(s.gauges).length > 48) return unavailable;
     const counters: Record<string,string> = {}, gauges: Record<string,number | string> = {};
     for (const [key, value] of Object.entries(s.counters)) { if (!Object.hasOwn(units, key) || !decimal(value)) return unavailable; counters[key] = value; }
     let recent: Record<string, string> | undefined;
@@ -65,9 +68,19 @@ export function parseQueueHealth(raw: unknown): QueueHealth | undefined {
     }
     const mask = s.last_admission_mask;
     if (mask !== undefined && (typeof mask !== 'number' || !Number.isInteger(mask) || mask < 0 || mask > 31)) return unavailable;
+    let kernel: Session['kernel'];
     for (const [key, value] of Object.entries(s.gauges)) {
       if (!/^[a-z][a-z0-9_]{0,63}$/.test(key)) return unavailable;
-      if (decimalGauges.has(key)) {
+      if (key === 'kernel') {
+        if (!object(value) || !stamp(value.sampled_at) ||
+            ![value.packets, value.queue_drops, value.user_drops, value.sequence].every(
+              n => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 0xffffffff,
+            )) return unavailable;
+        kernel = { sampled_at: value.sampled_at, packets: Number(value.packets),
+          queue_drops: Number(value.queue_drops), user_drops: Number(value.user_drops) };
+      } else if (key === 'mixed_lanes' || key === 'reserved_mixed') {
+        if (typeof value !== 'boolean') return unavailable;
+      } else if (decimalGauges.has(key)) {
         if (!decimal(value)) return unavailable;
         gauges[key] = value;
       } else {
@@ -75,7 +88,7 @@ export function parseQueueHealth(raw: unknown): QueueHealth | undefined {
         gauges[key] = value;
       }
     }
-    out.sessions.push({ generation: s.generation, direction: String(s.direction), queue: Number(s.queue), started_at: s.started_at, stopped_at: s.stopped_at as string | undefined, last_issue_at: s.last_issue_at as string | undefined, counters, recent_counters: recent, last_admission_mask: mask, gauges, saturated: s.saturated });
+    out.sessions.push({ generation: s.generation, direction: String(s.direction), queue: Number(s.queue), started_at: s.started_at, stopped_at: s.stopped_at as string | undefined, last_issue_at: s.last_issue_at as string | undefined, counters, recent_counters: recent, last_admission_mask: mask, gauges, kernel, saturated: s.saturated });
   }
   return out;
 }
@@ -91,6 +104,15 @@ function backlog(gauges: Record<string, number | string>): string | undefined {
   return `${lookup} in owner lookup, ${held} held for a decision.`;
 }
 
+type Session = NonNullable<QueueHealth['sessions']>[number];
+
+// Only a Both-mode 101/102 pair has dedicated TCP. Shared workers and
+// retention are reported once on 101, including work for the other binding.
+function pairedPrimary(active: Session[]) {
+  if (active.length === 2 && active.every(s => s.direction === 'both') &&
+      active.some(s => s.queue === 102)) return active.find(s => s.queue === 101);
+}
+
 export function queueHealthNow(connected: boolean, health?: QueueHealth): string {
   if (!connected) return 'Controller disconnected. Live queue status unavailable.';
   if (!health || health.state === 'unavailable') return 'Live queue status unavailable.';
@@ -98,9 +120,10 @@ export function queueHealthNow(connected: boolean, health?: QueueHealth): string
   const state = health.state === 'ready' ? 'No queue rejections or I/O issues in the last 30 seconds.'
     : 'The queue recorded an issue in the last 30 seconds.';
   const active = (health.sessions ?? []).filter((s) => !s.stopped_at);
-  const work = active.map((s) => backlog(s.gauges));
-  const details = work.length === 1 && work[0] ? ' ' + work[0] : '';
-  return state + details;
+  const shared = pairedPrimary(active);
+  const primary = shared ?? (active.length === 1 ? active[0] : undefined);
+  const work = primary && backlog(primary.gauges);
+  return work ? state + (shared ? ' Shared: ' : ' ') + work : state;
 }
 
 // The daemon alone decides whether to warn. Recent counts are bucketed,
@@ -131,12 +154,20 @@ export function queueHealthWarning(connected: boolean, health?: QueueHealth): { 
     return `${label}: ${BigInt(value).toLocaleString()} ${value === '1' ? unit.slice(0, -1) : unit}`.trimEnd();
   });
   const sessions = health.sessions ?? [];
+  const active = sessions.filter(s => !s.stopped_at);
+  const shared = pairedPrimary(active);
   for (const s of [...sessions].reverse().sort((a, b) => Number(!!a.stopped_at) - Number(!!b.stopped_at))) {
     lines.push('');
     lines.push(`Queue ${s.queue} · ${s.direction}${s.stopped_at ? ' · ended ' + localTime(s.stopped_at) : ''}`);
     if (s.last_issue_at) lines.push('Last issue: ' + localTime(s.last_issue_at));
     const work = backlog(s.gauges);
-    if (work && !s.stopped_at) lines.push('At sample: ' + work);
+    if (work && !s.stopped_at && (!shared || shared === s))
+      lines.push((shared ? 'Shared at sample: ' : 'At sample: ') + work);
+    if (s.kernel && !s.stopped_at) {
+      const k = s.kernel;
+      lines.push(`Kernel sample at ${localTime(k.sampled_at)}: ${k.packets} queued.`,
+        `Kernel counters (can wrap): ${k.queue_drops} queue drops, ${k.user_drops} userspace delivery drops.`);
+    }
     if (s.recent_counters) {
       const recent = counterLines(s.recent_counters);
       lines.push('', 'About the last 30 seconds', ...(recent.length ? recent : ['No recent issues in this queue.']));
@@ -159,20 +190,29 @@ export function queueHealthWarning(connected: boolean, health?: QueueHealth): { 
     return { text: 'Queue health unavailable', title, tooltip: 'Queue health unavailable. Open queue diagnostics for details.' };
   }
 
-  // A state-only response and older daemons cannot identify a recent cause.
-  // Never pick a cause from totals, ended sessions or a different active queue.
-  const active = sessions.filter(s => !s.stopped_at);
-  const current = active.length === 1 ? active[0] : undefined;
-  const recent = current?.recent_counters ?? {};
-  const keys = Object.keys(recent).filter(k => recent[k] !== '0');
-  const text = keys.length === 1 ? recentLabel(keys[0], recent[keys[0]])
-    : keys.length > 1 ? 'Recent queue issues' : 'Recent queue issue';
+  // Never infer a recent cause from totals, gauges or an ended session.
+  const reporting = shared ? active : active.length === 1 ? active : [];
+  const causes = reporting.flatMap(session => Object.entries(session.recent_counters ?? {})
+    .filter(([, count]) => count !== '0').map(([key, count]) => ({ session, key, count })));
   const hints = [queueHealthNow(true, health)];
-  if (current?.last_issue_at) hints.push('Last issue: ' + localTime(current.last_issue_at));
   if (health.sampled_at) hints.push('Sample taken: ' + localTime(health.sampled_at));
-  if (keys.length) hints.push('About the last 30 seconds', ...counterLines(recent).slice(0, 3));
-  if (keys.length > 3) hints.push('More causes in queue diagnostics.');
-  if (keys.includes('retained_deadline_rejections')) hints.push('Expired packets cannot be released. The app may need to retry.');
+  for (const session of reporting) {
+    if (shared) hints.push(session === shared ? 'Queue 101 · UDP and shared work' : 'Queue 102 · TCP');
+    if (session.last_issue_at) hints.push('Last issue: ' + localTime(session.last_issue_at));
+    const recent = counterLines(session.recent_counters ?? {});
+    if (recent.length) hints.push('About the last 30 seconds', ...recent.slice(0, 3));
+    if (recent.length > 3) hints.push('More causes in queue diagnostics.');
+  }
+  const expired = causes.find(c => c.key === 'retained_deadline_rejections');
+  if (expired) hints.push('Expired packets cannot be released. The app may need to retry.');
   hints.push('Open queue diagnostics');
+  const primary = shared && expired ? expired : causes.length === 1 ? causes[0] : undefined;
+  let text = causes.length > 1 ? 'Recent queue issues' : 'Recent queue issue';
+  if (primary) {
+    const { session, key, count } = primary;
+    const label = shared && ['receive_failures', 'verdict_failures', 'verdict_write_retries'].includes(key)
+      ? 'Queue I/O issue' : recentLabel(key, count);
+    text = (shared ? session === shared ? 'Q101 · ' : 'TCP · ' : '') + label;
+  }
   return { text, title, tooltip: hints.join('\n') };
 }
