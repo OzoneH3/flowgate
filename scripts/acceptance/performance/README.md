@@ -25,3 +25,30 @@ unavailable in legacy rows.
 
 A malformed journal or unconfirmed successful echo exits nonzero. A valid
 journal may describe a failed workload. Evaluate its counts separately.
+
+## UDP latency during connection waves
+
+Compare two historical burst journals from the same configuration.
+
+```sh
+python3 -B scripts/acceptance/performance/udp_overlap.py reference.gz candidate.gz
+```
+
+The two inputs must use the historical 20-second schedule with 3,440 gaming
+and 1,000 voice datagrams. Each TCP wave runs from the first observed dial
+start to the last exchange end, including failed exchanges. An unstarted
+opening invalidates that wave measurement. The reader checks UDP sequence
+numbers, scheduled offsets, clock origins, peer tuples and replies. It counts
+a repeated marker once and uses the earliest reply.
+
+* `all` includes the full schedule.
+* `active` and `quiet` partition each run by actual UDP start time.
+* `common` selects the same scheduled IDs in both runs using the intersection
+  of their wave intervals. The `active` count within this selection shows
+  how many actually started inside a wave on each side.
+
+Use `offered` as the denominator for each `by_*ms` count. These deadlines
+begin at the scheduled send time, including sender lateness. RTT percentiles
+use actual send time and only packets with replies. They are null for an
+empty sample. Even the common selection can encounter different instantaneous
+opening rates because each TCP wave has a concurrency limit.
