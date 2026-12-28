@@ -143,7 +143,21 @@ func retainGrantedRuntime(row *identity.ActivityRow, grants []socketGrantHint) b
 // inventory never crosses the API; visible rows receive only their own hint.
 func (e *Engine) annotateSocketFastPath(snapshot identity.ActivitySnapshot) identity.ActivitySnapshot {
 	snapshot.Rows = append(snapshot.Rows[:0:0], snapshot.Rows...)
-	p := e.listReads.published.Load()
+	return e.listReads.published.Load().annotateVisibleRows(snapshot)
+}
+
+// A list reader owns the classified rows. Apply UID filtering before both
+// classification and hints so no hidden row participates in the response.
+func (e *Engine) listActivity(p *publishedList, raw identity.ActivitySnapshot, zones identity.NetworkZones, uid uint32, admin bool) identity.ActivitySnapshot {
+	visible := e.activityForPeer(raw, uid, admin)
+	if len(visible.Rows) == 0 {
+		return visible
+	}
+	return p.annotateVisibleRows(ClassifyActivity(visible, zones.WithParsedPrefixes()))
+}
+
+// The caller must supply detached, peer-visible rows.
+func (p *publishedList) annotateVisibleRows(snapshot identity.ActivitySnapshot) identity.ActivitySnapshot {
 	for i := range snapshot.Rows {
 		row := &snapshot.Rows[i]
 		hint := identity.FastPathPresentation{State: "unknown", Code: "status_unavailable", Reason: "Fast-path status is unavailable from this backend."}

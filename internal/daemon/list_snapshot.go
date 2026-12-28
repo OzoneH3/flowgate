@@ -282,7 +282,10 @@ func (s *listReadState) publishAfter(e *Engine, operation string) error {
 // PublishedSocketAuthorizationStatus is a detached presentation snapshot. It
 // never waits for the policy lock and must not be used as authorization evidence.
 func (e *Engine) PublishedSocketAuthorizationStatus() map[string]any {
-	p := e.listReads.published.Load()
+	return e.listReads.published.Load().socketAuthorizationStatus()
+}
+
+func (p *publishedList) socketAuthorizationStatus() map[string]any {
 	if p == nil {
 		return nil
 	}

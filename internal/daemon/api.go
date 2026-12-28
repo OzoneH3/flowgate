@@ -279,7 +279,10 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					}
 					holders := identity.HolderEnumeration()
 					r.HolderEnumeration = &holders
-					r.SocketAuthorization = e.PublishedSocketAuthorizationStatus()
+					// Keep the published status, capabilities, list and row hints on
+					// one revision even if another publication completes during the read.
+					published := e.listReads.published.Load()
+					r.SocketAuthorization = published.socketAuthorizationStatus()
 					if e.UploadShaping != nil {
 						r.Capabilities = append(r.Capabilities, "experimental-native-upload-v1", "experimental-native-download-v1", "experimental-traffic-priority-v1", "experimental-zone-shaping-v1", "saved-shaping-settings-v1", "shaping-enforcement-v1")
 						if e.UploadShaping.HasWineResolver() {
@@ -308,7 +311,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						r.Capabilities = append(r.Capabilities, EvaluationCapability)
 
 					}
-					if p := e.listReads.published.Load(); e.Essential != nil || (p != nil && p.hasPresets) {
+					if e.Essential != nil || (published != nil && published.hasPresets) {
 						r.Capabilities = append(r.Capabilities, EssentialCapability, EssentialExclusionCapability, EssentialAssistanceCapability)
 					}
 					if e.Protection != nil {
@@ -385,7 +388,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						var zones identity.NetworkZones
 						var cachedList ListSnapshot
 						if q.Operation == "list" {
-							cachedList, err = e.listReads.read(cred.Uid, admin, time.Now())
+							cachedList, err = published.read(cred.Uid, admin, time.Now())
 							if err != nil {
 								r.ErrorCode = "snapshot_unavailable"
 								r.Error = err.Error()
@@ -875,26 +878,18 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									r.Capabilities = append(r.Capabilities, PendingWakeCapability)
 								}
 								if e.Activity != nil {
-									snapshot := ClassifyActivity(e.Activity(), *r.NetworkZones)
-									projected := e.activityForPeer(snapshot, cred.Uid, admin)
-									r.Activity = &projected
+									snapshot := e.listActivity(published, e.Activity(), cachedList.Zones, cred.Uid, admin)
+									r.Activity = &snapshot
 								}
 								if e.Mode != "host-monitor" {
 									r.Events = cachedList.Events
 									r.ProcessLeases = &cachedList.Leases
 									r.NetworkZones = &cachedList.Zones
 									r.Rules, r.RuleStates = cachedList.Rules, cachedList.RuleStates
-									if r.Activity != nil {
-										snapshot := ClassifyActivity(*r.Activity, cachedList.Zones)
-										r.Activity = &snapshot
-									}
 								} else if e.Activity == nil {
 									r.Error = "observer unavailable"
 								}
-								if r.Activity != nil {
-									snapshot := e.annotateSocketFastPath(*r.Activity)
-									r.Activity = &snapshot
-								}
+
 							}
 						case "zone-migration-preview", "zone-migration-save":
 							if readonly || !permissions.CanManageRules {

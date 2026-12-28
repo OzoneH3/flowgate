@@ -40,6 +40,18 @@ type legacyZoneView struct {
 const configuredZoneModel = "configured-prefix-v1"
 const configuredZoneReason = "Administrator-defined peer-prefix policy zones; not Internet connectivity or physical topology; no zone byte totals"
 
+// WithParsedPrefixes prepares an automatic zone snapshot for classifying
+// multiple rows after a JSON round trip. Only the private prefix view is
+// rebuilt. matchedView still checks the exact texts before every use.
+func (z NetworkZones) WithParsedPrefixes() NetworkZones {
+	if z.Model == AutomaticZoneModel {
+		if _, ok := z.matchedView(); !ok {
+			z.view = z.Legacy().view
+		}
+	}
+	return z
+}
+
 // matchedView returns the constructor's view only when it still describes this
 // value's own prefix texts exactly. Any other value (literal, unmarshalled,
 // modified, or one whose prefixes NewNetworkZones rejected) has no view and
