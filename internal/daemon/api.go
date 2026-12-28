@@ -174,6 +174,13 @@ func writeAPIResponse(c net.Conn, r *Response) error {
 	// A failed write ends this exchange. Never retry a mutation to send its reply.
 	// Encode once. Passing Response here would marshal the whole reply inside
 	// MarshalJSON and then parse it again in the outer encoder.
+	// With many visible events, intervening small encodes repeatedly evict
+	// large scratch buffers. Use the standard encoder for quiet lists,
+	// where its buffer is often reused across requests. Eight visible
+	// events is a conservative threshold from the list benchmarks.
+	if r.Activity != nil && len(r.Events) >= 8 {
+		return writeActivityResponse(c, r)
+	}
 	return json.NewEncoder(c).Encode(r.wireProjection())
 }
 
