@@ -57,7 +57,9 @@ func InterfacesForFlow(f Flow) ([]net.Interface, error) {
 }
 
 func IsLoopbackFlowOnDevice(f Flow, loopback bool) bool {
-	return isLoopbackFlow(f, func(uint32) bool { return loopback })
+	// A negative device check can never establish loopback, even in our
+	// own namespace. Positive results still require all namespace checks.
+	return loopback && isLoopbackFlow(f, func(uint32) bool { return true })
 }
 
 func isLoopbackFlow(f Flow, loopback func(uint32) bool) bool {

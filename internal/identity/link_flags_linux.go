@@ -60,12 +60,16 @@ func freshLinkFlags(index uint32, expectedNS string) (uint32, error) {
 // is exclusive and sends a fresh indexed request with its own sequence. Any
 // deadline/protocol/I/O failure discards the connection, including late replies.
 func (p *linkQueryPool) query(index uint32, ns string, until time.Time, dial func() (linkQueryConnection, error)) (uint32, error) {
-	timer := time.NewTimer(time.Until(until))
-	defer timer.Stop()
 	select {
 	case p.busy <- struct{}{}:
-	case <-timer.C:
-		return 0, fmt.Errorf("link query capacity deadline")
+	default:
+		timer := time.NewTimer(time.Until(until))
+		defer timer.Stop()
+		select {
+		case p.busy <- struct{}{}:
+		case <-timer.C:
+			return 0, fmt.Errorf("link query capacity deadline")
+		}
 	}
 	defer func() { <-p.busy }()
 	var item pooledLinkConnection

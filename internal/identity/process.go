@@ -73,8 +73,28 @@ func readBoundWithError(path string, n int64) ([]byte, error) {
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, n))
 }
-func link(path string) string { s, _ := os.Readlink(path); return s }
-func digest(s string) string  { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+
+// Short proc links fit on the stack. A full buffer is never identity
+// evidence: use the expanding reader, including for an exact fit.
+func link(path string) string {
+	var buf [256]byte
+	for {
+		n, err := syscall.Readlink(path, buf[:])
+		if err == syscall.EINTR {
+			continue
+		}
+		if err != nil {
+			return ""
+		}
+		if n < len(buf) {
+			return string(buf[:n])
+		}
+		s, _ := os.Readlink(path)
+		return s
+	}
+}
+
+func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 func stamp(path string) string {
 	st, e := os.Stat(path)
 	if e != nil {
