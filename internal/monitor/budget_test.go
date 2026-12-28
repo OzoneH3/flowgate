@@ -124,3 +124,63 @@ func TestProcessMapSnapshotSize(t *testing.T) {
 		}
 	}
 }
+
+// The historical selector charges a separator even for the first element
+// of each container, and reserves the full category counts in the header.
+func TestBudgetConservativeSelection(t *testing.T) {
+	wire := func(v any) int {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(b)
+	}
+	for _, n := range []int{1, 64, 65} {
+		key := "a\xff<&"
+		s := identity.ActivitySnapshot{Processes: map[string]identity.ActivityProcess{key: {ID: key}}, OwnershipCounts: map[string]int{"holder": 3},
+			Rows: []identity.ActivityRow{
+				{ID: "first", Owners: []string{key}, OwnershipCategory: "holder"},
+				{ID: "second", Owners: []string{key}, OwnershipCategory: "holder"},
+				{ID: "third", Evidence: strings.Repeat("x", 1024), OwnershipCategory: "holder"},
+			}}
+		for i := 1; i < n; i++ {
+			id := fmt.Sprint(i)
+			s.Processes[id] = identity.ActivityProcess{ID: id}
+		}
+		want := s
+		want.Processes = map[string]identity.ActivityProcess{}
+		want.Rows = []identity.ActivityRow{}
+		want.Issues = []string{budgetIssue}
+		used := wire(want) + wire(s.Rows[0]) + wire(s.Rows[1]) + wire(key) + wire(s.Processes[key]) + 4
+		want.Processes[key] = s.Processes[key]
+		for delta := -2; delta <= 2; delta++ {
+			s.Rows[1].Evidence = strings.Repeat("x", maxSnapshot-used+delta)
+			keep := 2
+			if delta > 0 {
+				keep = 1
+			}
+			want.Rows = s.Rows[:keep]
+			want.OwnershipCounts = map[string]int{"holder": keep}
+			o := New(time.Minute)
+			o.publish(s)
+			if got := o.Snapshot(); !reflect.DeepEqual(got, want) || wire(got) > maxSnapshot {
+				t.Fatalf("n=%d delta=%d rows=%d err=%q", n, delta, len(got.Rows), got.Error)
+			}
+		}
+	}
+}
+
+func TestBudgetRecountsAfterLabelRemoval(t *testing.T) {
+	for _, over := range []bool{false, true} {
+		s := identity.ActivitySnapshot{Complete: true, Rows: []identity.ActivityRow{{ID: "first", SharedExecutable: strings.Repeat("a", maxSnapshot)}, {ID: "second"}}}
+		if over {
+			s.Rows[1].Evidence = strings.Repeat("b", maxSnapshot)
+		}
+		o := New(time.Minute)
+		o.publish(s)
+		got := o.Snapshot()
+		if got.Error != "" || got.Complete == over || len(got.Rows) != map[bool]int{true: 1, false: 2}[over] || got.Rows[0].SharedExecutable != "" {
+			t.Fatal(over, got.Error, len(got.Rows))
+		}
+	}
+}

@@ -17,3 +17,8 @@ func TestSnapshotSizeMatchesWire(t *testing.T) {
 		}
 	}
 }
+
+func snapshotSize(s identity.ActivitySnapshot) (int, error) {
+	var costs snapshotCosts
+	return costs.measure(s)
+}

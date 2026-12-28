@@ -76,51 +76,71 @@ const maxSnapshot = 3 << 20
 
 const budgetIssue = "Activity truncated at 3 MiB snapshot budget"
 
-// Encode rows in bounded batches. The JSON encoder can otherwise grow its
-// temporary buffer to the size of the whole inventory before the first Write.
-func snapshotSize(snapshot identity.ActivitySnapshot) (int, error) {
-	var size encodedSize
-	enc := json.NewEncoder(&size)
-	rows := snapshot.Rows
-	// A large process map can itself approach the snapshot budget. Count
-	// entries independently, without sorting or encoding the whole map.
-	processes := snapshot.Processes
-	if len(processes) > 64 {
-		snapshot.Processes = map[string]identity.ActivityProcess{}
+// Element costs include a separator. They belong only to this publication,
+// before any caller projection. Never retain a row or process in the index.
+type snapshotCosts struct {
+	rows      []int
+	processes map[string]int
+}
+
+// Both containers are present on the wire, including when nil. Count
+// their empty form separately so the header can change after truncation.
+func headerSize(s identity.ActivitySnapshot) (int, error) {
+	s.Rows = s.Rows[:0]
+	if s.Processes != nil {
+		s.Processes = map[string]identity.ActivityProcess{}
 	}
-	snapshot.Rows = rows[:0] // preserve null versus []
-	if err := enc.Encode(snapshot); err != nil {
+	var size encodedSize
+	if err := json.NewEncoder(&size).Encode(s); err != nil {
 		return 0, err
 	}
-	size-- // trailing newline
-	if len(processes) > 64 {
-		for id, proc := range processes {
-			if err := enc.Encode(id); err != nil {
-				return 0, err
-			}
-			if err := enc.Encode(proc); err != nil {
-				return 0, err
-			}
-		}
-		// The two newlines per entry count the colon and comma. The
-		// empty map in the header already contributed both braces.
-		size--
+	return int(size) - 1, nil
+}
+
+func (costs *snapshotCosts) measure(s identity.ActivitySnapshot) (int, error) {
+	base, err := headerSize(s)
+	if err != nil {
+		return 0, err
 	}
-	for part := range slices.Chunk(rows, 64) {
-		if err := enc.Encode(part); err != nil {
+	costs.rows = make([]int, len(s.Rows))
+	costs.processes = make(map[string]int, len(s.Processes))
+	var size encodedSize
+	enc := json.NewEncoder(&size)
+	for id, proc := range s.Processes {
+		before := size
+		if err := enc.Encode(id); err != nil {
 			return 0, err
 		}
-		size -= 2 // remove brackets, count the newline as a separating comma
+		if err := enc.Encode(proc); err != nil {
+			return 0, err
+		}
+		// Newlines pay for the colon and comma.
+		costs.processes[id] = int(size - before)
 	}
-	if len(rows) > 0 {
-		size-- // no final comma
+	for i := range s.Rows {
+		before := size
+		if err := enc.Encode(&s.Rows[i]); err != nil {
+			return 0, err
+		}
+		costs.rows[i] = int(size - before)
 	}
-	return int(size), nil
+	return base + elementSize(int(size), s), nil
+}
+
+// Neither nonempty container has a trailing comma.
+func elementSize(total int, s identity.ActivitySnapshot) int {
+	if len(s.Rows) > 0 {
+		total--
+	}
+	if len(s.Processes) > 0 {
+		total--
+	}
+	return total
 }
 
 // Fit a single cookie-ordered prefix at publication. Keep the entire owner set
 // and its process evidence together. Never retain the backing array of the tail.
-func budgetPrefix(s identity.ActivitySnapshot) (identity.ActivitySnapshot, bool) {
+func (costs snapshotCosts) budgetPrefix(s identity.ActivitySnapshot) (identity.ActivitySnapshot, bool) {
 	out := s
 	out.Complete = false
 	out.Rows = []identity.ActivityRow{}
@@ -132,33 +152,32 @@ func budgetPrefix(s identity.ActivitySnapshot) (identity.ActivitySnapshot, bool)
 	}
 	out.Issues = append(issues[:len(issues):len(issues)], budgetIssue)
 	// The full category counts bound the eventual prefix counts.
-	base, err := snapshotSize(out)
+	base, err := headerSize(out)
 	if err != nil || base > maxSnapshot {
 		return s, false
 	}
 	out.OwnershipCounts = map[string]int{}
-	used := encodedSize(base)
-	enc := json.NewEncoder(&used)
+	used, included := base, 0
 	for i := range s.Rows {
 		row := &s.Rows[i]
 		// Each newline pays for a comma or colon, conservatively including
 		// a separator for the first element of each container.
-		if enc.Encode(row) != nil {
-			return s, false
-		}
+		used += costs.rows[i]
 		for _, id := range row.Owners {
 			if _, ok := out.Processes[id]; ok {
 				continue
 			}
-			p, ok := s.Processes[id]
-			if !ok || enc.Encode(id) != nil || enc.Encode(p) != nil {
+			size, ok := costs.processes[id]
+			if !ok {
 				return s, false
 			}
-			out.Processes[id] = p
+			used += size
+			out.Processes[id] = s.Processes[id]
 		}
-		if int(used) > maxSnapshot {
+		if used > maxSnapshot {
 			break
 		}
+		included = used - base
 		out.OwnershipCounts[row.OwnershipCategory]++
 		out.Rows = s.Rows[:i+1]
 	}
@@ -173,8 +192,10 @@ func budgetPrefix(s identity.ActivitySnapshot) (identity.ActivitySnapshot, bool)
 			out.Processes[id] = s.Processes[id]
 		}
 	}
-	n, err := snapshotSize(out)
-	if err != nil || n > maxSnapshot {
+	// The header now contains the actual prefix counts. The included
+	// elements are unchanged from the measurement above.
+	n, err := headerSize(out)
+	if err != nil || n+elementSize(included, out) > maxSnapshot {
 		return s, false
 	}
 	return out, true
@@ -186,7 +207,8 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 	}
 	// Cap serialized API retention as well as row/process counts. Never return an
 	// old success as current after a failure or oversized snapshot.
-	size, err := snapshotSize(snapshot)
+	var costs snapshotCosts
+	size, err := costs.measure(snapshot)
 	if size > maxSnapshot {
 		// Optional display labels must never displace live socket evidence.
 		trimmed := false
@@ -200,13 +222,13 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 			}
 		}
 		if trimmed {
-			size, err = snapshotSize(snapshot)
+			size, err = costs.measure(snapshot)
 		}
 	}
 	if err != nil || size > maxSnapshot {
 		var ok bool
 		if err == nil {
-			snapshot, ok = budgetPrefix(snapshot)
+			snapshot, ok = costs.budgetPrefix(snapshot)
 		}
 		if !ok {
 			snapshot.Rows = nil
