@@ -40,7 +40,7 @@ func (w *packetWorkers) firstEligibleLocked(p packetJob) bool {
 	}
 	w.syncFirstEpochLocked()
 	w.pruneFirstLocked(time.Now())
-	seen, ok := w.firstSeen[p.flow.Key()]
+	seen, ok := w.firstSeen[p.flowKey()]
 	if ok {
 		return !seen.complete
 	}

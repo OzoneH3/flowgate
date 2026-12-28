@@ -42,7 +42,17 @@ type Flow struct {
 }
 
 func (f Flow) Key() string {
-	return fmt.Sprintf("%s|%s|%s|%s|%s", f.NetNS, f.Protocol, f.Direction, f.Local, f.Remote)
+	if !f.Local.IsValid() || !f.Remote.IsValid() {
+		return fmt.Sprintf("%s|%s|%s|%s|%s", f.NetNS, f.Protocol, f.Direction, f.Local, f.Remote)
+	}
+	var buf [128]byte
+	b := append(buf[:0], f.NetNS...)
+	b = append(b, '|')
+	b = append(b, f.Protocol...)
+	b = append(b, '|')
+	b = append(b, f.Direction...)
+	b = f.Local.AppendTo(append(b, '|'))
+	return string(f.Remote.AppendTo(append(b, '|')))
 }
 
 type Attribution struct {

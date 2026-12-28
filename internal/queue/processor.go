@@ -77,7 +77,12 @@ func (p *packetProcessor) finish(j packetJob, v daemon.Event) {
 	horizon := eventHorizon(v)
 	now := time.Now()
 	live := p.ctx.Err() == nil && now.Before(j.deadline) && (horizon.IsZero() || now.Before(horizon))
-	exception := live && p.preparePhase != nil && p.preparePhase(j.id, &v, j.deadline)
+	var exception bool
+	if live && p.preparePhase != nil {
+		prepared := v
+		exception = p.preparePhase(j.id, &prepared, j.deadline)
+		v = prepared
+	}
 	if live && v.State == "awaiting-decision" {
 		if p.retain(j.id, j.size, v) {
 			if p.decisionObserved != nil {
@@ -93,12 +98,14 @@ func (p *packetProcessor) finish(j packetJob, v daemon.Event) {
 		p.expiredJob(j.id, false)
 	}
 	// A write-timeout retry may re-send Allow only while the decision still holds.
+	// The prepared event and its deciding rule are private copies. Capture
+	// only their immutable limits, then revalidate on every write attempt.
+	epoch, _ := v.QueueSchedulingHint()
+	until, deadline := eventHorizon(v), j.deadline
 	valid := func() bool {
-		epoch, _ := v.QueueSchedulingHint()
-		until := eventHorizon(v)
 		now := time.Now()
 		return p.ctx.Err() == nil && p.policyEpoch != nil && p.policyEpoch() == epoch &&
-			now.Before(j.deadline) && (until.IsZero() || now.Before(until))
+			now.Before(deadline) && (until.IsZero() || now.Before(until))
 	}
 	allowed, err := p.verdict(j.id, live && (v.State == "allowed" || exception), valid)
 	if p.decisionObserved != nil && err == nil {

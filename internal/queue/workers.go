@@ -52,20 +52,31 @@ const MaxRecentPreferredTurns = 2
 const udpCoalesceWindow = 250 * time.Microsecond
 
 type packetJob struct {
-	binding       *queueBinding // immutable source of the packet ID and all verdicts
-	id            uint32
-	size          int
-	flow          identity.Flow
-	token         string
-	deadline      time.Time
-	censusEntered time.Time
-	firstProof    bool
+	binding         *queueBinding // immutable source of the packet ID and all verdicts
+	id              uint32
+	size            int
+	flow            identity.Flow
+	token           string
+	deadline        time.Time
+	censusEntered   time.Time
+	firstProof      bool
+	endpoint, exact string // immutable queue keys, never proof or eligibility
 }
 
 // The scheduling key is deliberately broader than a flow: all remotes on the
 // same local endpoint run serially. It is ordering only, never identity evidence.
 func (p packetJob) key() string {
-	return fmt.Sprintf("%s|%s|%s|%s", p.flow.NetNS, p.flow.Direction, p.flow.Protocol, p.flow.Local)
+	if p.endpoint != "" {
+		return p.endpoint
+	}
+	return p.flow.NetNS + "|" + p.flow.Direction + "|" + p.flow.Protocol + "|" + p.flow.Local.String()
+}
+
+func (p packetJob) flowKey() string {
+	if p.exact != "" {
+		return p.exact
+	}
+	return p.flow.Key()
 }
 
 type rejectionCause uint8
@@ -264,6 +275,12 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 	if p.size < 0 || p.size > MaxAttributionBytes {
 		return false
 	}
+	// Only cache the two string representations. Each attempt still checks
+	// policy epoch, credit and the current contents of the first-proof map.
+	p.endpoint = p.key()
+	if p.flow.Protocol == "udp" && p.flow.Direction == "outgoing" && p.flow.Local.Addr().Is4() && p.flow.Remote.Addr().Is4() {
+		p.exact = p.flow.Key()
+	}
 	var timer *time.Timer
 	defer func() {
 		if timer != nil {
@@ -332,7 +349,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		}
 		w.mu.Unlock()
 		if rejection != nil {
-			diagnostics.QueueEvidence("queue:"+p.flow.Key(), func() any { return rejection })
+			diagnostics.QueueEvidence("queue:"+p.flowKey(), func() any { return rejection })
 		}
 		if !eligible {
 			return false
@@ -575,12 +592,14 @@ func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate 
 		if w.firstSeen == nil {
 			w.firstSeen = map[string]firstProofDecision{}
 		}
-		if _, ok := w.firstSeen[p.flow.Key()]; !ok {
+		if _, ok := w.firstSeen[p.flowKey()]; !ok {
 			w.makeFirstRoomLocked()
-			w.firstSeen[p.flow.Key()] = firstProofDecision{until: p.deadline}
+			w.firstSeen[p.flowKey()] = firstProofDecision{until: p.deadline}
 		}
 		w.firstAdmissions++
 	}
+	// Scratch belongs to admission only, not the queued job.
+	p.endpoint, p.exact = "", ""
 	w.jobs[key] = append(q, p)
 	// Only the collecting worker can freeze membership. This signal is a
 	// hint because another endpoint may still displace the new tail.
