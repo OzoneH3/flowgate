@@ -64,6 +64,46 @@ func TestClosingGroupArrival(t *testing.T) {
 	}
 }
 
+// A group previously seen without the socket can gain it before recheck.
+// In either case unstable membership prevents a complete observation, even
+// when the final check for newly listed groups succeeds.
+func TestRecheckUnstableTableVeto(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		match bool
+		scans int
+	}{
+		{"unrelated", false, 2},
+		{"new holder", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := holderFixture()
+			c := f.proc().census(censusWanted, defaultHolderLimits)
+			if !c.Complete {
+				t.Fatal(c.Issues)
+			}
+			f.groups[60][61] = &censusTask{"6001", false, 8}
+			if tc.match {
+				f.tables[8][3] = s1
+			}
+			scans := 0
+			f.onFDs = func(tgid, tid int) {
+				if tgid == 60 {
+					scans++
+					f.groups[60][61+scans] = &censusTask{"6002", false, 8}
+				}
+			}
+			d := c.RecheckDetail()
+			// A matched path precludes even a local rescan. Neither
+			// result permits a second census or a scoped exception.
+			if scans != tc.scans || d.closingFailed || d.Err == nil || d.Err.Error() != "membership_changed" ||
+				d.newGroupOnly || d.singleUnreadableTable || retryableHolderTopology(c, d) {
+				t.Fatalf("scans=%d recheck=%+v", scans, d)
+			}
+		})
+	}
+}
+
 func TestClosingGroupBounds(t *testing.T) {
 	for _, tc := range []struct{ name, issue string }{
 		{"read", "group_list_unreadable"}, {"groups", "group_limit"}, {"tasks", "recheck_budget"}, {"fds", "recheck_budget"}, {"timeout", "time_limit"},
