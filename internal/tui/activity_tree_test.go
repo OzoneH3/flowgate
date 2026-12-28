@@ -132,6 +132,17 @@ func TestInactiveUsesExactUserAndKeyAndRetainsScopes(t *testing.T) {
 	if len(idle) != 3 {
 		t.Fatalf("want two users and separate identities, got %d", len(idle))
 	}
+	original := m.activity
+	for _, issue := range []string{"Activity truncated at 3 MiB snapshot budget", "socket diagnostic capacity exceeded", "Process row limit reached", "interrupted dump"} {
+		partial := *original
+		partial.Complete = false
+		partial.Issues = []string{issue}
+		m.activity = &partial
+		if m.inactiveLabel() != "Not observed" || len(m.inactiveApps("not observed")) != len(idle) {
+			t.Fatalf("inferred inactive applications despite %q", issue)
+		}
+	}
+	m.activity = original
 	for _, a := range idle {
 		if a.app.Key != "" || a.target.RowID != "" || a.sockets != 0 || a.kind != inactiveRow {
 			t.Fatal("a stored rule became a live target")

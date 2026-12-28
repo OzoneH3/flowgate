@@ -226,7 +226,7 @@ func (p *infoPanel) properties(row *appRow, v *limitView, now time.Time) {
 		return
 	}
 	if row.kind == inactiveRow {
-		p.field("Not running", fmt.Sprintf("UID %d", row.uid), text)
+		p.field("Saved rule", fmt.Sprintf("UID %d", row.uid), text)
 		p.line(row.summary, text)
 		p.line("Stored rules only · no observed running instance", muted)
 		p.savedRules(row)

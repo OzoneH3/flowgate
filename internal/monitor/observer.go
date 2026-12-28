@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"flowgate/internal/identity"
 	"flowgate/internal/serveprofile"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -70,12 +72,93 @@ type encodedSize int
 
 func (n *encodedSize) Write(p []byte) (int, error) { *n += encodedSize(len(p)); return len(p), nil }
 
+const maxSnapshot = 3 << 20
+
+const budgetIssue = "Activity truncated at 3 MiB snapshot budget"
+
+// Encode rows in bounded batches. The JSON encoder can otherwise grow its
+// temporary buffer to the size of the whole inventory before the first Write.
 func snapshotSize(snapshot identity.ActivitySnapshot) (int, error) {
 	var size encodedSize
-	if err := json.NewEncoder(&size).Encode(snapshot); err != nil {
+	enc := json.NewEncoder(&size)
+	rows := snapshot.Rows
+	snapshot.Rows = rows[:0] // preserve null versus []
+	if err := enc.Encode(snapshot); err != nil {
 		return 0, err
 	}
-	return int(size) - 1, nil
+	size-- // trailing newline
+	for part := range slices.Chunk(rows, 64) {
+		if err := enc.Encode(part); err != nil {
+			return 0, err
+		}
+		size -= 2 // remove brackets, count the newline as a separating comma
+	}
+	if len(rows) > 0 {
+		size-- // no final comma
+	}
+	return int(size), nil
+}
+
+// Fit a single cookie-ordered prefix at publication. Keep the entire owner set
+// and its process evidence together. Never retain the backing array of the tail.
+func budgetPrefix(s identity.ActivitySnapshot) (identity.ActivitySnapshot, bool) {
+	out := s
+	out.Complete = false
+	out.Rows = []identity.ActivityRow{}
+	out.Processes = map[string]identity.ActivityProcess{}
+	// Reserve room for the user-scope notice added by the API.
+	issues := s.Issues
+	if len(issues) > 254 {
+		issues = append(slices.Clone(issues[:253]), strings.Join(issues[253:], " / "))
+	}
+	out.Issues = append(issues[:len(issues):len(issues)], budgetIssue)
+	// The full category counts bound the eventual prefix counts.
+	base, err := snapshotSize(out)
+	if err != nil || base > maxSnapshot {
+		return s, false
+	}
+	out.OwnershipCounts = map[string]int{}
+	used := encodedSize(base)
+	enc := json.NewEncoder(&used)
+	for i := range s.Rows {
+		row := &s.Rows[i]
+		// Each newline pays for a comma or colon, conservatively including
+		// a separator for the first element of each container.
+		if enc.Encode(row) != nil {
+			return s, false
+		}
+		for _, id := range row.Owners {
+			if _, ok := out.Processes[id]; ok {
+				continue
+			}
+			p, ok := s.Processes[id]
+			if !ok || enc.Encode(id) != nil || enc.Encode(p) != nil {
+				return s, false
+			}
+			out.Processes[id] = p
+		}
+		if int(used) > maxSnapshot {
+			break
+		}
+		out.OwnershipCounts[row.OwnershipCategory]++
+		out.Rows = s.Rows[:i+1]
+	}
+	if len(out.Rows) == 0 {
+		return s, false
+	}
+	out.Rows = slices.Clone(out.Rows)
+	// Discard any processes added while measuring the first omitted row.
+	clear(out.Processes)
+	for _, row := range out.Rows {
+		for _, id := range row.Owners {
+			out.Processes[id] = s.Processes[id]
+		}
+	}
+	n, err := snapshotSize(out)
+	if err != nil || n > maxSnapshot {
+		return s, false
+	}
+	return out, true
 }
 
 func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
@@ -84,7 +167,6 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 	}
 	// Cap serialized API retention as well as row/process counts. Never return an
 	// old success as current after a failure or oversized snapshot.
-	const maxSnapshot = 3 * 1024 * 1024
 	size, err := snapshotSize(snapshot)
 	if size > maxSnapshot {
 		// Optional display labels must never displace live socket evidence.
@@ -103,10 +185,19 @@ func (o *Observer) publish(snapshot identity.ActivitySnapshot) {
 		}
 	}
 	if err != nil || size > maxSnapshot {
-		snapshot.Rows = nil
-		snapshot.Processes = nil
-		snapshot.Complete = false
-		snapshot.Error = "Snapshot exceeded 3 MiB response budget"
+		var ok bool
+		if err == nil {
+			snapshot, ok = budgetPrefix(snapshot)
+		}
+		if !ok {
+			snapshot.Rows = nil
+			snapshot.Processes = nil
+			snapshot.Complete = false
+			snapshot.Error = "Snapshot exceeded 3 MiB response budget"
+			if err != nil {
+				snapshot.Error = "Activity snapshot encoding failed"
+			}
+		}
 	}
 	if o.Observed != nil {
 		serveprofile.Work(context.Background(), "accounting", func() { o.Observed(snapshot) })

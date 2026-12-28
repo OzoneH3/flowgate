@@ -637,3 +637,15 @@ func TestObservedPreviewSnapshotEligibility(t *testing.T) {
 	snapshot.Rows = nil
 	check("target_unavailable", "unsupported_target")
 }
+
+func TestPartialActivityOmittedTarget(t *testing.T) {
+	a, s, _, _ := observedAPI(t)
+	s.Complete = false
+	s.Issues = []string{"Activity truncated at 3 MiB snapshot budget"}
+	s.Rows[0].ID = "other"
+	r := callResponse(a.path, previewRequest(a, observedDraft("incoming")))
+	assertCode(t, r, "unsupported_target")
+	if r.ObservedEligibility == nil || r.ObservedEligibility.Reason != "target_unavailable" || r.SavedRule != nil {
+		t.Fatal("omitted target acquired authority", r.ObservedEligibility)
+	}
+}

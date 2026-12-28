@@ -229,7 +229,7 @@ func (m *model) buildTree(find string) {
 			add(closing, m.closingRows(find))
 		}
 		inactive := m.inactiveApps(find)
-		add(&appRow{id: "group:inactive", kind: inactiveGroup, name: "Not running", state: countLabel(len(inactive), "app"), summary: "Saved rules with no observed running instance. This list reflects the visible snapshot."}, inactive)
+		add(&appRow{id: "group:inactive", kind: inactiveGroup, name: m.inactiveLabel(), state: countLabel(len(inactive), "app"), summary: "Saved rules with no observed running instance. This list reflects the visible snapshot."}, inactive)
 	}
 	m.tree.rows, m.tree.first = rows, max(first, 0)
 }

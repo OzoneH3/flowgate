@@ -8,6 +8,15 @@ import (
 	"flowgate/internal/daemon"
 )
 
+// A partial inventory can omit every socket of an active application.
+// Keep saved rules accessible without inferring that the process exited.
+func (m *model) inactiveLabel() string {
+	if !m.demo && m.activity != nil && !m.activity.Complete {
+		return "Not observed"
+	}
+	return "Not running"
+}
+
 // Like the desktop, fold revisions for display by application key and UID.
 // Keep the original rule filters. No active identity or edit target is
 // synthesized from a stored path, name, or previous observation.
@@ -56,7 +65,7 @@ func (m *model) inactiveApps(find string) []*appRow {
 	}
 	var result []*appRow
 	for k, row := range byProgram {
-		matched := matches(find, "Not running", row.name, row.summary, k.key, fmt.Sprint(row.uid))
+		matched := matches(find, m.inactiveLabel(), row.name, row.summary, k.key, fmt.Sprint(row.uid))
 		for _, dir := range []*daemon.DirectionPolicy{&row.saved.in, &row.saved.out} {
 			// Several exact revisions can have conflicting actions. Do not
 			// present one of those actions as an app-wide setting.
