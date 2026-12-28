@@ -16,6 +16,10 @@ import (
 // indexed for later use. A waiting caller still occupies its original worker,
 // endpoint and packet slot. A slow predecessor cannot hold the next round.
 var openingScans openingRounds
+
+// Only the initial queue resolver uses the brief return window. Explicit
+// experiments and follow-up observations keep their original scheduling.
+var queuedScans = openingRounds{window: 2400 * time.Microsecond}
 var groupOpenings = os.Getenv("FLOWGATE_EXPERIMENTAL_OPENINGS") == "1"
 
 // GroupedOpeningsEnabled selects scheduling only. Every flow still
@@ -28,6 +32,11 @@ type openingRounds struct {
 	mu      sync.Mutex
 	busy    bool
 	pending []*openingCall
+
+	window      time.Duration
+	gatherUntil time.Time
+	need        int
+	enough      chan struct{}
 }
 
 type openingCall struct {
@@ -66,7 +75,7 @@ func resolvePacketOpening(f Flow) Attribution {
 	if !QueuedOpening(f) || !openingRoster() {
 		return resolveOne(f)
 	}
-	return openingScans.resolve(f, resolveQueuedOpenings, 20*time.Millisecond)
+	return queuedScans.resolve(f, resolveQueuedOpenings, 20*time.Millisecond)
 }
 
 // Even under sustained load a waiting round can have just one caller.
@@ -99,6 +108,10 @@ func (r *openingRounds) resolve(f Flow, observe func([]Flow) []Attribution, wait
 		}
 		me.turn = make(chan []*openingCall, 1)
 		r.pending = append(r.pending, me)
+		if r.enough != nil && len(r.pending) >= r.need {
+			close(r.enough)
+			r.enough = nil
+		}
 		r.mu.Unlock()
 		timer := time.NewTimer(wait)
 		select {
@@ -126,6 +139,10 @@ func (r *openingRounds) resolve(f Flow, observe func([]Flow) []Attribution, wait
 		r.mu.Unlock()
 	}
 
+	if r.window > 0 {
+		calls = r.gather(calls)
+	}
+	// Membership is now frozen for both socket dumps and the entire census.
 	defer r.finish(calls)
 	flows := make([]Flow, len(calls))
 	for i, p := range calls {
@@ -138,10 +155,44 @@ func (r *openingRounds) resolve(f Flow, observe func([]Flow) []Attribution, wait
 	return me.result
 }
 
+// A large round can leave a lone worker at the next handoff. Give returning
+// workers a chance to join it, up to a fixed instant measured from completion
+// of the previous round. Arrivals never extend this window. A cold leader
+// starts immediately. Pending callers can still withdraw until claimed.
+func (r *openingRounds) gather(calls []*openingCall) []*openingCall {
+	const target = 6 // leave one of the seven opening workers free to arrive later
+	r.mu.Lock()
+	if remaining := time.Until(r.gatherUntil); remaining > 0 && len(calls)+len(r.pending) < target {
+		enough := make(chan struct{})
+		r.enough = enough
+		r.need = target - len(calls)
+		r.mu.Unlock()
+		timer := time.NewTimer(remaining)
+		select {
+		case <-timer.C:
+		case <-enough:
+			timer.Stop()
+		}
+		r.mu.Lock()
+		r.enough = nil
+	}
+	if len(r.pending) > 0 && r.pending[0].flow.NetNS == calls[0].flow.NetNS && len(r.pending)+len(calls) <= MaxResolveBatch {
+		calls = append(calls, r.pending...)
+		r.pending = nil
+	}
+	r.mu.Unlock()
+	return calls
+}
+
 func (r *openingRounds) finish(calls []*openingCall) {
 	r.mu.Lock()
+	if r.window > 0 && len(calls) >= 4 {
+		r.gatherUntil = time.Now().Add(r.window)
+	} else {
+		r.gatherUntil = time.Time{}
+	}
 	if len(r.pending) > 0 {
-		// Freeze all membership before the next leader starts either dump.
+		// Claim the next leader and its waiting followers together.
 		group := r.pending
 		r.pending = nil
 		group[0].turn <- group
