@@ -162,7 +162,11 @@ func runConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 		copyRange = queueHeaderBytes
 	}
 	open := func(number uint16) (*nfqueue.Nfqueue, error) {
-		return nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: copyRange, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
+		q, err := nfqueue.Open(&nfqueue.Config{NfQueue: number, MaxQueueLen: kernelQueueDepth, MaxPacketLen: copyRange, Copymode: nfqueue.NfQnlCopyPacket, Flags: nfqueue.NfQaCfgFlagConntrack, WriteTimeout: time.Second})
+		if err == nil && copyRange != queueHeaderBytes {
+			q.Con = sizedReceiver(q.Con)
+		}
+		return q, err
 	}
 	nf, err := open(number)
 	if err != nil {
