@@ -234,7 +234,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const note = el('div', '', 'reported-consent-note');
     const choices = wineChoices(e, !!o.canSaveRules);
     if (choices.length) {
-      const label = el('label', 'Permission ', 'reported-choice');
+      const label = el('label', 'Allow scope ', 'reported-choice');
       const select = el('select', '', '', 'wineAllowScope');
       const labels = {
         'wine-always': 'Always allow',
@@ -246,7 +246,11 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       label.append(select);
       note.append(label);
     }
-    note.append(el('p', e.permission), el('p', e.scope_previews[choices[0]] || '', 'reported-scope', 'wineScopeText'));
+    note.append(
+      el('p', 'Block once saves no rule. New connections may prompt again.'),
+      el('p', e.permission),
+      el('p', e.scope_previews[choices[0]] || '', 'reported-scope', 'wineScopeText'),
+    );
     notices.append(note);
   }
 
@@ -384,7 +388,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     ['allow', 'Allow'],
     ['block', 'Block'],
   ] as const) {
-    const button = el('button', o.popup ? label + ' always' : label, id, id);
+    const caption = reported ? (id === 'block' ? 'Block once' : 'Allow') : o.popup ? label + ' always' : label;
+    const button = el('button', caption, id, id);
     button.type = 'button';
     actions.append(button);
   }

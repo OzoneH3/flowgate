@@ -3796,7 +3796,7 @@ function updateDecisions() {
       const button = $<HTMLButtonElement>(action);
       if (!button) continue;
       button.hidden = false;
-      setCardText(button, action === 'block' ? 'Block connection' : scope === 'wine-always' ? 'Always allow' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once');
+      setCardText(button, action === 'block' ? 'Block once' : scope === 'wine-always' ? 'Always allow' : scope === 'wine-remember' ? 'Allow and remember' : scope === 'wine-process' ? 'Allow until program exits' : scope === 'wine-retries' ? 'Allow for 5 minutes' : 'Allow once');
       button.title = button.textContent;
       const saveUnavailable = action === 'allow' && isSavedWineScope(scope) &&
         (!state.control.permissions?.can_manage_rules || !canManageRules(state.control) || !e.scope_previews[scope]);

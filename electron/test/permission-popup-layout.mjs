@@ -346,7 +346,53 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'filters') {
+  if (polish === 'wine') {
+    const reported = (id, name, prefix) => {
+      const e = request(id, name, 'outgoing');
+      const application = { ...e.attribution.application, kind: 'wine', prefix, executable: prefix + '/' + name };
+      e.attribution = {
+        status: 'unidentified', visibility_complete: false, owners: [],
+        reason_code: 'runtime_identity_unverified',
+        reported_wine: { application, uid: 1000, existing_consent_only: true },
+      };
+      e.permission = 'Wine reported this running program, but FlowGate could not verify the loaded executable.';
+      e.scope_previews = {
+        once: e.permission,
+        'wine-always': 'Allow future launches for this version and Wine prefix.',
+        'wine-retries': 'Allow retries for five minutes.',
+      };
+      delete e.remembered_filter;
+      return e;
+    };
+    const a = reported('wine-a', 'View.exe', '/fixture/a');
+    const b = reported('wine-b', 'Helper.exe', '/fixture/b');
+    events = [a, b];
+    const p = await requestWindow(a.id);
+    p.setDefaultTimeout(4500);
+    await p.waitForFunction(() => document.getElementById('block')?.disabled === false);
+
+    const scope = p.getByRole('combobox', { name: 'Allow scope' });
+    const block = p.getByRole('button', { name: /Block once$/ });
+    const size = () => p.evaluate(() => [innerWidth, innerHeight]);
+    const initial = await size();
+    assert.equal(await scope.inputValue(), 'wine-always');
+    assert.equal(await p.getByRole('button', { name: /Block always/ }).count(), 0);
+    await p.getByText('Block once saves no rule. New connections may prompt again.').waitFor();
+    await block.click();
+    await p.waitForFunction(id => document.getElementById('requestDetails')?.dataset.eventId === id, b.id);
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[a.id, 'block', 'once']]);
+    await scope.selectOption('wine-retries');
+    await p.getByRole('button', { name: 'Allow for 5 minutes' }).waitFor();
+    assert.deepEqual(await size(), initial);
+    await p.waitForFunction(() => document.getElementById('block')?.disabled === false);
+    await block.press('Enter');
+    for (let i = 0; i < 100 && decisions.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [
+      [a.id, 'block', 'once'], [b.id, 'block', 'once'],
+    ]);
+    assert.equal(savedRules.length, 0);
+    console.log('PASS reported Wine Allow scope never changes Block once', initial);
+  } else if (polish === 'filters') {
     events = [first, second];
     const p = await requestWindow(first.id);
     p.setDefaultTimeout(7500);
