@@ -59,9 +59,19 @@ func readProcRecord(path string, data []byte, limit int) ([]byte, error) {
 	}
 }
 
+// The command name may contain spaces, newlines and parentheses. Locate
+// the last ") " with a byte scan instead of hashing the numeric suffix.
+func procCommandEnd(data []byte) int {
+	for end := bytes.LastIndexByte(data, ')'); end >= 0; end = bytes.LastIndexByte(data[:end], ')') {
+		if end+1 < len(data) && data[end+1] == ' ' {
+			return end
+		}
+	}
+	return -1
+}
+
 func parseProcStat(data []byte) (procStatRecord, error) {
-	// The command name may itself contain spaces, newlines and parentheses.
-	end := bytes.LastIndex(data, []byte(") "))
+	end := procCommandEnd(data)
 	if end < 0 {
 		return procStatRecord{}, errors.New("process stat unavailable")
 	}

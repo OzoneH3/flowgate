@@ -549,7 +549,8 @@ func (g *holderGroup) holders(tgid int) []Holder {
 	var out []Holder
 	seen := map[string]bool{}
 	for path, socket := range g.paths {
-		rep, err := strconv.Atoi(strings.Split(strings.TrimPrefix(path, fmt.Sprintf("/proc/%d/task/", tgid)), "/")[0])
+		taskID, _, _ := strings.Cut(strings.TrimPrefix(path, "/proc/"+strconv.Itoa(tgid)+"/task/"), "/")
+		rep, err := strconv.Atoi(taskID)
 		key := fmt.Sprint(rep, socket)
 		if err != nil || seen[key] {
 			continue

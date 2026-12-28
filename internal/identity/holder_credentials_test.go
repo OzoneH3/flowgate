@@ -67,3 +67,30 @@ func BenchmarkHolderCredentials(b *testing.B) {
 		}
 	}
 }
+
+func TestHolderCredentialsLongAndDuplicateFields(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "stat"), []byte("72 (worker) S 31 "+strings.Repeat("0 ", 17)+"1234 0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct{ line, groups string }{
+		{"Groups:", "groups:"},
+		{"Groups: 11 22 33 44 55 66 77", "groups:11:22:33:44:55:66:77"},
+		{"Groups: 1 2 3 4 5 6 7 4294967296", ""},
+	} {
+		record := "Tgid: 72\nUid: 5 6 7 8\nUid:\u200300 02 3 4\nGid: 5 6 7 8\n" + test.line + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "status"), []byte(record), 0600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := holderCredentials(dir, 72, holderTaskFacts{Start: "1234"})
+		if test.groups == "" {
+			if err == nil {
+				t.Fatal("invalid trailing group")
+			}
+			continue
+		}
+		if err != nil || f.UID != 2 || f.Credentials != "00:02:3:4/5:6:7:8/"+test.groups {
+			t.Fatal(f, err)
+		}
+	}
+}

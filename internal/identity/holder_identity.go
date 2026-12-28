@@ -32,7 +32,7 @@ func (f holderTaskFacts) sameIdentity(g holderTaskFacts) bool {
 
 func readHolderFacts(h Holder, m HolderMember) (holderTaskFacts, error) {
 	defer diagnostics.Begin(diagnostics.ProcessFacts).End()
-	base := fmt.Sprintf("/proc/%d/task/%d", h.TGID, m.TID)
+	base := "/proc/" + strconv.Itoa(h.TGID) + "/task/" + strconv.Itoa(m.TID)
 	start, _, err := processStat(base)
 	if err != nil || start != m.Start {
 		return holderTaskFacts{}, fmt.Errorf("holder generation changed")
@@ -63,7 +63,13 @@ func holderCredentials(base string, tgid int, f holderTaskFacts) (holderTaskFact
 		if len(line) == 0 || (line[0] != 'T' && line[0] != 'U' && line[0] != 'G') {
 			continue
 		}
-		fields := strings.Fields(string(line))
+		// Most records have at most five fields. Longer supplementary
+		// group lists grow normally and are still checked in full.
+		var local [5]string
+		fields := local[:0]
+		for token := range strings.FieldsSeq(string(line)) {
+			fields = append(fields, token)
+		}
 		if len(fields) == 0 {
 			continue
 		}

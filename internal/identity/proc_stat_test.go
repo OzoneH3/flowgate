@@ -138,3 +138,14 @@ func TestProcStatFieldBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func FuzzProcCommandEnd(f *testing.F) {
+	for _, s := range []string{"", ") ", "x (a) b) Z )x)", "\xff)\u2003) \n"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if got := procCommandEnd([]byte(s)); got != strings.LastIndex(s, ") ") {
+			t.Fatalf("offset %d", got)
+		}
+	})
+}

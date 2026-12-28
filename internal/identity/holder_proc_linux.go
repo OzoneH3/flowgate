@@ -137,12 +137,7 @@ func sampleHolderStat(fd int) (string, bool, error) {
 }
 
 func parseHolderStat(b []byte) (string, bool, error) {
-	// comm can contain spaces, closing parentheses and newlines.
-	// Scan backwards to the delimiter. A command may itself contain ") ".
-	i := bytes.LastIndexByte(b, ')')
-	for i >= 0 && (i+1 == len(b) || b[i+1] != ' ') {
-		i = bytes.LastIndexByte(b[:i], ')')
-	}
+	i := procCommandEnd(b)
 	if i < 0 {
 		return "", false, errors.New("task stat unavailable")
 	}
