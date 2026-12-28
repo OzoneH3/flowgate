@@ -457,3 +457,44 @@ test('large inventories include every rule and state while other replies stay bo
   assert.equal(result.rule_states['entry-8299'].state, 'active');
   await assert.rejects(call(api, { operation: 'rule-preview' }), /exceeds 4 MiB/);
 });
+
+test('hidden dashboards cancel inventory reads, keep control live and share one loop on restore', async t => {
+  const reads = [];
+  const observer = await fixture(t, socket => reads.push(socket));
+  const control = await fixture(t, socket => socket.end(JSON.stringify(response(event()))+'\n'));
+  const b = new Backend(observer,control,()=>{});
+  t.after(() => b.stop());
+  t.mock.timers.enable({apis:['setInterval']});
+  b.start(false);
+  await b.pollControl();
+  assert.equal(b.view().control.events[0].id,'request-1');
+  t.mock.timers.tick(3000);
+  await b.pollControl();
+  assert.equal(reads.length,0);
+  const wait = async n => {
+    for(let i=0;i<100 && reads.length<n;i++) await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(reads.length,n);
+  };
+  for (let i=1;i<=5;i++) {
+    b.setActivityVisible(true);
+    b.setActivityVisible(true);
+    await wait(i);
+    const flight = b.pollObserver();
+    b.setActivityVisible(false);
+    await flight;
+    assert.equal(b.view().observation.activity,undefined);
+    assert.equal(b.view().observation.connected,false);
+    t.mock.timers.tick(1500);
+    await b.pollControl();
+    assert.equal(reads.length,i);
+  }
+  b.setActivityVisible(true);
+  await wait(6);
+  const now=new Date().toISOString();
+  reads[5].end(JSON.stringify({...response(event()),mode:'host-monitor',read_only:true,
+    activity:{complete:true,sequence:1,collected:now,rows:[],processes:{}}})+'\n');
+  await b.pollObserver();
+  assert.equal(b.view().observation.activity.sequence,1);
+  b.setActivityVisible(false);
+  assert.equal(b.view().observation.activity,undefined);
+});

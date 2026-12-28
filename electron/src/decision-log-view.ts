@@ -148,6 +148,7 @@ export function setupDecisionLog(
     clearAccess(revision);
     void poll();
   });
+  document.addEventListener('visibilitychange', () => { if (visible) void syncLogVisibility(); });
   setInterval(() => void poll(), 1000);
 }
 
@@ -218,6 +219,10 @@ if (typeof window !== 'undefined') {
 export async function showDecisionLog(show: boolean) {
   if (visible === show) return;
   visible = show;
+  await syncLogVisibility();
+}
+async function syncLogVisibility() {
+  const show = visible && !document.hidden;
   await window.flowgate.decisionLogVisible(show);
   if (show) await poll();
 }
@@ -226,7 +231,7 @@ export function updateDecisionLog(state: ClientState) {
   if (visible && shownDetail) renderRuleComparison(shownDetail.record);
 }
 async function poll() {
-  if (!visible || polling) return;
+  if (!visible || document.hidden || polling) return;
   polling = true;
   try {
     const previous = current;

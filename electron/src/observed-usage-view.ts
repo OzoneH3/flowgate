@@ -50,8 +50,10 @@ export function setupObservedUsage(chooseTab: (tab: string) => void) {
   $('usageSearch').oninput = render;
   $('usageSource').onchange = render;
   $('usageRefresh').onclick = () => void poll();
+  const refresh = () => { if (visible && !document.hidden) void poll(); };
+  document.addEventListener('visibilitychange', refresh);
   setInterval(() => {
-    if (visible) void poll();
+    refresh();
   }, 2000);
 }
 

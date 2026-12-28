@@ -1,4 +1,5 @@
 import { acknowledgedRetryGrant, attemptResult, eventLabel, pushResult, type PermissionResult } from './permission-results';
+import { verifiedLaunch } from './provenance';
 import { inventoryStamp } from './inventory-coherence';
 import {
   REMEMBER_ZONE_CAPABILITY,
@@ -202,7 +203,7 @@ export class Backend {
   private results: PermissionResult[] = [];
   private resultSeq = 0;
   private endedLeaseFlight = new Set<string>();
-  private busy = { observer: false, control: false };
+  private busy = { control: false };
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
   private publication = 0;
@@ -223,17 +224,56 @@ export class Backend {
     public controller: string | undefined,
     private changed: (state: ClientState, clockOnly?: boolean) => void,
   ) {}
-  start() {
-    void this.pollObserver();
+  private visible = true;
+  private observerTimer?: NodeJS.Timeout;
+  private observerRead?: AbortController;
+  start(visible = true) {
+    if (this.stopped || this.timers.length) return;
+    this.visible = visible;
+    this.syncObserver();
     void this.pollControl();
     this.timers.push(
-      setInterval(() => void this.pollObserver(), 1000),
       setInterval(() => void this.pollControl(), 750),
       setInterval(() => this.emit(true), 250),
     );
   }
+  setActivityVisible(visible: boolean) {
+    if (this.stopped || this.visible === visible) return;
+    this.visible = visible;
+    if (!this.timers.length) return;
+    this.syncObserver();
+    if (visible) {
+      this.policyLast = -Infinity;
+      void this.pollControl();
+    }
+  }
+  private syncObserver() {
+    // A verified launch can use Activity to resolve the game's artwork on
+    // the permission card. Never wait for this read before showing the card.
+    const needed = this.visible || this.state.control.events.some(e =>
+      e.state === 'awaiting-decision' && verifiedLaunch(e.attribution.provenance));
+    if (needed) {
+      if (this.observerTimer) return;
+      this.observerTimer = setInterval(() => void this.pollObserver(), 1000);
+      void this.pollObserver();
+    } else if (this.observerTimer) {
+      clearInterval(this.observerTimer);
+      this.observerTimer = undefined;
+      this.cancelObserver();
+      this.state.observation = { connected: false, generation: this.state.observation.generation,
+        message: 'Updating Activity…' };
+      this.emit();
+    }
+  }
+  private cancelObserver() {
+    this.observerRead?.abort();
+    this.observerRead = undefined;
+    this.observerFlight = undefined;
+  }
   stop() {
     this.stopped = true;
+    clearInterval(this.observerTimer);
+    this.cancelObserver();
     this.pendingWait?.abort();
     for (const t of this.timers) clearInterval(t);
     // Pending receipt-check delays end now; no timer keeps the process alive.
@@ -374,7 +414,10 @@ export class Backend {
   private contextFlightEpoch = -1;
   pollObserver(): Promise<void> {
     if (this.observerFlight) return this.observerFlight;
-    const request = this.readObserver().finally(() => {
+    if (this.stopped) return Promise.resolve();
+    const read = this.observerRead = new AbortController();
+    const request = this.readObserver(read.signal).finally(() => {
+      if (this.observerRead === read) this.observerRead = undefined;
       if (this.observerFlight === request) this.observerFlight = undefined;
     });
     this.observerFlight = request;
@@ -402,11 +445,10 @@ export class Backend {
     this.emit();
     return this.view();
   }
-  private async readObserver() {
-    if (this.busy.observer || this.stopped) return;
-    this.busy.observer = true;
+  private async readObserver(signal: AbortSignal) {
     try {
-      const r = await call(this.observer, { operation: 'list' });
+      const r = await call(this.observer, { operation: 'list' }, 3500, signal);
+      if (signal.aborted) return;
       if (r.error || r.mode !== 'host-monitor' || !r.read_only || !r.activity || r.activity.error)
         throw Error(r.error || r.activity?.error || 'Not a read-only observer');
       if (
@@ -426,6 +468,7 @@ export class Backend {
         capabilities: r.capabilities,
       };
     } catch (e) {
+      if (signal.aborted) return;
       this.state.observation = {
         connected: false,
         message: 'Activity unavailable · ' + (e as Error).message,
@@ -433,9 +476,10 @@ export class Backend {
         generation: this.state.observation.generation,
       };
     } finally {
-      this.busy.observer = false;
-      this.publishPair();
-      this.emit();
+      if (!signal.aborted) {
+        this.publishPair();
+        this.emit();
+      }
     }
   }
   private pendingWait?: AbortController;
@@ -552,7 +596,7 @@ export class Backend {
       // Install the inventory and its full stamp together. Settlements may
       // replace r.events, which are deliberately outside inventoryStamp.
       this.pendingInventory = r;
-      const retainedPolicy = sameGeneration && !authorityChanged ? previousPolicy : undefined;
+      const retainedPolicy = this.visible && sameGeneration && !authorityChanged ? previousPolicy : undefined;
       this.reply = r;
       this.received = performance.now();
       this.updateReviewRevisions(r);
@@ -602,11 +646,11 @@ export class Backend {
         mode: r.mode,
         enforcement: r.enforcement,
         rules:
-          r.capabilities.includes(POLICY_CAPABILITY) && sameGeneration && !authorityChanged
+          this.visible && r.capabilities.includes(POLICY_CAPABILITY) && sameGeneration && !authorityChanged
             ? this.state.control.rules
             : r.rules,
         rule_states:
-          r.capabilities.includes(POLICY_CAPABILITY) && sameGeneration && !authorityChanged
+          this.visible && r.capabilities.includes(POLICY_CAPABILITY) && sameGeneration && !authorityChanged
             ? this.state.control.rule_states
             : r.rule_states,
         capabilities: r.capabilities,
@@ -636,10 +680,11 @@ export class Backend {
       this.busy.control = false;
       if (readEpoch !== this.mutationEpoch || this.controller !== endpoint || this.stopped) return;
       this.emit();
+      if (this.timers.length) this.syncObserver();
       if (!this.state.control.connected) this.policyEpoch++;
       else {
         this.watchPending();
-        void this.pollPolicy();
+        if (this.visible) void this.pollPolicy();
       }
     }
   }

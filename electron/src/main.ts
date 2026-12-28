@@ -448,6 +448,17 @@ function receivesBackendUpdates(w: BrowserWindow) {
   if (w === prompt) return !promptIdle;
   return w.isVisible() && !w.isMinimized();
 }
+function activityVisible() {
+  return [main, ...detached.values()].some(w => w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
+}
+function watchActivityWindow(w: BrowserWindow) {
+  const update = () => backend.setActivityVisible(activityVisible());
+  w.on('show', update);
+  w.on('restore', update);
+  w.on('hide', update);
+  w.on('minimize', update);
+  w.on('closed', update);
+}
 function cardRef(sender: Electron.WebContents) {
   const ref = promptRefs.get(sender.id);
   if (!ref) return;
@@ -556,6 +567,7 @@ function paneWindow(kind: PaneKind) {
   };
   w.on('resize', save);
   w.on('move', save);
+  watchActivityWindow(w);
   w.on('show', () => {
     panePublication = '';
     publishPanes();
@@ -793,6 +805,7 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
     }
   };
   if (isPrompt) w.webContents.on('did-finish-load', refresh);
+  else watchActivityWindow(w);
   w.on('show', refresh);
   w.on('restore', refresh);
   void w.loadURL(isPrompt ? promptURL({ id, generation }) : 'flowgate://app/index.html');
@@ -1637,7 +1650,7 @@ app.whenReady().then(async () => {
     });
   });
   main.on('closed', () => app.quit());
-  backend.start();
+  backend.start(activityVisible());
   temporaryUDP.start();
   // Never inhibit shutdown or route it through tray/interactive Quit handling.
   powerMonitor.on('shutdown', () => sessionExit.shutdown());

@@ -46,8 +46,10 @@ export function setupUsageHistory(parent: HTMLElement) {
     };
   $('historyConsent').onchange = configureControls;
   $('historySave').onclick = () => void save();
+  const refresh = () => { if (shown && !document.hidden) void poll(); };
+  document.addEventListener('visibilitychange', refresh);
   setInterval(() => {
-    if (shown) void poll();
+    refresh();
   }, 10000);
 }
 if (typeof window !== 'undefined') window.addEventListener('flowgate-account-name', () => { if (shown) render(); });
