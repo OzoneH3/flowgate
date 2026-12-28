@@ -133,6 +133,12 @@ func TestInactiveUsesExactUserAndKeyAndRetainsScopes(t *testing.T) {
 		t.Fatalf("want two users and separate identities, got %d", len(idle))
 	}
 	original := m.activity
+	complete := *original
+	complete.Complete = true
+	m.activity = &complete
+	if m.inactiveLabel() != "Not running" {
+		t.Fatal("complete inventory lost the inactive group label")
+	}
 	for _, issue := range []string{"Activity truncated at 3 MiB snapshot budget", "socket diagnostic capacity exceeded", "Process row limit reached", "interrupted dump"} {
 		partial := *original
 		partial.Complete = false
