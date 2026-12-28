@@ -8,6 +8,12 @@ import "flowgate/internal/identity"
 // or expired replacements; filtering cannot revive an older program setting.
 // Endpoint rules have a separate evaluator and are always retained.
 func FlowCandidates(rules []Rule, f identity.Flow) []Rule {
+	return FlowCandidatesInto(nil, rules, f)
+}
+
+// FlowCandidatesInto copies candidates into caller-owned scratch, which must
+// be disjoint from rules. No result or scratch is shared across decisions.
+func FlowCandidatesInto(scratch []Rule, rules []Rule, f identity.Flow) []Rule {
 	// Check only the fields needed for filtering. Count first so a sparse
 	// match does not allocate or copy a full ruleset on every packet.
 	matches := func(r *Rule) bool {
@@ -21,7 +27,12 @@ func FlowCandidates(rules []Rule, f identity.Flow) []Rule {
 			n++
 		}
 	}
-	out := make([]Rule, n)
+	var out []Rule
+	if n > cap(scratch) || scratch == nil {
+		out = make([]Rule, n)
+	} else {
+		out = scratch[:n:n]
+	}
 	if n == len(rules) {
 		copy(out, rules)
 		return out

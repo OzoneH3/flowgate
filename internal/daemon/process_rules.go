@@ -90,11 +90,11 @@ func (e *Engine) activeRulesLocked(rules []policy.Rule) []policy.Rule {
 }
 
 func (e *Engine) activeRulesWithLinksLocked(rules []policy.Rule, lookup func() ([]net.Interface, error)) []policy.Rule {
-	return e.activeRulesWithLinksTraceLocked(rules, lookup, nil, nil)
+	return e.preparePrivateRulesLocked(append([]policy.Rule{}, rules...), lookup, nil, nil)
 }
 
-func (e *Engine) activeRulesWithLinksTraceLocked(rules []policy.Rule, lookup func() ([]net.Interface, error), trace map[string]*decisionlog.ProcessRuleEvaluation, targets map[string]string) []policy.Rule {
-	out := append([]policy.Rule{}, rules...)
+// preparePrivateRulesLocked mutates only the private copies for this evaluation.
+func (e *Engine) preparePrivateRulesLocked(out []policy.Rule, lookup func() ([]net.Interface, error), trace map[string]*decisionlog.ProcessRuleEvaluation, targets map[string]string) []policy.Rule {
 	for i := range out {
 		if !out[i].Filter.Process.IsZero() {
 			state, reason := e.processTargetStateLocked(out[i].Filter.Process)
@@ -182,7 +182,8 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 	// Do not validate process/preset targets and resolve interfaces for scopes
 	// which cannot match this packet. Equal program scopes share these fields,
 	// so newest-setting/disabled-setting precedence is preserved.
-	rules = policy.FlowCandidates(rules, f)
+	var scratch [8]policy.Rule
+	rules = policy.FlowCandidatesInto(scratch[:], rules, f)
 	for _, r := range rules {
 		if t := trace[r.ID]; t != nil {
 			t.Reason = "not_evaluated"
@@ -191,7 +192,7 @@ func (e *Engine) evaluateClassifiedLinkTraceLocked(rules []policy.Rule, f identi
 	targets := map[string]string{}
 	var links []net.Interface
 	linksOK := false
-	active := e.activeRulesWithLinksTraceLocked(rules, func() ([]net.Interface, error) {
+	active := e.preparePrivateRulesLocked(rules, func() ([]net.Interface, error) {
 		var err error
 		links, err = identity.InterfacesForFlow(f)
 		linksOK = err == nil

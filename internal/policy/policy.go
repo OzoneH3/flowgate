@@ -249,7 +249,7 @@ func EvaluateSessionWithTargets(rules []Rule, f identity.Flow, a identity.Attrib
 		return "block", "unsafe-attribution", nil
 	}
 	var matches, consent []Rule
-	for _, r := range EffectiveProgramRules(rules, now) {
+	for _, r := range evaluationRules(rules, now) {
 		isConsent := r.IsWineConsent()
 		if isConsent && !r.wineConsentApplies(f, a, app) {
 			continue

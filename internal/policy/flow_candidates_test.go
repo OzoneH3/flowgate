@@ -131,3 +131,53 @@ func TestFlowCandidatesCopiesOnlyMatchingRulesInOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestEvaluationRulesMatchGeneralPath(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	f, _ := identity.ParseFlow("udp", "outgoing", "192.0.2.1:50001", "198.51.100.1:9999")
+	for _, n := range []int{1, 8, 9, 40, 100} {
+		base := make([]Rule, n)
+		for i := range base {
+			key := fmt.Sprint(i)
+			base[i] = Rule{ID: key, Action: "ask", Executable: "/synthetic/" + key, Created: now, Filter: Filter{Application: key, Revision: "old", UID: 1000, Protocol: "*", Direction: "outgoing"}}
+		}
+		check := func(scenario string, rules []Rule) {
+			t.Helper()
+			stored := append([]Rule(nil), rules...)
+			var scratch [8]Rule
+			candidates := FlowCandidatesInto(scratch[:], rules, f)
+			if !reflect.DeepEqual(candidates, rules) {
+				t.Fatalf("%s/%d: candidates lost", scenario, n)
+			}
+			got, want := evaluationRules(candidates, now), EffectiveProgramRules(rules, now)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s/%d: got %d rules, want %d", scenario, n, len(got), len(want))
+			}
+			candidates[0].Disabled = true
+			candidates[0].Filter.InterfaceIndex = 42
+			if !reflect.DeepEqual(stored, rules) {
+				t.Fatalf("%s/%d: aliased stored rules", scenario, n)
+			}
+		}
+		check("unique", base)
+		for _, at := range []int{0, n - 1} {
+			overlay := base[at]
+			overlay.ID = RememberAskPrefix(overlay.ID) + "choice"
+			overlay.Created = now.Add(time.Minute)
+			overlay.Action = "block"
+			overlay.Filter.Revision = "new"
+			for _, state := range []string{"live", "disabled", "expired"} {
+				overlay.Disabled = state == "disabled"
+				if state == "expired" {
+					overlay.Expires = now
+				}
+				check(state, append(base, overlay))
+				check(state, append([]Rule{overlay}, base...))
+			}
+		}
+		for _, created := range []time.Time{{}, time.Time{}.Add(-time.Second)} {
+			base[0].Created, base[0].Expires = created, now
+			check("expired", base)
+		}
+	}
+}

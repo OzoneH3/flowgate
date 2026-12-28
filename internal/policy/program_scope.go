@@ -153,3 +153,22 @@ func retainedApplicationAsk(choice Rule, scope Filter, rules []Rule, now time.Ti
 	}
 	return prior
 }
+
+// evaluationRules returns a read-only view for this one decision. Only
+// update-following rules can suppress a previous setting or restore Ask.
+// Their ProgramScope preserves Application, so distinct keys preclude both.
+// Use the general algorithm for any possible collision.
+func evaluationRules(rules []Rule, now time.Time) []Rule {
+	keys := make(map[string]struct{})
+	for i := range rules {
+		r := &rules[i]
+		if !r.FollowsUpdates() {
+			continue
+		}
+		if _, seen := keys[r.Filter.Application]; seen || r.Created.Before(time.Time{}) {
+			return EffectiveProgramRules(rules, now)
+		}
+		keys[r.Filter.Application] = struct{}{}
+	}
+	return rules
+}
