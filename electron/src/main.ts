@@ -453,6 +453,7 @@ function activityVisible() {
 }
 function watchActivityWindow(w: BrowserWindow) {
   const update = () => backend.setActivityVisible(activityVisible());
+  w.on('focus', update);
   w.on('show', update);
   w.on('restore', update);
   w.on('hide', update);
@@ -858,8 +859,11 @@ app.whenReady().then(async () => {
   const history = new TrafficHistory();
   ipcMain.handle('graph', (e, value) => {
     trusted(e, 'pane');
+    if (!backend.state.observation.activity) throw Error(backend.state.observation.message);
     return history.view(value);
   });
+  let activityContext = 0;
+  let hadActivity = false;
   backend = new Backend(observer!, controller, (state, clockOnly) => {
     if (clockOnly) {
       if (detached.size && (state.control.evaluation?.stops_at || state.control.enforcement?.stops_at))
@@ -886,6 +890,20 @@ app.whenReady().then(async () => {
     history.observe(state.observation);
     decisionLog.observe(state);
     paneModel.observe(state);
+    // Hidden documents normally receive no publications. Retire their last
+    // actionable frame once on pause or loss of the observation context.
+    const context = state.observation.context ?? 0;
+    if (activityContext !== context || (hadActivity && !state.observation.activity)) {
+      if (!main.isDestroyed() && !receivesBackendUpdates(main)) {
+        activityFrames.reset();
+        main.webContents.send('state', senderState(main.webContents, state));
+      }
+      for (const w of detached.values())
+        if (!w.isDestroyed() && (!w.isVisible() || w.isMinimized()))
+          w.webContents.send('pane:frame', paneFrame(state));
+    }
+    activityContext = context;
+    hadActivity = !!state.observation.activity;
     publishPanes(state);
     icons.observe(state);
     for (const w of windows) {
@@ -1476,11 +1494,18 @@ app.whenReady().then(async () => {
     if (ref && (ref.generation !== value?.generation || ref.id !== value?.id))
       throw Error('Original request differs from this permission window');
     requireOpenCard(value);
-    const source = backend.futureApplicationSource(value);
-    // Explicit user navigation, not automatic queue activation or a decision.
-    main.webContents.send('request:future-application-open', source);
-    if (main.isMinimized()) main.restore();
-    main.show();
+    return backend.openFutureRule(() => {
+      trusted(e, 'prompt');
+      if (ref && (promptIdle || promptRefs.get(e.sender.id) !== ref ||
+          ref.generation !== value.generation || ref.id !== value.id))
+        throw Error('Original request differs from this permission window');
+      requireOpenCard(value);
+      const source = backend.futureApplicationSource(value);
+      // Publish the fresh context before opening the editor in a hidden dashboard.
+      if (main.isMinimized()) main.restore();
+      main.show();
+      main.webContents.send('request:future-application-open', source);
+    });
   });
   ipcMain.handle('prompt:open', (e, id) => {
     trusted(e);

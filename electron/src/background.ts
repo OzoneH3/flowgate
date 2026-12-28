@@ -114,7 +114,10 @@ export class Background {
     if (!this.tray || this.tray.isDestroyed()) return;
     const c = state.control;
     const count = c.connected ? pending(state).length : undefined;
-    const udp = state.observation.connected
+    const udp = c.connected && c.trafficMonitor
+      ? c.trafficMonitor.state
+      : state.observation.paused ? 'unknown / Activity paused'
+      : state.observation.connected
       ? state.observation.trafficMonitor?.state ||
         state.observation.activity?.udp?.state ||
         'unavailable'

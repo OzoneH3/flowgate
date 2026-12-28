@@ -225,6 +225,10 @@ export class Backend {
     private changed: (state: ClientState, clockOnly?: boolean) => void,
   ) {}
   private visible = true;
+  private observerContext = 0;
+  private observerScope?: string;
+  private verifiedAt?: string;
+  private latestActivity?: { generation: string; sequence: number };
   private observerTimer?: NodeJS.Timeout;
   private observerRead?: AbortController;
   start(visible = true) {
@@ -247,22 +251,25 @@ export class Backend {
       void this.pollControl();
     }
   }
+  private contextReaders = 0;
   private syncObserver() {
     // A verified launch can use Activity to resolve the game's artwork on
     // the permission card. Never wait for this read before showing the card.
-    const needed = this.visible || this.state.control.events.some(e =>
-      e.state === 'awaiting-decision' && verifiedLaunch(e.attribution.provenance));
+    const needed = this.visible || (this.state.control.connected && this.reply?.events.some(e =>
+      e.state === 'awaiting-decision' && verifiedLaunch(e.attribution.provenance)));
     if (needed) {
       if (this.observerTimer) return;
       this.observerTimer = setInterval(() => void this.pollObserver(), 1000);
       void this.pollObserver();
-    } else if (this.observerTimer) {
+    } else if (!this.contextReaders && (this.observerTimer || !this.state.observation.paused)) {
       clearInterval(this.observerTimer);
       this.observerTimer = undefined;
       this.cancelObserver();
-      this.state.observation = { connected: false, generation: this.state.observation.generation,
+      this.verifiedAt = undefined;
+      this.state.observation = { connected: false, paused: true, context: this.observerContext,
+        generation: this.state.observation.generation,
         message: 'Updating Activity…' };
-      this.emit();
+      if (this.timers.length) this.emit();
     }
   }
   private cancelObserver() {
@@ -436,28 +443,77 @@ export class Backend {
     this.contextFlight = request;
     return request;
   }
-  private async readRuleContext() {
-    await this.pollControl();
-    await this.pollPolicy(true);
-    await this.observerFlight;
-    await this.pollObserver();
-    this.publishPair();
-    this.emit();
-    return this.view();
+  // A one-shot review may outlive the window that requested it. Release
+  // its inventory even if a concurrent mutation kept the dashboard hidden.
+  private async usingActivity<T>(read: () => Promise<T>) {
+    this.contextReaders++;
+    try {
+      return await read();
+    } finally {
+      this.contextReaders--;
+      if (!this.stopped && this.visible === false) this.syncObserver();
+    }
+  }
+  async openFutureRule(open: () => void) {
+    await this.usingActivity(async () => {
+      await this.refreshRuleContext();
+      open();
+    });
+  }
+  private readRuleContext() {
+    return this.usingActivity(async () => {
+      await this.pollControl();
+      await this.pollPolicy(true);
+      await this.observerFlight;
+      await this.pollObserver();
+      this.publishPair();
+      this.emit();
+      return this.view();
+    });
   }
   private async readObserver(signal: AbortSignal) {
     try {
       const r = await call(this.observer, { operation: 'list' }, 3500, signal);
       if (signal.aborted) return;
-      if (r.error || r.mode !== 'host-monitor' || !r.read_only || !r.activity || r.activity.error)
-        throw Error(r.error || r.activity?.error || 'Not a read-only observer');
-      if (
-        !Number.isFinite(Date.parse(r.activity.collected)) ||
-        Date.parse(r.server_time) - Date.parse(r.activity.collected) > 45000
-      )
+      if (r.error || r.mode !== 'host-monitor' || !r.read_only)
+        throw Error(r.error || 'Not a read-only observer');
+      if (!r.activity) throw Error('Observer does not provide Activity');
+      const c = this.state.control;
+      // A standalone observer and an isolated evaluation can have unrelated
+      // generations. Installed control and observation share one daemon.
+      if (c.connected && c.capabilities?.includes('explicit-administrator-v1') &&
+          r.capabilities.includes('explicit-administrator-v1') && c.mode !== 'isolated-lab' &&
+          c.generation !== r.generation) throw Error('Waiting for matching daemon generation');
+      const scope = JSON.stringify([r.generation, r.peer_uid, r.permissions, r.capabilities]);
+      if (this.observerScope !== scope) this.invalidateObservation();
+      this.observerScope = scope;
+      const a = r.activity;
+      const last = this.latestActivity;
+      if (last?.generation === r.generation && a.sequence < last.sequence)
+        throw Error('Older Activity snapshot');
+      const now = Date.parse(r.server_time);
+      if (a.error) {
+        // Only the old explicit size rejection permits a display-only remnant.
+        // Never retain on timeout, an overdue census or unknown authorization.
+        if (a.error === 'Snapshot exceeded 3 MiB response budget' &&
+            this.verifiedAt && r.peer_uid !== undefined && r.permissions &&
+            now >= Date.parse(this.verifiedAt) && now - Date.parse(this.verifiedAt) <= 45000) {
+          this.state.observation = {
+            connected: false, generation: r.generation, context: this.observerContext,
+            lastVerifiedAt: this.verifiedAt, message: 'Activity too large · last seen ' +
+              new Date(this.verifiedAt).toLocaleTimeString() + ' · read-only',
+          };
+          return;
+        }
+        throw Error(a.error);
+      }
+      if (!Number.isFinite(Date.parse(a.collected)) || now - Date.parse(a.collected) > 45000)
         throw Error('Observer snapshot is stale');
+      this.latestActivity = { generation: r.generation, sequence: a.sequence };
+      this.verifiedAt = a.collected;
       this.state.observation = {
         connected: true,
+        context: this.observerContext,
         message: `Activity · ${r.permissions?.observation_scope || 'user-visible'}${r.activity.complete ? '' : ' · partial'} · read-only`,
         generation: r.generation,
         activity: r.activity,
@@ -469,18 +525,20 @@ export class Backend {
       };
     } catch (e) {
       if (signal.aborted) return;
-      this.state.observation = {
-        connected: false,
-        message: 'Activity unavailable · ' + (e as Error).message,
-        capabilities: this.state.observation.capabilities,
-        generation: this.state.observation.generation,
-      };
+      this.invalidateObservation('Activity unavailable · ' + (e as Error).message);
     } finally {
       if (!signal.aborted) {
         this.publishPair();
         this.emit();
       }
     }
+  }
+  private invalidateObservation(message = 'Updating Activity…') {
+    if (this.observerScope) this.observerContext++;
+    this.observerScope = undefined;
+    this.verifiedAt = undefined;
+    this.state.observation = { connected: false, message, context: this.observerContext,
+      generation: this.state.observation.generation };
   }
   private pendingWait?: AbortController;
   // Keep the 750 ms list as the fallback and sole source of request data.
@@ -531,6 +589,18 @@ export class Backend {
     this.controlFlight = flight;
     return flight;
   }
+  private negotiatedEndpoint?: string;
+  private async controlList(endpoint: string) {
+    const c = this.state.control;
+    const omit = this.negotiatedEndpoint === endpoint && c.connected && this.reply?.read_only === false &&
+      (c.mode === 'daemon-monitor' || c.mode === 'host-enforcement') &&
+      c.capabilities?.includes('list-omit-activity-v1');
+    const r = await call(endpoint, omit ? { operation: 'list', omit_activity: true } : { operation: 'list' });
+    // The policy confirmation reads the same inventory stamp. Neither list
+    // can replace or retain the separately authorized observer's Activity.
+    delete r.activity;
+    return r;
+  }
   private async readControl() {
     if (!this.controller || this.stopped) return;
     const readEpoch = this.mutationEpoch,
@@ -539,7 +609,7 @@ export class Backend {
     this.busy.control = true;
     const snapshotStarted = performance.now();
     try {
-      const r = await call(endpoint, { operation: 'list' });
+      const r = await this.controlList(endpoint);
       if (readEpoch !== this.mutationEpoch || this.controller !== endpoint || this.stopped) return;
       if (this.snapshotGeneration === r.generation && this.snapshotRevision > 0n &&
           (r.snapshot_revision === undefined || BigInt(r.snapshot_revision) < this.snapshotRevision))
@@ -589,6 +659,18 @@ export class Backend {
           this.state.control.mode,
           this.state.control.readOnly,
         ]) !== JSON.stringify([r.permissions, r.enforcement, r.capabilities, r.mode, r.read_only]);
+      // A rules-only grant can change without altering observation rights.
+      // Do not disable an independently authorized UDP monitor in that case.
+      const visibility = (reply: Reply) => JSON.stringify([reply.generation, reply.peer_uid,
+        reply.permissions?.role, reply.permissions?.observation_scope, reply.permissions?.policy_scope,
+        reply.permissions?.can_view_measurements, reply.capabilities]);
+      if ((this.state.observation.connected && r.capabilities.includes('explicit-administrator-v1') &&
+           r.mode !== 'isolated-lab' && this.state.observation.capabilities?.includes('explicit-administrator-v1') &&
+           this.state.observation.generation !== r.generation) ||
+          (this.reply && visibility(this.reply) !== visibility(r))) {
+        this.cancelObserver();
+        this.invalidateObservation();
+      }
       if (stamp !== this.policyStamp) {
         this.policyStamp = stamp;
         this.policyLast = -Infinity;
@@ -597,6 +679,7 @@ export class Backend {
       // replace r.events, which are deliberately outside inventoryStamp.
       this.pendingInventory = r;
       const retainedPolicy = this.visible && sameGeneration && !authorityChanged ? previousPolicy : undefined;
+      this.negotiatedEndpoint = endpoint;
       this.reply = r;
       this.received = performance.now();
       this.updateReviewRevisions(r);
@@ -660,6 +743,10 @@ export class Backend {
       };
     } catch (e) {
       if (readEpoch !== this.mutationEpoch || this.controller !== endpoint || this.stopped) return;
+      if (this.state.control.connected) {
+        this.cancelObserver();
+        this.invalidateObservation();
+      }
       this.state.control = {
         ...this.state.control,
         connected: false,
@@ -750,7 +837,7 @@ export class Backend {
         (v.snapshot.valid_until && Date.parse(v.snapshot.valid_until) <= this.now())
       )
         throw Error('Policy snapshot expired; refreshing');
-      const confirmation = await call(endpoint, { operation: 'list' });
+      const confirmation = await this.controlList(endpoint);
       if (!current()) return;
       if (
         confirmation.error ||

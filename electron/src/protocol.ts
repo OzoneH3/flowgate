@@ -356,6 +356,7 @@ export interface Permissions {
   can_decide: boolean;
 }
 export interface Reply {
+  peer_uid?: number;
   temporary_udp?: unknown;
   preview_token?: string;
   wine_retry_scope?: string;
@@ -456,6 +457,9 @@ export interface ClientState {
   };
   publication?: number;
   observation: {
+    context?: number;
+    paused?: boolean;
+    lastVerifiedAt?: string;
     connected: boolean;
     message: string;
     generation: string;
@@ -968,6 +972,8 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     snapshotRevision = r.snapshot_revision;
   }
   const result: Reply = {
+    peer_uid: typeof r.peer_uid === 'number' && Number.isInteger(r.peer_uid) &&
+      r.peer_uid >= 0 && r.peer_uid <= 0xffffffff ? r.peer_uid : undefined,
     temporary_udp: r.temporary_udp,
     preview_token: r.preview_token === undefined ? undefined : string(r.preview_token),
     snapshot_revision: snapshotRevision,

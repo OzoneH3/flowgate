@@ -498,3 +498,127 @@ test('hidden dashboards cancel inventory reads, keep control live and share one 
   b.setActivityVisible(false);
   assert.equal(b.view().observation.activity,undefined);
 });
+
+const observerReply = (sequence, activity={}, fields={}) => {
+  const now=new Date().toISOString();
+  return {version:1, generation:'gen-1', read_only:true, mode:'host-monitor', peer_uid:42,
+    permissions:{role:'administrator',observation_scope:'machine',policy_scope:'machine',
+      can_manage_rules:false, can_decide:false}, capabilities:['explicit-administrator-v1'],
+    server_time:now, activity:{sequence,collected:now,complete:true,rows:[],processes:{},...activity},...fields};
+};
+test('current partial observations, scoped size failures, recovery and authoritative empty', async t=>{
+  let reply;
+  const path=await fixture(t, socket=>reply ? socket.end(JSON.stringify(reply)+'\n') : socket.destroy());
+  const b=new Backend(path,undefined,()=>{});
+  t.after(()=>b.stop());
+  const read=async r=>{reply=r;await b.pollObserver();return b.view().observation;};
+  const rows=[{id:'one',socket:{protocol:'tcp'},traffic:{},owners:[]}];
+  const full=await read(observerReply(1,{rows}));
+  assert.equal(full.activity.rows.length,1);
+  const large={complete:false,error:'Snapshot exceeded 3 MiB response budget'};
+  const previous=await read(observerReply(2,large));
+  assert.equal(previous.connected,false);
+  assert.equal(previous.activity,undefined);
+  assert.equal(previous.lastVerifiedAt,full.activity.collected);
+  const issues=['Activity truncated at 3 MiB snapshot budget'];
+  const partial=await read(observerReply(3,{rows,complete:false,issues}));
+  assert.equal(partial.activity.rows.length,1);
+  assert.deepEqual(partial.activity.issues,issues);
+  assert.equal(partial.lastVerifiedAt,undefined);
+  assert.equal((await read(observerReply(4,{complete:false,issues}))).activity.complete,false);
+  const empty=await read(observerReply(5));
+  assert.equal(empty.connected,true);
+  assert.equal(empty.activity.complete,true);
+  assert.equal(empty.activity.rows.length,0);
+  assert.match((await read(observerReply(2,{rows}))).message,/Older/);
+  assert.equal((await read(observerReply(6,{rows}))).activity.sequence,6);
+  assert.equal((await read(null)).capabilities,undefined);
+  assert.equal((await read(observerReply(7,large))).lastVerifiedAt,undefined);
+  assert.match((await read(observerReply(8,{}, {activity:undefined}))).message,/does not provide/);
+  assert.equal((await read(observerReply(1,{rows},{generation:'gen-2'}))).activity.sequence,1);
+  const legacy=await read(observerReply(2,{rows},{generation:'gen-2',capabilities:[],permissions:undefined,peer_uid:undefined}));
+  assert.equal(legacy.activity.rows.length,1);
+  assert.equal((await read(observerReply(3,large,{generation:'gen-2',capabilities:[],permissions:undefined,peer_uid:undefined}))).lastVerifiedAt,undefined);
+});
+test('legacy last-seen permission cannot cross contexts or outlive the freshness bound', async t=>{
+  let reply;
+  const path=await fixture(t,socket=>socket.end(JSON.stringify(reply)+'\n'));
+  const b=new Backend(path,undefined,()=>{});
+  t.after(()=>b.stop());
+  const reduced={...observerReply(1).permissions,observation_scope:'self',role:'user'};
+  let i=0;
+  for (const fields of [{permissions:reduced},{peer_uid:53},{generation:'gen-2'},
+    {capabilities:[]},{server_time:new Date(Date.now()+60000).toISOString()},{error:'forbidden'}]) {
+    reply=observerReply(++i);
+    await b.pollObserver();
+    const before=b.view().observation;
+    reply=observerReply(++i,{complete:false,error:'Snapshot exceeded 3 MiB response budget'},fields);
+    await b.pollObserver();
+    const after=b.view().observation;
+    assert.equal(after.activity,undefined);
+    assert.equal(after.lastVerifiedAt,undefined);
+    assert.notEqual(after.context,before.context);
+  }
+  reply=observerReply(++i);
+  await b.pollObserver();
+  const before=b.view().observation;
+  reply=observerReply(i,{}, {permissions:reduced});
+  await b.pollObserver();
+  assert.notEqual(b.view().observation.context,before.context);
+});
+test('hidden reviews release one-shot data and launch artwork wakes without waiting to show a card',async t=>{
+  let launch=false, generation='gen-1', reads=0;
+  const observer=await fixture(t,socket=>socket.end(JSON.stringify(observerReply(++reads,{}, {generation}))+'\n'));
+  const control=await fixture(t,socket=>{
+    const e=event();
+    if(launch)e.attribution.provenance={evidence:'verified',group:'g',role:'helper',
+      launch:{kind:'umu',game:{status:'verified-file',name:'A'}}};
+    socket.end(JSON.stringify({...response(e),generation})+'\n');
+  });
+  const b=new Backend(observer,control,()=>{});
+  t.after(()=>b.stop());
+  t.mock.timers.enable({apis:['setInterval']});
+  b.start(false);
+  await b.pollControl();
+  assert.equal(b.view().observation.paused,true);
+  await b.ruleMutation(async()=>{});
+  assert.equal(reads,1);
+  assert.equal(b.view().observation.paused,true);
+  await b.openFutureRule(()=>assert.equal(b.view().observation.connected,true));
+  assert.equal(b.view().observation.activity,undefined);
+  launch=true;
+  await b.pollControl();
+  for(let i=0;i<100&&!b.view().observation.connected;i++)await new Promise(r=>setTimeout(r,5));
+  assert.equal(b.view().observation.connected,true);
+  launch=false;
+  await b.pollControl();
+  assert.equal(b.view().observation.paused,true);
+  generation='gen-2';
+  await b.pollControl();
+  b.setActivityVisible(true);
+  await b.pollObserver();
+  assert.equal(b.view().observation.generation,'gen-2');
+});
+test('omit Activity only after negotiation on this control endpoint, reset on failure',async t=>{
+  const seen=[];
+  let capability=true, fail=false;
+  const control=await fixture(t,(socket,q)=>{
+    seen.push(q);
+    if(fail)return socket.destroy();
+    socket.end(JSON.stringify({...response(event()),mode:'host-enforcement',
+      capabilities:capability?['list-omit-activity-v1']:[],activity:q.omit_activity?undefined:observerReply(1).activity})+'\n');
+  });
+  const b=new Backend(control+'-offline',control,()=>{});
+  t.after(()=>b.stop());
+  await b.pollControl();
+  await b.pollControl();
+  fail=true;
+  await b.pollControl();
+  fail=false;
+  capability=false;
+  await b.pollControl();
+  await b.pollControl();
+  assert.deepEqual(seen.map(q=>q.omit_activity),[undefined,true,true,undefined,undefined]);
+  assert.equal(b.view().observation.activity,undefined);
+  assert.equal(b.view().control.events[0].id,'request-1');
+});
