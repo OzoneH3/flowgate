@@ -105,3 +105,22 @@ func TestBudgetIssuesAndUnrepresentable(t *testing.T) {
 		t.Fatal("encoding error reported as truncation")
 	}
 }
+
+func TestProcessMapSnapshotSize(t *testing.T) {
+	for _, n := range []int{0, 1, 64, 65, 257, 2048} {
+		s := identity.ActivitySnapshot{Processes: map[string]identity.ActivityProcess{}}
+		for i := range n {
+			id := fmt.Sprintf("%d:<&>\n\xff\u2028", i)
+			s.Processes[id] = identity.ActivityProcess{ID: id, PID: i, Executable: "/path/to/<&>\n\u2029"}
+			s.Rows = append(s.Rows, identity.ActivityRow{ID: id, Owners: []string{id}})
+		}
+		wire, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		size, err := snapshotSize(s)
+		if err != nil || size != len(wire) || len(s.Processes) != n || len(s.Rows) != n {
+			t.Fatal(n, size, len(wire), err)
+		}
+	}
+}

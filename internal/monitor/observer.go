@@ -82,11 +82,30 @@ func snapshotSize(snapshot identity.ActivitySnapshot) (int, error) {
 	var size encodedSize
 	enc := json.NewEncoder(&size)
 	rows := snapshot.Rows
+	// A large process map can itself approach the snapshot budget. Count
+	// entries independently, without sorting or encoding the whole map.
+	processes := snapshot.Processes
+	if len(processes) > 64 {
+		snapshot.Processes = map[string]identity.ActivityProcess{}
+	}
 	snapshot.Rows = rows[:0] // preserve null versus []
 	if err := enc.Encode(snapshot); err != nil {
 		return 0, err
 	}
 	size-- // trailing newline
+	if len(processes) > 64 {
+		for id, proc := range processes {
+			if err := enc.Encode(id); err != nil {
+				return 0, err
+			}
+			if err := enc.Encode(proc); err != nil {
+				return 0, err
+			}
+		}
+		// The two newlines per entry count the colon and comma. The
+		// empty map in the header already contributed both braces.
+		size--
+	}
 	for part := range slices.Chunk(rows, 64) {
 		if err := enc.Encode(part); err != nil {
 			return 0, err

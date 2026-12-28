@@ -2,9 +2,11 @@ package identity
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	diagnostics "flowgate/internal/serveprofile"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -207,6 +209,9 @@ func socketRows(protos []byte, limit int, port uint16, keep func([]byte) bool) (
 }
 
 func appendSocketRows(result []Socket, msgs []netlink.Message, requestedFamily, proto byte, limit int, keep func([]byte) bool) ([]Socket, error) {
+	if limit > len(result) {
+		result = slices.Grow(result, min(limit-len(result), len(msgs)))
+	}
 	for _, m := range msgs {
 		if limit > 0 && len(result) >= limit {
 			return result, ErrSocketCensusCapacity
@@ -263,7 +268,7 @@ func appendSocketRows(result []Socket, msgs []netlink.Message, requestedFamily, 
 			value := false
 			v6only = &value
 		}
-		result = append(result, Socket{diagObserved: true, diagFull: full, Counters: counters, Interface: iface, Family: family, V6Only: v6only, Protocol: name, Local: netip.AddrPortFrom(la.Unmap(), binary.BigEndian.Uint16(b[4:6])), Remote: netip.AddrPortFrom(ra.Unmap(), binary.BigEndian.Uint16(b[6:8])), State: b[1], Inode: binary.NativeEndian.Uint32(b[68:72]), UID: binary.NativeEndian.Uint32(b[64:68]), Cookie: fmt.Sprintf("%x", b[44:52]), NetNS: NetNS()})
+		result = append(result, Socket{diagObserved: true, diagFull: full, Counters: counters, Interface: iface, Family: family, V6Only: v6only, Protocol: name, Local: netip.AddrPortFrom(la.Unmap(), binary.BigEndian.Uint16(b[4:6])), Remote: netip.AddrPortFrom(ra.Unmap(), binary.BigEndian.Uint16(b[6:8])), State: b[1], Inode: binary.NativeEndian.Uint32(b[68:72]), UID: binary.NativeEndian.Uint32(b[64:68]), Cookie: hex.EncodeToString(b[44:52]), NetNS: NetNS()})
 	}
 	return result, nil
 }

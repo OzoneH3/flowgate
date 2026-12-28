@@ -216,6 +216,9 @@ func (c *ActivityCollector) collect(selection activitySelection) ActivitySnapsho
 		}
 	}
 	sort.Slice(sockets, func(i, j int) bool { return sockets[i].Cookie < sockets[j].Cookie })
+	if selection.localPort == 0 && selection.rowID == "" && len(sockets) > 0 {
+		out.Rows = make([]ActivityRow, 0, len(sockets))
+	}
 	wanted := map[string][]int{}
 	for _, s := range sockets {
 		if selection.localPort != 0 && s.Local.Port() != selection.localPort {
