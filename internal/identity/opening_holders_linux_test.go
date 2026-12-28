@@ -167,7 +167,24 @@ while True:
 		// The strict reference has no negative roster exclusions. In
 		// particular, the second target cannot borrow the first one's owner.
 		ref := resolveGroup(mixed, MaxResolveBatch, Sockets)
+		// Exercise the real initial worker selector with no pending peers.
+		// A lone threaded owner must still get both fresh inventories, and
+		// neither the holder nor its permission evidence may be inferred.
+		resolve := QueueOpeningResolver(nil)
+		if resolve == nil {
+			t.Fatal("initial resolver unavailable")
+		}
 		before, checks, negatives := bulkPasses.Load(), bulkChecks.Load(), bulkNegatives.Load()
+		solo, ok := resolve(goFlow)
+		if !ok || !solo.VisibilityComplete || !solo.FreshConnectionProof() ||
+			len(solo.Owners) != 1 || solo.Owners[0].PID != pid ||
+			solo.Fingerprint != ref[1].Fingerprint || !reflect.DeepEqual(solo.Application, ref[1].Application) {
+			t.Fatalf("single queued threaded owner: %s %v", solo.Status, solo.diagnosticIssues)
+		}
+		if before == bulkPasses.Load() || checks == bulkChecks.Load() || negatives == bulkNegatives.Load() {
+			t.Fatal("missing solo threaded inventory or recheck")
+		}
+		before, checks, negatives = bulkPasses.Load(), bulkChecks.Load(), bulkNegatives.Load()
 		got := resolveOpenings(mixed)
 		if before == bulkPasses.Load() || checks == bulkChecks.Load() || negatives == bulkNegatives.Load() {
 			t.Fatal("mixed group did not exercise unrelated singleton exclusions and both inventory bookends")
@@ -278,6 +295,10 @@ while True:
 		command("t")
 		defer command("u")
 		for range 8 {
+			single := resolvePacketOpening(flows[0])
+			if single.Application != nil || single.FreshConnectionProof() || (single.VisibilityComplete && len(single.Owners) != 2) {
+				t.Fatalf("single shared socket during thread churn: %s (%d owners)", single.ReasonCode, len(single.Owners))
+			}
 			a := resolveOpenings(flows)[0]
 			if a.Application != nil || a.FreshConnectionProof() || (a.VisibilityComplete && len(a.Owners) != 2) {
 				t.Fatalf("shared socket during thread churn: %s (%d owners)", a.ReasonCode, len(a.Owners))

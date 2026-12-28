@@ -53,7 +53,7 @@ func queuedDatagramTarget(f Flow, wanted map[string]bool, sockets []Socket) uint
 
 // Preserve Resolve's one budget and existing full retry rules. No material
 // crosses observations, even between admission and publication of one packet.
-func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (HolderCensus, holderIdentities) {
+func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket, queuedOpening bool) (HolderCensus, holderIdentities) {
 	inode := queuedDatagramTarget(f, wanted, sockets)
 	doubleInventory := inode != 0 || f.Protocol == "tcp"
 	if inode == 0 {
@@ -62,7 +62,7 @@ func resolveFlowHolders(f Flow, wanted map[string]bool, sockets []Socket) (Holde
 	if inode == 0 || holderIterator.Load() == nil {
 		return resolveHolderIdentities(wanted, inspectWithProvenance, nil)
 	}
-	return resolveInventory(wanted, []uint64{inode}, doubleInventory, false)
+	return resolveInventory(wanted, []uint64{inode}, doubleInventory, queuedOpening && f.Protocol == "tcp")
 }
 func resolveInventory(wanted map[string]bool, targets []uint64, doubleInventory, opening bool) (HolderCensus, holderIdentities) {
 	p := holderSource(wanted)

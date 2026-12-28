@@ -66,7 +66,17 @@ func resolvePacketOpening(f Flow) Attribution {
 	if !QueuedOpening(f) || !openingRoster() {
 		return resolveOne(f)
 	}
-	return openingScans.resolve(f, resolveOpenings, 20*time.Millisecond)
+	return openingScans.resolve(f, resolveQueuedOpenings, 20*time.Millisecond)
+}
+
+// Even under sustained load a waiting round can have just one caller.
+// Keep the per-flow dumps and holder budget. A lone first observation is
+// eligible for the same double inventory as a larger queued opening group.
+func resolveQueuedOpenings(flows []Flow) []Attribution {
+	if len(flows) == 1 {
+		return []Attribution{resolveSingle(flows[0], true)}
+	}
+	return resolveOpenings(flows)
 }
 
 // QueuedOpening checks packet scope, never authority. A copied interface

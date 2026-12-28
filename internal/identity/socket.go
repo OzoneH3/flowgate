@@ -339,7 +339,11 @@ func inspectWithProvenance(pid int) (Process, error) {
 	return p, err
 }
 
-func resolveOne(f Flow) (result Attribution) {
+func resolveOne(f Flow) Attribution {
+	return resolveSingle(f, false)
+}
+
+func resolveSingle(f Flow, queuedOpening bool) (result Attribution) {
 	begin := diagnostics.ObservationTime()
 	defer func() { result.diagnosticBegin = begin; result.diagnosticEnd = diagnostics.ObservationTime() }()
 	defer diagnostics.Begin(diagnostics.FullResolve).End()
@@ -365,7 +369,7 @@ func resolveOne(f Flow) (result Attribution) {
 		diagnosticNoSocket("resolve", f, sockets, begin)
 		return a
 	}
-	census, resolved := resolveFlowHolders(f, wanted, a.Sockets)
+	census, resolved := resolveFlowHolders(f, wanted, a.Sockets, queuedOpening)
 	a.recordDescriptorReadFailure(census)
 	a.diagnosticIssues = resolved.Issues
 	a.singleUnreadableTable = resolved.singleUnreadableTable
