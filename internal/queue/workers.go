@@ -125,6 +125,7 @@ type packetWorkers struct {
 	peak                                int
 	waits, afterWait                    uint64
 	endpointRefusals, globalRefusals    uint64
+	reasons                             queuehealth.AdmissionReasons
 	censusCount, censusBytes            int
 	burstWindow                         time.Time
 	burstSpent                          time.Duration
@@ -234,6 +235,7 @@ func (w *packetWorkers) paceOpeningAdmissionLocked(key string, now time.Time) bo
 func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted bool) {
 	defer diagnostics.Begin(diagnostics.AdmissionWait).End()
 	var mask uint8
+	var cause admissionCause
 	waited := false
 	defer func() {
 		if waited || !admitted && mask != 0 {
@@ -248,12 +250,7 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 			// Limit bits can overlap. A stop or cancelled callback is not
 			// counted as a capacity refusal.
 			if !admitted && mask&8 == 0 && !w.stopped && live {
-				if mask&1 != 0 {
-					w.endpointRefusals++
-				}
-				if mask&2 != 0 {
-					w.globalRefusals++
-				}
+				w.recordRefusalLocked(mask, cause)
 			}
 			w.mu.Unlock()
 		}
@@ -293,11 +290,12 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		}
 		grace := started.Add(synTurnWait)
 		spare := p.flow.Protocol == "tcp" && p.flow.Direction == "outgoing" && time.Now().Before(grace)
-		var refused bool
+		var refused admissionCause
 		if w.tryAdmit(p, spare, &refused) {
 			return true
 		}
-		if refused {
+		if refused != 0 {
+			cause = refused
 			mask = 2
 			return false
 		}
@@ -320,8 +318,9 @@ func (w *packetWorkers) submitWait(ctx context.Context, p packetJob) (admitted b
 		reserve := w.openingShareFullLocked(p)
 		pace := reserve || spare && w.paceOpeningAdmissionLocked(key, now)
 		full := endpointFull || w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes
-		mask = w.limitsLocked(p, key)
+		mask, cause = w.limitsLocked(p, key)
 		if reserve {
+			cause |= openingShare
 			mask |= 2
 		}
 		// Register before unlocking so a freeze cannot race the wait. First-proof
@@ -423,15 +422,22 @@ func (w *packetWorkers) signalCapacity() {
 // another endpoint at the global limit. Keep the conservative byte reserve:
 // one displaced tail need not free enough bytes for a larger incoming packet.
 func (w *packetWorkers) endpointFullLocked(key string, size int) bool {
+	return w.waitingLimitLocked(key, size) != 0
+}
+
+func (w *packetWorkers) waitingLimitLocked(key string, size int) admissionCause {
 	total := len(w.jobs[key])
 	waiting := total
 	if w.active[key] {
 		waiting -= w.activeBatch[key]
 	}
 	if waiting >= MaxAttributionPerEndpoint {
-		return true
+		return waitingFull
 	}
-	return total >= MaxAttributionPerEndpoint && (w.count >= MaxAttributionPackets || size > MaxAttributionBytes-SharedAttributionByteReserve-w.bytes)
+	if total >= MaxAttributionPerEndpoint && (w.count >= MaxAttributionPackets || size > MaxAttributionBytes-SharedAttributionByteReserve-w.bytes) {
+		return followerReserve
+	}
+	return 0
 }
 
 // A worker can start with one incoming packet just before a burst, or still
@@ -478,9 +484,21 @@ func (w *packetWorkers) trySubmit(p packetJob, spare bool) bool {
 	return w.tryAdmit(p, spare, nil)
 }
 
-func (w *packetWorkers) limitsLocked(p packetJob, key string) uint8 {
+func (w *packetWorkers) globalLimitLocked(size int) admissionCause {
+	var cause admissionCause
+	if w.count >= MaxAttributionPackets {
+		cause |= globalPackets
+	}
+	if size > MaxAttributionBytes-w.bytes {
+		cause |= globalBytes
+	}
+	return cause
+}
+
+func (w *packetWorkers) limitsLocked(p packetJob, key string) (uint8, admissionCause) {
 	var mask uint8
-	if w.endpointFullForLocked(p) {
+	cause := w.endpointLimitLocked(p)
+	if cause != 0 {
 		mask |= 1
 		waiting := len(w.jobs[key])
 		if w.active[key] {
@@ -490,7 +508,8 @@ func (w *packetWorkers) limitsLocked(p packetJob, key string) uint8 {
 			mask |= 16
 		} // shared global reserve, not a full waiting batch
 	}
-	if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
+	if g := w.globalLimitLocked(p.size); g != 0 {
+		cause |= g
 		mask |= 2
 	}
 	if w.census[key] && !w.censusRoomLocked(p) {
@@ -499,30 +518,61 @@ func (w *packetWorkers) limitsLocked(p packetJob, key string) uint8 {
 	if w.stopped {
 		mask |= 8
 	}
-	return mask
+	return mask, cause
 }
-func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *bool) bool {
+
+// The same last locked observation as the legacy masks. These are
+// overlapping reasons for a refusal, never extra refused packets.
+func (w *packetWorkers) recordRefusalLocked(mask uint8, cause admissionCause) {
+	if mask&1 != 0 {
+		w.endpointRefusals++
+	}
+	if mask&2 != 0 {
+		w.globalRefusals++
+	}
+	if mask&4 != 0 {
+		w.reasons.Census++
+	}
+	if cause&waitingFull != 0 {
+		w.reasons.Waiting++
+	}
+	if cause&followerReserve != 0 {
+		w.reasons.Headroom++
+	}
+	if cause&initialPackets != 0 {
+		w.reasons.InitialPackets++
+	}
+	if cause&initialBytes != 0 {
+		w.reasons.InitialBytes++
+	}
+	if cause&globalPackets != 0 {
+		w.reasons.GlobalPackets++
+	}
+	if cause&globalBytes != 0 {
+		w.reasons.GlobalBytes++
+	}
+	if cause&openingShare != 0 {
+		w.reasons.OpeningShare++
+	}
+}
+func (w *packetWorkers) tryAdmit(p packetJob, spare bool, refused *admissionCause) bool {
 	return w.admit(p, spare, refused, false)
 }
-func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate bool) bool {
+func (w *packetWorkers) admit(p packetJob, spare bool, refused *admissionCause, immediate bool) bool {
 	lock := diagnostics.Begin(diagnostics.AdmissionLock)
 	w.mu.Lock()
 	lock.End()
 	key := p.key()
 	q := w.jobs[key]
+	var extra admissionCause
 	refuse := func() bool {
 		if !immediate {
 			w.mu.Unlock()
 			return false
 		}
-		mask := w.limitsLocked(p, key)
+		mask, cause := w.limitsLocked(p, key)
 		if !w.stopped {
-			if mask&1 != 0 {
-				w.endpointRefusals++
-			}
-			if mask&2 != 0 {
-				w.globalRefusals++
-			}
+			w.recordRefusalLocked(mask, cause|extra)
 		}
 		w.mu.Unlock()
 		if w.admissionRejected != nil {
@@ -535,6 +585,7 @@ func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate 
 		return refuse()
 	}
 	if w.openingShareFullLocked(p) {
+		extra = openingShare
 		return refuse()
 	}
 	// Once read, an opening cannot take a second grace period or push
@@ -550,7 +601,7 @@ func (w *packetWorkers) admit(p packetJob, spare bool, refused *bool, immediate 
 	// receiver or displacing work already ordered behind a UDP proof.
 	if refused != nil && spare && (p.binding == nil || !p.binding.tcp) && w.handoff.draining(p.id, time.Now()) {
 		if w.count >= MaxAttributionPackets || p.size > MaxAttributionBytes-w.bytes {
-			*refused = true
+			*refused = w.globalLimitLocked(p.size)
 			w.handoff.refused++
 			return refuse()
 		}
@@ -1212,7 +1263,7 @@ func (w *packetWorkers) healthGauges() queuehealth.Gauges {
 		OpeningWorkers: w.synWorkers, ReadyEndpoints: len(w.ready[0]) + len(w.ready[1]),
 		ReadPauses: fmt.Sprint(w.readPauses), ReadTotalNS: fmt.Sprint(w.readTotal.Nanoseconds()), ReadMaxNS: fmt.Sprint(w.readMax.Nanoseconds()),
 		AdmissionWaits: fmt.Sprint(w.waits), AdmittedAfterWait: fmt.Sprint(w.afterWait),
-		EndpointRefusals: fmt.Sprint(w.endpointRefusals), GlobalRefusals: fmt.Sprint(w.globalRefusals),
+		AdmissionReasons: w.reasons, EndpointRefusals: fmt.Sprint(w.endpointRefusals), GlobalRefusals: fmt.Sprint(w.globalRefusals),
 		FirstProofAdmissions:       fmt.Sprint(w.firstAdmissions),
 		FirstProofDisplacements:    fmt.Sprint(w.firstDisplacements),
 		FirstProofHistory:          len(w.firstSeen),

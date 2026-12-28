@@ -51,7 +51,21 @@ type KernelSample struct {
 	Sequence   uint32    `json:"sequence"`
 }
 
+// AdmissionReasons subdivides the shared worker counters on the primary
+// listener. Reasons may overlap. Omitted values are zero.
+type AdmissionReasons struct {
+	Waiting        uint64 `json:"waiting_limit_refusals,string,omitempty"`
+	Headroom       uint64 `json:"follower_headroom_refusals,string,omitempty"`
+	InitialPackets uint64 `json:"first_proof_packet_refusals,string,omitempty"`
+	InitialBytes   uint64 `json:"first_proof_byte_refusals,string,omitempty"`
+	GlobalPackets  uint64 `json:"global_packet_refusals,string,omitempty"`
+	GlobalBytes    uint64 `json:"global_byte_refusals,string,omitempty"`
+	Census         uint64 `json:"census_limit_refusals,string,omitempty"`
+	OpeningShare   uint64 `json:"opening_share_refusals,string,omitempty"`
+}
+
 type Gauges struct {
+	AdmissionReasons `json:"-"`
 	// Per-session decisions, not packet outcomes. The same wait can
 	// be re-evaluated more than once.
 	LaneHolds     uint64        `json:"lane_holds,omitempty"`
@@ -95,17 +109,20 @@ type Gauges struct {
 	RetainedBytes              int    `json:"retained_bytes"`
 }
 type View struct {
-	Generation        string            `json:"generation"`
-	Queue             uint16            `json:"queue"`
-	Direction         string            `json:"direction"`
-	StartedAt         time.Time         `json:"started_at"`
-	StoppedAt         *time.Time        `json:"stopped_at,omitempty"`
-	LastIssueAt       *time.Time        `json:"last_issue_at,omitempty"`
-	Counters          map[string]string `json:"counters"`
-	RecentCounters    map[string]string `json:"recent_counters"`
-	LastAdmissionMask *int              `json:"last_admission_mask,omitempty"`
-	Saturated         bool              `json:"saturated"`
-	Gauges            Gauges            `json:"gauges"`
+	// Older clients strictly validate every gauge. Keep this additive,
+	// admin-only detail outside the existing gauges and counter units.
+	SharedAdmissionLimits *AdmissionReasons `json:"shared_admission_limits,omitempty"`
+	Generation            string            `json:"generation"`
+	Queue                 uint16            `json:"queue"`
+	Direction             string            `json:"direction"`
+	StartedAt             time.Time         `json:"started_at"`
+	StoppedAt             *time.Time        `json:"stopped_at,omitempty"`
+	LastIssueAt           *time.Time        `json:"last_issue_at,omitempty"`
+	Counters              map[string]string `json:"counters"`
+	RecentCounters        map[string]string `json:"recent_counters"`
+	LastAdmissionMask     *int              `json:"last_admission_mask,omitempty"`
+	Saturated             bool              `json:"saturated"`
+	Gauges                Gauges            `json:"gauges"`
 }
 type Snapshot struct {
 	CounterUnits map[string]string `json:"counter_units,omitempty"`
@@ -284,6 +301,9 @@ func (r *Registry) snapshot(now time.Time, admin bool) Snapshot {
 		}
 		if gauge != nil {
 			v.Gauges = gauge()
+			if reasons := v.Gauges.AdmissionReasons; reasons != (AdmissionReasons{}) {
+				v.SharedAdmissionLimits = &reasons
+			}
 		}
 		out.Sessions = append(out.Sessions, v)
 	}

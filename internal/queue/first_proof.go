@@ -50,10 +50,31 @@ func (w *packetWorkers) firstEligibleLocked(p packetJob) bool {
 	w.firstFull++
 	return false
 }
+
+type admissionCause uint8
+
+const (
+	waitingFull admissionCause = 1 << iota
+	followerReserve
+	initialPackets
+	initialBytes
+	globalPackets
+	globalBytes
+	openingShare
+)
+
 func (w *packetWorkers) endpointFullForLocked(p packetJob) bool {
+	return w.endpointLimitLocked(p) != 0
+}
+
+func (w *packetWorkers) endpointLimitLocked(p packetJob) admissionCause {
 	if !w.firstEligibleLocked(p) {
 		key := p.key()
-		return w.endpointFullLocked(key, p.size) && !w.inboundRoomLocked(key, p)
+		cause := w.waitingLimitLocked(key, p.size)
+		if cause != 0 && w.inboundRoomLocked(key, p) {
+			return 0
+		}
+		return cause
 	}
 	count, bytes := 0, 0
 	for _, j := range w.jobs[p.key()] {
@@ -62,7 +83,14 @@ func (w *packetWorkers) endpointFullForLocked(p packetJob) bool {
 			bytes += j.size
 		}
 	}
-	return count >= MaxFirstProofPackets || p.size > MaxFirstProofBytes-bytes
+	var cause admissionCause
+	if count >= MaxFirstProofPackets {
+		cause |= initialPackets
+	}
+	if p.size > MaxFirstProofBytes-bytes {
+		cause |= initialBytes
+	}
+	return cause
 }
 
 // Only the initial-proof subset can borrow from the general headroom. All
