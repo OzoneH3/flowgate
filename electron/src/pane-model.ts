@@ -113,6 +113,7 @@ export class PaneModel {
   private boundSelection = '';
   private socketTarget?: string;
   private context = 0;
+  private selectionContext = 0;
   constructor(unit: DisplayUnit = 'autoByte') {
     this.value = {
       revision: 0,
@@ -127,16 +128,21 @@ export class PaneModel {
   observe(state: ClientState) {
     const g = state.observation.generation;
     const context = state.observation.context ?? 0;
-    if (this.context !== context || (this.value.generation && g !== this.value.generation)) {
-      this.context = context;
+    const selectionContext = state.observation.selectionContext ?? context;
+    const reset = this.selectionContext !== selectionContext || (this.value.generation && g !== this.value.generation);
+    this.selectionContext = selectionContext;
+    if (reset) {
       this.socketTarget = undefined;
       this.value.selection = 'overview';
+    }
+    if (reset || this.context !== context) {
+      this.context = context;
       this.value.row = undefined;
       this.value.chart = chartDefaults();
     }
     this.value.generation = g;
     const a = state.observation.activity;
-    const stamp = JSON.stringify([g, context, state.observation.connected, a?.complete, a?.sequence, a?.collected, state.control.rules?.map((r) => [r.id, r.version]),state.control.networkZones?.revision]);
+    const stamp = JSON.stringify([g, context, selectionContext, state.observation.connected, a?.complete, a?.sequence, a?.collected, state.control.rules?.map((r) => [r.id, r.version]),state.control.networkZones?.revision]);
     const changed = stamp !== this.activityStamp;
     if (changed) {
       this.activityStamp = stamp;

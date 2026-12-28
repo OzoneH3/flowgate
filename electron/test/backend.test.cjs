@@ -622,3 +622,23 @@ test('omit Activity only after negotiation on this control endpoint, reset on fa
   assert.equal(b.view().observation.activity,undefined);
   assert.equal(b.view().control.events[0].id,'request-1');
 });
+test('transport interruption retires data but only the same principal can recover selection',async t=>{
+  let reply;
+  const path=await fixture(t,socket=>reply?socket.end(JSON.stringify(reply)+'\n'):socket.destroy());
+  const b=new Backend(path,undefined,()=>{});
+  t.after(()=>b.stop());
+  async function read(next){
+    reply=next;
+    await b.pollObserver();
+    return b.view().observation;
+  }
+  const first=await read(observerReply(1));
+  const lost=await read(null);
+  assert.notEqual(lost.context,first.context);
+  assert.equal(lost.activity,undefined);
+  assert.equal(lost.lastVerifiedAt,undefined);
+  const resumed=await read(observerReply(2));
+  assert.equal(resumed.selectionContext,first.selectionContext);
+  const other=await read(observerReply(3,{}, {peer_uid:1001}));
+  assert.notEqual(other.selectionContext,first.selectionContext);
+});

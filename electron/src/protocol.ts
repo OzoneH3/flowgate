@@ -458,6 +458,7 @@ export interface ClientState {
   publication?: number;
   observation: {
     context?: number;
+    selectionContext?: number;
     paused?: boolean;
     lastVerifiedAt?: string;
     connected: boolean;

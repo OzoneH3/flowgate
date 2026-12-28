@@ -227,6 +227,10 @@ export class Backend {
   private visible = true;
   private observerContext = 0;
   private observerScope?: string;
+  // A transient transport failure retires the data, not the user's place.
+  // Never reuse a selection key across observation principals or scopes.
+  private selectionScope?: string;
+  private selectionContext = 0;
   private verifiedAt?: string;
   private latestActivity?: { generation: string; sequence: number };
   private observerTimer?: NodeJS.Timeout;
@@ -266,7 +270,7 @@ export class Backend {
       this.observerTimer = undefined;
       this.cancelObserver();
       this.verifiedAt = undefined;
-      this.state.observation = { connected: false, paused: true, context: this.observerContext,
+      this.state.observation = { connected: false, paused: true, context: this.observerContext, selectionContext: this.selectionContext,
         generation: this.state.observation.generation,
         message: 'Updating Activity…' };
       if (this.timers.length) this.emit();
@@ -484,6 +488,10 @@ export class Backend {
       if (c.connected && c.capabilities?.includes('explicit-administrator-v1') &&
           r.capabilities.includes('explicit-administrator-v1') && c.mode !== 'isolated-lab' &&
           c.generation !== r.generation) throw Error('Waiting for matching daemon generation');
+      const principal = JSON.stringify([r.generation, r.peer_uid, r.permissions?.role,
+        r.permissions?.observation_scope, r.permissions?.policy_scope, r.permissions?.can_view_measurements]);
+      if (this.selectionScope && this.selectionScope !== principal) this.selectionContext++;
+      this.selectionScope = principal;
       const scope = JSON.stringify([r.generation, r.peer_uid, r.permissions, r.capabilities]);
       if (this.observerScope !== scope) this.invalidateObservation();
       this.observerScope = scope;
@@ -499,7 +507,7 @@ export class Backend {
             this.verifiedAt && r.peer_uid !== undefined && r.permissions &&
             now >= Date.parse(this.verifiedAt) && now - Date.parse(this.verifiedAt) <= 45000) {
           this.state.observation = {
-            connected: false, generation: r.generation, context: this.observerContext,
+            connected: false, generation: r.generation, context: this.observerContext, selectionContext: this.selectionContext,
             lastVerifiedAt: this.verifiedAt, message: 'Activity too large · last seen ' +
               new Date(this.verifiedAt).toLocaleTimeString() + ' · read-only',
           };
@@ -513,7 +521,7 @@ export class Backend {
       this.verifiedAt = a.collected;
       this.state.observation = {
         connected: true,
-        context: this.observerContext,
+        context: this.observerContext, selectionContext: this.selectionContext,
         message: `Activity · ${r.permissions?.observation_scope || 'user-visible'}${r.activity.complete ? '' : ' · partial'} · read-only`,
         generation: r.generation,
         activity: r.activity,
@@ -525,6 +533,10 @@ export class Backend {
       };
     } catch (e) {
       if (signal.aborted) return;
+      if (!transportFailure(e)) {
+        this.selectionScope = undefined;
+        this.selectionContext++;
+      }
       this.invalidateObservation('Activity unavailable · ' + (e as Error).message);
     } finally {
       if (!signal.aborted) {
@@ -537,7 +549,7 @@ export class Backend {
     if (this.observerScope) this.observerContext++;
     this.observerScope = undefined;
     this.verifiedAt = undefined;
-    this.state.observation = { connected: false, message, context: this.observerContext,
+    this.state.observation = { connected: false, message, context: this.observerContext, selectionContext: this.selectionContext,
       generation: this.state.observation.generation };
   }
   private pendingWait?: AbortController;
@@ -663,12 +675,14 @@ export class Backend {
       // Do not disable an independently authorized UDP monitor in that case.
       const visibility = (reply: Reply) => JSON.stringify([reply.generation, reply.peer_uid,
         reply.permissions?.role, reply.permissions?.observation_scope, reply.permissions?.policy_scope,
-        reply.permissions?.can_view_measurements, reply.capabilities]);
+        reply.permissions?.can_view_measurements]);
       if ((this.state.observation.connected && r.capabilities.includes('explicit-administrator-v1') &&
            r.mode !== 'isolated-lab' && this.state.observation.capabilities?.includes('explicit-administrator-v1') &&
            this.state.observation.generation !== r.generation) ||
           (this.reply && visibility(this.reply) !== visibility(r))) {
         this.cancelObserver();
+        this.selectionContext++;
+        this.selectionScope = undefined;
         this.invalidateObservation();
       }
       if (stamp !== this.policyStamp) {

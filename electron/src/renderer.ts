@@ -3869,7 +3869,8 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
       if (old.activity && !current.activity)
         recoveryScroll = $('tree').parentElement!.scrollTop;
     }
-    if (changed) {
+    if (changed) lastSeen = undefined;
+    if (old.selectionContext !== current.selectionContext || old.generation !== current.generation) {
       selected = 'overview';
       selectedSocket = undefined;
       selectionPending = '';
@@ -3931,7 +3932,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
     if(udpPanel)udpPanel.count();
     else setLiveText($('pendingCount'), String(state.control.events.filter(awaiting).length));
     const o = state.observation;
-    const stamp = JSON.stringify([o.context, o.generation, o.activity?.sequence,
+    const stamp = JSON.stringify([o.context, o.selectionContext, o.generation, o.activity?.sequence,
       o.activity?.complete, o.activity ? undefined : o.message, o.lastVerifiedAt]);
     if (stamp !== sequence) {
       sequence = stamp;
