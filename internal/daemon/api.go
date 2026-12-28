@@ -28,10 +28,23 @@ import (
 )
 
 const DaemonProfileCapability = "daemon-profile-v1"
+const ListOmitActivityCapability = "list-omit-activity-v1"
 
 var apiProfileContext = pprof.WithLabels(context.Background(), pprof.Labels("flowgate_work", "api"))
 
+// offerActivityOmission runs last on the authorized list path. Existing
+// Electron readers accept at most 64 capabilities. Fall back to the full
+// reply if there is no space to negotiate this optional projection.
+func (r *Response) offerActivityOmission() bool {
+	if r.ReadOnly || (r.Mode != "daemon-monitor" && r.Mode != "host-enforcement") || len(r.Capabilities) >= 64 {
+		return false
+	}
+	r.Capabilities = append(r.Capabilities, ListOmitActivityCapability)
+	return true
+}
+
 type Request struct {
+	OmitActivity          bool                   `json:"omit_activity,omitempty"`
 	TemporaryUDP          *temporaryudp.Request  `json:"temporary_udp,omitempty"`
 	AfterSnapshot         string                 `json:"after_snapshot,omitempty"`
 	MutationID            string                 `json:"mutation_id,omitempty"`
@@ -598,12 +611,6 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							} else {
 								v := e.Evaluation.Status()
 								var err error
-								zones := e.CurrentZones()
-								r.NetworkZones = &zones
-								r.Capabilities = append(r.Capabilities, NetworkZoneCapability)
-								if zones.Model == identity.AutomaticZoneModel {
-									r.Capabilities = append(r.Capabilities, AutomaticNetworkZoneCapability, ZoneMigrationCapability)
-								}
 								switch q.Operation {
 								case "evaluation-readiness":
 									v = e.Evaluation.Readiness()
@@ -662,12 +669,6 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							} else {
 								var s udpaccount.Status
 								var err error
-								zones := e.CurrentZones()
-								r.NetworkZones = &zones
-								r.Capabilities = append(r.Capabilities, NetworkZoneCapability)
-								if zones.Model == identity.AutomaticZoneModel {
-									r.Capabilities = append(r.Capabilities, AutomaticNetworkZoneCapability, ZoneMigrationCapability)
-								}
 								switch q.Operation {
 								case "traffic-start":
 									s, err = e.Traffic.Start(q.CollectorGeneration)
@@ -885,8 +886,11 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									r.Capabilities = append(r.Capabilities, PendingWakeCapability)
 								}
 								if e.Activity != nil {
-									snapshot := e.listActivity(published, e.Activity(), cachedList.Zones, cred.Uid, admin)
-									r.Activity = &snapshot
+									canOmit := r.offerActivityOmission()
+									if !canOmit || !q.OmitActivity {
+										snapshot := e.listActivity(published, e.Activity(), cachedList.Zones, cred.Uid, admin)
+										r.Activity = &snapshot
+									}
 								}
 								if e.Mode != "host-monitor" {
 									r.Events = cachedList.Events
