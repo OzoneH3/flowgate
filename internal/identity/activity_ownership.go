@@ -79,17 +79,16 @@ func activityDisplayApplication(row ActivityRow, processes map[string]ActivityPr
 	if len(row.Owners) == 0 || (row.Ownership != "Visible descriptor holder" && row.Ownership != "Shared socket") {
 		return nil
 	}
-	var first *ActivityProcess
-	for _, id := range row.Owners {
+	var first ActivityProcess
+	for i, id := range row.Owners {
 		p, ok := processes[id]
 		if !ok || !LiveRuleable(p.Application) {
 			return nil
 		}
-		if first != nil && (p.UID != first.UID || p.Application.Key != first.Application.Key || p.Application.Revision != first.Application.Revision) {
+		if i != 0 && (p.UID != first.UID || p.Application.Key != first.Application.Key || p.Application.Revision != first.Application.Revision) {
 			return nil
 		}
-		copy := p
-		first = &copy
+		first = p
 	}
 	a := first.Application
 	return &a

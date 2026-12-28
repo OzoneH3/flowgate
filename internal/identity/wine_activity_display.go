@@ -84,12 +84,21 @@ func (m *WineObservers) retainWineActivityAnnotations(s *ActivitySnapshot, now t
 	next := make(map[string]retainedWineActivity)
 	for i := range s.Rows {
 		row := &s.Rows[i]
+		// There is nothing to retain or restore without either a fresh
+		// annotation or a prior entry for this exact socket.
+		a := row.RuntimeApplication
+		if a == nil && len(d.rows) == 0 {
+			continue
+		}
 		key := wineActivityDisplaySocketKey(*row)
+		old, ok := d.rows[key]
+		if a == nil && !ok {
+			continue
+		}
 		holders := wineActivityDisplayHolders(*row, s.Processes)
 		if key == "" || len(holders) == 0 {
 			continue
 		}
-		a := row.RuntimeApplication
 		if a != nil {
 			if !s.Complete || a.DisplaySource != "" || a.Application.Kind != "wine" || a.Application.Key == "" || a.Application.Revision == "" || a.Application.Prefix == "" || a.UID != row.Socket.UID || a.Evidence.SocketCookie != row.Socket.Cookie {
 				continue
@@ -99,8 +108,7 @@ func (m *WineObservers) retainWineActivityAnnotations(s *ActivitySnapshot, now t
 			}
 			continue
 		}
-		old, ok := d.rows[key]
-		if !ok || !retainedWineHoldersMatch(old.holders, holders, s.Complete) || now.Before(old.verified) || now.Sub(old.verified) >= wineActivityDisplayTTL {
+		if !retainedWineHoldersMatch(old.holders, holders, s.Complete) || now.Before(old.verified) || now.Sub(old.verified) >= wineActivityDisplayTTL {
 			continue
 		}
 		copy := copyActivityRuntime(old.runtime)

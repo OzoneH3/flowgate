@@ -210,3 +210,28 @@ func TestWineActivityDisplayIncompleteSubset(t *testing.T) {
 		})
 	}
 }
+
+func TestWineDisplaySparseRetention(t *testing.T) {
+	var m WineObservers
+	now := time.Now()
+	s := displayFixture()
+	for i := 1; i < len(s.Rows); i++ {
+		s.Rows[i].RuntimeApplication = nil
+	}
+	m.retainWineActivityAnnotations(&s, now)
+	if len(m.activityDisplay.rows) != 1 {
+		t.Fatal("missing fresh annotation")
+	}
+	s.Rows[0].RuntimeApplication = nil
+	m.retainWineActivityAnnotations(&s, now.Add(time.Second))
+	for i, r := range s.Rows {
+		if (r.RuntimeApplication != nil) != (i == 0) {
+			t.Fatalf("row %d retention", i)
+		}
+	}
+	s.Rows = s.Rows[1:]
+	m.retainWineActivityAnnotations(&s, now.Add(2*time.Second))
+	if len(m.activityDisplay.rows) != 0 {
+		t.Fatal("retained closed socket")
+	}
+}
