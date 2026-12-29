@@ -9,7 +9,9 @@ import (
 
 // replaceRulesLocked is the publication point, including Remember and bulk
 // deletion. Run only after successful validation and any durable transaction.
-// Callers still invalidate the queue epoch and acceleration under the same lock.
+// Builders must leave the published rules immutable. Compare with the untouched
+// prior slice, including superseded and disabled entries. Callers invalidate
+// the queue epoch and acceleration under the same lock.
 func (e *Engine) replaceRulesLocked(next []policy.Rule) {
 	before := e.rules
 	e.rules = next
@@ -61,22 +63,7 @@ func (e *Engine) sessionCurrentLocked(l *processLease) bool {
 // complete rule, including version. A false positive only retires a permission.
 // The actual winner, conflicts, process and socket are still checked on use.
 func (s *sessionBinding) unchangedPolicy(before, next []policy.Rule) bool {
-	// A non-shared update to the original user's program scope can mask a
-	// shared rule for root. Include that user's other settings for this key.
-	var shared map[string]bool
-	if s.view.UID == 0 {
-		for _, rules := range [][]policy.Rule{before, next} {
-			for i := range rules {
-				r := &rules[i]
-				if r.RootApplication == s.view.Application {
-					if shared == nil {
-						shared = make(map[string]bool)
-					}
-					shared[r.Filter.Application] = true
-				}
-			}
-		}
-	}
+	shared := s.rootSources(before, next)
 	advance := func(rules []policy.Rule) []policy.Rule {
 		for len(rules) != 0 && !s.policyCandidate(&rules[0], shared) {
 			rules = rules[1:]
@@ -119,4 +106,24 @@ func (s *sessionBinding) policyCandidate(r *policy.Rule, shared map[string]bool)
 	// eligible. Process rules also require the applicable application key.
 	return r.NetworkEndpoint || x.AllPrograms || r.Preset != nil ||
 		x.Application == s.view.Application || shared[x.Application]
+}
+
+func (s *sessionBinding) rootSources(sets ...[]policy.Rule) map[string]bool {
+	// A non-shared update to the original user's program scope can mask a
+	// shared rule for root. Include that user's other settings for this key.
+	var shared map[string]bool
+	if s.view.UID == 0 {
+		for _, rules := range sets {
+			for i := range rules {
+				r := &rules[i]
+				if r.RootApplication == s.view.Application {
+					if shared == nil {
+						shared = make(map[string]bool)
+					}
+					shared[r.Filter.Application] = true
+				}
+			}
+		}
+	}
+	return shared
 }

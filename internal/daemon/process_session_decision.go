@@ -98,6 +98,19 @@ func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPrev
 			l.Until = sooner(l.Until, rule.Expires)
 		}
 	}
+	// A restriction on a different server may be absent from this request's
+	// matches. Its natural expiry, like deletion, must not expand the scope
+	// reviewed here. Cap the review, live permission and all derived verdicts.
+	shared := l.session.rootSources(e.rules)
+	for i := range e.rules {
+		r := &e.rules[i]
+		if !r.Disabled && now.Before(r.Expires) && l.session.policyCandidate(r, shared) {
+			l.Until = sooner(l.Until, r.Expires)
+		}
+	}
+	if !l.Until.IsZero() {
+		l.session.view.Description += " Policy expiry limits this permission to " + l.Until.UTC().Format(time.RFC3339Nano) + "."
+	}
 	until := sooner(sooner(now.Add(30*time.Second), v.Deadline), l.Until)
 	if !l.session.pending(v, e.Now()) || !e.Now().Before(until) {
 		pin.Close()

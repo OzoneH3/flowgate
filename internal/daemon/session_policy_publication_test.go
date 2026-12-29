@@ -184,3 +184,63 @@ func TestProcessSessionReplyAcrossIncomingBlock(t *testing.T) {
 		t.Fatal("fresh send did not re-establish reply proof", v.State, v.Rule)
 	}
 }
+
+func TestProcessSessionExistingRestrictionExpires(t *testing.T) {
+	for _, scope := range []string{"current", "any"} {
+		t.Run(scope, func(t *testing.T) {
+			x := newSessionCase(t)
+			now := time.Now()
+			x.Now = func() time.Time { return now }
+			first, target := x.flow(1), x.flow(2)
+			target.Remote = netip.MustParseAddrPort("10.0.0.7:3128")
+			block := x.rule("block")
+			block.Filter.RemoteAddress = "10.0.0.7"
+			block.Expires = now.Add(8 * time.Second)
+			other := otherSessionRule(x, "block")
+			other.Expires = now.Add(time.Second)
+			disabled := block
+			disabled.ID, disabled.Disabled, disabled.Expires = "off", true, other.Expires
+			later := block
+			later.ID, later.Expires, later.Filter.RemoteAddress = "later", block.Expires.Add(time.Second), "10.0.0.9"
+			x.rules = []policy.Rule{later, block, other, disabled}
+			v := x.Observe(first, "udp")
+			q := x.preview(t, v, "allow", scope, "any")
+			l := x.confirm(t, q)
+			pin := x.sessions[l.ID].session.pin
+			until := x.sessions[l.ID].Until
+			if scope == "any" && !until.Equal(block.Expires) || scope == "current" && !until.IsZero() {
+				t.Fatal("wrong policy horizon", until)
+			}
+			now = other.Expires
+			if x.Observe(first, "udp").Rule != sessionPrefix+l.ID || x.Observe(target, "udp").Rule != block.ID {
+				t.Fatal("unrelated deadline or precedence")
+			}
+			now = block.Expires
+			if got := x.Observe(target, "udp"); got.State != "awaiting-decision" {
+				t.Fatal("restriction expiry expanded a permission", got.Rule)
+			}
+			if scope == "any" {
+				if pin.Alive() || len(x.sessions) != 0 || x.Observe(first, "udp").State != "awaiting-decision" {
+					t.Fatal("overlap still active")
+				}
+			} else if !pin.Alive() || x.Observe(first, "udp").Rule != sessionPrefix+l.ID {
+				t.Fatal("unrelated address retired narrow scope")
+			}
+		})
+	}
+}
+
+func TestProcessSessionPreviewExpiresWithRestriction(t *testing.T) {
+	x := newSessionCase(t)
+	now := time.Now()
+	x.Now = func() time.Time { return now }
+	block := x.rule("block")
+	block.Filter.RemotePort = 9988
+	block.Expires = now.Add(7 * time.Second)
+	x.rules = []policy.Rule{block}
+	q := x.preview(t, x.Observe(x.flow(1), "udp"), "allow", "any", "any")
+	now = block.Expires
+	if _, _, err := x.confirmSession(q, x.p.UID, x.administrator(x.p.UID)); err == nil || len(x.sessions) != 0 {
+		t.Fatal("review crossed restriction expiry")
+	}
+}
