@@ -69,3 +69,12 @@ and a fresh prompt on a new socket before the receiver gets its positive control
 The final decision must have user credit. The log can lag behind delivery.
 The script waits up to three seconds for a final record on this exact test flow.
 Use a fresh guest on repetition to avoid matching earlier audits.
+
+## Arrival between review and grouped confirmation
+
+Run `python3 -Bu late.py` in the same disposable guest setting as the backlog
+test, with unused destination ports 46920 and 46921 and an empty pending list.
+After reviewing eight held requests, the client adds a ninth equivalent socket
+and a tenth on another port. The old review must cover exactly eight members.
+Verify that both additions require individual decisions and that a fresh
+eleventh socket also prompts. Keep the receiver live for the final drain.
