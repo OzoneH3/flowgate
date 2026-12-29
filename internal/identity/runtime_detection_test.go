@@ -53,16 +53,31 @@ func TestSessionProcessUnresolvedBroker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "wineserver")
-	if err := os.WriteFile(path, data, 0700); err != nil {
+	start := func(name string) *exec.Cmd {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command(path)
+		child.Env = []string{}
+		readyCat(t, child)
+		return child
+	}
+	control := start("native-control")
+	native, err := Inspect(control.Process.Pid)
+	if err != nil || native.Application.Kind != "native" || native.Application.Key == "" {
+		t.Fatal("native identity control", native.Application, err)
+	}
+	pin, err := PinSessionProcess("test", native)
+	if err != nil {
 		t.Fatal(err)
 	}
-	child := exec.Command(path)
-	child.Env = []string{}
-	readyCat(t, child)
+	pin.Close()
+
+	child := start("wineserver")
 	for _, deleted := range []bool{false, true} {
 		if deleted {
-			if err := os.Remove(path); err != nil {
+			if err := os.Remove(child.Path); err != nil {
 				t.Fatal(err)
 			}
 		}
