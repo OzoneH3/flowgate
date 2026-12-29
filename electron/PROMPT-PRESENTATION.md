@@ -81,6 +81,17 @@ does not grant access.
 
 ## Checking the compact layout
 
+For both keyboard focus checks, run the launcher from the repository root
+with a prebuilt Electron copy and its dependencies under `.workspace`.
+It creates a separate D-Bus session and a disposable virtual KWin desktop
+for each check. Only those test desktops start without a screen locker.
+The tests still require real window activation and verify that an automatic
+popup leaves focus on the previous window.
+
+```sh
+electron/test/run-popup-focus.sh .workspace/private-build/electron
+```
+
 From an isolated Electron build on a private KWin Wayland desktop, run the
 following commands in the Electron directory. The native tests use synthetic
 requests on private Unix sockets.
