@@ -341,6 +341,7 @@ export class Backend {
         events: events.map((e) => ({
           ...e,
           reviewRevision: this.reviewRevisions.get(e.id),
+          sessionRevision: e.process_session ? this.sessionRevision : undefined,
           remainingMs: Math.max(0, Date.parse(e.deadline) - serverNow),
           attempt: this.attempts.get(e.id),
           reviewFailure: this.reviewFailures.get(e.id)?.failure,
@@ -901,6 +902,7 @@ export class Backend {
     }
   }
   private reviewNumber = 0;
+  private sessionRevision = 0;
   private reviewAuthority = '';
   private reviewGroups = new Map<string, { key: string; revision: number }>();
   private reviewRevisions = new Map<string, number>();
@@ -932,6 +934,7 @@ export class Backend {
         impact, r.capabilities.includes(REMEMBER_FIELDS_CAPABILITY), r.capabilities.includes(REMEMBER_ZONE_CAPABILITY),
         r.rules?.map(rule => [rule.id, rule.version, rule.disabled]).sort()]);
       if (authority !== this.reviewAuthority) this.reviewGroups.clear();
+      if (authority !== this.reviewAuthority || !r.process_session_capability) this.sessionRevision++;
       this.reviewAuthority = authority;
       for (const [id, group] of groups) {
         const key = JSON.stringify(group.inputs.sort());
@@ -1540,6 +1543,8 @@ export class Backend {
       // Only a new inventory can establish that a process is still running.
       this.mutationEpoch++;
       this.state.control.processSessions = undefined;
+      this.sessionPreviews.clear();
+      this.sessionRevision++;
       this.reconcileAfter = this.listIssued;
       if (reply) this.settle(generation, reply.settled ?? [], reply.server_time, reply.snapshot_revision);
       this.emit();
@@ -1585,7 +1590,8 @@ export class Backend {
         settled.some(x => x.state !== state || x.rule !== 'session:' + session.id)) return unknown();
     return finish({
       phase: 'acknowledged', session, settled: settled.length,
-      message: d.action === 'allow' ? 'Allowed until this process exits' : 'Blocked until this process exits',
+      message: (d.action === 'allow' ? 'Allowed' : 'Blocked') + ' until this process exits · ' +
+        settled.length + ' settled. Check Pending for other requests.',
     }, r);
   }
   async revokeProcessSession(raw: ProcessSessionRevocation): Promise<ProcessSessionSubmission> {
@@ -1599,8 +1605,8 @@ export class Backend {
     let ack: Reply | undefined;
     try {
       const r = await call(this.controller, { operation: 'process-session-revoke', ...d });
-      if (r.error && !r.revoked_session_id && r.error_code !== 'snapshot_unavailable')
-        return { phase: 'rejected', message: r.error };
+      // A failure can follow retirement. The next list establishes which
+      // permissions remain active, without claiming who removed them.
       if (r.error || r.error_code || r.generation !== d.generation || r.revoked_session_id !== d.id) return unknown;
       ack = r;
       return { phase: 'acknowledged', message: 'Process permission ended' };
@@ -1679,7 +1685,7 @@ export class Backend {
     }, reply);
   }
   /** Keeps a submission outcome for review (newest first, bounded). */
-  noteResult(generation: string, eventId: string, outcome: Pick<PermissionResult, 'severity' | 'text' | 'detail'>) {
+  noteResult(generation: string, eventId: string, outcome: Pick<PermissionResult, 'severity' | 'text' | 'detail'> & { application?: string }) {
     const e = this.reply?.events.find((x) => x.id === eventId) ?? this.reviewFailures.get(eventId)?.event;
     pushResult(this.results, {
       id: String(++this.resultSeq),

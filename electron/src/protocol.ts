@@ -458,6 +458,7 @@ export interface Attempt {
 export interface ViewEvent extends RequestEvent {
   // Local invalidation marker only. A popup never needs the other requests.
   reviewRevision?: number;
+  sessionRevision?: number;
   reviewFailure?: import('./decision-remember').DecisionReviewFailure;
   remainingMs: number;
   attempt?: Attempt;

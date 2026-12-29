@@ -113,7 +113,8 @@ test('main process rejects non-main management calls prior to dispatch and prese
     backend: {
       processSessionPreview: d => writes.push(d),
       processSession: async d => { writes.push(d); return { phase: 'unknown', message: 'Unknown' }; },
-      revokeProcessSession: d => writes.push(d),
+      view: () => ({ control: { processSessions: [{ id: 'selected', event_id: 'source', application_name: 'Viewer', pid: 88 }] } }),
+      revokeProcessSession: async d => { writes.push(d); return { phase: 'unknown', message: 'Unconfirmed' }; },
       blockGroupOnce: async choice => {
         writes.push(choice);
         return { phase: 'unknown', message: 'Block once outcome unknown' };
@@ -183,7 +184,10 @@ test('main process rejects non-main management calls prior to dispatch and prese
   const end = handlers.get('process-session:revoke');
   assert.throws(() => end(card, choice), /Unexpected IPC origin/);
   assert.throws(() => end(pane, choice), /Unexpected IPC origin/);
-  end(main, choice);
+  await end(main, choice);
+  assert.equal(backendResults.at(-1)[1], 'source');
+  assert.equal(backendResults.at(-1)[2].application, 'Viewer');
+  assert.match(backendResults.at(-1)[2].detail, /Viewer.*88.*Unconfirmed/);
   assert.equal(writes.at(-1), choice);
   for (const op of ['process-session:preview', 'process-session:confirm']) {
     const handler = handlers.get(op);

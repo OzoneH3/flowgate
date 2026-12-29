@@ -1441,7 +1441,14 @@ app.whenReady().then(async () => {
   });
   ipcMain.handle('process-session:revoke', (e, value) => {
     trusted(e);
-    return backend.revokeProcessSession(validateProcessSessionRevocation(value));
+    const d = validateProcessSessionRevocation(value);
+    const session = backend.view().control.processSessions?.find(s => s.id === d.id);
+    return trackResult(d.generation, session?.event_id || d.id, backend.revokeProcessSession(d), r => ({
+      severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
+      ...(session && { application: session.application_name }),
+      text: r.message,
+      detail: session ? session.application_name + ' · PID ' + session.pid + ' · ' + r.message : r.message,
+    }));
   });
   ipcMain.handle('block-group-once', (e, value) => {
     trusted(e, 'prompt');
