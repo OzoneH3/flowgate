@@ -110,8 +110,15 @@ export async function verify({ app, requestWindow, request, decisions, generatio
     assert(await all.evaluate(b => b === document.activeElement));
     await all.press('Escape');
     await menu.waitFor({ state: 'hidden' });
+    assert(await block.evaluate(b => b === document.activeElement));
     assert.equal(await requestWindow(hex(1)), p);
     assert.deepEqual(await dimensions(p), initial);
+    for (const event of ['resize', 'blur']) {
+      await trigger.click();
+      await menu.waitFor();
+      await p.evaluate(name => window.dispatchEvent(new Event(name)), event);
+      await menu.waitFor({ state: 'hidden' });
+    }
     // Same visible count and request, but the daemon has replaced one member.
     // A held click cannot confirm that newer snapshot or a single decision.
     await trigger.click();
@@ -130,6 +137,8 @@ export async function verify({ app, requestWindow, request, decisions, generatio
     show([2, 3, 4, 5, 6, 7, 9]);
     await main.locator('#requestRows tr[data-id="' + hex(2) + '"]').click();
     await ready(main, '#block', once(7));
+    for (const selector of ['.blockSplit', '#blockChoices', '#blockOptions', '#blockOne', '#blockMatching'])
+      assert.equal(await main.locator(selector).count(), 1, 'one Pending ' + selector + ' after replacement');
     await sleep(600);
     await main.locator('#blockChoices').press('Enter');
     await capture(main, 'split-pending');
@@ -146,6 +155,10 @@ export async function verify({ app, requestWindow, request, decisions, generatio
     await all.click();
     for (let i = 0; i < 80 && !calls.length; ++i) await sleep(15);
     assert.deepEqual(calls.map(x => x.query), [reviewed]);
+    // Keep the old list published and withhold the response. A locked card
+    // cannot offer a second decision against this snapshot.
+    assert(await trigger.isHidden());
+    assert(await block.isDisabled());
     publish([unrelated]);
     calls[0].finish({ blocked: 6, skipped: 0, members: reviewed.event_ids.map(id => ({ id, status: 'blocked' })) });
     await requestWindow(unrelated.id);

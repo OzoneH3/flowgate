@@ -2635,6 +2635,8 @@ function syncCardLock(e: ViewEvent | undefined) {
   if (review) review.hidden = !canReviewRetained(e);
   clearTimeout(deadlineTimer);
   const lock = cardLock(e);
+  // A settled card can stay visible while the user is holding a key. Retire
+  // its menu here too, since that path does not refresh decision controls.
   if (lock) split?.update();
   const container = $('requestDetails');
   container.toggleAttribute('data-inactive', !!lock);
@@ -3011,7 +3013,7 @@ function renderRequests() {
             if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
             return;
           }
-          if (option && !split?.accept(current.choice)) return;
+          if (option && (durationChoice !== 'once' || !split?.accept(current.choice))) return;
           if (durationChoice === 'session') void submitSession(e.id, action);
           else if (current.choice && option !== 'single') void submitGroup(e.id, down?.choice ?? current.choice);
           else activate();
@@ -4192,7 +4194,7 @@ function updateDecisions() {
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
   syncCardLock(e);
-  split?.update(displayedGroup?.choice);
+  if (!$('requestDetails').hasAttribute('data-inactive')) split?.update(displayedGroup?.choice);
   measurePrompt();
 }
 let guiBuild: GuiBuild | undefined;
