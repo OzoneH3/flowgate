@@ -1,4 +1,5 @@
 import { groupKey, requestGroups, promptCandidates, MIN_PROMPT_TIME_MS } from './automatic-prompts';
+import { reviewedBlockGroup } from './block-group';
 import { iconKey } from './icons';
 import { counterpart, LOCAL_PAIR_CAPABILITY } from './local-pair';
 import { DECISION_IMPACT_CAPABILITY, REMEMBER_FIELDS_CAPABILITY, REMEMBER_ZONE_CAPABILITY } from './decision-remember';
@@ -35,11 +36,12 @@ export function promptQueue(state: ClientState, ref: RequestRef) {
 }
 
 // This frame is constructed in the main process. A permission document receives
-// only its bound request, the mutually correlated local peer and queue totals.
+// only its bound request, the local peer, signed Block once IDs and queue totals.
 export function promptState(state: ClientState, ref: RequestRef): ClientState {
   const c = state.control;
   const bound = Boolean(ref.id && ref.generation && c.generation === ref.generation);
   const own = bound ? c.events.find((e) => e.id === ref.id) : undefined;
+  const blockGroup = own ? reviewedBlockGroup(c, own) : undefined;
   const peer = own && counterpart(own, c.events);
   const launch = verifiedLaunch(own?.attribution.provenance);
   const game =
@@ -54,6 +56,7 @@ export function promptState(state: ClientState, ref: RequestRef): ClientState {
     publication: state.publication,
     prompt: {
       ...promptQueue(state, ref),
+      ...(blockGroup ? { blockGroup } : {}),
       zoneRevision: own ? c.networkZones?.revision : undefined,
       gameApplication: game?.key ? game : undefined,
     },

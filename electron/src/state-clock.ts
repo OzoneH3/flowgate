@@ -24,7 +24,17 @@ export function advanceClock(
   const now = clock.serverNow;
   return {
     ...state,
-    ...(state.prompt && clock.queue ? { prompt: { ...state.prompt, ...clock.queue } } : {}),
+    ...(state.prompt && (clock.queue || state.prompt.blockGroup) ? {
+      prompt: {
+        ...state.prompt, ...clock.queue,
+        ...(state.prompt.blockGroup ? {
+          blockGroup: {
+            ...state.prompt.blockGroup,
+            remainingMs: Math.max(0, state.prompt.blockGroup.remainingMs - (now - (state.control.serverNow ?? now))),
+          },
+        } : {}),
+      },
+    } : {}),
     publication: clock.publication ?? state.publication,
     control: {
       ...state.control,

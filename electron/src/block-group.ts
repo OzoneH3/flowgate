@@ -63,6 +63,16 @@ export function blockGroup(c: ClientState['control'], e: ViewEvent): BlockGroupC
   return { generation: c.generation, id: e.id, block_group: e.block_group, ids };
 }
 
+// A card sees no sibling requests. Bind the exact set and its earliest
+// deadline in the same frame as the representative, without leaking peers.
+export function reviewedBlockGroup(c: ClientState['control'], e: ViewEvent) {
+  const choice = blockGroup(c, e);
+  if (!choice) return;
+  const remainingMs = Math.min(...c.events.filter(x => x.block_group === choice.block_group)
+    .map(x => x.remainingMs));
+  return { ...choice, remainingMs };
+}
+
 // Revalidate the renderer input independently, even on a trusted IPC channel.
 export function validateBlockGroupChoice(raw: unknown): BlockGroupChoice {
   const d = raw as Partial<BlockGroupChoice>;

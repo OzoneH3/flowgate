@@ -41,6 +41,7 @@ await build({
     'src/fast-path.ts',
     'src/status-slot.ts',
     'src/automatic-prompts.ts',
+    'src/block-group.ts',
     'src/prompt-state.ts',
     'src/decision-remember.ts',
     'src/remember-preview.ts',

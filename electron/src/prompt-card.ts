@@ -338,7 +338,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
 
   const effects = section(details, 'Decision effects', 'effects', true);
   if (e.permission) row(effects.list, 'Permission', e.permission);
-  if (e.scope_previews.once) row(effects.list, 'Once', e.scope_previews.once);
+  if (e.scope_previews.once) row(effects.list, 'Once', e.scope_previews.once, 'onceScope');
   const scopeSection = section(details, 'Rule scope', 'rule', true);
   const rule = scopeSection.list;
   const lines = reported ? [] : targetLines(e.attribution.permission_target);

@@ -13,6 +13,7 @@ import { setupObservedUsage, showObservedUsage, updateObservedUsage } from './ob
 import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
+import { reviewedBlockGroup, type BlockGroupChoice } from './block-group';
 import { ActivityDisplay } from './activity-display';
 import { rowStructure } from './row-structure';
 import { acceptsPublication, restoreActivity, type ActivityFrame } from './publication';
@@ -2508,6 +2509,31 @@ let frameAt = 0;
 const decisionNow = () => state.control.serverNow === undefined ? Date.now()
   : state.control.serverNow + Math.max(0, performance.now() - frameAt);
 let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+// Never infer a decision from the visible list, an application name or a count.
+// Standalone cards have a filtered frame prepared by main. Pending has the full list.
+function onceGroup(e: ViewEvent | undefined, now: number) {
+  if (!e || !actionable(e, 'once') ||
+      (promptID ? !popupTemporaryOnce : chosenScope !== 'once' || forAWhileOn)) return;
+  const offer = promptID ? state.prompt?.blockGroup : reviewedBlockGroup(state.control, e);
+  if (!offer || offer.id !== e.id || offer.block_group !== e.block_group ||
+      offer.generation !== state.control.generation || offer.ids.length !== e.block_group_count) return;
+  const { remainingMs, ...choice } = offer;
+  const deadline = (state.control.serverNow ?? now) + remainingMs;
+  if (deadline > now && !choice.ids.some(id => localSubmitted.has(choice.generation + ':' + id)))
+    return { choice, deadline };
+}
+let displayedGroup: ReturnType<typeof onceGroup>;
+function sameChoice(a?: BlockGroupChoice, b?: BlockGroupChoice) {
+  if (!a || !b) return a === b;
+  return a.generation === b.generation && a.id === b.id && a.block_group === b.block_group &&
+    a.ids.length === b.ids.length && a.ids.every(id => b.ids.includes(id));
+}
+function onceGroupDetail(e: ViewEvent, count: number, similar: number) {
+  const f = e.flow;
+  const [source, target] = f.direction === 'outgoing' ? [f.local, f.remote] : [f.remote, f.local];
+  const size = similar > count ? count + ' of ' + similar : count;
+  return `Block ${size} once · PID ${e.attribution.owners[0].pid} · ${f.direction} ${f.protocol.toUpperCase()} · ${source.slice(0, source.lastIndexOf(':'))} → ${target}. Source ports may differ. Allow once covers only this request. No rule is saved.`;
+}
 function cardLock(e: ViewEvent | undefined) {
   const c = state.control;
   const submitted = !!e && localSubmitted.has(c.generation + ':' + e.id);
@@ -2609,7 +2635,7 @@ function syncCardLock(e: ViewEvent | undefined) {
     const end = validReviews(now)
       ? Math.min(...Object.values(decisionReviews).map(p => Date.parse(p.expires_at)), Date.parse(e.deadline))
       : Date.parse(e.deadline);
-    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil(end - now)));
+    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil(Math.min(end, displayedGroup && displayedGroup.deadline > now ? displayedGroup.deadline : Infinity) - now)));
     return;
   }
   // The popup duration lives outside the dock. Leave navigation, Details,
@@ -2750,29 +2776,30 @@ function renderRequests() {
     if (signature !== eventSignature) {
       eventSignature = signature;
       const body = $('requestRows');
-      body.replaceChildren();
-      for (const g of groups) {
-        const e = g.representative,
-          tr = element('tr');
+      const old = new Map(Array.from(body.querySelectorAll('tr'), row => [row.dataset.group, row]));
+      const focused = document.activeElement;
+      for (const [index, g] of groups.entries()) {
+        const e = g.representative;
+        const tr = old.get(g.key) ?? element('tr');
+        old.delete(g.key);
         tr.dataset.id = e.id;
         tr.dataset.group = g.key;
         tr.tabIndex = 0;
         tr.setAttribute('aria-selected', String(selectedGroup === g.key));
-        for (const v of [
+        const cells = [
           eventName(e),
           e.flow.direction,
           e.flow.protocol,
           e.flow.remote,
           String(g.count),
           e.attempt ? e.attempt.phase : 'awaiting decision',
-        ])
-          tr.append(element('td', v));
-        tr.title =
-          g.count > 1
-            ? 'Once answers the oldest request. Other matches are checked again.'
-            : '';
+        ];
+        cells.forEach((value, i) => setCardText(tr.cells[i] || tr.insertCell(), value));
+        tr.title = g.count > 1
+          ? 'Similar requests may have different destinations. Only a numbered Block once covers several requests.'
+          : '';
         const select = () => {
-          // Always the group's current representative; a decision never fans out.
+          // Selection opens the representative. Only an explicit signed choice can block a set.
           udpPanel?.ordinary();
           const current = requestGroups(state.control.events).find((x) => x.key === g.key);
           selectRequest(current?.representative.id ?? e.id);
@@ -2785,8 +2812,11 @@ function renderRequests() {
             select();
           }
         };
-        body.append(tr);
+        if (body.children[index] !== tr) body.insertBefore(tr, body.children[index] ?? null);
       }
+      for (const row of old.values()) row.remove();
+      if (focused instanceof HTMLElement && body.contains(focused) && document.activeElement !== focused)
+        focused.focus({ preventScroll: true });
     }
   }
   const e = currentEvent();
@@ -2918,20 +2948,38 @@ function renderRequests() {
     if (promptID) actions.addEventListener('click', guard, true);
     for (const action of ['allow', 'block'] as const) {
       const button = $<HTMLButtonElement>(action);
-      let press: { token?: string } | undefined;
-      const arm = () => { press = { token: decisionReviews[action]?.token }; };
-      button.onpointercancel = () => { press = undefined; };
-      button.onpointerdown = arm;
-      button.onkeydown = event => {
-        if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) arm();
+      const bind = (control: HTMLButtonElement, temporary: boolean, activate: () => void) => {
+        const groupButton = action === 'block' && temporary === !!promptID;
+        const snapshot = () => ({
+          disabled: control.disabled,
+          review: temporary ? undefined : decisionReviews[action]?.token,
+          choice: groupButton ? displayedGroup?.choice : undefined,
+          mode: temporary ? popupTemporaryOnce ? 'once' : 'lease' : chosenScope,
+        });
+        let press: ReturnType<typeof snapshot> | undefined;
+        control.onpointercancel = () => { press = undefined; };
+        control.onpointerdown = () => { press = snapshot(); };
+        control.onkeydown = event => {
+          if (event.key !== 'Enter' && event.key !== ' ') return;
+          if (event.repeat) event.preventDefault();
+          else press = snapshot();
+        };
+        control.onclick = event => {
+          const down = press;
+          press = undefined;
+          if (!control.isConnected || control.disabled || (!promptID && event.detail > 1)) return;
+          const current = snapshot();
+          if ((down && (down.disabled || down.review !== current.review || down.mode !== current.mode ||
+              !sameChoice(down.choice, current.choice))) ||
+              (groupButton && !sameChoice(current.choice, onceGroup(currentEvent(), decisionNow())?.choice))) {
+            if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
+            return;
+          }
+          if (current.choice) void submitGroup(e.id, down?.choice ?? current.choice);
+          else activate();
+        };
       };
-      button.onclick = () => {
-        const pressed = press;
-        press = undefined;
-        if (pressed && pressed.token !== decisionReviews[action]?.token) {
-          if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
-          return;
-        }
+      bind(button, false, () => {
         if (reviewOnClick(currentEvent())) {
           cardNote = undefined;
           void prepareDecisions(button.textContent?.trim());
@@ -2939,9 +2987,9 @@ function renderRequests() {
         }
         const scope = $<HTMLSelectElement>('wineAllowScope')?.value;
         void decideFromCard(e.id, action, false, action === 'allow' && isWineAllowScope(scope) ? scope : undefined);
-      };
+      });
       const temporary = $<HTMLButtonElement>(action + 'ForAWhile');
-      if (temporary) temporary.onclick = () => void decideFromCard(e.id, action, true);
+      if (temporary) bind(temporary, true, () => void decideFromCard(e.id, action, true));
     }
     const wineScope = $<HTMLSelectElement>('wineAllowScope');
     if (wineScope) {
@@ -3126,6 +3174,28 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
     : a.rule
       ? `${verdict} · rule saved.`
       : `${verdict} once.`;
+}
+async function submitGroup(id: string, choice: BlockGroupChoice) {
+  const e = currentEvent();
+  if (!e || e.id !== id || (promptID && !promptLayoutReady) ||
+      !sameChoice(choice, onceGroup(e, decisionNow())?.choice)) return;
+  const keys = choice.ids.map(member => choice.generation + ':' + member);
+  keys.forEach(key => localSubmitted.add(key));
+  cardNote = undefined;
+  updateDecisions();
+  try {
+    const result = await window.flowgate.blockGroupOnce(choice);
+    recordDecisionResult(cardResults, id, choice.generation, state.control.generation,
+      { text: result.message, detail: result.message, phase: result.phase });
+  } catch (error) {
+    if (choice.generation === state.control.generation && currentEvent()?.id === id)
+      note(e, shortError(errorText(error)), errorText(error));
+  } finally {
+    // Main locks every member through the post-decision list and publishes
+    // mixed or unknown outcomes independently of this card's lifetime.
+    keys.forEach(key => localSubmitted.delete(key));
+    updateDecisions();
+  }
 }
 async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: WineAllowScope) {
   syncRememberScope();
@@ -3403,6 +3473,10 @@ function updateDecisions() {
   if (runtimeUnverified && !processRemember) rememberOn = false;
   syncRememberScope();
   updatePromptNavigation(e);
+  displayedGroup = onceGroup(e, now);
+  const count = displayedGroup?.choice.ids.length;
+  const groupDetail = e && count ? onceGroupDetail(e, count, similar) : '';
+  if ($('onceScope') && e) setCardText($('onceScope'), groupDetail || e.scope_previews.once || '');
   if (!promptID) {
     const leases = activeLeases(state.control.processLeases, now);
     renderLeases($('leaseRows'), leases);
@@ -3490,7 +3564,7 @@ function updateDecisions() {
         : rememberFields.process ? verb + ' until exit' : verb + ' always');
     } else if (!promptID && !e?.attribution.reported_wine) {
       const verb = id === 'allow' ? 'Allow' : 'Block';
-      b.textContent = !remembering ? verb
+      b.textContent = count ? (id === 'block' ? `Block ${count} once` : 'Allow once') : !remembering ? verb
         : rememberDuration ? verb + ' · ' + durationLabel(rememberDuration)
         : rememberFields.process ? verb + ' until exit' : verb + ' always';
     }
@@ -3536,7 +3610,7 @@ function updateDecisions() {
       (temporary && !!liveLeaseUnavailable) ||
       (needsDecisionReview() && !validReviews(now));
     const effects = ruleCopy || (!promptID && onceCopy);
-    b.title = effects ? [effects.title, effects.scope, effects[id]].join(' · ')
+    b.title = count && !promptID && id === 'block' ? groupDetail : effects ? [effects.title, effects.scope, effects[id]].join(' · ')
       : promptID ? [ruleHint, tcpBlockWarning(review?.rule)].filter(Boolean).join(' ') : needsDecisionReview()
       ? rememberBlockReason(e, now) || splitPreview(review?.scope_preview || '').preview || 'Review required'
       : temporary
@@ -3595,10 +3669,10 @@ function updateDecisions() {
     if (!button) continue;
     const action = id === 'allowForAWhile' ? 'Allow' : 'Block';
     if (popupTemporaryOnce) {
-      setCardText(button, action + ' once');
+      setCardText(button, count && action === 'Block' ? `Block ${count} once` : action + ' once');
       button.disabled = pacing || !actionable(e, 'once');
       if (!keepPresentation)
-        button.title = onceCopy
+        button.title = count && action === 'Block' ? groupDetail : onceCopy
           ? [onceCopy.title, onceCopy.scope, id === 'allowForAWhile' ? onceCopy.allow : onceCopy.block].join(' · ')
           : ordinaryUDP ? `${action} once · UDP scope unavailable` : `${action} this connection only.`;
       continue;
@@ -3610,6 +3684,9 @@ function updateDecisions() {
     if (!keepPresentation)
       button.title = leaseReason ? '' : `${action} connections from this process for ${durationLabel(forAWhileSeconds)}.`;
   }
+  const onceOption = document.querySelector<HTMLOptionElement>('#forAWhileDuration option[value="once"]');
+  if (onceOption && e)
+    setCardText(onceOption, count ? 'Once · no rule' : ordinaryUDP ? 'Once · UDP' : 'This connection only');
   const showLease = (promptID ? !popupTemporaryOnce : temporary) && (!ended || leaseMode) && !leaseDone;
   if (!keepPresentation && $('forAWhileNote')) {
     $('forAWhileNote').hidden = !showLease || Boolean(promptID && leaseReason);
@@ -3793,7 +3870,7 @@ function updateDecisions() {
   const targetLine = $('permissionTarget');
   if (targetLine) {
     targetLine.hidden = !promptID && !failure && (!!onceCopy || needsDecisionReview());
-    targetLine.textContent = ended && temporary && leaseMode
+    targetLine.textContent = count && !promptID ? groupDetail : ended && temporary && leaseMode
       ? `Ended request: For a while covers new ${e!.flow.direction} connections of process ${e!.request_rule?.pid ?? ''} only; this request is not delivered.`
       : ruleMode
       ? 'Saving a rule leaves this request closed.'
@@ -3968,7 +4045,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   // card only countdown and queue navigation can change between full frames.
   // Expiry, peers, leases and review renewal still take the full lock path.
   if (promptID && source === 'clock' && promptLayoutReady && popupTemporaryOnce &&
-      next.control.events.length === 1 && !next.control.processLeases?.length) {
+      !next.prompt?.blockGroup && next.control.events.length === 1 && !next.control.processLeases?.length) {
     const event = currentEvent();
     if (event && !event.attribution.reported_wine && !cardLock(event) && validReviews(decisionNow())) {
       updatePromptNavigation(event);
