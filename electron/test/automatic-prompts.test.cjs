@@ -168,6 +168,33 @@ test('51 identical attempts are one prompt with a count; decision targets its re
   q.dismiss(ref);
   assert.equal(q.next(burst(60), false), undefined);
 });
+test('a changing block set stays on the reviewed request and a later burst can reopen', () => {
+  const q = new AutomaticPrompts(), s = burst(8);
+  const mark = (token) => {
+    for (const e of s.control.events) {
+      e.block_group = token;
+      e.block_group_count = s.control.events.length;
+    }
+  };
+  mark('a'.repeat(128));
+  const ref = q.next(s, false);
+  assert.equal(ref.id, 'r0');
+  s.control.events.unshift({ ...s.control.events[0], id: 'later' });
+  mark('b'.repeat(128));
+  assert.equal(requestGroups(s.control.events).length, 1);
+  assert.equal(q.continueVisible(s, ref), ref);
+  q.dismiss(ref);
+  s.control.events.pop();
+  mark('c'.repeat(128));
+  assert.equal(q.next(s, false), undefined);
+  q.next({ control: { ...s.control, connected: false, events: [] } }, false);
+  assert.equal(q.next(s, false), undefined, 'disconnect is not a gap');
+  const other = state(['other']);
+  q.continueVisible(other, { generation: 'g', id: 'other' });
+  const fresh = burst(1);
+  fresh.control.events[0].id = 'fresh';
+  assert.equal(q.next(fresh, false).id, 'fresh');
+});
 test('settled requests disappear; the open card advances within its group or closes', () => {
   const s = burst(3, [
     {

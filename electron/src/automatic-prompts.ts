@@ -12,15 +12,31 @@ import { REMEMBER_DURATIONS, reviewFailureOf } from './decision-remember';
 import type { RequestRef } from './notifications';
 export interface RequestGroup {
   key: string;
-  // Oldest awaiting request without a local attempt (else the oldest): the one
-  // card shown and the only event a decision targets. Never fanned out.
+  // Oldest awaiting request without a local attempt (else the oldest).
+  // Presentation alone never grants authority over other members.
   representative: ViewEvent;
   events: ViewEvent[];
   count: number;
 }
-// Backend `request_group` joins equivalent repeats; without it each event is its own group.
+// Keep presentation stable even when an exact block_group changes membership.
+// Without a backend presentation key each event is its own group.
 export const groupKey = (e: { id: string; request_group?: string }) =>
   e.request_group ? 'g:' + e.request_group : 'e:' + e.id;
+// Ordinary request_group keys can recur for the same application hours later.
+// Suppress alerts only while the current burst continues.
+// A disconnect, permission loss or unresolved attempt cannot establish a gap.
+export function retireEndedBursts(state: ClientState, suppressed: Map<string, true>) {
+  const c = state.control;
+  if (!suppressed.size || !canDecide(c) || c.reconciling) return;
+  const prefix = c.generation + '\0g:';
+  const live = new Set<string>();
+  for (const e of c.events) {
+    if (e.request_group && ((e.state === 'awaiting-decision' && e.remainingMs > 0) ||
+        e.attempt?.phase === 'submitting' || e.attempt?.phase === 'unknown'))
+      live.add(prefix + e.request_group);
+  }
+  for (const k of suppressed.keys()) if (k.startsWith(prefix) && !live.has(k)) suppressed.delete(k);
+}
 export const awaiting = (e: ViewEvent) => e.state === 'awaiting-decision' && e.remainingMs > 0 && !reviewFailureOf(e);
 const age = (e: ViewEvent) => {
   const t = Date.parse(e.first_seen);
@@ -152,7 +168,7 @@ export function promptCandidates(state: ClientState, groups: RequestGroup[], min
   });
 }
 // One foreground card at a time (NetLimiter): the representative of the oldest
-// group. A dismissed group never auto-opens again in that daemon generation.
+// group. Dismissing a burst defers it until the last outstanding member leaves.
 export class AutomaticPrompts {
   private dismissed = new Map<string, true>();
   private key = (generation: string, group: string) => generation + '\0' + group;
@@ -164,6 +180,7 @@ export class AutomaticPrompts {
     while (this.dismissed.size > 512) this.dismissed.delete(this.dismissed.keys().next().value!);
   }
   next(state: ClientState, occupied: boolean, minimumRemainingMs = 0, explicitFrom?: RequestRef): RequestRef | undefined {
+    retireEndedBursts(state, this.dismissed);
     if (occupied) return;
     const choices = promptCandidates(state, requestGroups(state.control.events), minimumRemainingMs, explicitFrom);
     // Prefer other groups before returning to a retry of an ended request.
@@ -174,6 +191,7 @@ export class AutomaticPrompts {
   // Pin a live question, never a tombstone. A receipt or a separately
   // requested review can outlive the connection. Neither authorizes a retry.
   continueVisible(state: ClientState, ref: RequestRef, reviewingRule = false) {
+    retireEndedBursts(state, this.dismissed);
     const c = state.control;
     if (c.generation !== ref.generation) return;
     const e = c.events.find(event => event.id === ref.id);

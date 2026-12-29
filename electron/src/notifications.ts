@@ -1,6 +1,6 @@
 import { canDecide } from './protocol';
 import type { ClientState, ViewEvent } from './protocol';
-import { requestGroups, type RequestGroup } from './automatic-prompts';
+import { requestGroups, retireEndedBursts, type RequestGroup } from './automatic-prompts';
 export interface RequestRef {
   generation: string;
   id: string;
@@ -59,6 +59,7 @@ export class RequestNotifications {
       this.close();
       return;
     }
+    retireEndedBursts(state, this.seen);
     const generation = state.control.generation,
       groups = !canDecide(state.control)
         ? []

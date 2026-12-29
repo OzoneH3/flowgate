@@ -144,6 +144,54 @@ test('notices summarize by request group: 51 identical attempts are one notice',
 });
 
 
+test('an uninterrupted burst coalesces despite renewed block sets and attempts, then alerts again after clearance', () => {
+  const t = setup();
+  const batch = (ids, token) => {
+    const s = state(ids);
+    for (const e of s.control.events) {
+      e.request_group = 'app';
+      e.block_group = token.repeat(128);
+      e.block_group_count = ids.length;
+    }
+    return s;
+  };
+  const first = batch(['a','b'], 'a');
+  t.manager.update(first, false);
+  t.advance(4000);
+  t.manager.update(batch(['b','c','d'], 'b'), false);
+  assert.equal(t.notices.length, 1);
+  for (const control of [{ connected: false }, { readOnly: true }, { reconciling: true }]) {
+    t.manager.update({ control: { ...state([]).control, ...control } }, false);
+    t.manager.update(first, false);
+  }
+  for (const e of first.control.events) e.attempt = { phase: 'submitting' };
+  t.manager.update(first, false);
+  t.manager.update(batch(['b','c'], 'c'), false);
+  assert.equal(t.notices.length, 1);
+  t.manager.update(state([]), false);
+  t.manager.update(batch(['e','f'], 'd'), false);
+  assert.equal(t.notices.length, 2);
+  t.notices[1].emit('click');
+  assert.deepEqual(t.clicked, [{ generation: 'g', id: 'e', group: 'g:app' }]);
+});
+test('reported Wine retries coalesce by live presentation group without a block set', () => {
+  const t = setup();
+  const show = (ids, group) => {
+    const s = state(ids);
+    for (const e of s.control.events) {
+      e.request_group = group;
+      e.attribution = { reported_wine: { application: { name: 'Viewer.exe', prefix: '/prefix' } } };
+    }
+    t.manager.update(s, false);
+    t.advance(4000);
+  };
+  show(['a','b'], 'a');
+  show(['b','c'], 'a');
+  assert.equal(t.notices.length, 1);
+  show(['d'], 'd');
+  assert.equal(t.notices.length, 2);
+  assert.equal(t.manager.counts().live, 1);
+});
 test('popup-only delivery creates no desktop notifications while requests remain pending', () => {
   const t = setup(false);
   for (let i = 0; i < 20; i++) {
