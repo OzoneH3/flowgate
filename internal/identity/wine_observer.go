@@ -522,6 +522,14 @@ func (m *WineObservers) setup(record *observedWine, broker *Process, bin string)
 	// running executable and confirm the selected directory still names it.
 	exe := fmt.Sprintf("/proc/%d/exe", broker.PID)
 	server := filepath.Join(bin, "wineserver")
+	// Do not make a failed optional pin affect ordinary rule evaluation.
+	var providerPin *ProcessHandle
+	if len(m.providers) != 0 {
+		providerPin, _ = pinLeader(*broker, "provider-attachment")
+		if providerPin != nil {
+			defer providerPin.Close()
+		}
+	}
 	session := RuntimeSession{Broker: *broker, Runner: runner, Build: fileHash(exe)}
 	live, err := Inspect(broker.PID)
 	running, procErr := os.Stat(exe)
@@ -594,7 +602,9 @@ func (m *WineObservers) setup(record *observedWine, broker *Process, bin string)
 		return
 	}
 	w.session = &session
-	w.provider = m.providers[session.Build]
+	if providerPin != nil && providerPin.Check() == nil {
+		w.provider = m.providers[session.Build]
+	}
 	w.startupDeadline = time.Now().Add(4 * time.Second)
 	if _, err = w.snapshot("tcp"); err != nil {
 		w.Close()

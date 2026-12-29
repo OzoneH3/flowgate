@@ -160,6 +160,7 @@ type Engine struct {
 	WineProcessSessions      bool // immutable after startup
 	udpSessions              atomic.Pointer[udpSessionScopes]
 	sessionActive            atomic.Bool // scheduling hint only; never authorizes a packet
+	wineRetirements          []WineSessionEnd
 	sessions                 map[string]*processLease
 	sessionReviews           map[string]*sessionReview
 	blockGroupKey            string                            // per-daemon secret, never serialized

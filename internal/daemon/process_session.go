@@ -213,6 +213,7 @@ func (e *Engine) sessionConflictLocked(l *processLease) error {
 // Retire even when acceleration cannot be invalidated cleanly. The ephemeral
 // plane stops its heartbeat on failure. Sessions never seed socket grants.
 func (e *Engine) retireSessionLocked(l *processLease, reason string) error {
+	e.noteWineEndLocked(l, reason)
 	log.Printf("process permission %s ended: %s", l.ID, reason)
 	delete(e.sessions, l.ID)
 	e.publishSessionHintsLocked()
@@ -229,7 +230,8 @@ func (e *Engine) retireSessionLocked(l *processLease, reason string) error {
 func (e *Engine) clearSessionsLocked() {
 	if len(e.sessions) != 0 {
 		for _, l := range e.sessions {
-			log.Printf("process permission %s ended: policy or daemon reset", l.ID)
+			e.noteWineEndLocked(l, "network classification or daemon reset")
+			log.Printf("process permission %s ended: network classification or daemon reset", l.ID)
 			l.session.pin.Close()
 		}
 		e.sessions = nil

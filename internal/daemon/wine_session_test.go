@@ -71,3 +71,54 @@ func TestWineSessionPublishedIdentityNeverAuthorizes(t *testing.T) {
 		t.Fatal("capability projection", r)
 	}
 }
+
+func TestWineSessionOfferGate(t *testing.T) {
+	for _, valid := range []bool{false, true} {
+		why := "provider unavailable"
+		if valid {
+			why = ""
+		}
+		s := []ProcessSession{}
+		r := Response{Sessions: &s, Events: []Event{{ID: "event", State: "awaiting-decision"}}}
+		r.presentWineSessions(&publishedList{wineOffers: map[string]wineOffer{"event": {why: why, execution: identity.WineExecution{WindowsPID: 32}}}})
+		if (r.WineSessionCapability == WineProcessSessionCapability) != valid {
+			t.Fatal("availability mismatch")
+		}
+	}
+	var s []ProcessSession
+	r := Response{Sessions: &s}
+	r.presentWineSessions(&publishedList{})
+	if r.WineSessionCapability != "" {
+		t.Fatal("unobserved provider offered")
+	}
+}
+
+func TestWineSessionEndProjection(t *testing.T) {
+	x := newSessionCase(t)
+	l := &processLease{UID: 121, session: &sessionBinding{}}
+	x.noteWineEndLocked(l, "ignored")
+	if len(x.wineRetirements) > 0 {
+		t.Fatal("native history")
+	}
+	l.session.view.WineExecution = &identity.WineExecution{WindowsPID: 32}
+	l.ID = "first"
+	x.noteWineEndLocked(l, "old")
+	l.ID = "later"
+	for range maxSessionsPerUser {
+		x.noteWineEndLocked(l, "manual revocation")
+	}
+	if len(x.wineRetirements) != maxSessionsPerUser || x.wineRetirements[0].ID != "later" {
+		t.Fatal("unbounded history")
+	}
+	data, err := json.Marshal(ListSnapshot{WineRetirements: x.wineRetirements})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := publishedList{data: data}
+	for _, uid := range []uint32{120, 121} {
+		row, err := p.read(uid, false, x.Now())
+		if err != nil || (len(row.WineRetirements) > 0) != (uid == 121) {
+			t.Fatal("retirement visibility", uid, err)
+		}
+	}
+}

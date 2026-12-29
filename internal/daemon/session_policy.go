@@ -34,6 +34,7 @@ func (e *Engine) replaceRulesLocked(next []policy.Rule) {
 		if s.unchangedPolicy(before, next) && e.sessionCurrentLocked(l) {
 			continue
 		}
+		e.noteWineEndLocked(l, "policy dependency changed or proof unavailable")
 		log.Printf("process permission %s ended: policy dependency changed or proof unavailable", id)
 		s.pin.Close()
 		delete(e.sessions, id)

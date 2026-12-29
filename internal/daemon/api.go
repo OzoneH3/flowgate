@@ -101,6 +101,7 @@ type EnforcementStatus struct {
 }
 type Response struct {
 	WineSessionCapability string            `json:"wine_process_session_capability,omitempty"`
+	WineRetirements       []WineSessionEnd  `json:"wine_process_session_ends,omitempty"`
 	WineSessions          *[]ProcessSession `json:"wine_process_sessions,omitempty"`
 	SessionCapability     string            `json:"process_session_capability,omitempty"`
 	Sessions              *[]ProcessSession `json:"process_sessions,omitempty"`
@@ -920,6 +921,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 										r.Sessions = &cachedList.Sessions
 										if e.WineProcessSessions {
 											r.presentWineSessions(published)
+											r.WineRetirements = cachedList.WineRetirements
 										}
 										for i := range r.Events {
 											v := &r.Events[i]

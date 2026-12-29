@@ -23,15 +23,16 @@ var apiPublishProfileContext = pprof.WithLabels(context.Background(), pprof.Labe
 // ListSnapshot is presentation state, never permission authority. Publication
 // captures one engine generation; each reader gets its own deeply copied view.
 type ListSnapshot struct {
-	Sessions   []ProcessSession           `json:"process_sessions,omitempty"`
-	Revision   string                     `json:"snapshot_revision"`
-	At         time.Time                  `json:"snapshot_at"`
-	Events     []Event                    `json:"events"`
-	Zones      identity.NetworkZones      `json:"network_zones"`
-	Rules      []policy.Rule              `json:"rules"`
-	RuleStates map[string]RuleTargetState `json:"rule_states"`
-	Leases     []ProcessLease             `json:"process_leases"`
-	HasPresets bool                       `json:"has_presets"`
+	WineRetirements []WineSessionEnd           `json:"wine_process_session_ends,omitempty"`
+	Sessions        []ProcessSession           `json:"process_sessions,omitempty"`
+	Revision        string                     `json:"snapshot_revision"`
+	At              time.Time                  `json:"snapshot_at"`
+	Events          []Event                    `json:"events"`
+	Zones           identity.NetworkZones      `json:"network_zones"`
+	Rules           []policy.Rule              `json:"rules"`
+	RuleStates      map[string]RuleTargetState `json:"rule_states"`
+	Leases          []ProcessLease             `json:"process_leases"`
+	HasPresets      bool                       `json:"has_presets"`
 }
 
 type publishedList struct {
@@ -99,6 +100,7 @@ func (s *listReadState) publish(e *Engine) error {
 	// Expiring previews is lifecycle work, not a side effect of list polling.
 	e.pruneDecisionPreviews(now)
 	view := ListSnapshot{Revision: strconv.FormatUint(s.revision+1, 10), At: now, Events: make([]Event, 0, len(e.events)), Zones: e.Zones, Rules: make([]policy.Rule, 0, len(e.rules)), RuleStates: make(map[string]RuleTargetState, len(e.rules)), Leases: make([]ProcessLease, 0, len(e.processLeases))}
+	view.WineRetirements = e.wineRetirements
 	var wineOffers map[string]wineOffer
 	targets := map[string]identity.PermissionTarget{}
 	for _, event := range e.events {
@@ -218,6 +220,13 @@ func (p *publishedList) read(uid uint32, admin bool, now time.Time) (ListSnapsho
 		}
 	}
 	view.Sessions = sessions
+	ends := view.WineRetirements[:0]
+	for _, end := range view.WineRetirements {
+		if admin || end.UID == uid {
+			ends = append(ends, end)
+		}
+	}
+	view.WineRetirements = ends
 	rules := view.Rules[:0]
 	states := map[string]RuleTargetState{}
 	for _, rule := range view.Rules {
