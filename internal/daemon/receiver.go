@@ -69,7 +69,7 @@ func (e *Engine) outgoingRightLocked(f identity.Flow, a identity.Attribution, no
 	until, _, ok := e.outgoingEntitlementLocked(f, a, now)
 	return until, ok
 }
-func (e *Engine) outgoingEntitlementLocked(f identity.Flow, a identity.Attribution, now time.Time) (time.Time, *identity.SessionProcess, bool) {
+func (e *Engine) outgoingEntitlementLocked(f identity.Flow, a identity.Attribution, now time.Time) (time.Time, *sessionBinding, bool) {
 	f.Direction = "outgoing"
 	// Never synthesize private output-interface evidence from a receive event.
 	action, rule, _, lease := e.policyLocked(f, a, now)
@@ -79,7 +79,7 @@ func (e *Engine) outgoingEntitlementLocked(f identity.Flow, a identity.Attributi
 	}
 	if action == "allow" {
 		if lease != nil {
-			return lease.Until, nil, true
+			return lease.Until, lease.session, true
 		}
 		if r := e.ruleLocked(rule); r != nil {
 			return r.Expires, nil, true
@@ -91,7 +91,7 @@ func (e *Engine) outgoingEntitlementLocked(f identity.Flow, a identity.Attributi
 	if action == "ask" && v != nil && v.State == "allowed" && v.sessionPin != nil && v.Flow.Interface == f.Interface &&
 		v.Attribution.Fingerprint == a.Fingerprint && now.Before(v.Deadline) {
 		if act, id, _, l := e.policyLocked(v.Flow, a, now); act == "allow" && l != nil && l.session != nil && id == v.Rule {
-			return sooner(v.Deadline, l.Until), l.session.pin, true
+			return sooner(v.Deadline, l.Until), l.session, true
 		}
 	}
 	if action == "ask" && v != nil && v.State == "allowed" && strings.HasPrefix(v.Rule, "once:") &&
@@ -123,6 +123,12 @@ func (e *Engine) prepareReceiveLocked(p *phasea.Item, v *Event, a identity.Attri
 	}
 	if p.Reactivated && !a.FreshConnectionProof() {
 		return false
+	}
+	if t := v.scopedTemporary; t != nil {
+		if !t.live() {
+			return false
+		}
+		p.PermissionEndNS = uint64(t.end)
 	}
 	if err := phasea.Live.Permit(p, c, continuityIdentity(a), deadline); err != nil {
 

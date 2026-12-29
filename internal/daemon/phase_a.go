@@ -78,10 +78,10 @@ func (e *Engine) phaseVetoForPacketLocked(f identity.Flow, a identity.Attributio
 	f.NetworkScope = e.Zones.ClassifyFlow(f)
 	// Incomplete visibility can veto an exception, never establish a session Allow.
 	for _, l := range e.sessions {
-		if l.Action != "block" || !l.session.covers(f) {
+		if l.Action != "block" || !l.session.covers(f) || l.session.expired() {
 			continue
 		}
-		if strict {
+		if strict || l.session.application() {
 			return "possible process session restriction"
 		}
 		for _, p := range a.Owners {
@@ -153,7 +153,7 @@ func (e *Engine) phaseVetoForPacketLocked(f identity.Flow, a identity.Attributio
 }
 
 func phaseRefusal(x *Event, now time.Time) bool {
-	if x == nil || !now.Before(x.Deadline) {
+	if x == nil || !now.Before(x.Deadline) || x.scopedTemporary != nil && !x.scopedTemporary.live() {
 		return false
 	}
 	return x.State == "blocked" && x.Rule != "unsafe-attribution" || x.State == "awaiting-decision"

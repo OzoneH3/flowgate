@@ -66,6 +66,14 @@ func (e *Engine) temporaryUDPRequest(frame []byte, q Request, r *Response) {
 	execute := func() udp.Result {
 		v := e.Protection.ProtectionStatus()
 		operator := udp.Principal{UID: r.PeerUID, Generation: e.Generation, Ready: v.State == "active" && v.Profile == "both"}
+		if op == "confirm" {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.pruneSessionsLocked(e.Now())
+			if e.fixedConflictLocked(ctl, q.PreviewToken) {
+				return udp.Result{ErrorCode: "session_conflict"}
+			}
+		}
 		return ctl.TemporaryUDP(op, *q.TemporaryUDP, q.PreviewToken, operator)
 	}
 	result := execute()
@@ -89,4 +97,56 @@ func (e *Engine) temporaryUDPRequest(frame []byte, q Request, r *Response) {
 		r.ErrorCode = result.ErrorCode
 		r.Error = "Temporary UDP: " + result.ErrorCode
 	}
+}
+
+// All machine UDP installations enter through temporaryUDPRequest. The
+// order is Engine.mu -> gate lock, also used by phasea.Invalidate. Scopes
+// can expire between reading and committing, but cannot appear or widen.
+type machineScopeReader interface {
+	TemporaryScopes(token string) []udp.Scope
+}
+
+func (s *sessionBinding) intersectsMachine(scope udp.Scope) bool {
+	if s.temporary == nil || !s.protocol("udp") || !s.flow.Remote.Addr().Is4() {
+		return false
+	}
+	// Machine permissions may also admit same-socket replies. A UDP
+	// listener's service is its local port, not the peer's service.
+	v := s.view
+	return (v.Direction == "incoming" || v.ServicePort == 0 || v.ServicePort == scope.Port) &&
+		(scope.Target != "exact" || v.RemoteAddress == "*" || v.RemoteAddress == scope.Peer)
+}
+
+func (s *sessionBinding) machineConflict() bool {
+	if s.temporary == nil || !s.protocol("udp") || !s.flow.Remote.Addr().Is4() {
+		return false
+	}
+	if reader, ok := phasea.Live.(machineScopeReader); ok {
+		for _, scope := range reader.TemporaryScopes("") {
+			if s.intersectsMachine(scope) {
+				return true
+			}
+		}
+	} else if _, ok := phasea.Live.(udp.Controller); ok {
+		return true
+	}
+	return false
+}
+
+func (e *Engine) fixedConflictLocked(ctl udp.Controller, token string) bool {
+	if len(e.sessions) == 0 {
+		return false
+	}
+	reader, ok := ctl.(machineScopeReader)
+	if !ok {
+		return true
+	}
+	for _, scope := range reader.TemporaryScopes(token) {
+		for _, l := range e.sessions {
+			if l.session.intersectsMachine(scope) {
+				return true
+			}
+		}
+	}
+	return false
 }

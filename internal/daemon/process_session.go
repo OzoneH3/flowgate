@@ -135,7 +135,8 @@ func sessionUnavailableFor(v *Event, windows bool) string {
 
 func (s *sessionBinding) covers(f identity.Flow) bool {
 	v := s.view
-	return s.flow.NetNS == f.NetNS && s.flow.Local.Addr() == f.Local.Addr() && v.Direction == f.Direction && v.Protocol == f.Protocol &&
+	return s.flow.NetNS == f.NetNS && s.flow.Local.Addr() == f.Local.Addr() && v.Direction == f.Direction && s.protocol(f.Protocol) &&
+		(s.temporary == nil || s.flow.Remote.Addr().BitLen() == f.Remote.Addr().BitLen()) &&
 		f.Interface == v.Interface && f.NetworkScope.State == "known" && f.NetworkScope.Zone == v.NetworkZone && f.NetworkScope.Revision == v.NetworkRevision &&
 		(v.RemoteAddress == "*" || s.flow.Remote.Addr() == f.Remote.Addr()) && (v.ServicePort == 0 || v.ServicePort == servicePort(f))
 }
@@ -146,6 +147,16 @@ func (s *sessionBinding) matchesOwner(f identity.Flow, a identity.Attribution) b
 	}
 	if _, ok := f.QueueOutputInterface(); f.Direction == "outgoing" && !ok {
 		return false
+	}
+	if s.application() {
+		var p identity.Process
+		var ok bool
+		if s.windows() {
+			p, _, ok = windowsOwner(f, a)
+		} else {
+			p, ok = sessionPairing(f, a)
+		}
+		return ok && s.pin.MatchesApplication(p, a)
 	}
 	if s.windows() {
 		p, _, ok := windowsOwner(f, a)
@@ -196,13 +207,16 @@ func newSession(v *Event, p identity.Process, pin *identity.SessionProcess, acti
 }
 
 func (e *Engine) sessionConflictLocked(l *processLease) error {
+	if l.session != nil && l.session.machineConflict() {
+		return mutationError("session_conflict", "Check the overlapping machine UDP permission first")
+	}
 	for _, other := range e.sessions {
-		if other.PID != l.PID || other.Start != l.Start || other.Direction != l.Direction {
+		if !sameSessionPrincipal(l, other) {
 			continue
 		}
 		if l.session != nil {
 			a, b := l.session.view, other.session.view
-			if a.Protocol != b.Protocol || a.Interface != b.Interface || a.LocalAddress != b.LocalAddress || a.NetworkZone != b.NetworkZone ||
+			if a.Protocol != "both" && b.Protocol != "both" && a.Protocol != b.Protocol || a.Interface != b.Interface || a.LocalAddress != b.LocalAddress || a.NetworkZone != b.NetworkZone ||
 				a.RemoteAddress != "*" && b.RemoteAddress != "*" && a.RemoteAddress != b.RemoteAddress ||
 				a.ServicePort != 0 && b.ServicePort != 0 && a.ServicePort != b.ServicePort {
 				continue
@@ -212,7 +226,7 @@ func (e *Engine) sessionConflictLocked(l *processLease) error {
 	}
 	if l.session != nil {
 		for _, o := range e.processLeases {
-			if o.PID == l.PID && o.Start == l.Start && o.Direction == l.Direction {
+			if sameSessionPrincipal(l, o) {
 				return mutationError("session_conflict", "An existing For a while permission covers this process and direction")
 			}
 		}
@@ -280,13 +294,15 @@ func (e *Engine) pruneSessionInventoryLocked(now time.Time) {
 
 func (e *Engine) pruneSessionPinsLocked(now time.Time, stale map[*identity.SessionProcess]bool) {
 	for key, r := range e.sessionReviews {
-		if !now.Before(r.preview.ExpiresAt) || r.epoch != e.QueuePolicyEpoch() || !r.lease.session.pin.Alive() {
+		if r.lease.session.temporary != nil && !r.lease.session.temporary.reviewLive() || !now.Before(r.preview.ExpiresAt) || r.epoch != e.QueuePolicyEpoch() || !r.lease.session.pin.Alive() {
 			r.lease.session.pin.Close()
 			delete(e.sessionReviews, key)
 		}
 	}
 	for _, l := range e.sessions {
-		if !l.Until.IsZero() && !now.Before(l.Until) || l.session.view.NetworkRevision != e.Zones.Revision {
+		if l.session.expired() {
+			_ = e.retireSessionLocked(l, "duration expired or clock unavailable")
+		} else if !l.Until.IsZero() && !now.Before(l.Until) || l.session.view.NetworkRevision != e.Zones.Revision {
 			_ = e.retireSessionLocked(l, "policy expiry or network change")
 		} else if stale[l.session.pin] || (stale == nil && !l.session.pin.Current()) ||
 			(stale != nil && !l.session.pin.Alive()) {
@@ -309,7 +325,7 @@ func (e *Engine) applyLeasesLocked(action, rule string, matches []string, f iden
 		}
 		for _, l := range e.sessions {
 			s := l.session
-			if l.PID != pid || rule != s.view.Rule || !slices.Equal(matches, s.matches) || !s.matchesOwner(f, a) {
+			if (!s.application() && l.PID != pid) || rule != s.view.Rule || !slices.Equal(matches, s.matches) || !s.matchesOwner(f, a) {
 				continue
 			}
 			if s.ask.ID != "" {
@@ -320,6 +336,10 @@ func (e *Engine) applyLeasesLocked(action, rule string, matches []string, f iden
 			}
 			if !l.Until.IsZero() && !e.Now().Before(l.Until) {
 				_ = e.retireSessionLocked(l, "policy expiry")
+				break
+			}
+			if s.expired() {
+				_ = e.retireSessionLocked(l, "duration expired or clock unavailable")
 				break
 			}
 			if !s.pin.LeaderCurrent() {
@@ -366,13 +386,18 @@ func (e *Engine) sessionNeedsProofLocked(f identity.Flow, a identity.Attribution
 	}
 	f.NetworkScope = e.Zones.ClassifyFlow(f)
 	for _, l := range e.sessions {
-		if l.PID != a.Owners[0].PID {
+		if l.session.application() {
+			// An incomplete/reused observation may veto, but cannot select a timed application.
+			if l.session.covers(f) {
+				return true
+			}
+		} else if l.PID != a.Owners[0].PID {
 			continue
 		}
 		if l.session.matchesOwner(f, a) {
 			return true
 		}
-		if f.Direction == "incoming" && l.Direction == "outgoing" && l.session.view.Protocol == "udp" {
+		if f.Direction == "incoming" && l.Direction == "outgoing" && l.session.protocol("udp") {
 			out := f
 			out.Direction = "outgoing"
 			if l.session.covers(out) {

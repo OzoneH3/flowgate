@@ -11,6 +11,9 @@ func (v Event) QueueSchedulingHint() (uint64, time.Time) {
 	until := v.Deadline
 	if v.State == "allowed" {
 		until = v.retryUntil
+		if t := v.scopedTemporary; t != nil {
+			until = sooner(until, time.Now().Add(t.remaining()))
+		}
 	}
 	if v.decided != nil && !v.decided.Expires.IsZero() && (until.IsZero() || v.decided.Expires.Before(until)) {
 		until = v.decided.Expires

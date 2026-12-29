@@ -27,7 +27,7 @@ func (e *Engine) publishSessionHintsLocked() {
 	var scopes udpSessionScopes
 	for _, l := range e.sessions {
 		s := l.session
-		if s.view.Protocol != "udp" {
+		if !s.protocol("udp") {
 			continue
 		}
 		if scopes == nil {

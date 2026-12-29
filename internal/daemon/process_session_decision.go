@@ -20,7 +20,7 @@ func staleSession() error {
 func (e *Engine) sessionReviewLocked(q Request, uid uint32, admin bool) *sessionReview {
 	r := e.sessionReviews[q.PreviewToken]
 	if r == nil || r.uid != uid || r.admin != admin || r.epoch != e.QueuePolicyEpoch() || r.lease.EventID != q.ID || r.lease.Action != q.Action ||
-		r.lease.session.windows() != (q.Operation == wineConfirm) || r.match != *q.SessionMatch || !e.Now().Before(r.preview.ExpiresAt) {
+		!r.lease.session.acceptsReview(q) || r.match != *q.SessionMatch || !e.Now().Before(r.preview.ExpiresAt) {
 		return nil
 	}
 	return r
@@ -71,12 +71,22 @@ func (e *Engine) sessionTargetLocked(id string, uid uint32, admin, windows bool)
 
 func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPreview, error) {
 	windows := q.Operation == winePreview
+	timed := q.Operation == scopedPreview
+	if timed {
+		if q.TemporaryMatch == nil {
+			return nil, staleSession()
+		}
+		q.SessionMatch = &SessionMatch{Address: q.TemporaryMatch.Address, Port: q.TemporaryMatch.Port}
+	}
 	var watch *identity.SessionProcess
 	if windows && !e.WineProcessSessions {
 		return nil, mutationError("unavailable", "Wine process permissions are not enabled")
 	}
 	e.lockResolvedAfter(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup, func(id string, a identity.Attribution) {
-		if windows && id == q.ID && watch == nil {
+		if timed && id == q.ID && e.WineProcessSessions && a.Table != nil && a.Application != nil && a.Application.Kind == "wine" {
+			windows = true
+		}
+		if windows && e.WineProcessSessions && id == q.ID && watch == nil {
 			watch, _ = a.PinWineExecution(e.Generation)
 		}
 	})
@@ -122,6 +132,14 @@ func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPrev
 		l.session.describeExecution(exec)
 	}
 	l.session.creator = uid
+	if timed {
+		if !windows && (len(a.Owners) != 1 || a.Table != nil) || q.TemporaryMatch == nil || !q.TemporaryMatch.valid() {
+			pin.Close()
+			return nil, staleSession()
+		}
+		l.session.temporary = &temporaryLimit{match: *q.TemporaryMatch}
+		l.session.describeTemporary(*q.TemporaryMatch, q.DurationSeconds)
+	}
 	if err := e.sessionConflictLocked(l); err != nil {
 		pin.Close()
 		return nil, err
@@ -146,6 +164,12 @@ func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPrev
 		l.session.view.Description += " Policy expiry limits this permission to " + l.Until.UTC().Format(time.RFC3339Nano) + "."
 	}
 	until := sooner(sooner(now.Add(30*time.Second), v.Deadline), l.Until)
+	if timed {
+		if err := e.prepareTemporary(l, q, until); err != nil {
+			pin.Close()
+			return nil, err
+		}
+	}
 	if !l.session.pending(v, e.Now()) || !e.Now().Before(until) {
 		pin.Close()
 		return nil, staleSession()
@@ -167,13 +191,14 @@ func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPrev
 func (e *Engine) installSession(q Request, uid uint32, admin bool) (*processLease, []string, error) {
 	e.mu.Lock()
 	review := e.sessionReviewLocked(q, uid, admin)
+	windows := review != nil && review.lease.session.windows()
 	e.mu.Unlock()
 	if review == nil {
 		return nil, nil, staleSession()
 	}
 	e.lockResolvedWith(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup)
 	defer e.unlockResolved()
-	v, a, err := e.sessionTargetLocked(q.ID, uid, admin, q.Operation == wineConfirm)
+	v, a, err := e.sessionTargetLocked(q.ID, uid, admin, windows)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,6 +238,16 @@ func (e *Engine) installSession(q Request, uid uint32, admin bool) (*processLeas
 		return nil, nil, staleSession()
 	}
 	delete(e.sessionReviews, q.PreviewToken)
+	if s.temporary != nil {
+		if s.commitLimit() != nil {
+			s.pin.Close()
+			return nil, nil, staleSession()
+		}
+		if _, ok := e.resolvedEventLocked(v); !ok || !e.Now().Before(v.Deadline) || !s.pin.Alive() {
+			s.pin.Close()
+			return nil, nil, staleSession()
+		}
+	}
 	if e.sessions == nil {
 		e.sessions = map[string]*processLease{}
 	}
@@ -240,7 +275,8 @@ func (e *Engine) settleSessionLocked(v *Event, l *processLease, uid uint32) {
 	v.leaseID, v.sessionPin, v.retryUntil = l.ID, l.session.pin, l.Until
 	v.Reason, v.Permission = l.session.view.Description, l.session.view.Description
 	v.Deadline = e.Now().Add(OnceWindow)
-	e.recordFinal(v, l.Action, "user", sessionScope, v.Reason, nil, &uid, "deferred", "")
+	v.scopedTemporary = l.session.temporary
+	e.recordFinal(v, l.Action, "user", l.session.auditScope(), v.Reason, nil, &uid, "deferred", "")
 	e.markRetainedDecidedLocked(v.ID)
 }
 
@@ -268,6 +304,16 @@ func (e *Engine) settleSessionMember(id string, l *processLease, uid uint32, adm
 }
 
 func (e *Engine) confirmSession(q Request, uid uint32, admin bool) (*ProcessSession, []SettledRequest, error) {
+	return e.confirmSessionWithReport(q, uid, admin, nil)
+}
+
+func (e *Engine) confirmSessionWithReport(q Request, uid uint32, admin bool, unsettled *[]string) (*ProcessSession, []SettledRequest, error) {
+	if q.Operation == scopedConfirm {
+		if q.TemporaryMatch == nil {
+			return nil, nil, staleSession()
+		}
+		q.SessionMatch = &SessionMatch{Address: q.TemporaryMatch.Address, Port: q.TemporaryMatch.Port}
+	}
 	until := e.Now().Add(2 * time.Second)
 	l, ids, err := e.installSession(q, uid, admin)
 	if err != nil {
@@ -279,22 +325,24 @@ func (e *Engine) confirmSession(q Request, uid uint32, admin bool) (*ProcessSess
 	}
 	settled := []SettledRequest{{ID: q.ID, State: state, Rule: sessionPrefix + l.ID}}
 	for _, id := range ids {
-		if !e.Now().Before(until) {
-			break
-		}
-		if e.settleSessionMember(id, l, uid, admin) {
+		if e.Now().Before(until) && e.settleSessionMember(id, l, uid, admin) {
 			settled = append(settled, SettledRequest{ID: id, State: state, Rule: sessionPrefix + l.ID})
+		} else if unsettled != nil {
+			*unsettled = append(*unsettled, id)
 		}
 	}
-	view := l.session.view
+	view := l.session.inventory(e.Now())
 	return &view, settled, nil
 }
 
 func (e *Engine) revokeSession(id string, uid uint32, admin bool) error {
+	return e.revokePermission(id, uid, admin, false)
+}
+func (e *Engine) revokePermission(id string, uid uint32, admin, temporary bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	l := e.sessions[id]
-	if l == nil || !admin && l.UID != uid {
+	if l == nil || (l.session.temporary != nil) != temporary || !admin && l.UID != uid {
 		return mutationError("unavailable", "No such active permission")
 	}
 	// Even a failing acceleration backend must not leave the permission live.

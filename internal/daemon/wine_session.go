@@ -88,6 +88,14 @@ type WineSessionEnd struct {
 }
 
 func (e *Engine) noteWineEndLocked(l *processLease, reason string) {
+	if l.session.temporary != nil {
+		if len(e.temporaryEnds) >= maxSessionsPerUser {
+			copy(e.temporaryEnds, e.temporaryEnds[1:])
+			e.temporaryEnds = e.temporaryEnds[:maxSessionsPerUser-1]
+		}
+		e.temporaryEnds = append(e.temporaryEnds, WineSessionEnd{ID: l.ID, UID: l.UID, Ended: e.Now(), Reason: reason})
+		return
+	}
 	if !l.session.windows() {
 		return
 	}

@@ -85,7 +85,7 @@ func (s *sessionBinding) unchangedPolicy(before, next []policy.Rule) bool {
 
 func (s *sessionBinding) policyCandidate(r *policy.Rule, shared map[string]bool) bool {
 	x := &r.Filter
-	if x.Direction != s.view.Direction || !policy.ProtocolMatches(x.Protocol, s.view.Protocol) {
+	if x.Direction != s.view.Direction || !(s.protocol("tcp") && policy.ProtocolMatches(x.Protocol, "tcp") || s.protocol("udp") && policy.ProtocolMatches(x.Protocol, "udp")) {
 		return false
 	}
 	// Only the selected service port can exclude a rule. The other end can

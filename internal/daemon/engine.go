@@ -23,6 +23,8 @@ import (
 )
 
 type Event struct {
+	scopedTemporary          *temporaryLimit
+	ScopedTemporary          *TemporaryOffer         `json:"scoped_temporary,omitempty"`
 	WineProcessSession       string                  `json:"wine_process_session,omitempty"`
 	WineProcessSessionReason string                  `json:"wine_process_session_reason,omitempty"`
 	WineExecution            *identity.WineExecution `json:"wine_execution,omitempty"`
@@ -161,6 +163,7 @@ type Engine struct {
 	WineProcessSessions      bool         // immutable after startup
 	udpSessions              atomic.Pointer[udpSessionScopes]
 	sessionActive            atomic.Bool // scheduling hint only; never authorizes a packet
+	temporaryEnds            []WineSessionEnd
 	wineRetirements          []WineSessionEnd
 	sessions                 map[string]*processLease
 	sessionReviews           map[string]*sessionReview
@@ -552,11 +555,16 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
 	action, rule, lease := e.applyLeasesLocked(base, rule, conflicts, f, a, now)
 	if ordinaryReply && action == "ask" && rule == "default-ask" && !phaseRefusal(e.events[key], now) {
-		if until, pin, ok := e.outgoingEntitlementLocked(f, a, now); ok {
+		if until, subject, ok := e.outgoingEntitlementLocked(f, a, now); ok {
+			var pin *identity.SessionProcess
+			var timer *temporaryLimit
+			if subject != nil {
+				pin, timer = subject.pin, subject.temporary
+			}
 			return Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a,
 				State: "allowed", Token: phasea.OrdinaryReply, FirstSeen: now, Deadline: now.Add(e.Timeout),
 				Rule: phasea.OrdinaryReply, Reason: "current ordinary outgoing permission, pending receiver check",
-				retryUntil: until, sessionPin: pin, historyOnly: true}
+				retryUntil: until, sessionPin: pin, scopedTemporary: timer, historyOnly: true}
 		}
 		// A refused return cannot become a new listener request. It would
 		// otherwise leave a default prompt over the next authorized exchange.
@@ -738,6 +746,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		e.admitPairLocked(&v, pair, now)
 	}
 	if lease != nil && lease.session != nil {
+		v.scopedTemporary = lease.session.temporary
 		v.Reason, v.Permission = lease.session.view.Description, lease.session.view.Description
 		v.leaseID, v.sessionPin, v.retryUntil = lease.ID, lease.session.pin, lease.Until
 	} else if lease != nil {
@@ -908,7 +917,7 @@ func (e *Engine) decideAtLocked(id, action, scope string, uid uint32, admin bool
 		// improve without changing a socket fingerprint. Either observation
 		// may veto the write. Neither may settle it here.
 		for _, l := range e.sessions {
-			if (l.Until.IsZero() || now.Before(l.Until)) && (l.session.pending(v, now) || l.session.pendingWith(v, a, now)) {
+			if !l.session.expired() && (l.Until.IsZero() || now.Before(l.Until)) && (l.session.pending(v, now) || l.session.pendingWith(v, a, now)) {
 				return Event{}, mutationError("stale_decision", "A process permission covers this request. Refresh before deciding.")
 			}
 		}

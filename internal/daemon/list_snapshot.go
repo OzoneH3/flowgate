@@ -23,6 +23,8 @@ var apiPublishProfileContext = pprof.WithLabels(context.Background(), pprof.Labe
 // ListSnapshot is presentation state, never permission authority. Publication
 // captures one engine generation; each reader gets its own deeply copied view.
 type ListSnapshot struct {
+	Temporary       []ProcessSession           `json:"scoped_temporary_permissions,omitempty"`
+	TemporaryEnds   []WineSessionEnd           `json:"scoped_temporary_ends,omitempty"`
 	WineRetirements []WineSessionEnd           `json:"wine_process_session_ends,omitempty"`
 	Sessions        []ProcessSession           `json:"process_sessions,omitempty"`
 	Revision        string                     `json:"snapshot_revision"`
@@ -35,7 +37,13 @@ type ListSnapshot struct {
 	HasPresets      bool                       `json:"has_presets"`
 }
 
+// Detached timing input. No authority or reference to the live pin.
+type publishedTimer struct {
+	end   int64
+	clock func() int64
+}
 type publishedList struct {
+	timers         map[string]publishedTimer
 	wineOffers     map[string]wineOffer
 	sessionReasons map[string]string
 	blockScopes    map[string]string // pending ID to opaque scope before caller projection
@@ -100,6 +108,7 @@ func (s *listReadState) publish(e *Engine) error {
 	// Expiring previews is lifecycle work, not a side effect of list polling.
 	e.pruneDecisionPreviews(now)
 	view := ListSnapshot{Revision: strconv.FormatUint(s.revision+1, 10), At: now, Events: make([]Event, 0, len(e.events)), Zones: e.Zones, Rules: make([]policy.Rule, 0, len(e.rules)), RuleStates: make(map[string]RuleTargetState, len(e.rules)), Leases: make([]ProcessLease, 0, len(e.processLeases))}
+	view.TemporaryEnds = e.temporaryEnds
 	view.WineRetirements = e.wineRetirements
 	var wineOffers map[string]wineOffer
 	targets := map[string]identity.PermissionTarget{}
@@ -145,7 +154,17 @@ func (s *listReadState) publish(e *Engine) error {
 			view.HasPresets = true
 		}
 	}
+	var timers map[string]publishedTimer
 	for _, l := range e.sessions {
+		if l.session.temporary != nil {
+			if timers == nil {
+				timers = make(map[string]publishedTimer)
+			}
+			t := l.session.temporary
+			timers[l.ID] = publishedTimer{end: t.end, clock: t.clock}
+			view.Temporary = append(view.Temporary, l.session.view)
+			continue
+		}
 		view.Sessions = append(view.Sessions, l.session.view)
 	}
 	for _, lease := range e.processLeases {
@@ -174,7 +193,7 @@ func (s *listReadState) publish(e *Engine) error {
 		return fmt.Errorf("publish request snapshot: %w", err)
 	}
 	s.revision++
-	s.published.Store(&publishedList{wineOffers: wineOffers, sessionReasons: sessionReasons, blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
+	s.published.Store(&publishedList{timers: timers, wineOffers: wineOffers, sessionReasons: sessionReasons, blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
 	if previous != nil && previous.next != nil {
 		close(previous.next)
 	}
@@ -220,6 +239,29 @@ func (p *publishedList) read(uid uint32, admin bool, now time.Time) (ListSnapsho
 		}
 	}
 	view.Sessions = sessions
+	active := make([]ProcessSession, 0, len(view.Temporary))
+	for _, l := range view.Temporary {
+		timer, ok := p.timers[l.ID]
+		if !ok || !admin && l.UID != uid {
+			continue
+		}
+		at := timer.clock()
+		if at <= 0 || at >= timer.end {
+			continue
+		}
+		l.projectRemaining(now, time.Duration(timer.end-at))
+		if l.ExpiresAt.After(now) {
+			active = append(active, l)
+		}
+	}
+	view.Temporary = active
+	recent := make([]WineSessionEnd, 0, len(view.TemporaryEnds))
+	for _, l := range view.TemporaryEnds {
+		if admin || l.UID == uid {
+			recent = append(recent, l)
+		}
+	}
+	view.TemporaryEnds = recent
 	ends := view.WineRetirements[:0]
 	for _, end := range view.WineRetirements {
 		if admin || end.UID == uid {

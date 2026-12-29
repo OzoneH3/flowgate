@@ -419,6 +419,9 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 			}
 		} else if v.sessionPin != nil && v.leaseID != "" {
 			source, scope = "process_session", sessionScope
+			if v.scopedTemporary != nil {
+				source, scope = "scoped_temporary", scopedScope
+			}
 		} else if leaseIDOf(v.Rule) != "" {
 			source, scope = ForAWhileSource, ForAWhileScope
 		} else if strings.HasPrefix(v.Rule, "once:") || target.decided == nil {
