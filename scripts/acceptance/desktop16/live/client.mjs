@@ -150,6 +150,7 @@ try {
       assert.equal(await box.count(), 1);
       assert.match(await box.innerText(), /player/);
       await main.screenshot({ path: 'end-' + key + '.png' });
+      log('end-start', { port: key });
       await box
         .getByRole('button', { name: /End now/ })
         .click({ timeout: 2500 });

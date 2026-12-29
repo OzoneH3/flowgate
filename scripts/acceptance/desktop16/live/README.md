@@ -106,7 +106,10 @@ On a separate port, use `45328 session allow current-current` with
 target to `end 45328` when the test emits `end-requested`. Require exactly
 one session click per case and one End now click in the second. Use only a
 test controller that leaves subsequent Once decisions to the fixture. The
-test waits for a new Ask on both a replacement socket and the formerly
-allowed tuple, answers Block once, and requires a separately allowed
-same-service control. Unlike a connected request/reply flow, the peer never
+test waits for fresh Asks on eight replacements and eight formerly
+allowed tuples, answers Block once by API, and requires a separately
+allowed same-service control. Capture the host/guest clock offsets around
+both trials. Compare the UI end-start, end-click and end-gone markers to
+the guest end-requested and removed observations with that uncertainty.
+Unlike a connected request/reply flow, the peer never
 sends traffic back on the authorized socket.
