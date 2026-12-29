@@ -20,13 +20,14 @@ const appIdentity = {
   executable: '/synthetic/fixture',
   display_name: 'SYNTHETIC dedicated app',
 };
+const firstSeen = new Date().toISOString();
 const deadline = new Date(Date.now() + 120000).toISOString();
 const event = (id) => ({
   id,
   state: 'awaiting-decision',
   reason: 'SYNTHETIC presentation fixture',
   deadline,
-  first_seen: new Date().toISOString(),
+  first_seen: firstSeen,
   flow: {
     direction,
     protocol: 'udp',
@@ -74,7 +75,10 @@ const server = net.createServer((s) =>
         rule: {
           id: `rule-${e.id}-${req.action}`, version: 1, action: req.action,
           created: now, expires: '0001-01-01T00:00:00Z',
-          filter: { ...e.remembered_filter, protocol: '*', remote_address: '*', local_port: 0 },
+          filter: { ...e.remembered_filter,
+            protocol: req.remember.protocol ? 'udp' : '*',
+            remote_address: req.remember.address ? e.remembered_filter.remote_address : '*',
+            local_port: req.remember.port ? e.remembered_filter.local_port : 0 },
         },
       };
     } else if (!['list', 'policy-view'].includes(req.operation)) mutations++;
@@ -190,9 +194,20 @@ try {
   );
   showEvents = true;
   let prompt = await wait(() => app.windows().find((w) => w.url().includes('?request=first')));
-  await prompt.locator('#allow').waitFor();
+  async function reviewRule(page) {
+    page.setDefaultTimeout(7500);
+    await page.locator('#allowForAWhile').waitFor();
+    const duration = page.locator('#decisionDuration');
+    await page.waitForFunction(() => document.getElementById('decisionDuration')?.disabled === false);
+    assert.equal(await duration.inputValue(), 'once');
+    await duration.selectOption('remember');
+    assert.equal(await duration.inputValue(), 'remember');
+    if (await page.locator('#requestMore').isHidden()) await page.locator('#detailsToggle').click();
+    await page.locator('#allow').waitFor();
+  }
+  await reviewRule(prompt);
   await wait(() => pendingPreviews.has('allow') && pendingPreviews.has('block'));
-  assert(await prompt.locator('.rule-filters #rememberPanel').isVisible());
+  assert(await prompt.locator('#requestMore #rememberPanel').isVisible());
   assert(await prompt.locator('#allow').isDisabled());
   assert(await prompt.locator('#block').isDisabled());
   releasePreviews();
@@ -285,7 +300,7 @@ try {
   result.renewedWithoutFocus = true;
   await prompt.evaluate(() => window.flowgate.dismissPrompt());
   prompt = await wait(() => app.windows().find((w) => w.url().includes('?request=second')));
-  await prompt.locator('#allow').waitFor();
+  await reviewRule(prompt);
   await waitForActions(prompt);
   result.second = await inspect(prompt, 'second-arrival');
   assert.equal(result.second.native.id, result.first.native.id);
@@ -303,9 +318,11 @@ try {
   const rect = await prompt.locator('#allow').boundingBox(),
     viewport = await prompt.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   assert(
-    rect && rect.x >= 0 && rect.y >= 0 && rect.y + rect.height <= viewport.height - 35,
+    rect && rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= viewport.width &&
+      rect.y + rect.height <= viewport.height,
     'Allow remains visible in compact400x400',
   );
+  await prompt.locator('#allow').click({ trial: true });
   await prompt.screenshot({ path: path.join(run, 'small400.png') });
   result.small = { viewport, allow: rect };
   assert.equal(mutations, 0);
