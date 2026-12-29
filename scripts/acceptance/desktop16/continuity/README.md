@@ -1,0 +1,22 @@
+# Sustained continuity verification
+
+Use this offline checker with the raw files produced by the sibling live directory. It requires Python 3.10+ and no desktop or network. Supply the immutable package source and daemon digest from the package manifest independently of the campaign output. The verifier never contacts FlowGate.
+
+```bash
+python3 -B test_continuity.py
+python3 -B audit.py --campaign "$D/exposure" --events "$D/stay/events.jsonl" \
+    --source "$SOURCE" --daemon "$DAEMON_SHA256" --out "$D/continuity/full"
+```
+
+For smoke validation only, supply `--pilot` with the corresponding shorter recording. The sustained verdict then remains NOT TESTED. A pilot supplied to the full checker must fail. Use a fresh output directory and retain any failed reports. Failure produces exit code 1. Review warnings before interpreting the result. Pair this report with the separate metrics replay for per-flow percentiles, CPU, display and packet trends.
+
+## Evidence contract
+
+- Inspect the source, daemon digest, service process generation, Both state, both queue generations and saved policy. Match the durable checkpoint stream, workload records and phase records against the main stream. Require an orderly finish and empty diagnostics.
+- The full schedule consists of 48 five-minute blocks. Credit at most the intended 300 seconds per block, even when setup or packet draining takes longer. Check role-specific offered counts, receiver totals, network phase labels, visibility requests and mode observations. Active decisions occupy six blocks. A full pass requires 120 complete session cycles, split equally between Allow and Block, with every fifth actor killed and the launcher left alive. The service and user interface are sampled periodically. A passing observation cannot exclude a transient event between readings.
+- Reconcile reviewed scope, eight settlements, expected blocked and received counts, replacement traffic, concurrent sibling control, retirement, fresh control on relaunch and policy continuity. The guest checks each packet ID and destination while running. The report can independently replay aggregate counts only. The session actor is a verified native process. The surviving helper and relaunch controls cannot prove Wine, application-wide membership or all concurrent interleavings.
+- Require single-session residence while gaming and simultaneous Allow and Block residence in party, mixed and turnover. Check resident probes within 75 seconds of each other and across each phase. Check unrelated port controls and retirement before continuing. Sampled resident counts should match during stable workload intervals. Do not equate transport state or a launcher lifetime with application authority.
+- Display modes use actual BrowserWindow state. Hidden is the expected tray observation and does not prove a system tray item. The checker excludes the first 10 and last 2 seconds of each full block for steady-state checks. A visibility match below 95% triggers review. Missing heartbeats of 7.5 seconds trigger review and gaps of 35 seconds fail. A steady unaccounted daemon permission, unresolved stable pending state, unexpected GUI action, renderer error, unexpected restart or confirmed blocked receipt fails the check.
+- Pair clock probes across phases and interpolate the host offset. Treat the larger adjacent probe uncertainty plus the absolute offset change as a tolerance for analysis, with no bound on intervening jitter. A card more than three seconds plus tolerance away from a compatible control triggers review. Eligible control times are receiver-check completion times. A card observation can be late, invisible on another display or associated with a different request for the same service. Card counts, unique IDs, focus events and window creations are distinct. Actor decisions use IPC and do not measure human effort.
+- COOLDOWN.csv compares medians of up to 24 samples from the last qualifying initial idle and recovered idle block in each observed state. Require at least 12 samples per side for comparison. Review daemon RSS increases over 16 MiB, live heap over 8 MiB, descriptors over eight or goroutines over ten. Review persistence of retained rows over three trailing observations. Keep peak and final retained counts even when a short spike clears. A threshold crossing alone cannot establish a leak.
+- Review FINDINGS.csv and the summary before using any partial results. A single campaign cannot establish a failure rate or suitability for unattended use.
