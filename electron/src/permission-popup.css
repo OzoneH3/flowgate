@@ -445,3 +445,19 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   #app #decisionActions .blockSplit > button:first-child { padding-block: 0; line-height: 1; }
   #app footer { row-gap: 2px; padding-block: 1px; }
 }
+
+#popupScope #temporaryFields { margin: 0; }
+#temporaryFields label { min-width: 0; display: grid; gap: 1px; }
+#temporaryFields select { min-width: 0; width: 100%; }
+#temporaryFields .temporary-tools {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+#temporaryFields .link-button { font-size: inherit; padding: 0; }
+#temporaryDescription { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+@media (max-height: 350px) {
+  #popupScope #temporaryFields { font-size: 12px; }
+}

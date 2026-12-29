@@ -1953,3 +1953,36 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
 #decisionDuration { min-width: 0; flex: 1; }
 #decisionScopeSummary, #sessionDescription { color: var(--muted); font-size: 13px; }
 #requestMatches { font-weight: 600; }
+
+#temporaryFields {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  padding: 6px;
+  margin: 4px 0;
+  gap: 6px;
+}
+#temporaryFields label { min-width: 0; display: grid; gap: 2px; }
+#temporaryFields select { min-width: 0; width: 100%; }
+#temporaryFields .temporary-tools {
+  display: flex;
+  flex-wrap: wrap;
+  grid-column: 1 / -1;
+  gap: 4px 16px;
+}
+#temporaryDescription { font-size: 13px; overflow-wrap: anywhere; }
+#scopedTemporaryEnds, .fixed-temporary p { white-space: pre-line; overflow-wrap: anywhere; }
+.fixed-temporary {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 1fr auto;
+  border-top: 1px solid var(--line);
+  padding: 6px 0;
+  gap: 3px 8px;
+  overflow-wrap: anywhere;
+}
+.fixed-temporary > :is(details, div) { grid-column: 1 / -1; }
+.fixed-temporary summary { color: #a7efba; font-weight: 600; cursor: pointer; }
+.fixed-temporary[data-action=block] summary { color: #ffd1d4; }
+.fixed-temporary > span { color: var(--muted); font-variant-numeric: tabular-nums; }

@@ -1,3 +1,5 @@
+import type { ScopedTemporaryOffer } from './scoped-temporary';
+import { temporaryDuration } from './temporary-review';
 import { accountLabel } from './accounts';
 import { applicationHeading } from './application-heading';
 import { attributionReasonLabel } from './attribution-reason';
@@ -18,6 +20,8 @@ export interface CardOptions {
   name: string;
   popup?: boolean;
   rememberMode: boolean;
+  temporary?: ScopedTemporaryOffer;
+  temporaryDurations?: number[];
   session?: boolean;
   sessionSupported?: boolean;
   canSaveRules?: boolean;
@@ -286,6 +290,46 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const wine = section(details, 'Reported by Wine', 'reported', true);
     wine.box.append(el('p', e.permission), el('p', '', 'reported-scope', 'wineScopeText'));
   }
+  if (o.temporary && !reported) {
+    const offer = o.temporary;
+    const fields = el('fieldset', '', '', 'temporaryFields');
+    fields.hidden = true;
+    const zone = e.flow.network_scope;
+    const network = zone?.state === 'known' && zone.zone ? zoneLabel(zone.zone) : 'Current network';
+    const legend = el('legend', direction + ' · ' + network);
+    legend.id = 'temporaryNetwork';
+    fields.append(legend);
+    const add = (field: string, label: string, options: string[], title: (value: string) => string) => {
+      const row = el('label');
+      const select = el('select', '', '', 'temporary' + field);
+      select.setAttribute('aria-label', label);
+      for (const value of options) {
+        const option = new Option(title(value), value);
+        if (!value) option.disabled = true;
+        select.append(option);
+      }
+      row.append(el('span', label), select);
+      fields.append(row);
+    };
+    const pid = e.wine_execution?.windows_pid;
+    const process = pid ? 'Windows PID ' + pid : 'Linux PID ' + e.attribution.owners[0]?.pid;
+    add('Identity', 'Application', offer.identities.includes('process') ? offer.identities : ['', ...offer.identities],
+        x => !x ? 'Choose scope…' : x === 'process' ? 'This process · ' + process : 'All verified instances');
+    add('Protocol', 'Protocol', offer.protocols.filter(x => x !== e.flow.protocol || !offer.protocols.includes('current')),
+        x => x === 'current' ? protocol : x === 'both' ? 'TCP and UDP' : x.toUpperCase());
+    add('Address', 'Remote address', offer.addresses,
+        x => x === 'current' ? f.remote.address : 'Any address');
+    add('Port', service, offer.ports, x => x === 'current' ? String(port) : 'Any port');
+    const tools = el('div', '', 'temporary-tools');
+    for (const [id, label] of [['temporaryRefresh', 'Refresh review'], ['temporaryManage', 'Active permissions']]) {
+      const button = el('button', label, 'link-button', id);
+      button.type = 'button';
+      tools.append(button);
+    }
+    fields.append(tools);
+    (scope || card).append(fields);
+    details.append(el('p', '', '', 'temporaryDescription'));
+  }
   if (o.session) {
     const fields = el('fieldset', '', 'remember-panel', 'sessionFields');
     fields.hidden = true;
@@ -316,6 +360,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const app = section(details, 'Application', 'application', true).list;
   const identity = reported || e.attribution.application;
   row(app, reported ? 'Reported name' : windows ? 'Windows application' : 'Name', windows || identity?.name || 'Unavailable', 'requestFullName');
+  if (e.scoped_temporary?.reason) row(app, 'Temporary permissions', e.scoped_temporary.reason);
   if (restriction) row(app, 'Until this process exits · Unavailable', restriction, 'processSessionReason');
   row(app, 'Displayed as', summary.title, 'requestDisplayedName');
   row(app, reported ? 'Executable reported by Wine' : 'Executable', identity?.executable || 'Unavailable', 'requestExecutable');
@@ -459,7 +504,13 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const label = el('label', 'Apply to ', 'decision-duration', 'durationLabel');
     const select = el('select', '', '', 'decisionDuration');
     select.append(new Option('Once', 'once'));
-    if (o.forAWhile)
+    if (o.temporary && o.temporaryDurations?.length) {
+      const timed = el('optgroup');
+      timed.label = 'Temporary · no saved rule';
+      for (const seconds of o.temporaryDurations)
+        timed.append(new Option(temporaryDuration(seconds, true), 'temp-' + seconds));
+      select.append(timed);
+    } else if (o.forAWhile)
       for (const seconds of o.forAWhileDurations || [])
         select.append(new Option('For a while · ' + durationLabel(seconds), String(seconds)));
     if (o.session) select.append(new Option('Until this process exits', 'session'));
