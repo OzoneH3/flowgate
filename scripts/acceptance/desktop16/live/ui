@@ -4,7 +4,7 @@ umask 077
 : "${D:?}" "${S:?}" "${X:?}"
 arm=$1
 run=$2
-[[ $arm =~ ^(base|grouped|candidate)$ && $run =~ ^[a-zA-Z0-9_-]+$ ]]
+[[ $arm =~ ^(base|grouped|pre|candidate|qualified|locked)$ && $run =~ ^[a-zA-Z0-9_-]+$ ]]
 dir="$D/$run"
 mkdir "$dir"; mkdir "$dir"/{run,tmp,home}
 test -S "$D/bridge/control" && test -S "$D/bridge/observer" || exit 3

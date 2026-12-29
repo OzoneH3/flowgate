@@ -2,7 +2,7 @@
 from challenge import HOST, api, check_guest, emit, require, snapshot, sp, socket, time, sys, json, wait
 
 
-def run(port):
+def run(port,group=False):
     check_guest()
     start = api(omit_activity=True)
     require(start['enforcement']['state'] == 'active' and start['enforcement']['profile'] == 'both', 'not active')
@@ -33,10 +33,21 @@ def run(port):
                 proc.stdin.flush()
                 require(json.loads(proc.stdout.readline())==expected,'unexpected delivery')
             old=send(s)
-            first=wait(lambda:snapshot(pending,[old]))[old]
-            decide(first)
+            retained=[]
+            if group:
+                retained=[connect() for _ in range(7)]
+                sources=[old]+[send(x) for x in retained]
+                v=wait(lambda:snapshot(pending,sources))
+                token=v[old]['block_group']
+                require(all(x['block_group']==token and x['block_group_count']==8 for x in v.values()),'group')
+                ids=sorted(x['id'] for x in v.values())
+                reply=api('block-group-once',generation=gen,block_group=token,event_ids=ids)['block_group_result']
+                require(reply['blocked']==8 and len(reply['members'])==8 and not reply['skipped'],'partial block')
+            else:
+                first=wait(lambda:snapshot(pending,[old]))[old]
+                decide(first)
             t=time.monotonic()
-            emit('initial',port=port,source=start['build']['source'])
+            emit('initial',group=group,port=port,source=start['build']['source'])
             # Offsets from the initial decision, not a series of relative sleeps.
             sockets=[]
             for ms in (50,250,1000,5000,15000,30000):
@@ -71,4 +82,4 @@ def run(port):
 if __name__=='__main__':
     port=int(sys.argv[1])
     require(45000<=port<49000,'port')
-    run(port)
+    run(port,sys.argv[2:]==['group'])

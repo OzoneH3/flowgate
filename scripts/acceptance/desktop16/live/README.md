@@ -11,3 +11,21 @@ Use a disposable FlowGate measurement guest only. These tests seed real rules an
 7. Write visible, tray or minimized to run1/mode. Observe the actual visible/minimized and focus events. Write run1/stop by creating an empty file, wait for exit and power down the disposable guest. Retain all errors. A stale or visible card is not an implicit authorization.
 
 Run the fixture and the live paths separately. Never infer delivery from an API acknowledgment. See ACCEPTANCE.md for scope and failure criteria.
+
+## Process permission tests
+
+Build player independently with `CGO_ENABLED=0 go build -trimpath -o player ./player/main.go` and place it in the guest bench directory. Leave player subject to Ask. Run the offline receipt checks with `python3 -B test_sessions.py`. Never use the session harness to change a real policy.
+
+For a real UI confirmation, write `45204 session allow current-current` to the UI target file. Run `python3 -Bu sessions.py 45204 allow current-current gui full` in the guest. Use a fresh destination port for each scenario. Keep both arguments in each of the following pairs aligned.
+
+* Use allow or block, with current-current, current-any, any-current or any-any for remote address and service. Only one verified process qualifies. A visual group does not define that permission.
+* Select gui for a single Electron action or ipc for the preview and confirmation calls. The full plan adds a 64, 144 and 240 Hz stream and 500 new source sockets in a rolling window of 32. The receiver checks the exact packet ID and tuple, and a permitted control must reach that receiver. The actor never receives UDP replies. This isolates fresh outgoing authorization from established return traffic.
+* retry exercises an existing and a fresh port at each offset from the end of the initial receiver check. Use `python3 -Bu retry.py 45240 group` to measure separate Once offsets from the IPC response. These timing origins differ.
+* revoke uses the API. For end, replace the target file with `end 45204` when the end-requested event arrives. crash leaves the launcher and sibling running. cycle exercises normal exit. In every case the second invocation needs a fresh decision.
+* Run `python3 -Bu groups.py` in a quiet guest to check grouped responses across the retained-packet budget. Do not equate packet holding capacity with the size of the API member list.
+
+## Sustained campaign
+
+Use the qualification lab's guarded `./guest` adapter in D. It takes one shell command for the private guest, forwards stdout and returns its exit code. This adapter and the matching KVM startup, timeout and teardown recipes travel in the private evidence kit. Start the UI as above with no target file. From D run `python3 -B "$S/collect.py" pilotdata run1 pilot`. Require the complete marker, empty diagnostics and all nine phases before using another clean guest and display for `python3 -B "$S/collect.py" exposure stay four-hours`. Use a detached bounded supervisor with an independent guest lifetime and shutdown trap. Never resume in place or aggregate interrupted attempts silently.
+
+The full driver assigns 48 five-minute blocks, 120 lifecycle checks and rotates window states. The pilot compresses phases and does not qualify duration or state coverage. The sustained driver uses IPC for permission decisions while Electron observes. Review the heartbeat and popup events independently. Each checkpoint is flushed to disk. The complete marker confirms collection only. Review errors, generations, queue counters, exact receipts, UI state, effective visibility and comparable idle windows before judging reliability.

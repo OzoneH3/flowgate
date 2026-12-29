@@ -89,14 +89,12 @@ try {
     if (Date.now() > next) {
       const met = await app.evaluate(({ app, BrowserWindow }) => ({
         activation: globalThis.fgDeskEvents.splice(0),
-        processes: app
-          .getAppMetrics()
-          .map(({ type, pid, cpu, memory }) => ({
-            type,
-            pid,
-            cpu: cpu.cumulativeCPUUsage,
-            rss: memory.workingSetSize,
-          })),
+        processes: app.getAppMetrics().map(({ type, pid, cpu, memory }) => ({
+          type,
+          pid,
+          cpu: cpu.cumulativeCPUUsage,
+          rss: memory.workingSetSize,
+        })),
         windows: BrowserWindow.getAllWindows().map((w) => ({
           id: w.id,
           main: w.webContents.getURL().endsWith('index.html'),
@@ -109,7 +107,12 @@ try {
       const counts = await main.evaluate(() => ({
         rows: document.querySelectorAll('tr').length,
         retained: document.querySelectorAll('[data-retained]').length,
-        activity: document.querySelectorAll('tbody tr').length,
+        activity: document.querySelectorAll('#rows tr').length,
+        inventory: document.querySelectorAll('#sessionRows details').length,
+        pending: document.querySelector('#pendingCount')?.textContent,
+        footer: document
+          .querySelector('#footerSummary')
+          ?.textContent?.slice(0, 200),
         heap: performance.memory?.usedJSHeapSize,
       }));
       log('sample', {
@@ -123,6 +126,24 @@ try {
     const task = fs.existsSync('target')
       ? fs.readFileSync('target', 'utf8').trim()
       : '';
+
+    if (/^end 4[5-8]\d{3}$/.test(task) && !clicked.has(task)) {
+      const key = task.split(' ')[1];
+      await main.locator('#requestsTab').click({ timeout: 3000 });
+      const box = main.locator('#sessionRows details').filter({ hasText: key });
+      await box.locator('summary').click({ timeout: 3500 });
+      assert.equal(await box.count(), 1);
+      assert.match(await box.innerText(), /player/);
+      await main.screenshot({ path: 'end-' + key + '.png' });
+      await box
+        .getByRole('button', { name: /End now/ })
+        .click({ timeout: 2500 });
+      clicked.add(task);
+      log('end-click', { port: key });
+      await box.waitFor({ state: 'detached', timeout: 6500 });
+      log('end-gone', { port: key });
+      await main.locator('#activityTab').click({ timeout: 3000 });
+    }
     for (const w of app
       .windows()
       .filter((w) => w.url().includes('/prompt.html'))) {
@@ -153,8 +174,82 @@ try {
         !(await input.isEnabled().catch(() => false))
       )
         continue;
-      const [port, kind] = task.split(' ');
+      const [port, kind, action, scope] = task.split(' ');
       if (!/^4[5-9]\d{3}$/.test(port) || !text.includes(port)) continue;
+      if (kind === 'session') {
+        if (
+          perPort.has(port) ||
+          !text.includes('player') ||
+          !text.includes('10.79.0.2')
+        )
+          continue;
+        assert.match(action, /^(allow|block)$/);
+        assert.match(scope, /^(current|any)-(current|any)$/);
+        perPort.set(port, { start: Date.now(), clicks: 0 });
+        await delay(700);
+        const duration = w.locator('#decisionDuration');
+        assert.equal(await duration.inputValue(), 'once');
+        const option = duration.locator('option[value=session]');
+        assert.match(await option.innerText(), /this process exits/i);
+        await duration.selectOption('session', { timeout: 2400 });
+        const [addr, service] = scope.split('-');
+        for (const [field, value] of [
+          ['Address', addr],
+          ['Port', service],
+        ]) {
+          const pick = w.locator('#session' + field);
+          assert.equal(await pick.inputValue(), 'current');
+          if (value === 'any') {
+            if (!(await pick.isVisible()))
+              await w.locator('#detailsToggle').click({ timeout: 2000 });
+            await pick.selectOption(value, { timeout: 2000 });
+          }
+        }
+        const button = w.locator('#' + action);
+        await w.waitForFunction(
+          (a) => {
+            const b = document.querySelector('#' + a);
+            return b && !b.disabled && !b.hidden;
+          },
+          action,
+          { timeout: 4000 },
+        );
+        const summary = await w.locator('#decisionScopeSummary').innerText();
+        assert.match(summary, /pending and future/i);
+        assert.match(
+          summary,
+          addr === 'any' ? /any address/i : /this address/i,
+        );
+        assert.match(
+          summary,
+          service === 'any'
+            ? /any remote port/i
+            : new RegExp('remote port ' + port, 'i'),
+        );
+        assert.equal(w.url(), url);
+        assert.ok(
+          (await button.innerText())
+            .toLowerCase()
+            .includes(action + ' until exit'),
+        );
+        if (tick < 15) await w.screenshot({ path: 'session-' + port + '.png' });
+        log('review', {
+          port,
+          id,
+          action,
+          scope,
+          summary,
+          description: await button.getAttribute('title'),
+          matches: await w.locator('#requestMatches').textContent(),
+        });
+        assert.equal(w.url(), url);
+        clicked.add(id);
+        tick++;
+        await button.click({ timeout: 2200 });
+        log('session-click', { id, port, action, scope, tick });
+        continue;
+      }
+      if (kind !== 'single' && kind !== 'group') continue;
       if (kind === 'group' && !/\b8\b/.test(label)) continue;
       if (kind === 'single' && label !== 'Block once') continue;
       if (!perPort.has(port)) {
