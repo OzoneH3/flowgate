@@ -26,6 +26,15 @@ its own. After acknowledgement the next automatic popup waits for a new
 request list fetched from the daemon and a 650 ms input guard. Electron can
 prepare the next card in the hidden KWin window during that guard.
 
+When the daemon offers a matching set, **Block 8 once**, for example,
+submits just those eight requests. Use the arrow beside it or press
+**Down** on the button and choose **Block once** to block only the
+displayed request. **Escape** closes the choices. **Allow once** always
+covers one request. The Pending total can include unrelated requests.
+If the set changes during a press, review the new count before trying
+again. Check **Results** and **Pending requests** for skipped members.
+Neither Once action saves a rule.
+
 If you explicitly edited an eligible rule and the daemon retains verified
 evidence after expiry, **Review future rule…** opens a separate review on
 the card. Only the daemon can verify the retained
@@ -87,7 +96,7 @@ affects desktop alerts. It never submits a decision or delays a popup.
 
 ## Checking the compact layout
 
-For both keyboard focus checks, run the launcher from the repository root
+For native, scaled and lost-key-release checks, run the launcher from the repository root
 with a prebuilt Electron copy and its dependencies under `.workspace`.
 It creates a separate D-Bus session and a disposable virtual KWin desktop
 for each check. Only those test desktops start without a screen locker.
@@ -108,6 +117,9 @@ npm test
 node --test inventory/inventory.test.mjs
 node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=wayland node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=focus-loss node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=grouped node test/permission-popup-layout.mjs
+FLOWGATE_TEST_POPUP_POLISH=split node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=filters node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=expiry node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=latency node test/permission-popup-layout.mjs
@@ -119,6 +131,7 @@ FLOWGATE_TEST_POPUP_POLISH=revoked node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=refusal node test/permission-popup-layout.mjs
 FLOWGATE_TEST_POPUP_POLISH=compact node test/permission-popup-layout.mjs
 node test/connection-compact.mjs
+node test/activity-churn-wayland.mjs
 ```
 
 Run the compact scenario at each compositor scale with

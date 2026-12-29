@@ -22,6 +22,15 @@ behavior. The popup offers 75%, 85%, 100%, 115% and 125% scale. Administrators c
 set **Decision timeout (seconds)** from 2 to 60 for new requests.
 **Help → Icons and symbols** explains the indicators.
 
+When a connection disappears, Activity keeps its label for up to ten
+seconds. **No longer listed** follows a complete observation. **Not
+observed** means the list is partial and the connection may still be open.
+These labels have no actions and contribute nothing to live counts or rates.
+When the selected label expires, Activity selects the same live process if
+it can verify its identity, then the matching application, then Overview.
+A reused PID or a different account, revision or Wine prefix cannot inherit
+the selection.
+
 ### Temporary outgoing UDP
 
 Open **Temporary UDP** on the toolbar or **Pending requests → Manage**.
