@@ -33,7 +33,7 @@ def receiver(port):
         print(json.dumps(observed), flush=True)
 
 
-def challenge(port, group, interleave=True):
+def challenge(port, group, interleave=True, gesture=False):
     check_guest()
     arm = api(omit_activity=True)
     gen = arm['generation']
@@ -67,7 +67,13 @@ def challenge(port, group, interleave=True):
         try:
             require(proc.stdout.readline().strip() == 'ready', 'peer not ready')
             emit('start', port=port, build=arm['build']['source'], grouped=group)
-            main = [send(port) for _ in range(8)]
+            main = [send(port) for _ in range(2 if gesture else 8)]
+            if gesture:
+                wait(lambda: snapshot(pending, main))
+                emit('pair-ready')
+                wait(lambda: Path(f'pressed{port}').exists(), 9)
+                require(snapshot(pending, main) and not receipts(), 'premature press decision')
+                main.extend(send(port) for _ in range(6))
             time.sleep(.15)
             other = [send(port+1)] if interleave else []
             review = wait(lambda: snapshot(pending, main+other))
@@ -79,6 +85,11 @@ def challenge(port, group, interleave=True):
                         review[p]['block_group_count'] == 8 for p in main)
                         and all(review[p].get('block_group') != token for p in other), 'member scope')
             emit('ready', count=len(ids), group_available=bool(token), unrelated=len(other))
+            if gesture:
+                wait(lambda: Path(f'released{port}').exists(), 9)
+                time.sleep(.65)
+                require(snapshot(pending, main+other) and not receipts(), 'stale gesture decided')
+                emit('guarded', pending=len(pending()))
             deadline = time.monotonic()+26
             n = 8
             while n:
@@ -131,5 +142,5 @@ if __name__ == '__main__':
     if mode == 'peer':
         receiver(port)
     else:
-        require(mode in ('single','group'), 'arm')
-        challenge(port, mode=='group', len(sys.argv)==3)
+        require(mode in ('single','group','gesture'), 'arm')
+        challenge(port, mode!='single', len(sys.argv)==3, mode=='gesture')

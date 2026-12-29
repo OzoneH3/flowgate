@@ -176,6 +176,35 @@ try {
         continue;
       const [port, kind, action, scope] = task.split(' ');
       if (!/^4[5-9]\d{3}$/.test(port) || !text.includes(port)) continue;
+      if (kind === 'gesture' && !perPort.has(port)) {
+        if (label !== 'Block 2 once') continue;
+        perPort.set(port, { start: Date.now(), clicks: 0 });
+        await delay(650);
+        assert.equal(await input.innerText(), label);
+        assert.equal(w.url(), url);
+        await input.hover({ timeout: 2500 });
+        await w.mouse.down();
+        log('held', { port, id, label });
+        fs.writeFileSync('pressed', port);
+        await w.waitForFunction(
+          () => document.querySelector('#blockForAWhile')?.innerText === 'Block 8 once',
+          null,
+          { timeout: 5500 },
+        );
+        await delay(650);
+        assert.equal(w.url(), url);
+        await w.mouse.up();
+        log('released', { port, id, label: await input.innerText() });
+        fs.writeFileSync('released', port);
+        for (let i = 0; i < 80 && !fs.existsSync('guarded'); i++) await delay(100);
+        assert(fs.existsSync('guarded'));
+        assert.equal(w.url(), url);
+        assert.equal(await input.innerText(), 'Block 8 once');
+        clicked.add(id);
+        await input.dblclick({ delay: 30, timeout: 2500 });
+        log('double-click', { port, id });
+        continue;
+      }
       if (kind === 'session') {
         if (
           perPort.has(port) ||
