@@ -14,7 +14,7 @@ func TestSessionRoutingIsOnlyAHint(t *testing.T) {
 					x := newSessionCase(t)
 					f := x.flow(1)
 					f.Direction = direction
-					if x.needsUDPObservation(f) {
+					if x.NeedsUDPObservation(f) {
 						t.Fatal("empty engine")
 					}
 					l := x.confirm(t, x.preview(t, x.Observe(f, "udp"), "allow", addr, port))

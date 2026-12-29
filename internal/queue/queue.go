@@ -229,6 +229,9 @@ func runConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			p.binding.send(p.id, false)
 		})
 	workers.enableFirstProofHolding(e.QueuePolicyEpoch)
+	workers.mu.Lock()
+	workers.sessionObservation = e.NeedsUDPObservation
+	workers.mu.Unlock()
 	if e.TryOpening != nil && direction != "incoming" {
 		// Let charged callers rendezvous even on a small CPU allocation.
 		// Pacing can still lend the last turn to stalled openings.

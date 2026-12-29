@@ -65,10 +65,10 @@ func (scopes udpSessionScopes) candidate(f identity.Flow) bool {
 	return scopes[k]
 }
 
-// Bypass native reuse before a potential process decision, including the
+// NeedsUDPObservation is a lock-free scheduling hint for a potential process decision, including the
 // outgoing right checked on an incoming UDP reply. If membership races this
 // read, sessionHandoff and sessionNeedsProofLocked still check the actual proof.
-func (e *Engine) needsUDPObservation(f identity.Flow) bool {
+func (e *Engine) NeedsUDPObservation(f identity.Flow) bool {
 	scopes := e.udpSessions.Load()
 	if scopes == nil || f.Protocol != "udp" {
 		return false
@@ -87,6 +87,6 @@ func (e *Engine) needsUDPObservation(f identity.Flow) bool {
 // TryResolve continues to defer a busy runtime census without waiting for it.
 func (e *Engine) UDPResolver(resolve func(identity.Flow) identity.Attribution) *identity.UDPAttributionReuse {
 	r := identity.NewUDPAttributionReuse(resolve)
-	r.RequireObservation = e.needsUDPObservation
+	r.RequireObservation = e.NeedsUDPObservation
 	return r
 }

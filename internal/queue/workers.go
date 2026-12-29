@@ -111,6 +111,7 @@ type packetWorkers struct {
 	firstPreferredTurns                 int
 	diagnosticActive                    map[string]time.Time
 	collecting                          map[string]chan struct{} // inbound unicast collectors, at most one per general worker
+	sessionObservation                  func(identity.Flow) bool // lock-free dispatch hint, never a proof
 	coalesceWindow                      time.Duration            // constructor default; zero disables in benchmarks/tests
 	mu                                  sync.Mutex
 	wake                                [2]*sync.Cond
@@ -836,8 +837,15 @@ func (w *packetWorkers) nextBatchLocked(key string, lane int) (run, frozen int, 
 	// a recently serviced endpoint skips collection. A train already
 	// forming can still fill the available dispatch slots.
 	collect = w.coalesceWindow > 0 && len(q) < daemon.MaxUDPObservationBatch && frozen == len(q)
-	if collect && len(q) == 1 && q[0].flow.Direction == "incoming" {
-		collect = !w.recentlyCompletedLocked(key, time.Now())
+	if collect && len(q) == 1 {
+		// The collection timer can outlive a short socket. Start a potential
+		// process permission's independent observation now. Existing trains,
+		// continuations, admission charges and the original deadline are unchanged.
+		if w.sessionObservation != nil && w.sessionObservation(q[0].flow) {
+			collect = false
+		} else if q[0].flow.Direction == "incoming" {
+			collect = !w.recentlyCompletedLocked(key, time.Now())
+		}
 	}
 	return run, frozen, collect
 }
