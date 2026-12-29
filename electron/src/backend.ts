@@ -48,6 +48,11 @@ import { forAWhileDurations, forAWhileSupported, type ProcessLease } from './pro
 import { wineRetryOffer, endedLeaseAvailable, validateEndedLease, type EndedLeaseChoice } from './prompt-decision';
 import { LOCAL_PAIR_CAPABILITY, pairResultText, validatePairChoice, type PairChoice, type PairSubmission } from './local-pair';
 import { blockGroup, blockGroupResult, validateBlockGroupChoice, type BlockGroupChoice, type BlockGroupSubmission } from './block-group';
+import {
+  canRevokeProcessSession, matchesProcessSession, processSessionOffer, validateProcessSessionChoice,
+  validateProcessSessionRevocation, type ProcessSessionChoice, type ProcessSessionConfirmation,
+  type ProcessSessionPreview, type ProcessSessionRevocation, type ProcessSessionSubmission,
+} from './process-session';
 // The exact saved scope must be acknowledged. An unrelated or narrower
 // permission is not confirmation of the user's Always allow choice.
 function matchesWineAlways(e: RequestEvent, rule: Rule) {
@@ -189,7 +194,11 @@ export class Backend {
   private reply?: Reply;
   private received = 0;
   private attempts = new Map<string, Attempt>();
-  private groupRefresh = new WeakSet<Attempt>();
+  private refreshAttempts = new WeakSet<Attempt>();
+  private sessionPreviews = new Map<string, {
+    choice: ProcessSessionChoice; preview: ProcessSessionPreview; authority: string;
+  }>();
+  private sessionRevocations = new Set<string>();
   private reviewFailures = new Map<string, {
     generation: string; event: RequestEvent; failure: DecisionReviewFailure; until: number;
   }>();
@@ -715,8 +724,8 @@ export class Backend {
       }
       for (const [id, attempt] of this.attempts) {
         // A skipped or unconfirmed member is locked until a list issued
-        // after the response. The group outcome remains in Pending results.
-        if (this.groupRefresh.has(attempt)) {
+        // after the response. The outcome remains in Pending results.
+        if (this.refreshAttempts.has(attempt)) {
           if (this.reconcileAfter === undefined) this.attempts.delete(id);
           continue;
         }
@@ -731,6 +740,8 @@ export class Backend {
       this.state.control = {
         snapshotStarted,
         block_group_capability: r.block_group_capability,
+        process_session_capability: r.process_session_capability,
+        processSessions: r.process_sessions,
         runtimeChecks: r.runtime_checks,
         queueHealth: r.queue_health,
         daemonBuild: r.build,
@@ -775,6 +786,8 @@ export class Backend {
         connected: false,
         readOnly: true,
         message: 'Controller disconnected · enforcement state unknown · ' + (e as Error).message,
+        process_session_capability: undefined,
+        processSessions: undefined,
         policy: undefined,
         policyError: 'Controller disconnected; authoritative policy cleared.',
         trafficMonitor: undefined,
@@ -929,6 +942,11 @@ export class Backend {
       }
     }
     this.reviewGroups = next;
+    for (const [token, held] of this.sessionPreviews) {
+      if (!r?.process_session_capability || held.authority !== this.reviewAuthority ||
+          !this.reviewRevisions.has(held.choice.id) || Date.parse(held.preview.expires_at) <= now)
+        this.sessionPreviews.delete(token);
+    }
     for (const [token, held] of this.decisionPreviews)
       if (!held.sent && held.revision !== this.reviewRevisions.get(held.choice.id)) this.decisionPreviews.delete(token);
   }
@@ -1494,6 +1512,105 @@ export class Backend {
     this.reconcileSoon();
     return { phase: 'acknowledged', message: r.scope_preview || p.sentence, text, result: p };
   }
+  private sessionTarget(d: ProcessSessionChoice) {
+    const c = this.view().control;
+    const e = c.events.find(x => x.id === d.id);
+    if (!this.stopped && c.generation === d.generation && e && processSessionOffer(c, e)) return e;
+  }
+  async processSessionPreview(raw: ProcessSessionChoice): Promise<ProcessSessionPreview> {
+    const choice = validateProcessSessionChoice(raw);
+    if (!this.controller || !this.sessionTarget(choice)) throw Error('Process permission unavailable');
+    const authority = this.reviewAuthority;
+    const r = await call(this.controller, { operation: 'process-session-preview', ...choice });
+    const preview = r.process_session_preview, e = this.sessionTarget(choice);
+    if (r.error) throw Error(r.error);
+    if (r.error_code || r.generation !== choice.generation || !e || !preview ||
+        authority !== this.reviewAuthority || Date.parse(preview.expires_at) <= this.now() ||
+        Date.parse(preview.expires_at) > Date.parse(e.deadline) || !matchesProcessSession(preview.permission, choice, e))
+      throw Error('Process permission preview changed or expired');
+    // Independent allow/block previews. Later arrivals are in scope by
+    // design, so changing queue counts alone do not retire a valid preview.
+    if (this.sessionPreviews.size >= 128) this.sessionPreviews.delete(this.sessionPreviews.keys().next().value!);
+    this.sessionPreviews.set(preview.token, { choice, preview, authority });
+    return preview;
+  }
+  private refreshSessions(generation: string, reply?: Reply) {
+    if (this.state.control.generation === generation) {
+      // Do not let a list already in flight bring back retired permissions.
+      // Only a new inventory can establish that a process is still running.
+      this.mutationEpoch++;
+      this.state.control.processSessions = undefined;
+      this.reconcileAfter = this.listIssued;
+      if (reply) this.settle(generation, reply.settled ?? [], reply.server_time, reply.snapshot_revision);
+      this.emit();
+    }
+    this.reconcileSoon();
+  }
+  async processSession(raw: ProcessSessionConfirmation): Promise<ProcessSessionSubmission> {
+    const d = validateProcessSessionChoice(raw, true);
+    const held = this.sessionPreviews.get(d.preview_token), e = this.sessionTarget(d);
+    if (!this.controller || !held || !e || this.atDecisionLimit() || held.authority !== this.reviewAuthority ||
+        held.choice.id !== d.id || held.choice.generation !== d.generation || held.choice.action !== d.action ||
+        held.choice.session_match.address !== d.session_match.address || held.choice.session_match.port !== d.session_match.port ||
+        Date.parse(held.preview.expires_at) <= this.now() || !matchesProcessSession(held.preview.permission, d, e))
+      return { phase: 'rejected', message: 'Process permission preview changed or expired. Review it again.' };
+    for (const [token, item] of this.sessionPreviews)
+      if (item.choice.id === d.id) this.sessionPreviews.delete(token);
+    const submission: Attempt = { phase: 'submitting', message: 'Waiting for process permission acknowledgement' };
+    this.attempts.set(d.id, submission);
+    this.emit();
+    const finish = (outcome: ProcessSessionSubmission, reply?: Reply) => {
+      if (this.attempts.get(d.id) === submission) {
+        const attempt: Attempt = { phase: outcome.phase, message: outcome.message };
+        if (attempt.phase !== 'acknowledged') this.refreshAttempts.add(attempt);
+        this.attempts.set(d.id, attempt);
+      }
+      this.refreshSessions(d.generation, reply);
+      return outcome;
+    };
+    const unknown = () => finish({ phase: 'unknown', message: 'Process permission outcome unknown. No automatic retry.' });
+    let r: Reply;
+    try {
+      r = await call(this.controller, { operation: 'process-session-confirm', ...d });
+    } catch {
+      return unknown();
+    }
+    if (r.error && !r.process_session && !r.settled?.length && r.error_code !== 'snapshot_unavailable')
+      return finish({ phase: 'rejected', message: r.error });
+    const session = r.process_session, settled = r.settled;
+    const state = d.action === 'allow' ? 'allowed' : 'blocked';
+    if (r.error || r.error_code || r.generation !== d.generation || !session ||
+        JSON.stringify(session) !== JSON.stringify(held.preview.permission) ||
+        !settled?.some(x => x.id === d.id) || new Set(settled.map(x => x.id)).size !== settled.length ||
+        settled.some(x => x.state !== state || x.rule !== 'session:' + session.id)) return unknown();
+    return finish({
+      phase: 'acknowledged', session, settled: settled.length,
+      message: d.action === 'allow' ? 'Allowed until this process exits' : 'Blocked until this process exits',
+    }, r);
+  }
+  async revokeProcessSession(raw: ProcessSessionRevocation): Promise<ProcessSessionSubmission> {
+    const d = validateProcessSessionRevocation(raw), c = this.view().control;
+    const session = c.processSessions?.find(s => s.id === d.id);
+    if (!this.controller || this.stopped || c.generation !== d.generation || !session ||
+        !canRevokeProcessSession(c, session) || this.sessionRevocations.has(d.id))
+      return { phase: 'rejected', message: 'Process permission no longer available. Review the current permissions.' };
+    this.sessionRevocations.add(d.id);
+    const unknown: ProcessSessionSubmission = { phase: 'unknown', message: 'End permission outcome unknown. No automatic retry.' };
+    let ack: Reply | undefined;
+    try {
+      const r = await call(this.controller, { operation: 'process-session-revoke', ...d });
+      if (r.error && !r.revoked_session_id && r.error_code !== 'snapshot_unavailable')
+        return { phase: 'rejected', message: r.error };
+      if (r.error || r.error_code || r.generation !== d.generation || r.revoked_session_id !== d.id) return unknown;
+      ack = r;
+      return { phase: 'acknowledged', message: 'Process permission ended' };
+    } catch {
+      return unknown;
+    } finally {
+      this.sessionRevocations.delete(d.id);
+      this.refreshSessions(d.generation, ack);
+    }
+  }
   async blockGroupOnce(raw: BlockGroupChoice): Promise<BlockGroupSubmission> {
     const d = validateBlockGroupChoice(raw);
     const c = this.view().control;
@@ -1521,7 +1638,7 @@ export class Backend {
           scope: 'once',
           message: outcome.phase === 'acknowledged' ? 'Skipped · refreshing' : outcome.message,
         };
-        this.groupRefresh.add(refresh);
+        this.refreshAttempts.add(refresh);
         for (const id of d.ids) {
           if (this.attempts.get(id) !== submitting) continue;
           this.attempts.set(id, accepted.has(id)

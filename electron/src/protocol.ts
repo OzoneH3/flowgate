@@ -7,6 +7,11 @@ import {
 } from './protection-model';
 import { parseConnectionZone } from './connection-presentation';
 import { blockGroupOffer, GROUP_BLOCK_CAPABILITY, type BlockGroupChoice, type BlockGroupSubmission } from './block-group';
+import {
+  PROCESS_SESSION_CAPABILITY, parseProcessSession, parseProcessSessions, parseProcessSessionPreview,
+  type ProcessSession, type ProcessSessionChoice, type ProcessSessionConfirmation, type ProcessSessionPreview,
+  type ProcessSessionRevocation, type ProcessSessionSubmission,
+} from './process-session';
 import { parseAttributionReasonCode } from './attribution-reason';
 import { parseRuntimeChecks } from './runtime-checks';
 import { parseQueueHealth } from './queue-health';
@@ -294,6 +299,8 @@ export interface RequestEvent {
   request_group?: string;
   block_group?: string;
   block_group_count?: number;
+  process_session?: 'process' | 'unsupported';
+  process_session_reason?: string;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
   ask_rule?: { id: string; version: number };
   // request-application-rule-v1: retained verified identity for a future rule.
@@ -359,6 +366,11 @@ export interface Permissions {
   can_decide: boolean;
 }
 export interface Reply {
+  process_session_capability?: string;
+  process_sessions?: ProcessSession[];
+  process_session_preview?: ProcessSessionPreview;
+  process_session?: ProcessSession;
+  revoked_session_id?: string;
   block_group_capability?: string;
   block_group_result?: unknown;
   peer_uid?: number;
@@ -479,6 +491,8 @@ export interface ClientState {
   };
   control: {
     block_group_capability?: string;
+    process_session_capability?: string;
+    processSessions?: ProcessSession[];
     queueHealth?: import('./queue-health').QueueHealth;
     runtimeChecks?: import('./runtime-checks').RuntimeCheck[];
     daemonBuild?: import('./build-info').DaemonBuild;
@@ -600,6 +614,9 @@ export interface Bridge {
   // local-pair-v1: one decision for both sides of a verified local pair.
   decidePair(value: PairChoice): Promise<PairSubmission>;
   blockGroupOnce(value: BlockGroupChoice): Promise<BlockGroupSubmission>;
+  processSessionPreview(value: ProcessSessionChoice): Promise<ProcessSessionPreview>;
+  processSession(value: ProcessSessionConfirmation): Promise<ProcessSessionSubmission>;
+  revokeProcessSession(value: ProcessSessionRevocation): Promise<ProcessSessionSubmission>;
   decisionPreview(value: Decision): Promise<import('./decision-remember').DecisionPreview>;
   decisionReconcile(value: {
     generation: string;
@@ -872,6 +889,8 @@ function event(v: unknown): RequestEvent {
     },
     scope_previews: previews,
     ...blockGroupOffer(e.block_group, e.block_group_count),
+    process_session: e.process_session === 'process' || e.process_session === 'unsupported' ? e.process_session : undefined,
+    process_session_reason: e.process_session === 'unsupported' ? bounded(e.process_session_reason) : undefined,
     decision_effects: decisionEffects(e.decision_effects),
     remembered_filter: e.remembered_filter ? ruleFilter(e.remembered_filter) : undefined,
     request_group:
@@ -1001,6 +1020,12 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     capabilities: array(r.capabilities, 64).map(string),
     block_group_capability: r.block_group_capability === GROUP_BLOCK_CAPABILITY ? GROUP_BLOCK_CAPABILITY : undefined,
     block_group_result: r.block_group_result,
+    process_session_capability: r.process_session_capability === PROCESS_SESSION_CAPABILITY ? PROCESS_SESSION_CAPABILITY : undefined,
+    process_sessions: r.process_session_capability === PROCESS_SESSION_CAPABILITY
+      ? parseProcessSessions(r.process_sessions) : undefined,
+    process_session_preview: parseProcessSessionPreview(r.process_session_preview),
+    process_session: parseProcessSession(r.process_session),
+    revoked_session_id: string(r.revoked_session_id) || undefined,
     deleted_rules: r.deleted_rules,
     deleted_rule: r.deleted_rule
       ? {

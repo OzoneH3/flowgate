@@ -62,6 +62,7 @@ import { Backend, call } from './backend';
 import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
 import { validateBlockGroupChoice } from './block-group';
+import { validateProcessSessionChoice, validateProcessSessionRevocation } from './process-session';
 import { retainedRuleAvailable, validateRequestRule } from './request-rule';
 import { endedLeaseResult, requestLock, validateEndedLease } from './prompt-decision';
 import { attemptResult, failureResult, pairSubmissionOutcome } from './permission-results';
@@ -1416,6 +1417,31 @@ app.whenReady().then(async () => {
       }
     }, () => {});
     return trackResult(d.generation, d.id, run, (a) => attemptResult(a, d.action));
+  });
+  const requireSessionCard = (e: IpcMainInvokeEvent, d: { generation: string; id: string }) => {
+    const ref = promptRefs.get(e.sender.id);
+    if (ref && (promptTransitioning(ref) || ref.generation !== d.generation || ref.id !== d.id))
+      throw Error('Process permission belongs to a different or transitioning request');
+    requireOpenCard(d);
+  };
+  ipcMain.handle('process-session:preview', (e, value) => {
+    trusted(e, 'prompt');
+    const d = validateProcessSessionChoice(value);
+    requireSessionCard(e, d);
+    return backend.processSessionPreview(d);
+  });
+  ipcMain.handle('process-session:confirm', (e, value) => {
+    trusted(e, 'prompt');
+    const d = validateProcessSessionChoice(value, true);
+    requireSessionCard(e, d);
+    return trackResult(d.generation, d.id, backend.processSession(d), r => ({
+      severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
+      text: r.message, detail: r.session?.description || r.message,
+    }));
+  });
+  ipcMain.handle('process-session:revoke', (e, value) => {
+    trusted(e);
+    return backend.revokeProcessSession(validateProcessSessionRevocation(value));
   });
   ipcMain.handle('block-group-once', (e, value) => {
     trusted(e, 'prompt');

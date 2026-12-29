@@ -33,6 +33,8 @@ test('permission preload exposes request controls and their supporting reads onl
     'onClock',
     'openFutureApplicationRule',
     'preferences',
+    'processSession',
+    'processSessionPreview',
     'promptLayout',
     'requestForAWhile',
     'requestRulePreview',
@@ -46,6 +48,7 @@ test('permission preload exposes request controls and their supporting reads onl
     'ruleSave',
     'ruleDelete',
     'applicationRuleDelete',
+    'revokeProcessSession',
     'evaluation',
     'protection',
     'extended',
@@ -90,6 +93,7 @@ test('main process rejects non-main management calls prior to dispatch and prese
       source.slice(ruleStart, source.indexOf("  ipcMain.handle('evaluation:state'", ruleStart)),
       between("  ipcMain.handle('extended:action'", "  ipcMain.handle('extended:state'"),
       between("  ipcMain.handle('prompt:preferences'", "  ipcMain.handle('preferences'"),
+      between('  const requireSessionCard =', "  ipcMain.handle('block-group-once'"),
       between("  ipcMain.handle('block-group-once'", '  // local-pair-v1:'),
       between('function trackResult<T>', '// Closed by FlowGate'),
     ].join('\n'),
@@ -101,10 +105,15 @@ test('main process rejects non-main management calls prior to dispatch and prese
     promptDocumentMatches: require('../dist/test/prompt-state.cjs').promptDocumentMatches,
     promptRefs: new Map([[2, prompt]]),
     validateBlockGroupChoice: choice => choice,
+    validateProcessSessionChoice: choice => choice,
+    validateProcessSessionRevocation: choice => choice,
     promptTransitioning: ref => ref.transitioning,
     requireOpenCard: () => {},
     quitting: true,
     backend: {
+      processSessionPreview: d => writes.push(d),
+      processSession: async d => { writes.push(d); return { phase: 'unknown', message: 'Unknown' }; },
+      revokeProcessSession: d => writes.push(d),
       blockGroupOnce: async choice => {
         writes.push(choice);
         return { phase: 'unknown', message: 'Block once outcome unknown' };
@@ -171,6 +180,22 @@ test('main process rejects non-main management calls prior to dispatch and prese
     assert.equal(id, choice.id);
     assert.equal(result.severity, 'unknown', 'retain an unconfirmed outcome even if every request has gone');
   }
+  const end = handlers.get('process-session:revoke');
+  assert.throws(() => end(card, choice), /Unexpected IPC origin/);
+  assert.throws(() => end(pane, choice), /Unexpected IPC origin/);
+  end(main, choice);
+  assert.equal(writes.at(-1), choice);
+  for (const op of ['process-session:preview', 'process-session:confirm']) {
+    const handler = handlers.get(op);
+    assert.throws(() => handler(pane, choice), /Unexpected IPC origin/);
+    assert.throws(() => handler(card, { ...choice, id: 'other' }), /different or transitioning/);
+    assert.throws(() => handler(card, { ...choice, generation: 'old' }), /different or transitioning/);
+    prompt.transitioning = true;
+    assert.throws(() => handler(card, choice), /different or transitioning/);
+    prompt.transitioning = false;
+    await handler(card, choice);
+  }
+  assert.equal(backendResults.at(-1)[2].severity, 'unknown');
 });
 
 test('permission frames retain only the selected request, its paired peer and nonidentifying queue totals', () => {

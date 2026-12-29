@@ -70,6 +70,7 @@ async function fixture(t, { caps = CAPS, handle } = {}) {
   const base = (events = world.events) => ({
     version: 1, generation: world.generation || 'g', read_only: false, mode: 'daemon-monitor', server_time: world.serverTime(),
     ...(world.groupCapability ? { block_group_capability: world.groupCapability } : {}),
+    ...(world.sessions ? { process_session_capability: 'process-session-v1', process_sessions: world.sessions } : {}),
     ...(world.snapshotRevision ? { snapshot_revision: world.snapshotRevision, snapshot_at: world.serverTime() } : {}),
     capabilities: caps, for_a_while_durations: DURATIONS,
     permissions: { role: 'administrator', observation_scope: 'machine', policy_scope: 'machine', can_manage_rules: true, can_decide: true },
@@ -79,6 +80,7 @@ async function fixture(t, { caps = CAPS, handle } = {}) {
     s.once('data', (raw) => {
       const q = JSON.parse(raw);
       sent.push(q);
+      if (q.operation === 'list' && world.dropLists) return s.end();
       if (q.operation === 'list' && world.hold) {
         const snapshot = base();
         world.held.push(() => s.end(JSON.stringify(snapshot) + '\n'));
@@ -671,4 +673,203 @@ test('pair outcomes retain transport uncertainty and bind both distinct reply ID
       assert.deepEqual(writes[0].event_ids, ids);
     });
   }
+});
+
+const sessionChoice = (action = 'allow', address = 'current', port = 'current') => ({
+  generation: 'g', id: '1'.repeat(32), action, session_match: { address, port },
+});
+function sessionPreview(d) {
+  const block = d.action === 'block';
+  return {
+    token: (block ? 'b' : 'a').repeat(64), expires_at: new Date(Date.now() + 20000).toISOString(), matching: 1,
+    permission: {
+      id: (block ? 'c' : 'd').repeat(32), event_id: d.id, action: d.action,
+      direction: 'outgoing', protocol: 'tcp', application: 'k', application_name: 'Relay',
+      executable: '/fixture/relay', revision: 'r', kind: 'native', pid: 4242, start: '9', uid: 1000,
+      local_address: '10.1.0.1', remote_address: d.session_match.address === 'any' ? '*' : '10.1.0.2',
+      service_port: d.session_match.port === 'any' ? 0 : 443, network_zone: 'internet', network_revision: 'z1',
+      interface_index: 2, rule: 'default-ask', lifetime: 'process', description: 'Until this process exits',
+    },
+  };
+}
+async function sessionController(t, override) {
+  const api = await fixture(t, {
+    handle(q, w) {
+      const fixtureReply = override?.(q, w);
+      if (fixtureReply !== undefined) return fixtureReply;
+      const preview = sessionPreview(q);
+      if (q.operation === 'process-session-preview') return { process_session_preview: preview };
+      const s = preview.permission;
+      if (q.operation === 'process-session-confirm') {
+        w.sessions = [s];
+        w.events = [];
+        return { process_session: s, settled: [{ id: q.id, state: s.action === 'allow' ? 'allowed' : 'blocked', rule: 'session:' + s.id }] };
+      }
+      throw Error('Unexpected request');
+    },
+  });
+  const e = ev(sessionChoice().id, { process_session: 'process' });
+  e.flow.network_scope = { state: 'known', zone: 'internet', revision: 'z1' };
+  Object.assign(e.attribution.application, { name: 'Relay', executable: '/fixture/relay', kind: 'native' });
+  api.world.events = [e];
+  api.world.sessions = [];
+  await api.b.pollControl();
+  return api;
+}
+test('process confirmation consumes exactly one matching, unexpired action and scope preview', async t => {
+  const { b, sent } = await sessionController(t);
+  const allow = sessionChoice(), block = sessionChoice('block', 'any', 'current');
+  const [a, p] = await Promise.all([b.processSessionPreview(allow), b.processSessionPreview(block)]);
+  assert.equal(p.permission.remote_address, '*');
+  assert.equal(p.permission.service_port, 443);
+  for (const bad of [allow, sessionChoice('block'), sessionChoice('block', 'any', 'any')])
+    assert.equal((await b.processSession({ ...bad, preview_token: p.token })).phase, 'rejected');
+  const confirmed = { ...block, preview_token: p.token };
+  const submission = b.processSession(confirmed);
+  assert.equal((await b.processSession(confirmed)).phase, 'rejected');
+  const reply = await submission;
+  assert.equal(reply.phase, 'acknowledged');
+  assert.equal(reply.settled, 1);
+  assert.equal((await b.processSession({ ...allow, preview_token: a.token })).phase, 'rejected');
+  assert.deepEqual(sent.filter(q => q.operation === 'process-session-confirm'), [
+    { version: 1, operation: 'process-session-confirm', ...confirmed },
+  ]);
+  await until(() => !b.view().control.reconciling);
+  assert.equal(b.view().control.processSessions[0].id, p.permission.id);
+  assert.equal(visible(b).length, 0);
+});
+test('session previews expire, are lost on disconnect and cannot move to another process or generation', async t => {
+  const { b, world, sent } = await sessionController(t);
+  const d = sessionChoice();
+  for (const change of [
+    () => world.serverTime = () => new Date(Date.now() + 25000).toISOString(),
+    () => world.events[0].attribution.owners[0].start_ticks = '10',
+    () => world.dropLists = true,
+    () => world.generation = 'replacement',
+  ]) {
+    const p = await b.processSessionPreview(d);
+    change();
+    await b.pollControl();
+    if (world.dropLists) {
+      assert.equal(b.view().control.processSessions, undefined);
+      world.dropLists = false;
+      await b.pollControl();
+    }
+    assert.equal((await b.processSession({ ...d, preview_token: p.token })).phase, 'rejected');
+    world.serverTime = () => new Date().toISOString();
+    world.events[0].attribution.owners[0].start_ticks = '9';
+    await b.pollControl();
+  }
+  assert(sent.every(q => q.operation === 'list' || q.operation === 'process-session-preview'));
+});
+test('a process decision with lost or contradictory acknowledgement remains unknown and does not replay', async t => {
+  let response = 'drop';
+  const { b, sent } = await sessionController(t, q => q.operation === 'process-session-confirm' ? response : undefined);
+  const d = sessionChoice();
+  const permission = sessionPreview(d).permission;
+  for (response of ['drop', { process_session: permission }, {
+    process_session: { ...permission, service_port: 0 },
+    settled: [{ id: d.id, state: 'allowed', rule: 'session:' + permission.id }],
+  }]) {
+    const preview = await b.processSessionPreview(d), choice = { ...d, preview_token: preview.token };
+    assert.equal((await b.processSession(choice)).phase, 'unknown');
+    await until(() => !b.view().control.reconciling);
+    assert.equal((await b.processSession(choice)).phase, 'rejected');
+  }
+  assert.equal(sent.filter(q => q.operation === 'process-session-confirm').length, 3);
+});
+test('End now uses the reviewed permission ID and generation, and a delayed list cannot resurrect it', async t => {
+  const { b, world, sent, release } = await sessionController(t, (q, w) => {
+    if (q.operation === 'process-session-revoke') {
+      w.sessions = [];
+      return { revoked_session_id: q.id };
+    }
+  });
+  const first = sessionPreview(sessionChoice()).permission;
+  world.sessions = [first];
+  await b.pollControl();
+  const target = { generation: 'g', id: first.id };
+  world.sessions = [{ ...first, id: '8'.repeat(32) }];
+  await b.pollControl();
+  assert.equal((await b.revokeProcessSession(target)).phase, 'rejected');
+  const current = { ...target, id: world.sessions[0].id };
+  assert.equal((await b.revokeProcessSession({ ...current, generation: 'old' })).phase, 'rejected');
+  world.hold = true;
+  const stale = b.pollControl();
+  await until(() => world.held.length === 1);
+  const run = b.revokeProcessSession(current);
+  assert.equal((await b.revokeProcessSession(current)).phase, 'rejected');
+  assert.equal((await run).phase, 'acknowledged');
+  assert.equal(b.view().control.processSessions, undefined);
+  release();
+  await stale;
+  assert.equal(b.view().control.processSessions, undefined);
+  await until(() => !b.view().control.reconciling);
+  assert.deepEqual(b.view().control.processSessions, []);
+  assert.deepEqual(sent.filter(q => q.operation !== 'list'), [{ version: 1, operation: 'process-session-revoke', ...current }]);
+});
+test('End now never claims a missing or mismatched acknowledgement succeeded', async t => {
+  let response;
+  const { b, world, sent } = await sessionController(t, () => response);
+  const first = sessionPreview(sessionChoice()).permission;
+  world.sessions = [first];
+  await b.pollControl();
+  for (response of ['drop', { revoked_session_id: 'a'.repeat(32) }]) {
+    const reply = await b.revokeProcessSession({ id: first.id, generation: 'g' });
+    assert.equal(reply.phase, 'unknown');
+    await until(() => !b.view().control.reconciling);
+  }
+  assert.equal(sent.filter(q => q.operation === 'process-session-revoke').length, 2);
+});
+test('session inventory distinguishes current empty, unavailable and unsupported; cards receive no session list', async t => {
+  const { promptState } = require('../dist/test/prompt-state.cjs');
+  const { b, world, sent } = await sessionController(t);
+  const d = sessionChoice();
+  const first = sessionPreview(d).permission;
+  assert.deepEqual(b.view().control.processSessions, []);
+  world.sessions = [first];
+  await b.pollControl();
+  const card = promptState(b.view(), d);
+  assert.equal(card.control.process_session_capability, 'process-session-v1');
+  assert.equal(card.control.events[0].process_session, 'process');
+  assert.equal(card.control.processSessions, undefined);
+  assert(!JSON.stringify(card).includes(first.id));
+  for (const bad of [[first, first], [{ ...first, lifetime: 'application' }], [{ ...first, pid: 0 }],
+    [{ ...first, network_zone: 'unknown' }], [{ ...first, kind: 'wine' }], Array(257).fill(first)]) {
+    world.sessions = bad;
+    await b.pollControl();
+    assert.equal(b.view().control.processSessions, undefined);
+  }
+  world.sessions = [first];
+  world.events[0].process_session = 'unsupported';
+  world.events[0].process_session_reason = 'No verified process';
+  await b.pollControl();
+  assert.equal(promptState(b.view(), d).control.events[0].process_session_reason, 'No verified process');
+  await assert.rejects(b.processSessionPreview(d), /unavailable/);
+  world.sessions = undefined;
+  world.events[0].process_session = 'process';
+  await b.pollControl();
+  assert.equal(b.view().control.process_session_capability, undefined);
+  assert.equal(b.view().control.processSessions, undefined);
+  await assert.rejects(b.processSessionPreview(d), /unavailable/);
+  assert(sent.every(q => q.operation === 'list'));
+});
+test('session IPC rejects guessed scopes, extra fields, mismatched preview identity, policy and destinations', async t => {
+  let replace = {};
+  const { b, sent } = await sessionController(t, q => {
+    const preview = sessionPreview(q);
+    Object.assign(preview.permission, replace);
+    return { process_session_preview: preview };
+  });
+  const d = sessionChoice();
+  for (const bad of [{ action: 'permit' }, { session_match: { address: 'any' } }, { scope: 'once' },
+    { session_match: { address: 'current', port: 'any', direction: 'both' } }, { preview_token: 'a'.repeat(64) }])
+    await assert.rejects(b.processSessionPreview({ ...d, ...bad }), /Invalid/);
+  await assert.rejects(b.revokeProcessSession({ ...d }), /Invalid/);
+  assert(sent.every(q => q.operation === 'list'));
+  for (replace of [{ pid: 4243 }, { uid: 1001 }, { start: '11' }, { application: 'other' },
+    { executable: '/fixture/other' }, { revision: 'new' }, { protocol: 'udp' }, { direction: 'incoming' },
+    { network_revision: 'other' }, { rule: 'other' }, { local_address: '10.1.0.7' },
+    { remote_address: '*' }, { service_port: 0 }, { action: 'block' }])
+    await assert.rejects(b.processSessionPreview(d), /changed or expired/);
 });

@@ -3,6 +3,7 @@ import type { Bridge } from './protocol';
 import { requestBridge } from './request-bridge';
 const api: Bridge = {
   ...requestBridge,
+  revokeProcessSession: (d) => ipcRenderer.invoke('process-session:revoke', d),
   temporaryUDP: (intent) => ipcRenderer.invoke('udp:action', intent),
   onTemporaryUDP: (update) => { ipcRenderer.on('udp:frame', (_event, frame) => update(frame)); },
   uploadStatus: () => ipcRenderer.invoke("upload:status"),
