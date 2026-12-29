@@ -57,3 +57,4 @@ END
 
 check_focus wayland 1440 1080
 check_focus scaled 800 600
+check_focus focus-loss 1440 1080

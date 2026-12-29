@@ -1482,6 +1482,11 @@ async function verifyPolish(app, requestWindow) {
   await prompt.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled === false);
   assert(await mainNative.evaluate((w) => w.isFocused()), 'automatic popup must leave focus on the previous window');
   const native = await app.browserWindow(prompt);
+  if (polish === 'focus-loss') {
+    const { verifyFocusLoss } = await import('./permission-focus-loss.mjs');
+    return verifyFocusLoss({ prompt, main, native, mainNative, activate, first, second, decisions,
+      publish: batch => { events = batch; } });
+  }
   async function scaleCard() {
     if (polish !== 'scaled') return;
     // Scale Electron content while retaining the virtual output's native work area.

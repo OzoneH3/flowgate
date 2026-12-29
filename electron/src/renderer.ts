@@ -950,6 +950,13 @@ function measurePrompt() {
   layoutFallback = setTimeout(measure, 16);
 }
 if (promptID) {
+  // KWin may deliver the release to a different window. Retargeting must
+  // still wait for pointer release and the normal transition guard.
+  window.addEventListener('blur', () => {
+    if (!promptKeysDown.size) return;
+    promptKeysDown.clear();
+    measurePrompt();
+  });
   document.addEventListener(
     'keyup',
     (event) => {

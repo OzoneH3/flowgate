@@ -728,6 +728,14 @@ function windowFor(isPrompt = false, id = '', generation = '', group?: string) {
         pressedPromptKeys.add(input.key);
       }
     });
+    // On Wayland a key released after Alt+Tab belongs to the new surface.
+    // Cancel only this keyboard hold. The renderer releases its own guard,
+    // and a pointer press still has to finish before the card can change.
+    w.on('blur', () => {
+      if (!pressedPromptKeys.size) return;
+      pressedPromptKeys.clear();
+      if (transitionUntil) pacePrompt();
+    });
     w.setTitle(promptTitle(w.id));
     const ref = { id, generation, group };
     promptRefs.set(w.webContents.id, ref);
