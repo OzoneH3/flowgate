@@ -48,7 +48,7 @@ const dimensions = p => p.evaluate(() => [innerWidth, innerHeight, devicePixelRa
     return [x, y, width, height];
   })]);
 
-export async function verify({ app, requestWindow, request, decisions, generation, publish }) {
+export async function verify({ app, requestWindow, request, decisions, generation, publish, split }) {
   const base = request('atlas-sync', 'Atlas Sync', 'outgoing');
   const unrelated = request('relay', 'Relay' + ' Synchronization'.repeat(12), 'incoming');
   unrelated.remembered_filter.remote_address = '2001:db8:31ab:42cd:53ef:6400:7511:8622';
@@ -96,6 +96,66 @@ export async function verify({ app, requestWindow, request, decisions, generatio
   await capture(main, 'pending');
   console.log('Pending', await main.locator('#block').innerText());
   if (baseline) return;
+  if (split) {
+    const menu = p.locator('#blockOptions');
+    const trigger = p.locator('#blockChoices');
+    const one = p.locator('#blockOne');
+    const all = p.locator('#blockMatching');
+    await block.press('ArrowDown');
+    await menu.waitFor();
+    assert.equal(await one.innerText(), 'Block once');
+    assert.equal(await all.innerText(), 'Block 8 once');
+    await capture(p, 'split-popup');
+    await one.press('ArrowDown');
+    assert(await all.evaluate(b => b === document.activeElement));
+    await all.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await requestWindow(hex(1)), p);
+    assert.deepEqual(await dimensions(p), initial);
+    // Same visible count and request, but the daemon has replaced one member.
+    // A held click cannot confirm that newer snapshot or a single decision.
+    await trigger.click();
+    await all.hover();
+    await p.mouse.down();
+    show([1, 2, 3, 4, 5, 6, 7, 9]);
+    await menu.waitFor({ state: 'hidden' });
+    await p.mouse.up();
+    await sleep(600);
+    assert.equal(calls.length + decisions.length, 0);
+    await trigger.click();
+    await one.dblclick();
+    for (let i = 0; i < 80 && !decisions.length; ++i) await sleep(15);
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[hex(1), 'block', 'once']]);
+    assert.equal(calls.length, 0);
+    show([2, 3, 4, 5, 6, 7, 9]);
+    await main.locator('#requestRows tr[data-id="' + hex(2) + '"]').click();
+    await ready(main, '#block', once(7));
+    await sleep(600);
+    await main.locator('#blockChoices').press('Enter');
+    await capture(main, 'split-pending');
+    await main.locator('#blockOne').press('Enter');
+    for (let i = 0; i < 80 && decisions.length < 2; ++i) await sleep(15);
+    assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]),
+      [[hex(1), 'block', 'once'], [hex(2), 'block', 'once']]);
+    assert.equal(calls.length, 0);
+    const reviewed = show([3, 4, 5, 6, 7, 9], true);
+    await requestWindow(hex(3));
+    await ready(p, '#blockForAWhile', once(6));
+    await sleep(600);
+    await trigger.click();
+    await all.click();
+    for (let i = 0; i < 80 && !calls.length; ++i) await sleep(15);
+    assert.deepEqual(calls.map(x => x.query), [reviewed]);
+    publish([unrelated]);
+    calls[0].finish({ blocked: 6, skipped: 0, members: reviewed.event_ids.map(id => ({ id, status: 'blocked' })) });
+    await requestWindow(unrelated.id);
+    await ready(p, '#blockForAWhile', 'Block once');
+    assert(await trigger.isHidden());
+    assert.deepEqual(await dimensions(p), initial);
+    assert.equal(decisions.length, 2);
+    console.log('PASS split Block mouse, keyboard, stale membership, single and exact group');
+    return;
+  }
   // Select in the same renderer task. A later control poll must never insert
   // the rule button and move Allow or Block during a press.
   const targets = [unrelated.id, hex(1)];
@@ -110,6 +170,7 @@ export async function verify({ app, requestWindow, request, decisions, generatio
     for (const value of ['60', 'remember', 'once']) {
       await duration.selectOption(value);
       assert.equal(await duration.inputValue(), value);
+      assert.equal(await page.locator('#blockChoices').isVisible(), value === 'once');
       assert.deepEqual(await dimensions(page), geometry, 'controls moved for ' + value);
     }
     await ready(page, page === p ? '#blockForAWhile' : '#block', once(8));

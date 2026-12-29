@@ -129,7 +129,7 @@ await build({entryPoints:['src/pane-preload.ts'],bundle:true,platform:'node',for
 await build({entryPoints:['src/pane-renderer.ts'],bundle:true,platform:'browser',format:'iife',outfile:'dist/pane.js'});
 for (const file of [
   'index.html', 'pane.html', 'prompt.html', 'quit.html', 'quit.css',
-  'style.css', 'tooltip.css', 'desktop-layout.css', 'pane.css', 'permission-popup.css', 'remember-preview.css',
+  'style.css', 'tooltip.css', 'desktop-layout.css', 'pane.css', 'permission-popup.css', 'remember-preview.css', 'block-split.css',
 ]) await copyFile(`src/${file}`, `dist/${file}`);
 
 await copyFile('themes/signal-deck.css', 'dist/theme.css');

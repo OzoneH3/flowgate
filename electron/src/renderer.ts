@@ -14,6 +14,7 @@ import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { reviewedBlockGroup, type BlockGroupChoice } from './block-group';
+import { blockSplit, sameChoice } from './block-split';
 import { PROCESS_SESSION_CAPABILITY, processSessionScope, processSessionOffer, type ProcessSessionChoice } from './process-session';
 import { activityRuntimeFields, identityWarning, linuxHolder, runtimeFields, windowsName } from './ownership';
 import { renderSessions } from './session-list';
@@ -2533,11 +2534,9 @@ function onceGroup(e: ViewEvent | undefined, now: number) {
     return { choice, deadline };
 }
 let displayedGroup: ReturnType<typeof onceGroup>;
-function sameChoice(a?: BlockGroupChoice, b?: BlockGroupChoice) {
-  if (!a || !b) return a === b;
-  return a.generation === b.generation && a.id === b.id && a.block_group === b.block_group &&
-    a.ids.length === b.ids.length && a.ids.every(id => b.ids.includes(id));
-}
+let split: ReturnType<typeof blockSplit> | undefined;
+window.addEventListener('blur', () => split?.close());
+window.addEventListener('resize', () => split?.close());
 function onceGroupDetail(e: ViewEvent, count: number, similar: number) {
   const f = e.flow;
   const [source, target] = f.direction === 'outgoing' ? [f.local, f.remote] : [f.remote, f.local];
@@ -2636,6 +2635,7 @@ function syncCardLock(e: ViewEvent | undefined) {
   if (review) review.hidden = !canReviewRetained(e);
   clearTimeout(deadlineTimer);
   const lock = cardLock(e);
+  if (lock) split?.update();
   const container = $('requestDetails');
   container.toggleAttribute('data-inactive', !!lock);
   const countdown = $('promptCountdown');
@@ -2904,6 +2904,8 @@ function renderRequests() {
     container.replaceChildren();
     if (!promptID && requestChanged) container.scrollTop = 0;
     const popupDuration = $('promptLeaseDuration');
+    split?.close();
+    split = undefined;
     if (promptID) $('decisionActions')?.remove();
     if (popupDuration) {
       popupDuration.replaceChildren();
@@ -2974,8 +2976,14 @@ function renderRequests() {
     if (promptID) actions.addEventListener('click', guard, true);
     for (const action of ['allow', 'block'] as const) {
       const button = $<HTMLButtonElement>(action);
-      const bind = (control: HTMLButtonElement, temporary: boolean, activate: () => void) => {
+      const bind = (control: HTMLButtonElement, temporary: boolean, activate: () => void,
+                    option?: 'single' | 'group') => {
         const groupButton = action === 'block' && temporary === !!promptID;
+        if (groupButton && !option) {
+          split = blockSplit(control);
+          bind(split.one, temporary, activate, 'single');
+          bind(split.group, temporary, activate, 'group');
+        }
         const snapshot = () => ({
           disabled: control.disabled,
           review: durationChoice === 'session' ? currentSession()?.[action].token
@@ -3003,8 +3011,9 @@ function renderRequests() {
             if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
             return;
           }
+          if (option && !split?.accept(current.choice)) return;
           if (durationChoice === 'session') void submitSession(e.id, action);
-          else if (current.choice) void submitGroup(e.id, down?.choice ?? current.choice);
+          else if (current.choice && option !== 'single') void submitGroup(e.id, down?.choice ?? current.choice);
           else activate();
         };
       };
@@ -3365,7 +3374,7 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     } else text = ended ? 'Future connections only · review in Details' : 'Review saved rule in Details';
   } else if (count) {
     matches = count + (similar > count ? ' of ' + similar : '') + ' matching requests';
-    text = 'Same process and destination · Allow covers one request';
+    text = 'Same process and destination · Allow covers one · ▾ to block one';
   } else if (similar > 1) text = 'One request only · other requests may remain pending';
   else if (!ended && !e.local_peer && durationChoice === 'once' && e.scope_previews.once &&
            e.process_session === 'unsupported' && windowsName(e.attribution)) {
@@ -4183,6 +4192,7 @@ function updateDecisions() {
             : `Request ${e.state === 'awaiting-decision' ? 'expired' : e.state}`;
   }
   syncCardLock(e);
+  split?.update(displayedGroup?.choice);
   measurePrompt();
 }
 let guiBuild: GuiBuild | undefined;

@@ -19,7 +19,7 @@ const endpoint = path.join(run, 'api');
 const observer = path.join(run, 'obs');
 const config = path.join(run, 'config');
 const polish = process.env.FLOWGATE_TEST_POPUP_POLISH;
-const grouped = polish === 'grouped' ? await import('./permission-grouped.mjs') : undefined;
+const grouped = polish === 'grouped' || polish === 'split' ? await import('./permission-grouped.mjs') : undefined;
 if (grouped) await grouped.configure(run);
 const kwin = (...args) => execFileSync('qdbus6', ['org.kde.KWin', ...args], { encoding: 'utf8', timeout: 2000 }).trim();
 // On KWin a gap in the script numbers can make loadScript return the
@@ -413,7 +413,7 @@ try {
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
   if (grouped) {
-    await grouped.verify({ app, requestWindow, request, decisions, generation,
+    await grouped.verify({ app, requestWindow, request, decisions, generation, split: polish === 'split',
       publish: batch => { events = batch; } });
   } else if (polish === 'runtime-ownership') {
     const reason = 'Requires a single verified process without broker or shared ownership';
@@ -879,9 +879,9 @@ try {
   const main = app.windows().find((p) => p.url().endsWith('/index.html'));
   main.setDefaultTimeout(12000);
   assert.deepEqual(await sheets(main), [
-    '/style.css', '/tooltip.css', '/desktop-layout.css', '/remember-preview.css', '/theme.css', '/user-style.css', '/user-desktop-layout.css',
+    '/style.css', '/tooltip.css', '/desktop-layout.css', '/remember-preview.css', '/block-split.css', '/theme.css', '/user-style.css', '/user-desktop-layout.css',
   ]);
-  assert.deepEqual(await sheets(prompt), ['/permission-popup.css', '/remember-preview.css', '/tooltip.css', '/popup-theme.css', '/user-permission-popup.css']);
+  assert.deepEqual(await sheets(prompt), ['/permission-popup.css', '/remember-preview.css', '/block-split.css', '/tooltip.css', '/popup-theme.css', '/user-permission-popup.css']);
   const appliedStyle = (page) => page.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--fixture-user-style').trim());
   assert.equal(await appliedStyle(main), 'main');

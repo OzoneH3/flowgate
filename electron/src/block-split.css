@@ -1,0 +1,53 @@
+/* Reserve the existing Block slot. Count changes must not move either action. */
+.blockSplit { display: contents; }
+.blockSplit:has(#blockChoices:not([hidden])) {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  min-width: 0;
+  --split-width: 26px;
+}
+.blockSplit:has(#blockChoices:not([hidden])) > button { grid-area: 1 / 1; }
+#app #decisionActions .blockSplit:has(#blockChoices:not([hidden])) > button:first-child {
+  padding-inline: 2px var(--split-width);
+  white-space: normal;
+  line-height: 1.05;
+}
+#app #decisionActions #blockChoices {
+  justify-self: end;
+  min-height: 0;
+  width: var(--split-width);
+  padding: 0;
+  border-radius: 0 4px 4px 0;
+  border-color: var(--fg-block, #bf6472);
+  color: var(--fg-text, #ffd1d4);
+  background: color-mix(in srgb, var(--fg-block, #bf6472) 22%, var(--fg-content, var(--surface)));
+}
+#app #decisionActions #blockChoices:enabled:hover {
+  background: color-mix(in srgb, var(--fg-block, #bf6472) 38%, var(--fg-content, var(--surface)));
+}
+#app #blockOptions {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  min-width: 0;
+  width: min(230px, calc(100vw - 8px));
+  max-height: calc(100vh - 8px);
+  padding: 6px;
+  border: 1px solid var(--fg-border, var(--line));
+  border-radius: 6px;
+  background: var(--fg-content, var(--surface));
+  box-shadow: 0 5px 16px #0005;
+}
+#blockOptions::backdrop { background: transparent; }
+#app #decisionActions #blockOptions button {
+  display: block;
+  width: 100%;
+  padding: 8px;
+  text-align: left;
+  color: var(--fg-text, #ffd1d4);
+}
+#blockOptions button + button { margin-top: 5px; }
+#blockOptions button:focus-visible { outline: 2px solid var(--fg-tab, var(--cyan, #89dfc6)); }
+@media (max-width: 440px) {
+  .blockSplit:has(#blockChoices:not([hidden])) { --split-width: 23px; }
+}
