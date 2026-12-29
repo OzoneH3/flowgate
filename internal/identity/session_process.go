@@ -66,8 +66,13 @@ func (s *SessionProcess) Alive() bool {
 		return false
 	}
 	fds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
-	n, err := unix.Poll(fds, 0)
-	return err == nil && n == 0 && fds[0].Revents == 0
+	for range 2 {
+		n, err := unix.Poll(fds, 0)
+		if err != unix.EINTR {
+			return err == nil && n == 0 && fds[0].Revents == 0
+		}
+	}
+	return false
 }
 
 // Matches compares one current, independently attributed holder to the pin.

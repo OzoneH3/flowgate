@@ -170,6 +170,7 @@ func (e *Engine) installSession(q Request, uid uint32, admin bool) (*processLeas
 		e.sessions = map[string]*processLease{}
 	}
 	e.sessions[l.ID] = l
+	e.sessionActive.Store(true)
 	e.queuePolicyEpoch.Add(1)
 	e.settleSessionLocked(v, l, uid)
 	var others []string
@@ -200,7 +201,16 @@ func (e *Engine) settleSessionMember(id string, l *processLease, uid uint32, adm
 	e.lockResolvedWith(e.requestSelection(id, uid, admin, false), e.ResolveBlockGroup)
 	defer e.unlockResolved()
 	v, a, err := e.sessionTargetLocked(id, uid, admin)
-	if err != nil || e.sessions[l.ID] != l || !l.session.pending(v, e.Now()) || !l.session.matchesOwner(v.Flow, a) || !l.session.pin.LeaderCurrent() {
+	if err != nil {
+		// A retransmit can settle this member while its census runs.
+		for _, old := range e.events {
+			if old.ID == id && old.sessionPin == l.session.pin && old.Rule == sessionPrefix+l.ID {
+				return true
+			}
+		}
+		return false
+	}
+	if e.sessions[l.ID] != l || !l.session.pending(v, e.Now()) || !l.session.matchesOwner(v.Flow, a) || !l.session.pin.LeaderCurrent() {
 		return false
 	}
 	if _, ok := e.resolvedEventLocked(v); !ok || !e.Now().Before(v.Deadline) || !l.Until.IsZero() && !e.Now().Before(l.Until) {
@@ -242,7 +252,7 @@ func (e *Engine) revokeSession(id string, uid uint32, admin bool) error {
 	}
 	// Even a failing acceleration backend must not leave the permission live.
 	err := e.revokeSocketGrantsLocked()
-	if dropErr := e.retireSessionLocked(l); dropErr != nil {
+	if dropErr := e.retireSessionLocked(l, "manual revocation"); dropErr != nil {
 		return dropErr
 	}
 	return err

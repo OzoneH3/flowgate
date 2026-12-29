@@ -154,6 +154,7 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	sessionActive            atomic.Bool // scheduling hint only; never authorizes a packet
 	sessions                 map[string]*processLease
 	sessionReviews           map[string]*sessionReview
 	blockGroupKey            string                            // per-daemon secret, never serialized
@@ -371,13 +372,19 @@ func (e *Engine) TryObserve(f identity.Flow, token string) (Event, bool) {
 		resolve = e.TryOpening
 	}
 	if resolve == nil {
+		if f.Protocol == "udp" && e.sessionActive.Load() {
+			return Event{}, false
+		}
 		return e.Observe(f, token), true
 	}
 	a, ok := resolve(f)
 	if !ok {
 		return Event{}, false
 	}
-	return e.ObserveResolved(f, token, a), true
+	if e.sessionHandoff(f, a) {
+		return Event{}, false
+	}
+	return e.observeBatchMember(f, token, &a, false), true
 }
 
 // MaxUDPObservationBatch bounds a frozen group independently of queue capacity.
@@ -413,12 +420,15 @@ func (e *Engine) PrepareUDPBatch(f identity.Flow, token string, count int, censu
 			a = e.Resolve(f)
 		}
 	}
+	if !census && e.sessionHandoff(f, a) {
+		return nil, false
+	}
 	return func() Event {
 		if count == 0 {
 			return Event{}
 		}
 		count--
-		return e.observeBatchMember(f, token, &a)
+		return e.observeBatchMember(f, token, &a, census)
 	}, true
 }
 
@@ -427,11 +437,11 @@ func (e *Engine) PrepareUDPBatch(f identity.Flow, token string, count int, censu
 // are read under e.mu at decision time, so a rule changed during resolution
 // applies to this attempt. Resolve must be safe for concurrent use.
 func (e *Engine) ObserveResolved(f identity.Flow, token string, a identity.Attribution) Event {
-	return e.observeBatchMember(f, token, &a)
+	return e.observeBatchMember(f, token, &a, true)
 }
 
 // Only PrepareUDPBatch can share this private evidence with another packet.
-func (e *Engine) observeBatchMember(f identity.Flow, token string, observation *identity.Attribution) Event {
+func (e *Engine) observeBatchMember(f identity.Flow, token string, observation *identity.Attribution, mayWait bool) Event {
 	a := *observation
 	if e.UploadShaping != nil {
 		e.UploadShaping.Offer(f, a)
@@ -459,6 +469,15 @@ func (e *Engine) observeBatchMember(f identity.Flow, token string, observation *
 	wait.End()
 	if len(e.sessions) != 0 && e.sessionNeedsProofLocked(f, a) {
 		e.mu.Unlock()
+		if !mayWait {
+			// The permission appeared after the handoff check. A partially
+			// processed frozen batch cannot move to another worker or reuse
+			// this evidence. Fail this attempt closed and audit the refusal.
+			now := e.Now()
+			return Event{ID: randomID(), Flow: f, Attribution: a, State: "blocked", Token: token,
+				FirstSeen: now, Deadline: now.Add(e.Timeout), Rule: "unsafe-attribution",
+				Reason: "process permission changed during UDP attribution; fresh holder check required", historyOnly: true}
+		}
 		a = e.ResolveBlockGroup(f)
 		*observation = a
 		device, known = observeLoopbackDevice(f)
@@ -524,11 +543,11 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
 	action, rule, lease := e.applyLeasesLocked(base, rule, conflicts, f, a, now)
 	if ordinaryReply && action == "ask" && rule == "default-ask" && !phaseRefusal(e.events[key], now) {
-		if until, ok := e.outgoingRightLocked(f, a, now); ok {
+		if until, pin, ok := e.outgoingEntitlementLocked(f, a, now); ok {
 			return Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a,
 				State: "allowed", Token: phasea.OrdinaryReply, FirstSeen: now, Deadline: now.Add(e.Timeout),
 				Rule: phasea.OrdinaryReply, Reason: "current ordinary outgoing permission, pending receiver check",
-				retryUntil: until, historyOnly: true}
+				retryUntil: until, sessionPin: pin, historyOnly: true}
 		}
 		// A refused return cannot become a new listener request. It would
 		// otherwise leave a default prompt over the next authorized exchange.

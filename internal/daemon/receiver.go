@@ -66,35 +66,39 @@ func sooner(a, b time.Time) time.Time {
 // entitlement in addition to the hardware-independent prior-send check.
 // An incoming configured Ask or Block remains an ordinary incoming decision.
 func (e *Engine) outgoingRightLocked(f identity.Flow, a identity.Attribution, now time.Time) (time.Time, bool) {
+	until, _, ok := e.outgoingEntitlementLocked(f, a, now)
+	return until, ok
+}
+func (e *Engine) outgoingEntitlementLocked(f identity.Flow, a identity.Attribution, now time.Time) (time.Time, *identity.SessionProcess, bool) {
 	f.Direction = "outgoing"
 	// Never synthesize private output-interface evidence from a receive event.
 	action, rule, _, lease := e.policyLocked(f, a, now)
 	v := e.events[f.Key()+"|udp"]
 	if phaseRefusal(v, now) {
-		return time.Time{}, false
+		return time.Time{}, nil, false
 	}
 	if action == "allow" {
 		if lease != nil {
-			return lease.Until, true
+			return lease.Until, nil, true
 		}
 		if r := e.ruleLocked(rule); r != nil {
-			return r.Expires, true
+			return r.Expires, nil, true
 		}
-		return time.Time{}, false
+		return time.Time{}, nil, false
 	}
 	// Reuse only a matching, actually observed outgoing witness. Never
 	// manufacture output-interface evidence by reversing a received packet.
 	if action == "ask" && v != nil && v.State == "allowed" && v.sessionPin != nil && v.Flow.Interface == f.Interface &&
 		v.Attribution.Fingerprint == a.Fingerprint && now.Before(v.Deadline) {
 		if act, id, _, l := e.policyLocked(v.Flow, a, now); act == "allow" && l != nil && l.session != nil && id == v.Rule {
-			return sooner(v.Deadline, l.Until), true
+			return sooner(v.Deadline, l.Until), l.session.pin, true
 		}
 	}
 	if action == "ask" && v != nil && v.State == "allowed" && strings.HasPrefix(v.Rule, "once:") &&
 		now.Before(v.Deadline) && v.Attribution.Fingerprint == a.Fingerprint {
-		return v.Deadline, true
+		return v.Deadline, nil, true
 	}
-	return time.Time{}, false
+	return time.Time{}, nil, false
 }
 
 func (e *Engine) prepareReceiveLocked(p *phasea.Item, v *Event, a identity.Attribution, deadline time.Time) bool {

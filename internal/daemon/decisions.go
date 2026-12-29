@@ -415,7 +415,7 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 			if v.retryUntil.IsZero() {
 				scope = wineProcessScope
 			}
-		} else if v.sessionPin != nil {
+		} else if v.sessionPin != nil && v.leaseID != "" {
 			source, scope = "process_session", sessionScope
 		} else if leaseIDOf(v.Rule) != "" {
 			source, scope = ForAWhileSource, ForAWhileScope

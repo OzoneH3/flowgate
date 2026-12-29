@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"fmt"
+	"log"
 	"slices"
 	"time"
 
@@ -191,8 +192,10 @@ func (e *Engine) sessionConflictLocked(l *processLease) error {
 
 // Retire even when acceleration cannot be invalidated cleanly. The ephemeral
 // plane stops its heartbeat on failure. Sessions never seed socket grants.
-func (e *Engine) retireSessionLocked(l *processLease) error {
+func (e *Engine) retireSessionLocked(l *processLease, reason string) error {
+	log.Printf("process permission %s ended: %s", l.ID, reason)
 	delete(e.sessions, l.ID)
+	e.sessionActive.Store(len(e.sessions) != 0)
 	l.session.pin.Close()
 	e.queuePolicyEpoch.Add(1)
 	for key, v := range e.events {
@@ -206,9 +209,11 @@ func (e *Engine) retireSessionLocked(l *processLease) error {
 func (e *Engine) clearSessionsLocked() {
 	if len(e.sessions) != 0 {
 		for _, l := range e.sessions {
+			log.Printf("process permission %s ended: policy or daemon reset", l.ID)
 			l.session.pin.Close()
 		}
 		e.sessions = nil
+		e.sessionActive.Store(false)
 		for key, v := range e.events {
 			if v.sessionPin != nil {
 				delete(e.events, key)
@@ -231,8 +236,10 @@ func (e *Engine) pruneSessionsLocked(now time.Time) {
 		}
 	}
 	for _, l := range e.sessions {
-		if !l.Until.IsZero() && !now.Before(l.Until) || l.session.view.NetworkRevision != e.Zones.Revision || !l.session.pin.Current() {
-			_ = e.retireSessionLocked(l)
+		if !l.Until.IsZero() && !now.Before(l.Until) || l.session.view.NetworkRevision != e.Zones.Revision {
+			_ = e.retireSessionLocked(l, "policy expiry or network change")
+		} else if !l.session.pin.Current() {
+			_ = e.retireSessionLocked(l, "process exited or identity unavailable during inventory")
 		}
 	}
 }
@@ -252,8 +259,12 @@ func (e *Engine) applyLeasesLocked(action, rule string, matches []string, f iden
 					continue
 				}
 			}
-			if !l.Until.IsZero() && !e.Now().Before(l.Until) || !s.pin.LeaderCurrent() {
-				_ = e.retireSessionLocked(l)
+			if !l.Until.IsZero() && !e.Now().Before(l.Until) {
+				_ = e.retireSessionLocked(l, "policy expiry")
+				break
+			}
+			if !s.pin.LeaderCurrent() {
+				_ = e.retireSessionLocked(l, "process exited or credentials unavailable during decision")
 				break
 			}
 			return l.Action, sessionPrefix + l.ID, l
@@ -307,4 +318,15 @@ func (e *Engine) sessionNeedsProofLocked(f identity.Flow, a identity.Attribution
 		}
 	}
 	return false
+}
+
+// Return the untouched datagram or frozen batch to the bounded census
+// lane before recording a decision. A policy race is checked again under mu.
+func (e *Engine) sessionHandoff(f identity.Flow, a identity.Attribution) bool {
+	if !e.sessionActive.Load() || f.Protocol != "udp" || a.FreshConnectionProof() {
+		return false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.sessionNeedsProofLocked(f, a)
 }
