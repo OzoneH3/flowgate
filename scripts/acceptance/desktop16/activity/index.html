@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; media-src 'self'; img-src 'self'; base-uri 'none'">
+<title>FlowGate · Desktop qualification</title>
+<style>
+:root {color-scheme:dark; font:16px/1.5 system-ui; background:#0a1419; color:#e7f0f3}
+body {margin:1.75rem clamp(1rem,3vw,4rem)}
+h1 {font-weight:550; margin:0}
+h2 {font-size:1.05rem; font-weight:550; margin:.6rem 0}
+a,small {color:#81dee0} a {text-underline-offset:.2em}
+nav,form {display:flex;flex-wrap:wrap;gap:.8rem;margin:1rem 0}
+form {background:#13262e; padding:.9rem; align-items:end}
+select,button {font:inherit; border:1px solid #47707f; padding:.35rem; background:#0b1c22; color:inherit}
+select {display:block}
+label {font-size:.92rem}
+button {cursor:pointer}
+:focus-visible {outline:3px solid #d6f445}
+section {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(520px,100%),1fr));gap:1.2rem}
+figure {margin:0}
+img,video {display:block;width:100%;height:auto;max-height:80vh;object-fit:contain;object-position:top left}
+footer,p {color:#acc0c6;max-width:92ch}
+code {font-variant-numeric:tabular-nums}
+</style>
+<h1>FlowGate desktop qualification</h1>
+<p>Packaged Electron with a synthetic daemon in isolated Wayland sessions. Compare refreshes, review the interface at each display size, or open a capture at its original resolution. These images provide no enforcement evidence.</p>
+<nav><a href="CHECKS.csv">Checks</a><a href="PHASES.csv">Refresh metrics</a><a href="VISUAL.csv">Geometry signals</a><a href="RUNS.csv">Run identities</a></nav>
+<form onsubmit="return false">
+<label>Left build<select id="a"></select></label>
+<label>Right build<select id="b"></select></label>
+<label>Display or scenario<select id="run"></select></label>
+<label>Capture<select id="shot"></select></label>
+<button type="button" id="prev">Previous</button><button type="button" id="next">Next</button>
+<button type="button" id="sync">Play together</button>
+</form>
+<section id="compare"></section>
+<footer>Display names give nominal pixel budget and forced Chromium scale. KWin uses the corresponding rounded logical size. Films use timestamps from the renderer. Slow or static frames can repeat. Use the individual records for actual measurements.</footer>
+<script src="gallery.js"></script>
+<script>
+'use strict';
+const byId=id=>document.getElementById(id);
+const arms=Object.keys(evidence);
+const left=byId('a'),right=byId('b'),run=byId('run'),shot=byId('shot');
+const cards=byId('compare');
+function set(select,items,preferred){
+ select.replaceChildren(...items.map(([v,t])=>new Option(t,v)));
+ if(items.some(([v])=>v===preferred))select.value=preferred;
+}
+const names=arms.map(a=>[a,a+' · '+evidence[a].revision.slice(0,8)]);
+set(left,names,'base');
+set(right,names,arms.includes('candidate')?'candidate':arms.at(-1));
+const order=(a,b)=>a.localeCompare(b,'en',{numeric:true});
+const choices=(f)=>Array.from(new Set([left,right].flatMap(s=>f(evidence[s.value]))));
+function refresh(){
+ const all=choices(e=>Object.keys(e.runs));
+ const pairs=['film','churn',...all.filter(r=>!['film','churn'].includes(r)).sort(order)];
+ set(run,pairs.filter(r=>all.includes(r)).map(r=>[r,r==='film'?'Activity film':r==='churn'?'Activity churn':r.replace(/(\d+)x(\d+)x(\d+)/,'$1×$2 · $3%')]),run.value);
+ shots();
+}
+function shots(){
+ const all=choices(e=>e.runs[run.value]?.shots||[]).sort(order);
+ if(run.value==='film')all.unshift('activity.mp4');
+ set(shot,all.map(k=>[k,k]),shot.value);render();
+}
+function show(arm){
+ const figure=document.createElement('figure'), title=document.createElement('h2');
+ const rec=evidence[arm].runs[run.value];
+ const media=shot.value==='activity.mp4';
+ title.textContent=arm+' · '+evidence[arm].revision.slice(0,12);
+ figure.append(title);
+ const path=arm+'/'+run.value+'/';
+ if(!rec||(media?!rec.movie:!rec.shots.includes(shot.value))){
+   figure.append('Not captured'); return figure;
+ }
+ const file=path+shot.value+(media?'':'.png');
+ const view=document.createElement(media?'video':'img');
+ view.src=file;
+ if(media){view.controls=true;view.muted=true;view.loop=true}
+ else view.alt=title.textContent+' '+shot.value;
+ const links=document.createElement('nav');
+ for(const [caption,url] of [['Open original',file],['Observation record',path+'report.json']]){
+   const link=document.createElement('a'); link.href=url;link.textContent=caption;links.append(link);
+ }
+ figure.append(view,links);
+ if(rec.issues.length)figure.append('Review errors on '+rec.issues.join(', '));
+ return figure;
+}
+function render(){
+ cards.replaceChildren(show(left.value),show(right.value));
+ byId('sync').hidden=!cards.querySelector('video');
+}
+byId('sync').onclick=()=>{
+ const players=[...cards.querySelectorAll('video')];
+ for(const p of players)p.currentTime=0;
+ for(const p of players)p.play();
+};
+left.onchange=right.onchange=refresh;run.onchange=shots;shot.onchange=render;
+function step(d){if(shot.length){shot.selectedIndex=(shot.selectedIndex+d+shot.length)%shot.length;render()}}
+byId('prev').onclick=()=>step(-1);byId('next').onclick=()=>step(1);
+refresh();
+</script>
+</html>
