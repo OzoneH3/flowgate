@@ -164,3 +164,38 @@ test('partial omission does not rebind the same socket ID to a replacement appli
   observe('beta',1);
   assert.equal(p.value.selection,'overview');
 });
+
+test('detached Info has a label only during the grace period, then follows exact live parents', () => {
+  const p = new PaneModel();
+  const proc = { id: 'p', pid: 9, start_ticks: '7', uid: 42, executable: '/fixture/app',
+    application: { kind: 'native', key: 'app', revision: 'a', name: 'app', executable: '/fixture/app' } };
+  function snapshot(sequence, ids, processes = { p: proc }) {
+    const rows = ids.map(id => ({ id, owners: ['p'], socket: { protocol: 'tcp', state: 1, local: '[::1]:1', remote: '[::1]:2' }, traffic: {} }));
+    return { control: {}, observation: { connected: true, generation: 'g', activity: { sequence, rows, processes, complete: false } } };
+  }
+  const first = snapshot(1, ['s']);
+  p.update({ generation: 'g', selection: 's' }, true, first);
+  const missing = snapshot(2, ['other']);
+  p.observe(missing, 1000);
+  p.observe(missing, 10999);
+  assert.equal(p.value.retainedLabel, '[::1]:2');
+  assert.equal(p.value.selection, 's');
+  assert.equal(p.value.row, undefined);
+  p.observe(missing, 11000);
+  assert.equal(p.value.retainedLabel, undefined);
+  assert.equal(p.value.row.kind, 'process');
+  const idle = snapshot(3, []);
+  p.observe(idle, 12000);
+  p.observe(idle, 22000);
+  assert.equal(p.value.row.kind, 'application');
+  const gone = snapshot(4, [], {});
+  p.observe(gone, 23000);
+  assert.equal(p.value.row, undefined);
+  p.observe(gone, 33000);
+  assert.equal(p.value.selection, 'overview');
+  p.update({ generation: 'g', selection: 's' }, true, first);
+  p.observe(missing, 34000);
+  p.observe({ ...missing, observation: { ...missing.observation, selectionContext: 1 } }, 35000);
+  assert.equal(p.value.retainedLabel, undefined);
+  assert.equal(p.value.selection, 'overview');
+});

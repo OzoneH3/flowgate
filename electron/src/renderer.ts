@@ -19,7 +19,7 @@ import { PROCESS_SESSION_CAPABILITY, processSessionScope, processSessionOffer, t
 import { activityRuntimeFields, identityWarning, linuxHolder, runtimeFields, windowsName } from './ownership';
 import { renderSessions } from './session-list';
 import { narrowSession, SessionReview } from './session-review';
-import { ActivityDisplay } from './activity-display';
+import { ActivityDisplay, ActivitySelection } from './activity-display';
 import { rowStructure } from './row-structure';
 import { acceptsPublication, restoreActivity, type ActivityFrame } from './publication';
 import { firewallPresentation } from './protection-model';
@@ -128,7 +128,6 @@ import {
   flatten,
   allRows,
   activityTree,
-  socketSelection,
   truncatedActivity,
   sum,
   endpoint,
@@ -156,7 +155,8 @@ let state: ClientState;
 let frameTime: { source: 'state' | 'clock'; observedAtMs: number };
 let updateConnectionAnalysis: ReturnType<typeof setupConnectionAnalysis> | undefined;
 let selected = 'overview';
-let selectedSocket: { id: string; identity: string } | undefined;
+const selection = new ActivitySelection();
+let selectedLabel: string | undefined;
 let recoveryScroll: number | undefined;
 let lastSeen: { label: string; depth: number }[] | undefined;
 let presentation: Presentation | undefined;
@@ -181,8 +181,6 @@ function syncSelection() {
 // Declared before the init code below: esbuild hoists top-level lets, so order matters.
 let displayUnit: DisplayUnit = 'autoByte';
 let rateMode: 'rate' | 'total' = 'rate';
-// Retain only the selected context, not a second inventory. Never rebind by PID/name.
-let retainedSelection: { generation: string; row: Row } | undefined;
 let measurementSource: 'tcp' | 'udp' = 'tcp';
 let graph: TrafficGraph | undefined;
 let updateInspector: ReturnType<typeof setupInspectorTabs>;
@@ -511,6 +509,8 @@ let sequence = '';
 let eventSignature = '';
 let detailSignature = '';
 let roots: Row[] = [];
+let currentRows = new Map<string, Row>();
+let currentFilter = '';
 const display = new ActivityDisplay();
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let displayOrder = new Map<string, number>();
@@ -858,14 +858,12 @@ function statusStrip(r: Row) {
     button.onclick = (event) => {
       event.stopPropagation();
       if (inherited) return;
+      if (!button.isConnected || treeDirty || !currentRows.has(r.id)) return;
       selected = selectKeyedRow(renderedRows, selected, r.id);
-      void window.flowgate.paneUpdate({
-        selection: selected,
-        generation: state.observation.generation,
-      });
       renderInfo();
+      if (selected !== r.id) return;
       if (presentation?.panes.info !== 'docked') showFloatingRuleStatus();
-      const current = allRows(roots).find(row => row.id === r.id);
+      const current = currentRows.get(r.id);
       if (current && button.isConnected) activityPolicy?.activateForRow(current, state, direction, button);
     };
     strip.append(button);
@@ -1129,7 +1127,7 @@ if (promptID) {
       if (treeDirty) renderTree();
       else ageConnectionStatus();
       if (state) refreshUpload(state);
-      void graph?.update(selected, sequence + ':shown');
+      if (currentRows.has(selected)) void graph?.update(selected, sequence + ':shown');
     }
     $('activityTab').setAttribute('aria-selected', String(next === 'activity'));
     $('requestsTab').setAttribute('aria-selected', String(next === 'requests'));
@@ -1236,7 +1234,13 @@ if (promptID) {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
     let index = visible.findIndex((v) => v.row.id === selected);
     const row = visible[index]?.row;
-    if (e.key === 'ArrowDown') index = Math.min(index + 1, visible.length - 1);
+    const position = displayOrder.get(selected);
+    if (!row && position !== undefined && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      // The selected label may still be visible while its socket is gone.
+      // Keyboard navigation skips all such labels in visual order.
+      const after = visible.findIndex(v => displayOrder.get(v.row.id)! > position);
+      index = e.key === 'ArrowDown' ? after : (after < 0 ? visible.length : after) - 1;
+    } else if (e.key === 'ArrowDown') index = Math.min(index + 1, visible.length - 1);
     else if (e.key === 'ArrowUp') index = Math.max(0, index - 1);
     else if (e.key === 'ArrowRight' && row?.children.length) {
       expanded.add(row.id);
@@ -1273,25 +1277,23 @@ function buildTree() {
     for (const child of children) child.parent = 'overview';
     roots = [overview(a, children, hostLabel), ...observationGroups, ...inactive];
   }
-  const view = JSON.stringify([state.observation.context, state.observation.generation,
-    $<HTMLInputElement>('search').value, $<HTMLSelectElement>('filter').value]);
-  display.observe(roots, a, view, performance.now());
-  const all = allRows(roots);
-  let r = all.find((r) => r.id === selected);
-  if (a && r && selectedSocket?.id === selected && socketSelection(r, a) !== selectedSocket.identity) {
-    selected = 'overview';
-    r = roots[0];
-  }
+  const filter = JSON.stringify([$<HTMLInputElement>('search').value, $<HTMLSelectElement>('filter').value]);
+  const view = JSON.stringify([state.observation.context, state.observation.generation, filter]);
+  const now = performance.now();
+  currentRows = new Map(allRows(roots).map(row => [row.id, row]));
+  selected = selection.resolve(selected, currentRows, a, now, filter !== currentFilter);
+  currentFilter = filter;
+  display.observe(roots, a, view, now, selected);
+  const r = currentRows.get(selected);
   if (r) {
     let parent = r.parent;
     while (parent) {
       expanded.add(parent);
-      parent = all.find((r) => r.id === parent)?.parent;
+      parent = currentRows.get(parent)?.parent;
     }
   }
   if (expanded.size > 8192) {
-    const ids = new Set(all.map((r) => r.id));
-    for (const id of expanded) if (id !== 'unidentified' && id !== 'kernel-lifecycle' && !ids.has(id)) expanded.delete(id);
+    for (const id of expanded) if (id !== 'unidentified' && id !== 'kernel-lifecycle' && !currentRows.has(id)) expanded.delete(id);
   }
   renderTree(true);
   renderInfo();
@@ -1368,7 +1370,7 @@ function applyPanes() {
   const host = $('trafficGraph');
   const reopening = host.hidden && chart === 'docked';
   host.hidden = chart !== 'docked';
-  if (reopening) void graph?.update(selected, sequence + ':dock:' + presentation?.revision);
+  if (reopening && currentRows.has(selected)) void graph?.update(selected, sequence + ':dock:' + presentation?.revision);
 }
 function setPane(key: 'info' | 'chart', open: boolean) {
   void window.flowgate.paneControl(key, open ? 'dock' : 'close').catch(message);
@@ -1733,16 +1735,18 @@ function renderTree(refresh = false) {
     );
   }
   const focused = document.activeElement as HTMLElement;
-  const focusedPolicy = focused?.classList.contains('policy-cell')
-    ? { id: focused.closest('tr')?.dataset.id, direction: focused.dataset.direction }
-    : undefined;
+  const focusedPolicy = focused?.classList.contains('policy-cell') ? focused.dataset.direction : undefined;
   const body = $('rows');
   const scroller = $('tree').parentElement!;
   const now = performance.now();
   const projection = display.project(roots, now);
   clearTimeout(expiryTimer);
-  if (Number.isFinite(projection.next))
-    expiryTimer = setTimeout(() => renderTree(true), Math.ceil(projection.next - now));
+  const next = Math.min(projection.next, state.observation.activity ? selection.deadline : Infinity);
+  if (Number.isFinite(next))
+    expiryTimer = setTimeout(() => {
+      if (performance.now() >= selection.deadline) buildTree();
+      else renderTree(true);
+    }, Math.ceil(next - now));
   const orderKey = JSON.stringify([sort, descending, measurementSource, state.observation.context,
     state.observation.generation, $<HTMLInputElement>('search').value, $<HTMLSelectElement>('filter').value]);
   const inspecting = scroller.matches(':hover') || focused === $('tree') ||
@@ -1750,16 +1754,22 @@ function renderTree(refresh = false) {
   const hold = inspecting && orderKey === sortContext &&
     ['download_bps', 'upload_bps', 'downloaded', 'uploaded', 'count'].includes(sort);
   const flat = flatten(projection.roots, expanded, sort, descending, measurementSource, hold ? displayOrder : undefined);
-  const live = new Map(allRows(roots).map(row => [row.id, row]));
+  const live = currentRows;
   visible = flat.filter(v => !projection.retained.has(v.row.id)).map(v => ({ ...v, row: live.get(v.row.id)! }));
   const preserve = refresh && inspecting && orderKey === sortContext && scroller.scrollTop > 0;
   const scroll = preserve ? scroller.scrollTop : 0;
   const first = body.firstElementChild as HTMLElement | null;
   const height = preserve && first ? first.getBoundingClientRect().height : 0;
-  const anchor = height ? (body.children[Math.floor(scroll / height)] as HTMLElement | undefined)?.dataset.id : undefined;
-  const oldRank = anchor ? displayOrder.get(anchor) : undefined;
+  const oldOrder = displayOrder;
   sortContext = orderKey;
   displayOrder = new Map(flat.map(({row}, i) => [row.id, i]));
+  // When several labels expire together, anchor the first surviving row.
+  let anchor: string | undefined;
+  if (height) for (let i = Math.floor(scroll / height); i < body.children.length; i++) {
+    const id = (body.children[i] as HTMLElement).dataset.id;
+    if (id && displayOrder.has(id)) { anchor = id; break; }
+  }
+  const oldRank = anchor ? oldOrder.get(anchor) : undefined;
   const focusRow = focused?.closest('tr') as HTMLTableRowElement | null;
   const focusedId = focusRow?.dataset.id;
   const ordered: HTMLTableRowElement[] = [];
@@ -1772,6 +1782,8 @@ function renderTree(refresh = false) {
       const status = state.observation.activity?.complete ? 'No longer listed' : 'Not observed';
       const signature = JSON.stringify(['retained', depth, row.label, status]);
       if (cached?.signature === signature) {
+        if (cached.node.getAttribute('aria-selected') !== String(selected === row.id))
+          cached.node.setAttribute('aria-selected', String(selected === row.id));
         ordered.push(cached.node);
         continue;
       }
@@ -1779,6 +1791,7 @@ function renderTree(refresh = false) {
       node.dataset.id = row.id;
       node.dataset.retained = '';
       node.setAttribute('aria-disabled', 'true');
+      node.setAttribute('aria-selected', String(selected === row.id));
       node.setAttribute('aria-level', String(depth + 1));
       const name = element('td', '', 'name depth-' + depth);
       name.colSpan = $('headers').childElementCount;
@@ -2048,14 +2061,11 @@ function renderTree(refresh = false) {
     $('tree').parentElement!.scrollTop = recoveryScroll;
     recoveryScroll = undefined;
   }
-  if (focusedPolicy)
-    for (const row of body.querySelectorAll<HTMLElement>('tr'))
-      if (row.dataset.id === focusedPolicy.id)
-        row
-          .querySelector<HTMLButtonElement>(
-            `.policy-cell[data-direction="${focusedPolicy.direction}"]`,
-          )
-          ?.focus({ preventScroll: true });
+  // A refreshed status strip can keep focus within its original row.
+  // Never transfer a held key into a new process that reused the row ID.
+  if (focusedPolicy && focusRow?.isConnected)
+    focusRow.querySelector<HTMLButtonElement>(`.policy-cell[data-direction="${focusedPolicy}"]`)
+      ?.focus({ preventScroll: true });
   for (const th of Array.from($('headers').children)) {
     const key = th.className.slice(4);
     const held = key === sort && hold;
@@ -2074,30 +2084,18 @@ function renderTree(refresh = false) {
   }
 }
 function renderInfo() {
+  const resolved = selection.resolve(selected, currentRows, state.observation.activity, performance.now());
+  if (selected !== resolved) selected = selectKeyedRow(renderedRows, selected, resolved);
   syncSelection();
-  void graph?.update(selected, sequence);
+  const r = currentRows.get(selected);
+  if (r) void graph?.update(selected, sequence);
+  else graph?.clear();
   const info = element('dl');
   const commit = () => updateInspector(info, JSON.stringify([selected, state.control.generation]));
-  const liveRow = allRows(roots).find((r) => r.id === selected);
-  if (selectedSocket?.id !== selected) selectedSocket = undefined;
-  if (liveRow && state.observation.activity) {
-    const identity = socketSelection(liveRow, state.observation.activity);
-    selectedSocket = identity ? { id: selected, identity } : undefined;
-  }
-  if (liveRow && ['process', 'socket'].includes(liveRow.kind))
-    retainedSelection = { generation: state.control.generation, row: liveRow };
-  else if (
-    liveRow ||
-    !state.observation.activity?.complete ||
-    retainedSelection?.row.id !== selected ||
-    retainedSelection.generation !== state.control.generation
-  )
-    retainedSelection = undefined;
-  const retained = !liveRow && retainedSelection?.row;
-  const r = liveRow || (retained ? { ...retained, rows: [], children: [] } : undefined);
-  $('activityDetails').hidden = !r || r.kind === 'overview';
-  activityPolicy?.update(liveRow, state);
-  renderSessions($('appSessionRows'), state, liveRow ?? null);
+  if (r || !Number.isFinite(selection.deadline)) selectedLabel = r?.label;
+  $('activityDetails').hidden = r ? r.kind === 'overview' : !selectedLabel;
+  activityPolicy?.update(r, state);
+  renderSessions($('appSessionRows'), state, r ?? null);
   setLiveText($('infoProperties'),
     r?.kind === 'socket'
       ? 'Connection properties'
@@ -2107,7 +2105,7 @@ function renderInfo() {
           ? 'Application properties'
           : r?.kind === 'launch'
             ? 'Launch properties'
-            : 'Overview');
+            : selectedLabel && !r ? 'Last observation' : 'Overview');
   const selectedApp = r?.runtimeApplication?.application || r?.process?.application || r?.displayApplication;
   const rawPath = r?.runtimeApplication?.application.executable || r?.process?.executable || r?.displayApplication?.executable || '';
   const pathText = selectedApp?.display_executable || rawPath.replace(/ \(deleted\)$/, '');
@@ -2157,24 +2155,19 @@ function renderInfo() {
     return;
   }
   if (!r) {
+    if (selectedLabel) field(info, 'Last seen', selectedLabel);
     field(
       info,
       'Selection',
       !state.observation.activity ? state.observation.message
         : !state.observation.activity.complete ? 'Not in this partial list. The item may still be active.'
         : selected
-        ? 'Selected socket is no longer visible.'
+        ? 'No longer listed. Actions unavailable.'
         : 'Select an application, process or connection.',
     );
     commit();
     return;
   }
-  if (retained)
-    field(
-      info,
-      'Observation',
-      'Selected instance is no longer visible. No target is rebound; reselect a live instance to create a rule.',
-    );
   if (r.kind === 'network') {
     field(info, 'Network', r.label);
     const config = state.control.networkZones;
@@ -3708,7 +3701,7 @@ function updateDecisions() {
     renderLeases($('leaseRows'), leases);
     const sessions = renderSessions($('sessionRows'), state);
     if ($('temporaryDecisions')) $('temporaryDecisions').hidden = !leases.length && !sessions;
-    renderSessions($('appSessionRows'), state, visible.find(v => v.row.id === selected)?.row ?? null);
+    renderSessions($('appSessionRows'), state, currentRows.get(selected) ?? null);
   }
   renderLeases($('leaseInfo'), leasesForRequest(state.control.processLeases, e, now), e?.id);
   if ($('similarRequests'))
@@ -4217,14 +4210,14 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
     const changed = old.context !== current.context || old.generation !== current.generation;
     if (changed || (old.activity && !current.activity)) {
       graph?.clear();
-      retainedSelection = undefined;
+      selectedLabel = undefined;
       if (old.activity && !current.activity)
         recoveryScroll = $('tree').parentElement!.scrollTop;
     }
     if (changed) lastSeen = undefined;
     if (old.selectionContext !== current.selectionContext || old.generation !== current.generation) {
       selected = 'overview';
-      selectedSocket = undefined;
+      selection.reset();
       selectionPending = '';
       expanded.clear();
       expanded.add('overview');
@@ -4398,7 +4391,8 @@ function consumePresentation(frame: Pick<PaneFrame, 'presentation'>) {
   if (!$('activityView')) return;
   const p = presentation;
   const nextSelection =
-    selectionPending && selectionPending !== p.selection ? selected : p.selection;
+    (selectionPending && selectionPending !== p.selection) || Number.isFinite(selection.deadline)
+      ? selected : p.selection;
   const selectionChanged = selected !== nextSelection;
   selected = nextSelection;
   measurementSource = p.source;
@@ -4420,6 +4414,7 @@ if (!promptID) {
   window.flowgate.onPaneRule((action) => {
     if (
       !state ||
+      !currentRows.has(selected) ||
       action.selection !== selected ||
       action.generation !== state.observation.generation
     ) {
@@ -4505,7 +4500,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     if (!promptID) ageConnectionStatus();
     void window.flowgate.snapshot().then(consume);
-    void graph?.update(selected, sequence + ':resume:' + performance.now());
+    if (currentRows.has(selected)) void graph?.update(selected, sequence + ':resume:' + performance.now());
   }
 });
 

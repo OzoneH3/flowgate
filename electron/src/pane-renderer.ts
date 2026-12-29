@@ -105,6 +105,10 @@ function consume(next: PaneFrame) {
   units.value = p.unit;
   source.value = p.source;
   if (graph) {
+    if (!r) {
+      graph.clear();
+      return;
+    }
     const windows = document.getElementById('paneWindow') as HTMLSelectElement;
     for (const option of [...windows.options]) if (option.dataset.zoom) option.remove();
     if (![60, 300, 600].includes(p.chart.seconds)) {
@@ -165,12 +169,13 @@ function consume(next: PaneFrame) {
         'Coverage',
         'Classification unavailable. No configured network-zone attribution; totals are unknown, not zero. Not a firewall target.',
       ]);
-    if (!r.rows.length && r.kind !== 'network' && !r.applicationZone)
-      fields.push([
-        'Observation',
-        'Selected item is no longer visible. No process or application target is rebound.',
-      ]);
-  } else fields.push(['Selection', 'Select an application, process or connection in Activity.']);
+    if (!r.rows.length && r.process && !r.applicationZone)
+      fields.push(['Observation', 'Process observed. No sockets listed.']);
+  } else if (p.retainedLabel) {
+    fields.push(['Last seen', p.retainedLabel], ['Observation', s.observation.activity?.complete
+      ? 'No longer listed. Actions unavailable.' : 'Not in this partial list. The item may still be active.']);
+  } else fields.push(['Selection', s.observation.activity
+    ? 'Select an application, process or connection in Activity.' : s.observation.message]);
   const stamp = JSON.stringify([p.selection, p.generation, fields, r?.label, r?.presentationLabel, r?.process?.application.display_name, r?.process?.executable]);
   if (stamp !== signature) {
     signature = stamp;

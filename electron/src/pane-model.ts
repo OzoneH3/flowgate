@@ -1,5 +1,6 @@
 import { isDisplayUnit, type DisplayUnit } from './display-units';
-import { socketSelection, activityTree, allRows, overview, networkOverviews, type Row } from './model';
+import { activityTree, allRows, overview, networkOverviews, type Row } from './model';
+import { ActivitySelection } from './activity-display';
 import type { ClientState } from './protocol';
 export type PaneKind = 'info' | 'chart';
 export type PaneMode = 'docked' | 'detached' | 'hidden';
@@ -26,6 +27,7 @@ export interface Presentation {
   panes: Record<PaneKind, PaneMode>;
   chart: ChartSettings;
   row?: Row;
+  retainedLabel?: string;
 }
 export interface PaneFrame {
   presentation: Presentation;
@@ -111,7 +113,7 @@ export class PaneModel {
   private activityStamp = '';
   private rows = new Map<string, Row>();
   private boundSelection = '';
-  private socketTarget?: string;
+  private selection = new ActivitySelection();
   private context = 0;
   private selectionContext = 0;
   constructor(unit: DisplayUnit = 'autoByte') {
@@ -125,19 +127,20 @@ export class PaneModel {
       chart: chartDefaults(),
     };
   }
-  observe(state: ClientState) {
+  observe(state: ClientState, now = performance.now()) {
     const g = state.observation.generation;
     const context = state.observation.context ?? 0;
     const selectionContext = state.observation.selectionContext ?? context;
     const reset = this.selectionContext !== selectionContext || (this.value.generation && g !== this.value.generation);
     this.selectionContext = selectionContext;
     if (reset) {
-      this.socketTarget = undefined;
+      this.selection.reset();
       this.value.selection = 'overview';
     }
     if (reset || this.context !== context) {
       this.context = context;
       this.value.row = undefined;
+      this.value.retainedLabel = undefined;
       this.value.chart = chartDefaults();
     }
     this.value.generation = g;
@@ -152,21 +155,14 @@ export class PaneModel {
           : [],
       );
     }
-    if (changed || this.boundSelection !== this.value.selection) {
-      if (this.value.selection !== this.boundSelection) this.socketTarget = undefined;
-      let row = this.rows.get(this.value.selection);
-      if (row && a) {
-        const target = socketSelection(row, a);
-        if (this.socketTarget && target !== this.socketTarget) {
-          this.value.selection = 'overview';
-          row = this.rows.get('overview');
-          this.socketTarget = undefined;
-        } else this.socketTarget = target;
-      }
+    if (changed || this.boundSelection !== this.value.selection || (a && now >= this.selection.deadline)) {
+      this.value.selection = this.selection.resolve(this.value.selection, this.rows, a, now);
+      if (this.value.selection !== this.boundSelection) this.value.chart.sampleAt = undefined;
       this.boundSelection = this.value.selection;
-      if (row) this.value.row = { ...row, children: [] };
-      else if (!a?.complete) this.value.row = undefined;
-      else if (this.value.row) this.value.row = { ...this.value.row, rows: [], children: [] };
+      const row = this.rows.get(this.value.selection);
+      this.value.retainedLabel = a && Number.isFinite(this.selection.deadline)
+        ? this.value.row?.label ?? this.value.retainedLabel : undefined;
+      this.value.row = row ? { ...row, children: [] } : undefined;
       this.value.revision++;
     }
   }

@@ -19,11 +19,12 @@ function inventory(sequence, tick, state, collected) {
   const current = rank[tick % rank.length];
   for (let i = 0; i < 9; i++) {
     if (state === 'missing-app' && i === 0) continue;
-    const id = 'p' + i, wine = i < 2;
+    const relaunched = i === 0 && state === 'relaunch';
+    const id = relaunched ? 'successor' : 'p' + i, wine = i < 2;
     const name = wine ? 'Simulation' + i + '.exe' : 'Desktop ' + i;
     const executable = '/fixture/apps/' + name;
     processes[id] = {
-      id, pid: 4200 + i, uid, start_ticks: String(20200 + i), executable,
+      id, pid: 4200 + i, uid, start_ticks: String(relaunched ? 50100 : 20200 + i), executable,
       application: {
         key: 'fixture-' + i, name, revision: 'r1', executable,
         kind: wine ? 'wine' : 'native',
@@ -32,7 +33,7 @@ function inventory(sequence, tick, state, collected) {
     };
     const rate = i === 0 ? current : i >= current ? i + 1 : i;
     for (let j = 0; j < 40; j++) {
-      const epoch = j < (i === 0 ? 20 : 4) ? 0 : tick;
+      const epoch = relaunched ? 50 : j < (i === 0 ? 20 : 4) ? 0 : tick;
       const n = i * 40 + j + epoch * 500;
       const key = 'socket-' + i + '-' + j + '-' + epoch;
       if (key === socketID && (state === 'missing-socket' || state === 'closed')) continue;
@@ -105,6 +106,11 @@ async function test(zoom) {
     const row = id => page.locator('#rows tr[data-id="' + id + '"]');
     const select = id => row(id).locator('.row-name-text').click();
     const selection = () => page.evaluate(() => document.querySelector('#rows [aria-selected=true]')?.dataset.id);
+    async function record(stage) {
+      if (process.env.FLOWGATE_CAPTURE_DIR) {
+        await page.screenshot({path: path.join(process.env.FLOWGATE_CAPTURE_DIR, 'activity-' + zoom + '-' + stage + '.png')});
+      }
+    }
     const socket = row(socketID);
     const position = () => socket.evaluate(r => [r.getBoundingClientRect().top, r.closest('table').parentElement.scrollTop]);
     async function advance(stage = 'live') {
@@ -155,6 +161,7 @@ async function test(zoom) {
     await socket.evaluate(r => r.scrollIntoView({ block: 'center' }));
     const anchor = await position();
     assert(anchor[1] > 0);
+    await record('live');
     await advance();
     assert.deepEqual(await position(), anchor);
     await advance('missing-socket');
@@ -165,19 +172,37 @@ async function test(zoom) {
     assert.equal(await socket.locator('button, [tabindex], a, .rate-value, .rule-status').count(), 0);
     const box = await socket.boundingBox();
     await page.mouse.click(box.x + 65, box.y + 14);
-    assert.notEqual(await selection(), socketID);
+    assert.equal(await selection(), socketID, 'an unavailable selection stays marked');
     const sibling = await socket.evaluate(r => r.previousElementSibling.dataset.id);
     await select(sibling);
+    await socket.locator('.row-name-text').click();
     assert.equal(await selection(), sibling);
     await page.keyboard.press('ArrowDown');
     assert(![socketID, sibling, undefined].includes(await selection()));
     await advance();
     await select(socketID);
-    await advance('closed');
-    assert.match(await socket.innerText(), /No longer listed/);
-    await socket.waitFor({ state: 'detached', timeout: 5000 });
     await advance('reused');
     assert.equal(await selection(), 'overview', 'same socket ID cannot select another owner');
+    await advance();
+    await select(socketID);
+    await advance('closed');
+    const closedAt = Date.now();
+    assert.match(await socket.innerText(), /No longer listed/);
+    await record('retained');
+    await socket.waitFor({ state: 'detached', timeout: 13000 });
+    const elapsed = Date.now() - closedAt;
+    assert(elapsed >= 9400, 'retained row vanished early at ' + elapsed);
+    assert.equal(await selection(), processID, 'fall back to the same process');
+    await record('process');
+    await advance('relaunch');
+    await row(processID).waitFor({ state: 'detached', timeout: 13000 });
+    assert.equal(await selection(), appID, 'same PID with a new start time is not the selected process');
+    await record('application');
+    await advance('missing-app');
+    await row(appID).waitFor({ state: 'detached', timeout: 13000 });
+    assert.equal(await selection(), 'overview');
+    console.log('PASS retained for', elapsed, 'ms, process, application and overview fallback');
+    await advance();
     await page.locator('#expand').click();
     assert.equal(await socket.count(), 1);
     assert.equal(await socket.getAttribute('aria-disabled'), null);

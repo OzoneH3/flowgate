@@ -812,10 +812,10 @@ export function socketSelection(row: Row, activity: Activity) {
   if (!row.socket) return;
   const { owners, socket: s, runtime_application: runtime } = row.socket;
   return JSON.stringify([row.id, row.parent, s.protocol, s.local, s.remote, s.uid,
-    s.inode, s.netns, s.cookie, runtime?.application.key, runtime?.application.revision,
+    s.inode, s.netns, s.cookie, runtime?.application.key, runtime?.application.revision, runtime?.uid, runtime?.application.prefix,
     [...owners].sort().map(id => {
       const p = activity.processes[id];
-      return [id, p?.pid, p?.start_ticks, p?.uid, p?.application.key, p?.application.revision];
+      return [id, p?.pid, p?.start_ticks, p?.uid, p?.application.key, p?.application.revision, p?.application.prefix];
     })]);
 }
 
