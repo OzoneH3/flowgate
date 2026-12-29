@@ -82,8 +82,16 @@ func servicePort(f identity.Flow) uint16 {
 }
 
 func sessionOwner(f identity.Flow, a identity.Attribution) (identity.Process, bool) {
+	p, ok := sessionPairing(f, a)
+	return p, ok && identity.SessionOwner(p)
+}
+
+// Verify the socket and the pairing of the attributed and process identities.
+// The caller must additionally validate the leader via SessionOwner, either
+// directly or as part of SessionProcess.Matches for an existing pin.
+func sessionPairing(f identity.Flow, a identity.Attribution) (identity.Process, bool) {
 	p, err := leaseOwner(a)
-	if err != nil || !identity.SessionOwner(p) || a.ReportedWine != nil || a.Association != nil || a.DescriptorReadFailure != nil ||
+	if err != nil || a.ReportedWine != nil || a.Association != nil || a.DescriptorReadFailure != nil ||
 		a.Fingerprint == "" || len(a.Sockets) != 1 || a.Sockets[0].Cookie == "" || a.Sockets[0].Inode == 0 ||
 		p.NetNS != f.NetNS || a.Sockets[0].NetNS != p.NetNS || a.Sockets[0].UID != p.UID || a.Sockets[0].Protocol != f.Protocol {
 		return identity.Process{}, false
@@ -125,7 +133,7 @@ func (s *sessionBinding) matchesOwner(f identity.Flow, a identity.Attribution) b
 	if _, ok := f.QueueOutputInterface(); f.Direction == "outgoing" && !ok {
 		return false
 	}
-	p, ok := sessionOwner(f, a)
+	p, ok := sessionPairing(f, a)
 	return ok && p.Cgroup == s.cgroup && s.pin.Matches(p)
 }
 
@@ -256,7 +264,8 @@ func (e *Engine) pruneSessionPinsLocked(now time.Time, stale map[*identity.Sessi
 	for _, l := range e.sessions {
 		if !l.Until.IsZero() && !now.Before(l.Until) || l.session.view.NetworkRevision != e.Zones.Revision {
 			_ = e.retireSessionLocked(l, "policy expiry or network change")
-		} else if stale[l.session.pin] || (stale == nil && !l.session.pin.Current()) {
+		} else if stale[l.session.pin] || (stale == nil && !l.session.pin.Current()) ||
+			(stale != nil && !l.session.pin.Alive()) {
 			_ = e.retireSessionLocked(l, "process exited or identity unavailable during inventory")
 		}
 	}

@@ -67,3 +67,47 @@ func TestSessionRoutingIsOnlyAHint(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionRoutingInventoryAndLeader(t *testing.T) {
+	x := newSessionCase(t)
+	first, other := x.flow(1), x.flow(2)
+	other.Remote = netip.AddrPortFrom(other.Remote.Addr(), 9922)
+	install := func(f identity.Flow) *sessionBinding {
+		l := x.confirm(t, x.preview(t, x.Observe(f, "udp"), "allow", "current", "current"))
+		return x.sessions[l.ID].session
+	}
+	one, two := install(first), install(other)
+	first.NetworkScope = x.Zones.ClassifyFlow(first)
+	a := x.resolve(first)
+	if !one.matchesOwner(first, a) {
+		t.Fatal("original holder refused")
+	}
+	for name, change := range map[string]func(*identity.Process){
+		"worker":            func(p *identity.Process) { p.ThreadGroup = 0 },
+		"merged":            func(p *identity.Process) { p.HolderWitness = "different" },
+		"invalid key":       func(p *identity.Process) { p.Application.Key = "other" },
+		"missing namespace": func(p *identity.Process) { p.PIDNS = "" },
+	} {
+		a := x.resolve(first)
+		change(&a.Owners[0])
+		if _, ok := sessionOwner(first, a); ok || one.matchesOwner(first, a) {
+			t.Fatal(name)
+		}
+	}
+	a.Owners[0].PIDNS = "another"
+	if one.matchesOwner(first, a) {
+		t.Fatal("different PID namespace matched original pin")
+	}
+	one.pin.Close()
+	if err := x.listReads.publish(x.Engine); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.sessions) != 1 || !two.pin.Alive() || x.NeedsUDPObservation(first) || !x.NeedsUDPObservation(other) {
+		t.Fatal("pin retirement crossed service boundary")
+	}
+	for _, v := range x.events {
+		if v.sessionPin == one.pin {
+			t.Fatal("stale pin in events")
+		}
+	}
+}

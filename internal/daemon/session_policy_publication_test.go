@@ -114,6 +114,9 @@ func TestProcessSessionTriggerInvalidation(t *testing.T) {
 				// Even a disjoint transaction may not carry an expired Ask.
 				now = ask.Expires
 				x.publishSessionTestRules(t, ask, otherSessionRule(x, "allow"))
+				if pin.Alive() {
+					t.Fatal("expired Ask survived publication")
+				}
 			} else {
 				if err := x.ChangeRule(x.Generation, ask.ID, "disable", &ask.Version, x.p.UID, true); err != nil {
 					t.Fatal(err)
