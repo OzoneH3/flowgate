@@ -102,7 +102,7 @@ export function fixture({ generation, request, publish }) {
       ...(ctrl.supported && {
         scoped_temporary_capability: 'scoped-temporary-v1',
         scoped_temporary_durations: ctrl.durations,
-        scoped_temporary_permissions: active.map(p => ({
+        scoped_temporary_permissions: ctrl.inventoryUnavailable ? undefined : active.map(p => ({
           ...p, remaining_ms: Math.max(0, Date.parse(p.expires_at) - now()),
         })),
         scoped_temporary_ends: ends,
@@ -586,6 +586,29 @@ async function verify(ctrl, { app, requestWindow, mode }) {
   await enabled(main, 'primary', 'block', 'Block once');
   assert.equal(await main.locator('#decisionDuration').inputValue(), 'once');
   await scopeAfterCapabilityLoss(ctrl, main);
+
+  // Open the next card before its inventory is available. The list later
+  // restores authority without changing request ID or advertised scopes.
+  const recovered = ctrl.event(15, { key: 'relay', name: 'Relay' });
+  ctrl.supported = true;
+  ctrl.inventoryUnavailable = true;
+  ctrl.set([recovered]);
+  await main.locator('#requestRows tr[data-id="' + recovered.id + '"]').click();
+  assert.equal(await main.locator('#decisionDuration option[value="temp-15"]').count(), 0);
+  ctrl.inventoryUnavailable = false;
+  await main.locator('#decisionDuration option[value="temp-15"]:enabled').waitFor({ state: 'attached' });
+  assert.equal(await main.locator('#decisionDuration').inputValue(), 'once');
+  await choose(main, 'temp-15');
+  await timedReady(main, 15, true);
+  assert.equal(await main.locator('#temporaryIdentity').inputValue(), 'process');
+  await scope(main, 'Address', 'any', 15, true);
+  recovered.scoped_temporary.addresses = ['current'];
+  ctrl.set([recovered]);
+  await main.waitForFunction(() => document.getElementById('temporaryAddress').options.length === 1);
+  assert.equal(await main.locator('#temporaryAddress').inputValue(), 'current');
+  assert(await main.locator('#allow').isDisabled());
+  assert(await main.locator('#block').isDisabled());
+  console.log('PASS restored inventory and withdrawn address require a new review');
   assert.equal(ctrl.submitted.length, 4);
   assert.equal(ctrl.revoked.length, 3);
   console.log('PASS E clock expiry, new actionable retry, no automatic application selection or legacy fallback');
@@ -690,6 +713,20 @@ async function geometry({ app, page, capture }) {
     if (row.bad.length) failures.push({ spec, bad: row.bad });
     if ((label === 'narrow' || label === 'broad') && (zoom === 1 || zoom === 2))
       await capture(page, 'geometry-' + spec);
+    if (label === 'broad' && !row.emergency) {
+      // The top-of-card capture deliberately scrolls the controls away on
+      // short screens. Also check the actual editing position before Allow.
+      await page.locator('#temporaryProtocol').focus();
+      await page.locator('#temporaryFields').evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+      assert.match(row.summary, /All instances.*launches.*TCP.*UDP.*Any address.*port.*Retries included/i);
+      assert(await page.evaluate(() => ['temporaryIdentity', 'temporaryProtocol', 'temporaryAddress', 'temporaryPort']
+        .every(id => {
+          const field = document.getElementById(id);
+          const r = field.getBoundingClientRect();
+          return field.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        })), 'scope controls visible together during editing at ' + spec);
+      if (width <= 420 && (zoom === 1 || zoom === 2)) await capture(page, 'editing-' + spec);
+    }
     rows.push({ width, height, zoom, label, size, ...row });
     return row.boxes;
   }
