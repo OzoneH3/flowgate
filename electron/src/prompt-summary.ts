@@ -1,5 +1,7 @@
 import type { Application, PermissionTarget, Provenance, RequestEvent } from './protocol';
 import { launchTitle, promptIdentity, verifiedLaunch } from './provenance';
+import { runtimeProcessLabel, windowsName } from './ownership';
+export { runtimeProcessLabel } from './ownership';
 
 // The first view of a pending request: who,
 // to where, and nothing else. Pure; every technical field lives in Details.
@@ -66,6 +68,10 @@ export function promptSummary(e: Ev, fallbackName: string): PromptSummary {
   const endpoint = e.flow.remote;
   const app = e.attribution.application;
   const provenance = e.attribution.provenance;
+  const windows = windowsName(e.attribution);
+  if (windows) return { title: windows, owner: '', note: '', ownIdentity: true,
+    launchedBy: launchedByName(e), destination: service || endpoint,
+    endpoint: service ? endpoint : '', protocol: e.flow.protocol.toUpperCase() };
   // A runtime's bundle argument is display context, even when a launch wrapper
   // names a program. Keep the actual owner prominent without decorating it as
   // the claimed bundle or changing the backend's decision scope.
@@ -217,16 +223,6 @@ export function fromTo(e: Ev, s: PromptSummary): { from: ProgramSide | PeerSide;
   const service = localServiceName(e);
   const peer: PeerSide = { kind: 'peer', text: service || splitEndpoint(e.flow.remote).address };
   return e.flow.direction === 'incoming' ? { from: peer, to: program } : { from: program, to: peer };
-}
-
-// A Linux broker can be the sole visible FD holder. Its PID does not
-// identify the Windows program that is requesting permission.
-export function runtimeProcessLabel(e: Pick<RequestEvent, 'attribution'>): string | undefined {
-  const table = e.attribution.runtime_table;
-  if (!table) return undefined;
-  const rows = table.windows_handle_holders;
-  const pid = rows?.length === 1 ? rows[0].pid : 0;
-  return Number.isSafeInteger(pid) && pid > 0 ? 'Windows PID ' + pid : 'Windows PID unavailable';
 }
 
 /** The four field rows under the From/To box, from backend values only. */

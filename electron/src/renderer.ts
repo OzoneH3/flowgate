@@ -14,7 +14,8 @@ import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { reviewedBlockGroup, type BlockGroupChoice } from './block-group';
-import { processSessionScope, processSessionOffer, type ProcessSessionChoice } from './process-session';
+import { PROCESS_SESSION_CAPABILITY, processSessionScope, processSessionOffer, type ProcessSessionChoice } from './process-session';
+import { activityRuntimeFields, identityWarning, linuxHolder, runtimeFields, windowsName } from './ownership';
 import { renderSessions } from './session-list';
 import { narrowSession, SessionReview } from './session-review';
 import { ActivityDisplay } from './activity-display';
@@ -2099,8 +2100,8 @@ function renderInfo() {
           : r?.kind === 'launch'
             ? 'Launch properties'
             : 'Overview');
-  const selectedApp = r?.process?.application || r?.displayApplication;
-  const rawPath = r?.process?.executable || r?.displayApplication?.executable || '';
+  const selectedApp = r?.runtimeApplication?.application || r?.process?.application || r?.displayApplication;
+  const rawPath = r?.runtimeApplication?.application.executable || r?.process?.executable || r?.displayApplication?.executable || '';
   const pathText = selectedApp?.display_executable || rawPath.replace(/ \(deleted\)$/, '');
   if ($('selectedExecutable').textContent !== pathText)
     $('selectedExecutable').textContent = pathText;
@@ -2301,13 +2302,8 @@ function renderInfo() {
   }
   if (r.runtimeApplication) {
     const a=r.runtimeApplication;
-    field(info,'Windows application',a.application.executable);
-    if (a.display_source==='last-verified-partial-snapshot') field(info,'Identity observation',`Last verified at ${a.display_verified_at||'unknown'}. Current collection is incomplete: visible holders are an unchanged, non-empty subset of the previously verified holders. Retained for at most 3 seconds; missing holders are not claimed as currently observed. Display only, not authorization evidence.`);
-    if (a.display_source==='last-verified-snapshot') field(info,'Identity observation',`Last verified at ${a.display_verified_at||'unknown'}. Retained for at most 3 seconds while fresh Wine annotation is unavailable; this exact socket and its visible holders are unchanged. Display only, not authorization evidence.`);
-    if (a.display_source==='established-grant') field(info,'Identity observation','Last verified identity from initial authorization of this still-observed exact socket. Reused for display while fresh activity annotation is unavailable; not a new ownership census.');
-    field(info,'Wine prefix',a.evidence.prefix);
-    field(info,'Windows ownership',a.evidence.windows_handle_holders.map(h=>`PID ${h.pid} · creation ${h.creation_time} · ${h.image}`).join('\n'));
-    field(info,'Unix socket holder',`wineserver PID ${a.evidence.broker_pid}, start ${a.evidence.broker_start_ticks}; socket cookie ${a.evidence.socket_cookie}`);
+    for (const [label, value] of activityRuntimeFields(r, state.observation.activity?.processes))
+      field(info, label, value);
     field(info,'Rule identity',`${a.application.key} · revision ${a.application.revision} · ${accountLabel(a.uid)}`);
   }
   if (r.requestEvent) {
@@ -2317,7 +2313,14 @@ function renderInfo() {
     if (e.attribution.reason_code)
       field(info, 'Recorded attribution category', `${attributionReasonLabel(e.attribution.reason_code)} (${e.attribution.reason_code})`);
     field(info, 'Recorded executable', e.attribution.application?.executable || 'Unknown');
-    field(info, 'Recorded caller', e.attribution.owners.map(p => `${p.pid} · ${p.provenance?.invocation?.path || p.provenance?.parent?.invocation?.path || p.provenance?.parent?.executable || 'caller unavailable'}`).join('\n'));
+    if (e.attribution.runtime_table) {
+      for (const [label, value] of runtimeFields(e.attribution.runtime_table))
+        field(info, 'Recorded ' + label, value);
+      field(info, 'Recorded Wine prefix', e.attribution.runtime_table.prefix);
+    }
+    if (e.process_session === 'unsupported' && e.process_session_reason)
+      field(info, 'Process permission at request', e.process_session_reason);
+    field(info, 'Recorded caller', e.attribution.owners.map(p => `${linuxHolder(p, e.attribution.runtime_table)} · ${p.provenance?.invocation?.path || p.provenance?.parent?.invocation?.path || p.provenance?.parent?.executable || 'caller unavailable'}`).join('\n'));
     field(info, 'Request history', 'Request evidence retained by the daemon; absence of a current socket does not establish that the process exited.');
     if (awaiting(e) || requestRuleAvailable(e, state.control.capabilities)) {
       const review=element('button', awaiting(e) ? 'Review pending request' : 'Create rule for future connections');
@@ -2451,7 +2454,7 @@ function renderInfo() {
       const p = state.observation.activity?.processes[id];
       field(
         info,
-        'Visible holder',
+        'Visible Linux holder',
         p
           ? [holderLabel(p), p.thread_group_pid && `thread-group PID ${p.thread_group_pid}`,
               p.executable, p.application.executable !== p.executable && p.application.executable,
@@ -2485,6 +2488,7 @@ function renderInfo() {
 function eventName(e: ViewEvent) {
   if (e.attribution.reported_wine) return e.attribution.reported_wine.application.name + ' · reported by Wine';
   return (
+    windowsName(e.attribution) ||
     e.attribution.application?.display_name ||
     e.attribution.application?.name.replace(/ \(deleted\)$/, '') ||
     e.attribution.application?.executable ||
@@ -2538,7 +2542,7 @@ function onceGroupDetail(e: ViewEvent, count: number, similar: number) {
   const f = e.flow;
   const [source, target] = f.direction === 'outgoing' ? [f.local, f.remote] : [f.remote, f.local];
   const size = similar > count ? count + ' of ' + similar : count;
-  return `Block ${size} once · PID ${e.attribution.owners[0].pid} · ${f.direction} ${f.protocol.toUpperCase()} · ${source.slice(0, source.lastIndexOf(':'))} → ${target}. Source ports may differ. Allow once covers only this request. No rule is saved.`;
+  return `Block ${size} once · Linux PID ${e.attribution.owners[0].pid} · ${f.direction} ${f.protocol.toUpperCase()} · ${source.slice(0, source.lastIndexOf(':'))} → ${target}. Source ports may differ. Allow once covers only this request. No rule is saved.`;
 }
 function cardLock(e: ViewEvent | undefined) {
   const c = state.control;
@@ -2853,7 +2857,7 @@ function renderRequests() {
     e ? [e.id, e.flow, e.attribution, e.deadline, e.scope_previews, e.decision_effects] : null,
     rememberMode(),
     forAWhileMode(),
-    state.control.process_session_capability, e?.process_session,
+    state.control.process_session_capability, e?.process_session, e?.process_session_reason,
     forAWhileDurations(state.control),
     requestZoneRevision(),
     state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY),
@@ -2931,6 +2935,7 @@ function renderRequests() {
         rememberMode: rememberMode(),
         forAWhile: forAWhileMode(),
         session: processSessionOffer(state.control, e),
+        sessionSupported: state.control.process_session_capability === PROCESS_SESSION_CAPABILITY,
         rememberOptions: rememberOptions(e, eventName(e)),
         forAWhileDurations: forAWhileDurations(state.control),
         pair: localPairView(e, state.control.events, state.control.capabilities),
@@ -3328,7 +3333,7 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
       const match = review.allow.matching;
       if (match === review.block.matching) matches = match + (match === 1 ? ' match at review' : ' matches at review');
       const port = p.direction === 'incoming' ? 'local port' : 'remote port';
-      text = [`PID ${p.pid}`, p.remote_address === '*' ? 'Any address' : 'This address',
+      text = [`Linux PID ${p.pid}`, p.remote_address === '*' ? 'Any address' : 'This address',
         p.service_port ? port + ' ' + p.service_port : 'any ' + port, 'Pending and future requests'].join(' · ');
     } else text = sessionReview.busy ? 'Checking process scope…' :
       sessionReview.message || (decisionNow() >= sessionReview.expires() ? 'Review expired' : 'Review changed');
@@ -3338,7 +3343,7 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     const remaining = Math.max(0, Math.ceil((sessionReview.expires() - decisionNow()) / 1000));
     if (p && $('promptCountdown')) setCardText($('promptCountdown'), 'Review · ' + remaining + ' s');
     if ($('permissionScope')) setCardText($('permissionScope'), p ? 'Until this process exits' : text);
-    if ($('permissionTarget')) setCardText($('permissionTarget'), p ? p.application_name + ' · PID ' + p.pid : text);
+    if ($('permissionTarget')) setCardText($('permissionTarget'), p ? p.application_name + ' · Linux PID ' + p.pid : text);
     if ($('scopePreview')) setCardText($('scopePreview'), p ? processSessionScope(p) : text);
     const details = $('sessionDescription');
     if (details) setCardText(details, p
@@ -3362,6 +3367,11 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     matches = count + (similar > count ? ' of ' + similar : '') + ' matching requests';
     text = 'Same process and destination · Allow covers one request';
   } else if (similar > 1) text = 'One request only · other requests may remain pending';
+  else if (!ended && !e.local_peer && durationChoice === 'once' && e.scope_previews.once &&
+           e.process_session === 'unsupported' && windowsName(e.attribution)) {
+    const scope = e.flow.protocol === 'tcp' ? 'Once · this TCP connection' : 'Once · this flow';
+    text = scope + ' · Process duration unavailable';
+  }
   const matching = $('requestMatches');
   if (matching) setCardText(matching, matches);
   if (session && !review && !sessionReview.busy && !locked && offered) {
@@ -3775,7 +3785,7 @@ function updateDecisions() {
       b.disabled =
         pacing || !leaseMode || leaseDone || endedLeaseBusy.has(e!.id) || !state.control.connected || !canDecide(state.control);
       b.title = leaseMode
-        ? `${actionWord(id)} future connections from PID ${e!.request_rule?.pid ?? ''} for a while.`
+        ? `${actionWord(id)} future connections from Linux PID ${e!.request_rule?.pid ?? ''} for a while.`
         : endedLeaseReason(e, state.control.capabilities);
       continue;
     }
@@ -4065,9 +4075,8 @@ function updateDecisions() {
   if ($('decisionWarning') && e) {
     const effects = e.decision_effects;
     const warnings: string[] = [];
-    if (!e.attribution.reported_wine && (!e.attribution.visibility_complete ||
-        e.attribution.status !== 'directly-associated' || !e.attribution.application?.key))
-      warnings.push('Unverified identity');
+    const identity = identityWarning(e.attribution);
+    if (identity) warnings.push(identity);
     if (e.attribution.permission_target?.shared_with_note)
       warnings.push(e.attribution.permission_target.kind === 'helper' ? 'Rule shared across this Wine prefix' : 'Shared permission · check rule scope');
     if (!e.scope_previews.once && !e.attribution.reported_wine && !ended) warnings.push('Once unavailable');
@@ -4137,7 +4146,8 @@ function updateDecisions() {
   if (e) renderDuration(e, now, count, similar, pacing, leaseReason);
   const expiry = document.querySelector<HTMLElement>('.expiry');
   if (expiry && (!keepPresentation || promptID)) {
-    const limited = !!e && (!e.attribution.visibility_complete || e.attribution.status !== 'directly-associated');
+    const limited = !!e && !windowsName(e.attribution) &&
+      (!e.attribution.visibility_complete || e.attribution.status !== 'directly-associated');
     const endedLine = failure?.code === 'identity_changed' && retryGrant
       ? 'Retry permission recorded. Connection check failed.'
       : ended ? endedStatusLine($('decisionNote')?.textContent, $('requestResult')?.textContent) : '';

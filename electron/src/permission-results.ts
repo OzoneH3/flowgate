@@ -1,3 +1,4 @@
+import { windowsName } from './ownership';
 import type { PairResult, PairSubmission } from './local-pair';
 import type { Attempt, RequestEvent } from './protocol';
 
@@ -24,7 +25,7 @@ export function eventLabel(e?: Pick<RequestEvent, 'attribution' | 'flow'>) {
   const a = e?.attribution.application;
   return {
     application:
-      a?.display_name || (a?.name || '').replace(/ \(deleted\)$/, '') || (a?.executable || '').split('/').pop() || 'Unknown application',
+      (e && windowsName(e.attribution)) || a?.display_name || (a?.name || '').replace(/ \(deleted\)$/, '') || (a?.executable || '').split('/').pop() || 'Unknown application',
     destination: e ? `${e.flow.direction === 'incoming' ? 'from' : 'to'} ${e.flow.remote} · ${e.flow.protocol.toUpperCase()}` : '',
   };
 }

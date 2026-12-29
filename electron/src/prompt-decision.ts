@@ -104,7 +104,7 @@ export function endedSummary(failure: { code: string; message: string }) {
         : 'This request can no longer be verified. No decision was submitted.';
 }
 export function endedLeaseResult(lease: Pick<ProcessLease, 'action' | 'pid' | 'seconds'>) {
-  return `For a while: ${actionWord(lease.action)} for process ${lease.pid} (${durationLabel(lease.seconds)}). This ended request was not delivered.`;
+  return `For a while: ${actionWord(lease.action)} for Linux PID ${lease.pid} (${durationLabel(lease.seconds)}). This ended request was not delivered.`;
 }
 export interface PromptChoice {
   generation: string;

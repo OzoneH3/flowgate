@@ -1436,7 +1436,7 @@ app.whenReady().then(async () => {
     requireSessionCard(e, d);
     return trackResult(d.generation, d.id, backend.processSession(d), r => ({
       severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
-      text: r.message, detail: r.session?.description || r.message,
+      text: r.message, detail: r.session ? 'Linux PID ' + r.session.pid + ' · ' + r.session.description : r.message,
     }));
   });
   ipcMain.handle('process-session:revoke', (e, value) => {
@@ -1447,7 +1447,7 @@ app.whenReady().then(async () => {
       severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
       ...(session && { application: session.application_name }),
       text: r.message,
-      detail: session ? session.application_name + ' · PID ' + session.pid + ' · ' + processSessionScope(session) + ' · ' + r.message : r.message,
+      detail: session ? session.application_name + ' · Linux PID ' + session.pid + ' · ' + processSessionScope(session) + ' · ' + r.message : r.message,
     }));
   });
   ipcMain.handle('block-group-once', (e, value) => {

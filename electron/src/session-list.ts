@@ -39,7 +39,7 @@ function entry(s: ProcessSession, generation: string) {
   box.dataset.session = s.id;
   box.dataset.action = s.action;
   const name = s.application_name || s.executable;
-  const label = [s.action === 'allow' ? 'Allow' : 'Block', name, 'PID ' + s.pid,
+  const label = [s.action === 'allow' ? 'Allow' : 'Block', name, 'Linux PID ' + s.pid,
     processSessionScope(s), 'Until this process exits'].join(' · ');
   const summary = node('summary', '', 'lease-line');
   const fields = node('dl', '', 'connection-fields');
@@ -48,7 +48,7 @@ function entry(s: ProcessSession, generation: string) {
   }
   field('Executable', s.executable);
   if (s.prefix) field('Wine prefix', s.prefix);
-  field('Process', `PID ${s.pid} · start ${s.start} · UID ${s.uid}`);
+  field('Process', `Linux PID ${s.pid} · start ${s.start} · UID ${s.uid}`);
   field('Revision', s.revision);
   field('Local address', s.local_address);
   field('Network', `${s.network_zone} · interface ${s.interface_index} · revision ${s.network_revision}`);

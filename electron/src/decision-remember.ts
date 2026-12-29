@@ -96,7 +96,7 @@ export function rememberOptions(e: RequestEvent, applicationName: string): Remem
     {
       field: 'process',
       caption: 'Process', value: runtimeOwner ?? (owner ? String(owner.pid) : ''),
-      label: runtimeOwner ?? (owner ? 'Process ' + owner.pid : 'Process'),
+      label: runtimeOwner ?? (owner ? (e.attribution.application?.kind === 'wine' ? 'Linux PID ' : 'Process ') + owner.pid : 'Process'),
       available: !!owner && e.attribution.visibility_complete && !e.attribution.runtime_table,
       reason:
         owner && e.attribution.visibility_complete && !e.attribution.runtime_table

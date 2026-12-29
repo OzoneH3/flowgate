@@ -1,5 +1,6 @@
 import { setupInspectorTabs } from './inspector-tabs';
 import { accountLabel } from './accounts';
+import { activityRuntimeFields } from './ownership';
 import { refreshUpload } from "./upload-shaping-view";
 import { zoneLabel } from './network-zones';
 import { acceptsPublication } from './publication';
@@ -123,6 +124,7 @@ function consume(next: PaneFrame) {
   }
   const fields: [string, string][] = [];
   if (r) {
+    fields.push(...activityRuntimeFields(r, s.observation.activity?.processes));
     if (r.kind !== 'application') fields.push(['Name', r.kind === 'process' ? r.process?.application.name || r.label : r.label]);
     if (r.process)
       fields.push(

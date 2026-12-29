@@ -10,6 +10,7 @@ import type { Application, ViewEvent } from './protocol';
 import { gameIconApplication, provenanceDetails, targetLines } from './provenance';
 import { pairDetailRows, type LocalPairView } from './local-pair';
 import { connectionFields, fromTo, promptSummary, rememberLabel } from './prompt-summary';
+import { linuxHolder, requestProcessLabel, runtimeFields, socketHolders, windowsName } from './ownership';
 
 // Both surfaces use the same request content and controls. The popup exposes
 // its sections to permission-popup.css. The renderer binds decision state.
@@ -18,6 +19,7 @@ export interface CardOptions {
   popup?: boolean;
   rememberMode: boolean;
   session?: boolean;
+  sessionSupported?: boolean;
   canSaveRules?: boolean;
   forAWhile: boolean;
   rememberOptions: RememberOption[];
@@ -131,6 +133,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   bar.append(el('span', '', `nl-direction nl-${e.flow.direction === 'incoming' ? 'in' : 'out'}`),
     el('span', `${direction} ${protocol || 'Unknown protocol'}${e.flow.network_scope?.state === 'known' && e.flow.network_scope.zone ? ' · ' + zoneLabel(e.flow.network_scope.zone) : ''}`, 'nl-bar-text'));
   const reported = e.attribution.reported_wine?.application;
+  const windows = windowsName(e.attribution);
+  const restriction = e.process_session === 'unsupported' ? e.process_session_reason : undefined;
   const sides = fromTo(e, summary);
   const programCell = () => {
     // The game's own metadata (icon) never renames the verified title.
@@ -138,7 +142,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const heading = reported
       ? applicationHeading(reported, reported.name, reported.name)
       : summary.contextApplication
-      ? applicationHeading(summary.contextApplication, summary.title, o.popup ? summary.title : undefined)
+      ? applicationHeading(summary.contextApplication, summary.title, o.popup || windows ? summary.title : undefined)
       : game
       ? applicationHeading(game, summary.title, summary.title)
       : applicationHeading(
@@ -146,7 +150,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
             ? e.attribution.application
             : { key: '', revision: '', name: summary.title, executable: e.attribution.application?.executable || '' },
           summary.title,
-          o.popup ? summary.title : undefined,
+          o.popup || windows ? summary.title : undefined,
         );
     heading.id = 'requestApplication';
     heading.setAttribute('role', 'heading');
@@ -236,10 +240,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     if (!reported) {
       const fixed = el('fieldset', '', '', 'fixedScope');
       fixed.append(el('legend', 'This request · fixed scope', '', 'fixedScopeTitle'));
-      const owner = e.attribution.owners.length === 1 && e.attribution.visibility_complete
-        ? e.attribution.owners[0] : undefined;
       fixed.append(
-        el('span', owner ? 'Process ' + owner.pid : 'Owner unverified'),
+        el('span', requestProcessLabel(e)),
         el('span', direction + ' ' + protocol, 'once-match'),
         el('span', direction + ' TCP and UDP', 'timed-match'),
         el('span', service + ' ' + (port || 'unknown'), 'once-match'),
@@ -286,7 +288,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     if (scope) {
       const zone = e.flow.network_scope;
       const pid = e.attribution.owners[0]?.pid;
-      fields.append(el('span', [pid && 'Process ' + pid, direction + ' ' + protocol,
+      fields.append(el('span', [pid && 'Linux PID ' + pid, direction + ' ' + protocol,
         zone?.state === 'known' && zone.zone && zoneLabel(zone.zone)].filter(Boolean).join(' · '), 'process-match'));
     }
     for (const part of ['Address', 'Port']) {
@@ -308,32 +310,26 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   }
   const app = section(details, 'Application', 'application', true).list;
   const identity = reported || e.attribution.application;
-  row(app, reported ? 'Reported name' : 'Name', identity?.name || 'Unavailable', 'requestFullName');
+  row(app, reported ? 'Reported name' : windows ? 'Windows application' : 'Name', windows || identity?.name || 'Unavailable', 'requestFullName');
+  if (restriction) row(app, 'Until this process exits · Unavailable', restriction, 'processSessionReason');
   row(app, 'Displayed as', summary.title, 'requestDisplayedName');
   row(app, reported ? 'Executable reported by Wine' : 'Executable', identity?.executable || 'Unavailable', 'requestExecutable');
-  if (identity?.runtime) row(app, 'Runtime', identity.runtime);
+  if (identity?.runtime) row(app, e.attribution.runtime_table ? 'Runtime executable' : 'Runtime', identity.runtime);
   if (summary.launchedBy) row(app, 'Launched by', summary.launchedBy, 'requestLaunchedBy');
   if (summary.owner) row(app, 'Socket owner', summary.owner);
   if (identity?.revision) row(app, 'Revision', identity.revision);
   if (identity?.prefix) row(app, 'Wine prefix', identity.prefix);
   const prefix = e.attribution.permission_target?.prefix;
   if (prefix && prefix !== identity?.prefix) row(app, 'Prefix', prefix);
-  row(
-    app,
-    'Process',
-    e.attribution.owners.map((x) => `PID ${x.pid} · start ${x.start_ticks} · ${accountLabel(x.uid)}`).join('\n') || 'Unavailable',
-  );
-  if (e.attribution.runtime_table) row(app, 'Process identity', f.process);
+  const table = e.attribution.runtime_table;
+  row(app, 'Socket ownership', socketHolders(e.attribution));
+  row(app, 'Linux socket holders', e.attribution.owners.map(x =>
+    linuxHolder(x, table) + ' · ' + accountLabel(x.uid)).join('\n') || 'Unavailable');
   row(app, 'Attribution', e.attribution.status);
   if (e.attribution.reason_code)
     row(app, 'Attribution category', attributionReasonLabel(e.attribution.reason_code)).title = e.attribution.reason_code;
   row(app, 'Reason', e.attribution.reason);
-  const table=e.attribution.runtime_table;
-  if(table){
-    row(app,'Windows socket owner',table.windows_handle_holders.map(h=>`${h.image} · Windows PID ${h.pid} · creation ${h.creation_time}`).join('\n'));
-    row(app,'Broker / socket',`PID ${table.broker_pid} · start ${table.broker_start_ticks} · cookie ${table.socket_cookie}`);
-    row(app,'Verification',table.method);
-  }
+  if (table) for (const [label, value] of runtimeFields(table)) row(app, label, value);
   row(
     app,
     'Coverage',
@@ -462,6 +458,15 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       for (const seconds of o.forAWhileDurations || [])
         select.append(new Option('For a while · ' + durationLabel(seconds), String(seconds)));
     if (o.session) select.append(new Option('Until this process exits', 'session'));
+    else if (o.sessionSupported && restriction && e.state === 'awaiting-decision') {
+      const needsOwner = e.attribution.runtime_table || e.attribution.owners.length > 1;
+      const reason = needsOwner ? 'Needs one direct owner' : 'Unavailable · see Details';
+      const unavailable = new Option('Until this process exits · ' + reason, 'session');
+      unavailable.disabled = true;
+      unavailable.title = restriction;
+      select.append(unavailable);
+      select.setAttribute('aria-describedby', 'processSessionReason');
+    }
     if (o.rememberMode && (e.scope_previews.application || e.scope_previews.persistent ||
         e.scope_previews['process-remember'] || e.request_rule))
       select.append(new Option('Remember', 'remember'));

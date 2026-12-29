@@ -149,14 +149,14 @@ export function remainingText(ms: number) {
 }
 // Countdown from the backend's `until` (never extended locally).
 export function leaseLine(lease: ProcessLease, now: number) {
-  return `For a while: ${actionWord(lease.action)} · process ${lease.pid} · ${shortDirection(lease.direction)} · ${remainingText(leaseRemainingMs(lease, now))}`;
+  return `For a while: ${actionWord(lease.action)} · Linux PID ${lease.pid} · ${shortDirection(lease.direction)} · ${remainingText(leaseRemainingMs(lease, now))}`;
 }
 export function leaseDetails(lease: ProcessLease): [string, string][] {
   const until = new Date(lease.until);
   return [
     ['Application', lease.application || 'Unknown'],
     ['Executable', lease.executable || 'Unknown'],
-    ['Process', `PID ${lease.pid}${lease.start ? ' · start ' + lease.start : ''}`],
+    ['Process', `Linux PID ${lease.pid}${lease.start ? ' · start ' + lease.start : ''}`],
     ['UID', accountLabel(lease.uid).replace(/^UID /, '')],
     ['Direction', lease.direction === 'incoming' ? 'Incoming' : lease.direction === 'outgoing' ? 'Outgoing' : lease.direction || 'Unknown'],
     ['Action', actionWord(lease.action)],
