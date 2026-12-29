@@ -156,6 +156,10 @@ function reply(q) {
   const now = new Date().toISOString();
   const r = { version: 1, generation, server_time: now, mode: 'isolated-lab', read_only: false };
   if (grouped && q.operation === 'list') r.block_group_capability = 'grouped-block-once-v1';
+  if (polish === 'runtime-ownership' && q.operation === 'list') {
+    r.process_session_capability = 'process-session-v1';
+    r.process_sessions = [];
+  }
   if (q.operation === 'application-rule-delete') {
     assert.equal(q.generation, generation);
     const { application, uid, rules } = q.application_rule_delete;
@@ -411,6 +415,45 @@ try {
   if (grouped) {
     await grouped.verify({ app, requestWindow, request, decisions, generation,
       publish: batch => { events = batch; } });
+  } else if (polish === 'runtime-ownership') {
+    const reason = 'Requires a single verified process without broker or shared ownership';
+    const windows = (protocol, name, prefix) => {
+      const e = request(protocol, name, 'outgoing');
+      e.flow.protocol = e.remembered_filter.protocol = protocol;
+      const application = { ...e.attribution.application, kind: 'wine', prefix, executable: prefix + '/' + name };
+      const broker = { ...e.attribution.owners[0], executable: '/fixture/broker',
+        application: { kind: 'wine-unresolved', key: 'broker', revision: 'rb', executable: '/fixture/broker' } };
+      e.attribution = {
+        status: 'corroborated-runtime-table', visibility_complete: true, application,
+        owners: protocol === 'tcp' ? [broker] : [broker, { ...broker, application, executable: application.executable, pid: 4283 }],
+        runtime_table: { broker_pid: broker.pid, broker_start_ticks: broker.start_ticks, uid: broker.uid,
+          runtime: '11.0', method: 'two snapshots', prefix, socket_cookie: '42',
+          windows_handle_holders: [{ image: application.executable, pid: 32, creation_time: '133900000000000001' }] },
+      };
+      e.process_session = 'unsupported';
+      e.process_session_reason = reason;
+      delete e.scope_previews['for-a-while'];
+      return e;
+    };
+    const tcp = windows('tcp', 'Alpha.exe', '/fixture/one');
+    const udp = windows('udp', 'Beta.exe', '/fixture/two');
+    events = [tcp, udp];
+    const p = await requestWindow(tcp.id);
+    p.setDefaultTimeout(6000);
+    for (const [e, scope] of [[tcp, 'this TCP connection'], [udp, 'this flow']]) {
+      await p.waitForFunction(id => document.getElementById('requestDetails')?.dataset.eventId === id, e.id);
+      assert.equal(await p.locator('#decisionDuration').inputValue(), 'once');
+      assert.equal(await p.locator('#decisionScopeSummary').innerText(), 'Once · ' + scope + ' · Process duration unavailable');
+      assert.match(await p.locator('#fixedScope').innerText(), /Windows PID 32/);
+      assert.equal(await p.locator('#decisionDuration option[value="session"]:disabled').count(), 1);
+      assert.equal(await p.locator('#processSessionReason').textContent(), reason);
+      await chooseDuration(p, 'remember');
+      assert.doesNotMatch(await p.locator('#decisionScopeSummary').innerText(), /Once ·/);
+      if (e === tcp) await p.locator('#dismiss').click();
+    }
+    assert.deepEqual(decisions, []);
+    assert.equal(savedRules.length, 0);
+    console.log('PASS Windows PID, Once scope, unavailable process duration and safe transition to another prefix');
   } else if (polish === 'wine') {
     const reported = (id, name, prefix) => {
       const e = request(id, name, 'outgoing');
