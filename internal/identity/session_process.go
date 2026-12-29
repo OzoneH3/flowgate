@@ -16,8 +16,13 @@ type SessionProcess struct {
 }
 
 func SessionOwner(p Process) bool {
+	if p.PID <= 0 || p.ThreadGroup != p.PID || p.HolderWitness != "" ||
+		p.Start == "" || p.BootID == "" || p.PIDNS == "" || p.MountNS == "" ||
+		p.NetNS == "" || p.Executable == "" || p.ExecutableRevision == "" {
+		return false
+	}
 	a := p.Application
-	if p.ThreadGroup != p.PID || p.PID <= 0 || p.HolderWitness != "" || a.Key == "" || a.Key != ApplicationKey(p.UID, a) || a.Revision == "" || a.Hosted != nil || a.AppImage != nil {
+	if a.Key == "" || a.Revision == "" || a.Hosted != nil || a.AppImage != nil || a.Key != ApplicationKey(p.UID, a) {
 		return false
 	}
 	switch a.Kind {
@@ -25,7 +30,7 @@ func SessionOwner(p Process) bool {
 		_, err := BindInstance("check", p)
 		return err == nil && a.Executable == p.Executable
 	case "wine":
-		return p.ExecutableRevision != "" && a.Executable != "" && a.Prefix != "" && a.Runtime == p.Executable
+		return a.Executable != "" && a.Prefix != "" && a.Runtime == p.Executable
 	}
 	return false
 }
@@ -65,26 +70,32 @@ func (s *SessionProcess) Alive() bool {
 	return err == nil && n == 0 && fds[0].Revents == 0
 }
 
-// Check the same leader facts as the holder census, including all UID/GID
-// fields and supplementary groups. No global process or descriptor walk.
+// Matches compares one current, independently attributed holder to the pin.
+// A worker or merged holder cannot inherit its leader's permission.
 func (s *SessionProcess) Matches(p Process) bool {
 	a := p.Application
-	return factsMatchProcess(s.facts, p) && p.BootID == s.handle.Target.BootID &&
+	return factsMatchProcess(s.facts, p) && p.BootID == s.handle.Target.BootID && SessionOwner(p) &&
 		a.Kind == s.app.Kind && a.Key == s.app.Key && a.Revision == s.app.Revision && a.Executable == s.app.Executable &&
 		a.HostExecutable == s.app.HostExecutable && a.Runtime == s.app.Runtime && a.Prefix == s.app.Prefix
 }
 
-func (s *SessionProcess) Current() bool {
+// LeaderCurrent verifies the Linux leader including every UID/GID field and
+// supplementary group. It requires separate fresh runtime evidence for Wine.
+func (s *SessionProcess) LeaderCurrent() bool {
 	i := s.handle.Target
 	f, err := ownerFacts(i.PID, i.Start)
-	if err != nil || s.facts != f {
+	return err == nil && s.facts == f && s.Alive()
+}
+
+// Current also re-establishes the runtime identity when no fresh socket
+// attribution is available, for example during inventory maintenance.
+func (s *SessionProcess) Current() bool {
+	if !s.LeaderCurrent() {
 		return false
 	}
 	if s.app.Kind == "wine" {
-		p, err := Inspect(i.PID)
-		if err != nil || !s.Matches(p) {
-			return false
-		}
+		p, err := Inspect(s.handle.Target.PID)
+		return err == nil && s.Matches(p) && s.Alive()
 	}
-	return s.Alive()
+	return true
 }
