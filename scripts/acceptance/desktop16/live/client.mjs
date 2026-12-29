@@ -205,6 +205,24 @@ try {
         log('double-click', { port, id });
         continue;
       }
+      if (kind === 'reconnect') {
+        // Dedicated guest actor, no other pending request on this destination.
+        if (!text.includes('player') || !/^Block(?: \d+)? once$/.test(label))
+          continue;
+        if (!perPort.has(port)) perPort.set(port, { clicks: 0 });
+        const test = perPort.get(port);
+        assert(test.clicks < 16);
+        await delay(800);
+        if (w.isClosed() || w.url() !== url) continue;
+        if (label !== (await input.innerText()).trim()) continue;
+        if (!(await input.isEnabled())) continue;
+        clicked.add(id);
+        test.clicks++;
+        log('explicit', { port, id, label, tick: test.clicks });
+        await input.click({ timeout: 1800 });
+        await delay(220);
+        continue;
+      }
       if (kind === 'session') {
         if (
           perPort.has(port) ||
