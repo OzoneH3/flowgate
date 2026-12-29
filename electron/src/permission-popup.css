@@ -273,7 +273,7 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
 /* An explicitly minimized viewport with additional Chromium zoom can be
    shorter than the title and decision controls together. Preserve access
    in document order instead of clipping the focused control. */
-@media (max-height: 185px), (max-width: 310px) {
+@media (max-height: 179px), (max-width: 310px) {
   #app .prompt-shell { display: block; overflow: auto; overflow-wrap: anywhere; }
   #app #requestDetails, #app #requestCard { height: auto; overflow: visible; }
   #app #requestMore { max-height: 60vh; }
@@ -288,7 +288,7 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
 
 /* With additional Chromium zoom a 560 × 448 frame can have only 373 × 299
    CSS pixels. Keep the duration and action rows fixed and reclaim vertical padding. */
-@media (min-height: 186px) and (max-height: 340px) and (min-width: 311px) {
+@media (min-height: 180px) and (max-height: 340px) and (min-width: 311px) {
   #app .prompt-heading { height: 29px; padding-block: 0; }
   #app .prompt-heading strong { padding-block: 0; background-size: 19px; }
   #app #closePrompt { line-height: 1; }
@@ -377,16 +377,16 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
 @container (155px <= height < 200px) {
   #app #requestCard #requestPeer:not(:has(.peer-address bdi + bdi)) { height: 21px; margin-top: 1px; }
 }
-@media (max-height: 185px), (max-width: 310px) {
+@media (max-height: 179px), (max-width: 310px) {
   #promptBody { container-type: normal; }
 }
 
-@media (min-width: 311px) and (max-width: 360px), (min-height: 186px) and (max-height: 225px) and (min-width: 311px) {
+@media (min-width: 311px) and (max-width: 360px), (min-height: 180px) and (max-height: 225px) and (min-width: 311px) {
   #app .prompt-heading strong { font-size: 12px; letter-spacing: 0; white-space: nowrap; }
   #app #promptPending { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #app #closePrompt { padding-inline: 3px; }
 }
-@media (min-height: 186px) and (max-height: 225px) and (min-width: 311px) {
+@media (min-height: 180px) and (max-height: 225px) and (min-width: 311px) {
   #app #decisionDuration { height: 26px; }
   #app #dismiss { height: 32px; }
   #app #decisionActions { grid-template-rows: 32px; }
@@ -423,7 +423,7 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   #app #requestCard #requestMore { min-height: calc(100% - 18px); }
   #requestCard #requestMore .connection-fields { font-size: 12px; line-height: 1.3; gap: 4px 8px; }
 }
-@media (min-height: 186px) and (max-height: 255px) and (min-width: 311px) {
+@media (min-height: 180px) and (max-height: 255px) and (min-width: 311px) {
   #app .prompt-heading { height: 22px; }
   #app #promptBody { padding-block: 1px; }
   #app footer { padding-block: 2px; row-gap: 3px; }
@@ -434,4 +434,14 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   body:has(.prompt-shell :focus-visible[aria-describedby~="flowgateTooltip"]) #flowgateTooltip {
     visibility: hidden;
   }
+}
+@media (max-height: 340px) {
+  #app #decisionDuration:focus-visible { outline-offset: -2px; outline-width: 2px; }
+}
+@media (min-height: 180px) and (max-height: 185px) and (min-width: 311px) {
+  #app #decisionDuration { height: 24px; }
+  #app #dismiss { height: 28px; }
+  #app #decisionActions { grid-template-rows: 28px; }
+  #app #decisionActions .blockSplit > button:first-child { padding-block: 0; line-height: 1; }
+  #app footer { row-gap: 2px; padding-block: 1px; }
 }

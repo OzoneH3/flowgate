@@ -166,6 +166,21 @@ export async function verify({ app, requestWindow, request, decisions, generatio
     assert(await trigger.isHidden());
     assert.deepEqual(await dimensions(p), initial);
     assert.equal(decisions.length, 2);
+    // Exercise the fixed footer at the minimum native size after all of
+    // the ordinary (no resizing) transition and submission assertions.
+    if (scale === 100) {
+      await native.evaluate(w => w.setContentSize(320, 180));
+      await p.waitForFunction(() => innerWidth === 320 && innerHeight === 180);
+      const short = await dimensions(p);
+      await p.locator('#decisionDuration').press('Tab');
+      await p.locator('#decisionDuration').focus();
+      assert(await p.locator('#decisionDuration').evaluate(el => {
+        const style = getComputedStyle(el);
+        return el.matches(':focus-visible') && parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth) <= 0;
+      }), 'the focused selector must leave the permission summary visible');
+      await capture(p, 'short-single');
+      assert.deepEqual(await dimensions(p), short);
+    }
     console.log('PASS split Block mouse, keyboard, stale membership, single and exact group');
     return;
   }
