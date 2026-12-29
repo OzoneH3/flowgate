@@ -24,7 +24,7 @@ function renderer() {
     requestAnimationFrame: f => { frame = f; return 1; }, cancelAnimationFrame() {},
     setTimeout: (f, ms) => { timers.set(f, ms); return f; }, clearTimeout: f => timers.delete(f),
     updateDecisions: () => updated++,
-    window: { flowgate: { promptLayout: report =>
+    window: { addEventListener: (type, f) => { handlers[type] = f; }, flowgate: { promptLayout: report =>
       new Promise((resolve, reject) => reports.push({ report, resolve, reject })) } },
   });
   vm.runInContext(code, ctx);
@@ -85,6 +85,22 @@ test('placeholder and superseded acknowledgements cannot unlock or keep retrying
   await new Promise(setImmediate);
   assert.equal(view.ready(), false);
   assert.equal(view.timers.size, 0);
+});
+
+test('focus loss releases held keyboard inputs without cancelling a live pointer press', () => {
+  const view = renderer();
+  view.handlers.pointerdown({});
+  view.handlers.keydown({ key: ' ' });
+  view.frame();
+  assert.deepEqual([...view.reports.at(-1).report.keysDown], [' ']);
+  view.handlers.blur();
+  view.frame();
+  assert.deepEqual([...view.reports.at(-1).report.keysDown], []);
+  assert.equal(view.reports.at(-1).report.pointerDown, true);
+  view.handlers.pointerup();
+  view.frame();
+  assert.equal(view.reports.at(-1).report.pointerDown, false);
+  assert.equal(view.ready(), false);
 });
 
 test('a press begun before reveal cannot answer on release, the next intentional click can', async () => {
