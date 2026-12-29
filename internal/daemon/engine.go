@@ -800,8 +800,16 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	if v.State == "awaiting-decision" {
 		e.created++
 	}
-	if _, replacing := e.events[key]; !replacing {
+	if old := e.events[key]; old == nil {
 		e.trimEndedHistoryLocked(e.Max-1, now)
+	} else if v.sessionPin != nil && old.State == "awaiting-decision" {
+		// Eligible retransmissions settled the original ID above. This
+		// independent proof covers only the new observation. RetainedState
+		// will drop the displaced ID, even on an identical fingerprint.
+		old.State = "expired"
+		old.Reason = "earlier ownership evidence did not qualify for the permission; held packets drop"
+		e.markRetainedDecidedLocked(old.ID)
+		e.recordFinal(old, "block", "identity_changed", "", old.Reason, nil, nil, "deferred", "")
 	}
 	e.events[key] = &v
 	e.retainRequestLocked(&v, a)

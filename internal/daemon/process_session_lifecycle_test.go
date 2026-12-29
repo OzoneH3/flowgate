@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	"flowgate/internal/decisionlog"
 	"flowgate/internal/identity"
 	"flowgate/internal/policy"
 )
@@ -364,12 +366,24 @@ func TestProcessSessionExpiryAndPartialVisibility(t *testing.T) {
 func TestProcessSessionNewEvidenceVeto(t *testing.T) {
 	for _, action := range []string{"allow", "block"} {
 		x := newSessionCase(t)
+		path := filepath.Join(t.TempDir(), "decisions.db")
+		writer, err := decisionlog.Open(path, x.Generation, x.Mode, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x.Decisions = writer
+		t.Cleanup(func() {
+			if x.Decisions != nil {
+				x.Decisions.Close()
+			}
+		})
 		first := x.Observe(x.flow(1), "udp")
 		f := x.flow(2)
 		old := x.resolve(f)
 		old.Status = "unverified"
 		x.Resolve = func(identity.Flow) identity.Attribution { return old }
 		second := x.Observe(f, "udp")
+		x.RecordPacketOutcome(second, VerdictHeld, nil)
 		x.Resolve = x.resolve
 		if second.State != "awaiting-decision" {
 			t.Fatal(second.State)
@@ -388,6 +402,40 @@ func TestProcessSessionNewEvidenceVeto(t *testing.T) {
 		}
 		if v := x.Observe(f, "udp"); v.ID == second.ID || v.Rule != sessionPrefix+l.ID {
 			t.Fatal(v.ID, v.Rule)
+		}
+		if got := x.RetainedState(second.ID, second.Attribution.Fingerprint); got != "drop" {
+			t.Fatalf("weaker held packet: %s", got)
+		}
+		if err = writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		x.Decisions = nil
+		reader, err := decisionlog.Open(path, x.Generation, x.Mode, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { reader.Close() })
+		page, err := reader.Query(decisionlog.Query{}, x.p.UID, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pending, final := 0, 0
+		for _, row := range page.Records {
+			if row.RequestID != second.ID {
+				continue
+			}
+			switch row.Kind {
+			case decisionlog.KindPending:
+				pending++
+			case decisionlog.KindFinal:
+				final++
+				if row.Decision == nil || row.Decision.Action != "block" || row.Decision.Source != "identity_changed" || row.Decision.LeaseID != "" {
+					t.Fatal(row.Decision)
+				}
+			}
+		}
+		if pending != 1 || final != 1 {
+			t.Fatalf("displaced request has %d pending and %d final records", pending, final)
 		}
 	}
 }
