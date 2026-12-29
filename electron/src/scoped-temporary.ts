@@ -117,7 +117,7 @@ export function parseScopedTemporaryPermission(raw: unknown, stage: 'preview' | 
       (p.policy_expires_at !== undefined && !instant(p.policy_expires_at)) ||
       (stage === 'preview' ? p.expires_at !== undefined : !instant(p.expires_at)) ||
       (p.expires_at && p.policy_expires_at && Date.parse(p.expires_at) > Date.parse(p.policy_expires_at)) ||
-      (stage === 'active' && p.remaining_ms === undefined) ||
+      (stage !== 'preview' && p.remaining_ms === undefined) ||
       (p.remaining_ms !== undefined && (stage === 'preview' || !Number.isSafeInteger(p.remaining_ms) ||
         p.remaining_ms < 0 || p.remaining_ms > p.duration_seconds * 1000))) return;
   const wine = parseWineExecution(p.wine_execution);

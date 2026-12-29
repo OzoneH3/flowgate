@@ -2893,7 +2893,12 @@ function renderRequests() {
     e?.previous_revision_rules,
     e ? pairSignature(e, state.control.events) : null,
   ], promptID ? (key, value) => key === 'display_name' ? undefined : value : undefined);
-  if (sig !== detailSignature) {
+  // A different request can be selected while a confirmation is being
+  // reconciled. Its wire fields need not change when authority returns.
+  const offer = e && scopedTemporaryOffer(state.control, e);
+  const lifetime = !!e && processSessionOffer(state.control, e);
+  const restored = (offer && !$('temporaryFields')) || (lifetime && !$('sessionFields'));
+  if (sig !== detailSignature || restored) {
     detailSignature = sig;
     if (!promptID) {
       const actions = $('pendingRequestActions');
@@ -2915,7 +2920,7 @@ function renderRequests() {
       container.dataset.generation !== state.control.generation;
     if (requestChanged && e) {
       resetRemember();
-      temporaryMatch = narrowTemporary(scopedTemporaryOffer(state.control, e));
+      temporaryMatch = narrowTemporary(offer);
       // Keep application, protocol, destination and service as narrow as this
       // request permits. Widening requires an explicit edit in Details.
       const options = rememberOptions(e, eventName(e));
@@ -2924,6 +2929,12 @@ function renderRequests() {
       decisionZone = state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) &&
         e.flow.network_scope?.state === 'known' && e.flow.network_scope.revision === requestZoneRevision() &&
         !e.scope_previews['process-remember'] ? e.flow.network_scope.zone || 'any' : 'any';
+    }
+    if (offer && !offeredMatch(temporaryMatch, offer)) {
+      // An edited choice was withdrawn. Fall back only to fixed current
+      // fields. Application-only offers still require an explicit choice.
+      temporaryMatch = narrowTemporary(offer);
+      temporaryReview.reset();
     }
     const previousWineScope = requestChanged ? undefined : $<HTMLSelectElement>('wineAllowScope')?.value;
     container.dataset.generation = state.control.generation ?? '';
@@ -2964,10 +2975,10 @@ function renderRequests() {
         name: eventName(e),
         canSaveRules: canManageRules(state.control) && state.control.permissions?.can_manage_rules === true,
         rememberMode: rememberMode(),
-        temporary: scopedTemporaryOffer(state.control, e),
+        temporary: offer,
         temporaryDurations: state.control.scopedTemporaryDurations,
         forAWhile: forAWhileMode() && (endedRequest(e) || state.control.scoped_temporary_capability !== SCOPED_TEMPORARY_CAPABILITY),
-        session: processSessionOffer(state.control, e),
+        session: lifetime,
         sessionSupported: state.control.process_session_capability === PROCESS_SESSION_CAPABILITY ||
           state.control.wine_process_session_capability === WINE_PROCESS_SESSION_CAPABILITY,
         rememberOptions: rememberOptions(e, eventName(e)),

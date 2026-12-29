@@ -1700,7 +1700,10 @@ app.whenReady().then(async () => {
   main = windowFor();
   main.webContents.on('did-start-loading', () => temporaryUDP?.reset());
   powerMonitor.on('suspend', () => temporaryUDP?.reset());
-  powerMonitor.on('resume', () => temporaryUDP?.sync());
+  powerMonitor.on('resume', () => {
+    backend.resumePermissions();
+    temporaryUDP?.sync();
+  });
   // A hidden Wayland window may not produce the first paint needed for ready-to-show.
   main.webContents.once('did-finish-load', () => { if (launchRequested) showMain(); });
   // Warm the native shell during application startup; subsequent automatic

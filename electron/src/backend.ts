@@ -1617,7 +1617,7 @@ export class Backend {
     const cap = preview.permission.policy_expires_at;
     const expiry = Math.min(Date.parse(preview.expires_at), cap ? Date.parse(cap) : Infinity);
     // Keep an independent monotonic limit even if the server clock changes.
-    const expires = start + (expiry - Date.parse(r.server_time));
+    const expires = start + Math.min(30000, expiry - Date.parse(r.server_time));
     if (expiry <= this.now() || expires <= performance.now()) throw Error('Temporary permission preview expired');
     if (this.temporaryPreviews.size >= 128)
       this.temporaryPreviews.delete(this.temporaryPreviews.keys().next().value!);
@@ -1720,6 +1720,12 @@ export class Backend {
     const key = wine ? 'wine:' + preview.token : preview.token;
     this.sessionPreviews.set(key, { choice, preview, authority, wineRevision });
     return preview;
+  }
+  resumePermissions() {
+    // The local monotonic clock can pause during sleep. Discard reviews
+    // and inventory until a post-resume list supplies fresh deadlines.
+    const generation = this.state.control.generation;
+    if (generation) this.refreshSessions(generation);
   }
   private refreshSessions(generation: string, reply?: Reply) {
     if (this.state.control.generation === generation) {

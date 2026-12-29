@@ -558,6 +558,7 @@ async function verify(ctrl, { app, requestWindow, mode }) {
   const previewsBefore = ctrl.reviews;
   await choose(limitedCard, 'temp-15');
   assert.equal(await limitedCard.locator('#temporaryIdentity').inputValue(), '');
+  assert(await limitedCard.locator('#allowForAWhile').isDisabled());
   assert(await limitedCard.locator('#blockForAWhile').isDisabled());
   assert.equal(ctrl.reviews, previewsBefore);
   await capture(limitedCard, 'explicit-choice');

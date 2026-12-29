@@ -256,6 +256,7 @@ test('lost, conflicting or malformed confirmation replies cannot silently create
     ['unknown', 'drop'],
     ['unknown', { ...a, generation: 'replacement' }],
     ['unknown', { ...a, scoped_temporary_permission: { ...active(), duration_seconds: 600 } }],
+    ['unknown', { ...a, scoped_temporary_permission: { ...active(), remaining_ms: undefined } }],
     ['unknown', { ...a, settled: [] }],
     ['unknown', { ...a, scoped_temporary_unsettled: [id(1)] }],
     ['unknown', { ...a, settled: [...a.settled, {}] }],
@@ -274,6 +275,17 @@ test('lost, conflicting or malformed confirmation replies cannot silently create
     await b.pollControl();
   }
   assert.equal(sent.filter(q => q.operation === 'scoped-temporary-confirm').length, cases.length);
+});
+test('resume requires a fresh list and retires pre-sleep temporary reviews', async t => {
+  const { b, control, sent } = await controller(t);
+  const d = choice();
+  const { token } = await b.scopedTemporaryPreview(d);
+  b.resumePermissions();
+  assert.equal(control().scopedTemporaryPermissions, undefined);
+  await b.pollControl();
+  assert.notEqual(control().events[0].temporaryRevision, d.temporaryRevision);
+  assert.equal((await b.scopedTemporary({ ...d, preview_token: token })).phase, 'rejected');
+  assert.deepEqual(sent.map(q => q.operation), ['scoped-temporary-preview']);
 });
 test('End now targets one current ID, preserves uncertainty and drops expired permissions without polling', async t => {
   let mode = 'drop';
