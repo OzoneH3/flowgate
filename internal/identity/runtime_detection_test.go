@@ -1,6 +1,8 @@
 package identity
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -41,5 +43,39 @@ func TestNativeInWineDirectoryKeepsIndependentExecutableIdentity(t *testing.T) {
 	}
 	if keys[0] == keys[1] {
 		t.Fatal("distinct native executable permissions merged")
+	}
+}
+
+// Exercise the runtime refusal without a Windows mapping or helper. A loader
+// hint can prevent a native grant, even when the underlying binary is native.
+func TestSessionProcessUnresolvedBroker(t *testing.T) {
+	data, err := os.ReadFile("/usr/bin/cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "wineserver")
+	if err := os.WriteFile(path, data, 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := exec.Command(path)
+	child.Env = []string{}
+	readyCat(t, child)
+	for _, deleted := range []bool{false, true} {
+		if deleted {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		p, err := Inspect(child.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Application.Kind != "wine-unresolved" || p.Application.Key != "" || SessionOwner(p) {
+			t.Fatalf("unresolved broker gained an identity (deleted=%t): %+v", deleted, p.Application)
+		}
+		if pin, err := PinSessionProcess("test", p); err == nil {
+			pin.Close()
+			t.Fatal("broker acquired a process permission pin")
+		}
 	}
 }
