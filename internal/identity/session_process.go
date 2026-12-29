@@ -14,6 +14,10 @@ type SessionProcess struct {
 	handle *ProcessHandle
 	facts  holderTaskFacts
 	app    Application
+
+	// Set once under exclusive preview ownership, immutable thereafter.
+	temporary   func() bool
+	application bool
 }
 
 func SessionOwner(p Process) bool {
@@ -56,33 +60,67 @@ func PinSessionProcess(generation string, p Process) (*SessionProcess, error) {
 }
 
 func (s *SessionProcess) Close() {
-	s.handle.Close()
-	if w := s.wine; w != nil {
-		s.handle.mu.Lock()
-		defer s.handle.mu.Unlock()
-		w.broker.Close()
-		if w.fd >= 0 {
-			unix.Close(w.fd)
-			w.fd = -1
-		}
-	}
-}
-
-// Alive is the final, inexpensive exit check on a queue write. Closing the
-// handle also invalidates all outstanding copies of the event.
-func (s *SessionProcess) Alive() bool {
 	h := s.handle
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.fd < 0 || h.reason != "" {
+	h.reason = "permission closed"
+	s.releaseClientLocked()
+	if w := s.wine; w != nil {
+		w.broker.Close()
+	}
+}
+
+func (s *SessionProcess) releaseClientLocked() {
+	h := s.handle
+	if h.fd >= 0 {
+		unix.Close(h.fd)
+		h.fd = -1
+	}
+	if w := s.wine; w != nil && w.fd >= 0 {
+		unix.Close(w.fd)
+		w.fd = -1
+	}
+}
+
+// Alive checks all applicable exit and time bounds on a queue write.
+// Closing the pin also invalidates all outstanding copies of the event.
+func (s *SessionProcess) Alive() bool {
+	s.handle.mu.Lock()
+	defer s.handle.mu.Unlock()
+	return s.aliveLocked()
+}
+
+func (s *SessionProcess) aliveLocked() bool {
+	h := s.handle
+	if h.reason != "" {
 		return false
 	}
-	fds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
-	if w := s.wine; w != nil {
-		if !w.proof.available() || w.fd < 0 || w.broker.fd < 0 {
+	if s.temporary != nil && !s.temporary() {
+		h.reason = "temporary permission expired"
+		return false
+	}
+	var polls [3]unix.PollFd
+	fds := polls[:0]
+	if !s.application {
+		if h.fd < 0 {
 			return false
 		}
-		fds = append(fds, unix.PollFd{Fd: int32(w.fd), Events: unix.POLLIN | unix.POLLRDHUP}, unix.PollFd{Fd: int32(w.broker.fd), Events: unix.POLLIN})
+		fds = append(fds, unix.PollFd{Fd: int32(h.fd), Events: unix.POLLIN})
+	}
+	if w := s.wine; w != nil {
+		if !w.proof.available() || w.broker.fd < 0 {
+			return false
+		}
+		if !s.application {
+			if w.fd < 0 {
+				return false
+			}
+			fds = append(fds, unix.PollFd{Fd: int32(w.fd), Events: unix.POLLIN | unix.POLLRDHUP})
+		}
+		fds = append(fds, unix.PollFd{Fd: int32(w.broker.fd), Events: unix.POLLIN})
+	}
+	if len(fds) == 0 {
+		return true
 	}
 	for range 2 {
 		n, err := unix.Poll(fds, 0)
@@ -96,15 +134,18 @@ func (s *SessionProcess) Alive() bool {
 // Matches compares one current, independently attributed holder to the pin.
 // A worker or merged holder cannot inherit its leader's permission.
 func (s *SessionProcess) Matches(p Process) bool {
-	a := p.Application
-	return factsMatchProcess(s.facts, p) && p.BootID == s.handle.Target.BootID && SessionOwner(p) &&
-		a.Kind == s.app.Kind && a.Key == s.app.Key && a.Revision == s.app.Revision && a.Executable == s.app.Executable &&
-		a.HostExecutable == s.app.HostExecutable && a.Runtime == s.app.Runtime && a.Prefix == s.app.Prefix
+	return !s.application && factsMatchProcess(s.facts, p) && p.BootID == s.handle.Target.BootID &&
+		SessionOwner(p) && s.sameImage(p.Application)
 }
 
 // LeaderCurrent verifies the Linux leader including every UID/GID field and
 // supplementary group. It requires separate fresh runtime evidence for Wine.
+// For fixed application permissions the candidate leader is verified in
+// MatchesApplication, so this check covers only the enduring subject.
 func (s *SessionProcess) LeaderCurrent() bool {
+	if s.application {
+		return s.applicationCurrent() && s.Alive()
+	}
 	if s.wine != nil && !s.wine.proof.factsCurrent() {
 		return false
 	}
@@ -119,7 +160,7 @@ func (s *SessionProcess) Current() bool {
 	if !s.LeaderCurrent() {
 		return false
 	}
-	if s.app.Kind == "wine" {
+	if !s.application && s.app.Kind == "wine" {
 		p, err := Inspect(s.handle.Target.PID)
 		return err == nil && s.Matches(p) && s.Alive()
 	}
@@ -146,7 +187,7 @@ func staleSessionPins(pins []*SessionProcess, read func(int, string) (holderTask
 	observed := make(map[leader]observation)
 	stale := make(map[*SessionProcess]bool)
 	for _, s := range pins {
-		if s.app.Kind != "native" {
+		if s.application || s.app.Kind != "native" {
 			if !s.Current() {
 				stale[s] = true
 			}
