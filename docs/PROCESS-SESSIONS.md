@@ -1,18 +1,19 @@
 # Decisions across requests
 
-The [local daemon API](API.md) has two independent, optional controls.
+The [local daemon API](API.md) has independent, optional controls.
 Use the primary socket, a fresh `list`, the daemon generation and
 `permissions.can_decide`. Check the dedicated **top-level** fields below.
 If a field is missing or unfamiliar, keep single-request decisions available.
-Never infer permission from a label or emulate either operation by looping
-over `decide`. Both controls leave the saved rule inventory unchanged.
+Never infer permission from a label or emulate these operations by looping
+over `decide`. These controls leave the saved rule inventory unchanged.
 
 | Choice | What it covers |
 |---|---|
 | Allow once or Block once | One pending request with its usual TCP admission or UDP tuple effect |
 | Block N once | One ordinary Block once for each eligible ID explicitly reviewed |
 | Until this process exits | Matching pending and future requests from one verified process |
-| For a while | Existing timed decision for the process and direction, with its own flow leases |
+| [Fixed duration](SCOPED-TEMPORARY.md) | Eligible pending requests and future retries within the reviewed process or application, protocol, network, address and service |
+| Legacy For a while | Existing timed decision for the process and direction, with its own flow leases |
 | Remember | A separately reviewed policy change |
 
 ## Block a reviewed group once

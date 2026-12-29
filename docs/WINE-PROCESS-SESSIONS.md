@@ -42,3 +42,14 @@ Clients never submit a PID or executable to select the target. Native and Window
 The admission process checks the socket and both channel ends in two fresh holder censuses. A duplicate Windows handle, even in the same application, cannot satisfy this contract. The daemon also checks the Windows executable against the mapped image and revision. A watch registered by the server on the specific Windows process object accompanies pidfds for both Linux processes. The watch ends at last user thread, process teardown or server shutdown. An unavailable watch, observer loss or a changed identity prevents further use. Losing exclusivity on a particular socket makes that socket ineligible. It cannot grant access to another process.
 
 The same current Ask, matching policy, explicit rule precedence, network scope, expiry and [rule edit checks](PROCESS-SESSIONS.md#rule-edits-and-expiry) apply on each use. A replacement socket requires fresh proof. A frozen batch can share one observation of its own flow. Retained admissions resolve again. Allow writes and retries poll lifetime and check deadlines and invalidation. The final poll and kernel verdict are separate operations. Snapshot checks cannot prevent hostile same-user transfer or detect every descriptor queued elsewhere. Revocation governs future decisions. It does not tear down established TCP or retract connection-tracked UDP replies. A slow or incomplete observation can drop a short-lived packet.
+
+## Fixed timers
+
+[Scoped temporary decisions](SCOPED-TEMPORARY.md) use separate operations.
+Process scope retains the same Windows execution checks until exit or the
+fixed cutoff. Explicit application scope may cover later instances of the
+same verified image inside the same live server and prefix. It releases
+the initial client watch while retaining the broker pin and observer
+generation. Each new decision still needs a fresh verified client and
+exclusive effective socket ownership. Stock table corroboration alone
+cannot create either kind of timer.
