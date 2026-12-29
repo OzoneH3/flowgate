@@ -76,11 +76,12 @@ function fixture(request, n) {
 async function geometry(page, native) {
   const bounds = await native.evaluate((w) => w.getBounds());
   const layout = await page.evaluate(() => {
-    const ids = ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'dismiss', 'forAWhileDuration'];
+    const ids = ['allow', 'block', 'dismiss', 'decisionDuration'];
     const rects = {},
       problems = [];
     for (const id of ids) {
-      const el = document.getElementById(id);
+      const primary = document.getElementById(id);
+      const el = primary.hidden ? document.getElementById(id + 'ForAWhile') : primary;
       const { x, y, width, height, right, bottom } = el.getBoundingClientRect();
       if (
         !width ||
@@ -105,16 +106,11 @@ async function geometry(page, native) {
         problems.push(id + ' overflow ' + [el.scrollHeight, el.clientHeight, el.scrollWidth, el.clientWidth]);
     }
     if (document.getElementById('requestMore').hidden) {
-      const options = document.querySelectorAll('.rule-filters .rule-fields label, .rule-filters select');
-      const onceOnly = document.getElementById('requestDetails').dataset.eventId === 'compact-7';
-      if (options.length !== (onceOnly ? 0 : 6)) problems.push('unexpected rule filters ' + options.length);
-      for (const el of options) {
-        const r = el.getBoundingClientRect();
-        if (!r.width || !r.height || r.left < 0 || r.right > innerWidth ||
-            r.bottom > rects.allow.y || el.scrollWidth > el.clientWidth + 1 ||
-            !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))
-          problems.push('clipped rule filter ' + (el.id || el.innerText));
-      }
+      if (document.querySelector('#rememberPanel input')?.getBoundingClientRect().width)
+        problems.push('rule filters leaked outside Details');
+      if (document.getElementById('requestDetails').dataset.eventId === 'compact-7' &&
+          document.querySelector('#decisionDuration option[value=remember]'))
+        problems.push('unexpected Remember option');
     }
     if (document.activeElement?.id === 'allow') problems.push('persistent Allow focused');
     return { rects, problems, scale: devicePixelRatio };
@@ -148,7 +144,7 @@ export async function verifyCompact({
       ([id, action]) =>
         document.getElementById('requestDetails')?.dataset.eventId === id &&
         document.getElementById(action)?.disabled === false,
-      ['compact-' + n, n === 7 ? 'allowForAWhile' : 'allow'],
+      ['compact-' + n, baseline && n !== 7 ? 'allow' : 'allowForAWhile'],
     );
     await popup.evaluate(() => document.fonts.ready);
   };
@@ -193,7 +189,11 @@ export async function verifyCompact({
   await measure('queue burst');
   for (const n of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17]) {
     await select(n);
-    if (n === 11) await popup.locator('#forAWhileDuration').selectOption('60');
+    if (!baseline && (n === 8 || n === 12)) {
+      await popup.locator('#decisionDuration').selectOption('remember');
+      await popup.waitForFunction(() => !document.getElementById('allow').disabled);
+    }
+    if (n === 11) await popup.locator(baseline ? '#forAWhileDuration' : '#decisionDuration').selectOption('60');
     if (n === 12) {
       if (!baseline) await popup.locator('#promptReviewJump').click();
       await popup.locator('#rememberPanel input[data-field=protocol]').check();
@@ -264,6 +264,8 @@ export async function verifyCompact({
   }
   if (baseline) return;
   await measure('before series');
+  await popup.locator('#decisionDuration').selectOption('remember');
+  await popup.waitForFunction(() => !document.getElementById('allow').disabled);
   // A response for a superseded draft must not re-enable the old choice.
   await popup.locator('#promptReviewJump').click();
   await popup.locator('#rememberDuration').selectOption('600');

@@ -19,7 +19,31 @@ const endpoint = path.join(run, 'api');
 const observer = path.join(run, 'obs');
 const config = path.join(run, 'config');
 const polish = process.env.FLOWGATE_TEST_POPUP_POLISH;
+const grouped = polish === 'grouped' ? await import('./permission-grouped.mjs') : undefined;
+if (grouped) await grouped.configure(run);
 const kwin = (...args) => execFileSync('qdbus6', ['org.kde.KWin', ...args], { encoding: 'utf8', timeout: 2000 }).trim();
+// On KWin a gap in the script numbers can make loadScript return the
+// number of a script already on D-Bus. Never run another script's path.
+// Keep our registrations until this check finishes, then release only ours.
+async function withKWinScript(script, name, check) {
+  const paths = new Set(kwin().split('\n').filter(path => /^\/Scripting\/Script\d+$/.test(path)));
+  const registered = [];
+  try {
+    for (let i = 0; i <= paths.size; i++) {
+      const key = i ? name + '-' + i : name;
+      const id = kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', script, key);
+      assert.match(id, /^\d+$/);
+      registered.push(key);
+      const target = '/Scripting/Script' + id;
+      if (paths.has(target)) continue;
+      kwin(target, 'org.kde.kwin.Script.run');
+      return await check();
+    }
+    assert.fail('KWin did not create an independent fixture script');
+  } finally {
+    for (const key of registered.reverse()) kwin('/Scripting', 'org.kde.kwin.Scripting.unloadScript', key);
+  }
+}
 await fs.mkdir(path.join(config, 'flowgate'), { recursive: true });
 // Exercise the original base layout with window-specific user overrides.
 if (!polish)
@@ -131,6 +155,7 @@ const cardOperations = [];
 function reply(q) {
   const now = new Date().toISOString();
   const r = { version: 1, generation, server_time: now, mode: 'isolated-lab', read_only: false };
+  if (grouped && q.operation === 'list') r.block_group_capability = 'grouped-block-once-v1';
   if (q.operation === 'application-rule-delete') {
     assert.equal(q.generation, generation);
     const { application, uid, rules } = q.application_rule_delete;
@@ -271,13 +296,30 @@ let finishLastDecision;
 const heldLists = [];
 let holdAfterAnswer = false;
 let disconnected = false;
+let closingAfterChecks = false;
 async function listen(pathname, respond) {
   const server = net.createServer((socket) => {
     let input = '';
+    let operation;
+    socket.once('error', error => {
+      // app.close() can interrupt the last read-only poll. Never tolerate
+      // a lost decision, a partial request or any failure during the test.
+      const poll = !input || operation === 'list' || operation === 'policy-view';
+      const reset = (error.code === 'ECONNRESET' && error.syscall === 'read') ||
+        (error.code === 'EPIPE' && error.syscall === 'write');
+      if (!closingAfterChecks || !poll || !reset) throw error;
+      console.log('Fixture socket closed during shutdown', operation || 'before request', error.code);
+    });
     socket.setEncoding('utf8').on('data', (chunk) => {
       input += chunk;
       if (!input.includes('\n')) return;
       const query = JSON.parse(input);
+      operation = query.operation;
+      if (grouped && query.operation === 'block-group-once')
+        return grouped.receive(query, result => socket.end(JSON.stringify({
+          version: 1, generation, server_time: new Date().toISOString(), mode: 'isolated-lab',
+          read_only: false, block_group_result: result,
+        }) + '\n'));
       if (disconnected && pathname === endpoint) return socket.destroy();
       if (['decide', 'decide-pair', 'request-for-a-while', 'request-rule-save', 'request-rule-preview', 'decision-preview'].includes(query.operation))
         cardOperations.push([query.operation, query.id, query.action]);
@@ -320,6 +362,16 @@ const observerServer = await listen(observer, () => {
   };
 });
 
+async function chooseDuration(page, value, details = false) {
+  const selector = page.locator('#decisionDuration');
+  await page.waitForFunction(() => document.getElementById('decisionDuration')?.disabled === false);
+  await selector.selectOption(value);
+  assert.equal(await selector.inputValue(), value);
+  if (details && await page.locator('#requestMore').isHidden())
+    await page.locator('#detailsToggle').click();
+  if (value === 'remember' && details)
+    await page.locator('#requestMore #rememberPanel').waitFor();
+}
 let app;
 try {
   app = await _electron.launch({
@@ -346,7 +398,10 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (polish === 'wine') {
+  if (grouped) {
+    await grouped.verify({ app, requestWindow, request, decisions, generation,
+      publish: batch => { events = batch; } });
+  } else if (polish === 'wine') {
     const reported = (id, name, prefix) => {
       const e = request(id, name, 'outgoing');
       const application = { ...e.attribution.application, kind: 'wine', prefix, executable: prefix + '/' + name };
@@ -375,9 +430,10 @@ try {
     const block = p.getByRole('button', { name: /Block once$/ });
     const size = () => p.evaluate(() => [innerWidth, innerHeight]);
     const initial = await size();
-    assert.equal(await scope.inputValue(), 'wine-always');
+    assert.equal(await scope.inputValue(), 'once');
+    await scope.selectOption('wine-always');
     assert.equal(await p.getByRole('button', { name: /Block always/ }).count(), 0);
-    await p.getByText('Block once saves no rule. New connections may prompt again.').waitFor();
+    await p.getByText('Allow scope only · Block applies once').waitFor();
     await block.click();
     await p.waitForFunction(id => document.getElementById('requestDetails')?.dataset.eventId === id, b.id);
     assert.deepEqual(decisions.map(q => [q.id, q.action, q.scope]), [[a.id, 'block', 'once']]);
@@ -406,27 +462,33 @@ try {
     };
     const inspect = async (id, port) => {
       await p.waitForFunction(id => document.getElementById('requestDetails')?.dataset.eventId === id, id);
-      await ready();
+      await p.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
+      assert.equal(await p.locator('#decisionDuration').inputValue(), 'once');
       assert(await p.locator('#requestMore').isHidden());
-      assert.equal(await p.locator('.rule-filters .remember-field:visible').count(), 4);
-      assert.equal(await p.locator('.rule-filters select:visible').count(), 2);
+      await chooseDuration(p, 'remember', true);
+      await ready();
+      assert.equal(await p.locator('#rememberPanel .remember-field:has(input:not([data-field=application])):visible').count(), 4);
+      assert.equal(await p.locator('#rememberPanel select:visible').count(), 2);
       assert.equal(await field('port').getAttribute('aria-label'), port);
-      assert.equal(await network.inputValue(), 'any');
+      assert.equal(await network.inputValue(), 'internet');
       assert.equal(await expiry.inputValue(), '0');
-      for (const name of ['port','address','protocol','process']) assert(!await field(name).isChecked());
+      for (const name of ['port','address','protocol']) assert(await field(name).isChecked());
+      assert(!await field('process').isChecked());
     };
     await inspect(first.id, 'Remote port 443');
     const button = await p.locator('#allow').boundingBox();
     const original = await field('port').elementHandle();
     await capture('outgoing');
+    await network.selectOption('any');
     await field('process').check();
     assert(await network.isDisabled());
     await field('process').uncheck();
     await network.selectOption('internet');
     assert(await field('process').isDisabled());
+    for (const name of ['port', 'protocol', 'address']) await field(name).uncheck();
     await field('port').focus();
     await p.keyboard.press('Space');
-    await p.locator('.rule-filters .scope-short').filter({ hasText: 'Remote IP' }).click();
+    await p.locator('#rememberPanel label:has(input[data-field=address])').click();
     await field('protocol').check();
     await expiry.selectOption('300');
     await ready();
@@ -439,11 +501,10 @@ try {
     assert.equal(reviewed.remote_port, 443);
     assert.equal(reviewed.network_zone, 'internet');
     await capture('selected');
-    await p.locator('#promptReviewJump').click();
     assert(await p.locator('#requestMore #rememberPanel').isVisible());
     assert.equal(await network.inputValue(), 'internet');
     await p.locator('#detailsToggle').click();
-    assert(await original.evaluate(el => el.checked && el === document.querySelector('.rule-filters input[data-field=port]')));
+    assert(await original.evaluate(el => el.checked && el === document.querySelector('#rememberPanel input[data-field=port]')));
     assert.deepEqual(await p.locator('#allow').boundingBox(), button);
     await p.locator('#dismiss').click();
     await inspect(second.id, 'Local port 50123');
@@ -453,7 +514,7 @@ try {
     assert.deepEqual(await p.locator('#allow').boundingBox(), button);
     await capture('incoming');
     assert.deepEqual(decisions, []);
-    console.log('PASS visible rule filters, mouse, keyboard, scope previews, Details round trip and request reset');
+    console.log('PASS rule filters in Details, mouse, keyboard, scope previews, Details round trip and request reset');
   } else if (polish === 'expiry') {
     const retry = request('retry', 'Live retry', 'outgoing');
     retry.first_seen = new Date(start + 2).toISOString();
@@ -507,7 +568,6 @@ try {
       const p = await requestWindow(id);
       await p.waitForFunction(id =>
         document.getElementById('requestDetails')?.dataset.eventId === id &&
-        document.getElementById('allow')?.disabled === false &&
         document.getElementById('allowForAWhile')?.disabled === false, id);
       return p;
     };
@@ -516,11 +576,11 @@ try {
     const p = await ready(first.id);
     console.log('Warm arrival to enabled buttons (ms)', Date.now() - arrival);
     await p.evaluate(() => {
-      const allow = document.querySelector('#allow');
+      const allow = document.querySelector('#allowForAWhile');
       const stats = window.audit = { labels: [allow.textContent], replacements: 0, rewrites: 0 };
       const observer = new MutationObserver(records => {
-        for (const r of records) if (r.target.id === 'allow') stats.rewrites++;
-        const button = document.querySelector('#allow');
+        for (const r of records) if (r.target.id === 'allowForAWhile') stats.rewrites++;
+        const button = document.querySelector('#allowForAWhile');
         if (button !== allow) stats.replacements++;
         if (button && stats.labels.at(-1) !== button.textContent) stats.labels.push(button.textContent);
       });
@@ -552,7 +612,7 @@ try {
       assert.deepEqual(decisions.map(q => q.id), queue.slice(3, Math.max(i, 3)).map(x => x.id));
     }
     console.log('Click to next enabled buttons (ms)', JSON.stringify(timings));
-    assert.deepEqual(stats.labels, ['Allow always']);
+    assert.deepEqual(stats.labels, ['Allow once']);
     assert.equal(stats.replacements, 0);
     assert.equal(stats.rewrites, 0);
   } else if (polish === 'capacity') {
@@ -560,11 +620,12 @@ try {
     events = [first];
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(5000);
-    await prompt.waitForFunction(() => document.getElementById('ruleWarning')?.textContent.includes('review busy') &&
-      document.getElementById('allowForAWhile')?.disabled === false);
+    await prompt.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
+    await chooseDuration(prompt, 'remember');
+    await prompt.waitForFunction(() => document.getElementById('ruleWarning')?.textContent.includes('review busy'));
     const allow = prompt.locator('#allow');
     assert(await allow.isEnabled());
-    assert(await prompt.locator('#allowForAWhile').isEnabled());
+    assert(await prompt.locator('#allowForAWhile').isHidden());
     fullReviewSlots = false;
     await allow.click();
     await prompt.waitForFunction(() => document.getElementById('promptReviewJump')?.textContent.includes('1 match'));
@@ -586,8 +647,8 @@ try {
     const shot = async name => {
       if (process.env.FLOWGATE_CAPTURE_DIR) await prompt.screenshot({path: path.join(process.env.FLOWGATE_CAPTURE_DIR, name + '.png')});
     };
-    await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
-    await prompt.locator('#promptReviewJump').click();
+    await chooseDuration(prompt, 'remember', true);
+    await prompt.locator('#decisionZone').selectOption('any');
     await prompt.locator('#rememberDuration').selectOption('300');
     await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
     await prompt.locator('#allow').hover();
@@ -638,6 +699,7 @@ try {
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(5000);
     await prompt.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
+    await chooseDuration(prompt, 'remember');
     for (let n = 0; delayedPreviews.length < 2 && n < 100; ++n) await prompt.waitForTimeout(20);
     assert.equal(delayedPreviews.length, 2);
     const allow = prompt.locator('#allow');
@@ -671,6 +733,7 @@ try {
     events = [first];
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(6000);
+    await chooseDuration(prompt, 'remember');
     const allow = prompt.locator('#allow');
     await allow.click();
     await prompt.waitForFunction(() => document.querySelector('#decisionWarning')?.textContent.includes('confirm again') &&
@@ -688,6 +751,7 @@ try {
     events = [first];
     const prompt = await requestWindow(first.id);
     prompt.setDefaultTimeout(6000);
+    await chooseDuration(prompt, 'remember');
     const allow = prompt.locator('#allow');
     const ready = count => prompt.waitForFunction(n =>
       document.querySelector('#promptReviewJump')?.textContent.includes(n + ' matches') &&
@@ -698,7 +762,7 @@ try {
       window.churn = new Set();
       const check = () => {
         if (document.querySelector('#allow') !== firstAction) window.churn.add('replaced');
-        if (document.querySelector('#allowForAWhile')?.disabled) window.churn.add('once unavailable');
+        if (document.querySelector('#decisionDuration')?.disabled) window.churn.add('duration unavailable');
         const text = document.querySelector('#ruleWarning').textContent;
         if (!text.includes('Rule ·')) window.churn.add(text || 'blank');
         if (getComputedStyle(firstAction).opacity !== '1') window.churn.add('dimmed');
@@ -752,7 +816,7 @@ try {
   } else {
   const prompt = await requestWindow(first.id);
   prompt.setDefaultTimeout(8000);
-  await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
+  await prompt.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled === false);
   const sheets = (page) =>
     page.evaluate(() => Array.from(document.styleSheets, (s) => new URL(s.href).pathname));
   const main = app.windows().find((p) => p.url().endsWith('/index.html'));
@@ -1013,7 +1077,9 @@ try {
     assert.fail('Tab could not reach ' + id);
   }
   async function visibleActions() {
-    for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile']) {
+    const permanent = await prompt.locator('#decisionDuration').inputValue() === 'remember';
+    const actions = permanent ? ['allow', 'block'] : ['allowForAWhile', 'blockForAWhile'];
+    for (const id of [...actions, 'decisionDuration', 'dismiss']) {
       assert(
         await prompt.locator('#' + id).evaluate((button) => {
           const r = button.getBoundingClientRect();
@@ -1031,7 +1097,7 @@ try {
   }
   const allow = prompt.locator('#allow');
   const ruleField = prompt.locator('#rememberPanel input[data-field=address]');
-  const leaseDuration = prompt.getByRole('combobox', { name: 'Temporary duration' });
+  const leaseDuration = prompt.locator('#decisionDuration');
   const allowTemporary = prompt.locator('#allowForAWhile');
   const denyTemporary = prompt.locator('#blockForAWhile');
   const native = await app.browserWindow(prompt);
@@ -1041,6 +1107,10 @@ try {
     level: 1,
   });
   assert(await heading.isVisible());
+  assert.equal(await leaseDuration.inputValue(), 'once');
+  await visibleActions();
+  const oncePosition = await bounds('#allowForAWhile');
+  await chooseDuration(prompt, 'remember', true);
   // The rule additions and deletions above invalidate both previews. The
   // last list publication can arrive just as focus returns to this window.
   await prompt.waitForFunction(() => {
@@ -1059,13 +1129,16 @@ try {
   assert.deepEqual(popupErrors, [], 'account updates must not access the main Activity tree in a popup');
   assert.equal(await allow.innerText(), 'Allow always');
   assert.equal(await prompt.locator('#promptPending').innerText(), 'Pending requests (2)');
+  assert.deepEqual(await bounds('#allow'), oncePosition);
+  await prompt.locator('#detailsToggle').click();
+  await chooseDuration(prompt, 'once');
   assert.equal(await allowTemporary.getAttribute('title'), 'Allow this connection only.');
   await allowTemporary.hover();
   const permissionTooltip = prompt.getByRole('tooltip');
   await permissionTooltip.waitFor();
   assert.equal(await permissionTooltip.innerText(), 'Allow this connection only.');
   const tooltipBounds = await permissionTooltip.boundingBox();
-  for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'requestApplication', 'requestPeer']) {
+  for (const id of ['allowForAWhile', 'blockForAWhile', 'decisionDuration', 'requestApplication', 'requestPeer']) {
     const rect = await bounds('#' + id);
     assert(tooltipBounds.y + tooltipBounds.height <= rect.y || tooltipBounds.y >= rect.y + rect.height ||
       tooltipBounds.x + tooltipBounds.width <= rect.x || tooltipBounds.x >= rect.x + rect.width,
@@ -1075,10 +1148,10 @@ try {
   await permissionTooltip.waitFor({ state: 'hidden' });
   assert.equal(await prompt.locator('#rememberToggle, #forAWhileToggle').count(), 0);
   assert.equal(await leaseDuration.inputValue(), 'once');
-  assert(await prompt.locator('.rule-filters #rememberPanel').isVisible());
-  assert((await bounds('#allowForAWhile')).y >= (await bounds('#allow')).y + (await bounds('#allow')).height);
-  assert((await bounds('#blockForAWhile')).y >= (await bounds('#block')).y + (await bounds('#block')).height);
-  assert((await bounds('#forAWhileDuration')).y >= (await bounds('#dismiss')).y + (await bounds('#dismiss')).height);
+  assert(await prompt.locator('#rememberPanel').isHidden());
+  assert(await allow.isHidden());
+  assert(await prompt.locator('#block').isHidden());
+  assert((await bounds('#decisionDuration')).y < oncePosition.y);
   assert(await allowTemporary.isEnabled());
   assert(await denyTemporary.isEnabled());
   const identity = await bounds('#requestIdentity'),
@@ -1101,12 +1174,9 @@ try {
   try {
     await prompt.waitForFunction(() => {
       const rect = (id) => document.getElementById(id).getBoundingClientRect();
-      const below = (top, bottom) => rect(bottom).top >= rect(top).bottom
-        && Math.abs(rect(bottom).left - rect(top).left) < 2;
-      return rect('dismiss').top === rect('allow').top
-        && below('allow', 'allowForAWhile')
-        && below('block', 'blockForAWhile')
-        && below('dismiss', 'forAWhileDuration');
+      return rect('dismiss').top === rect('allowForAWhile').top
+        && rect('blockForAWhile').top === rect('allowForAWhile').top
+        && rect('decisionDuration').bottom <= rect('allowForAWhile').top;
     });
     await visibleActions();
     await shot('signal-deck');
@@ -1116,6 +1186,8 @@ try {
   }
   const originalAllow = await allow.elementHandle();
   await shot('compact');
+  await chooseDuration(prompt, 'remember');
+  await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
 
   await tabTo('detailsToggle');
   await prompt.keyboard.press('Enter');
@@ -1126,9 +1198,11 @@ try {
   await prompt.keyboard.press('Enter');
   assert.equal(await active(), 'detailsToggle');
 
-  await prompt.locator('#promptReviewJump').click();
+  await chooseDuration(prompt, 'remember', true);
+  assert(await ruleField.isChecked());
+  await ruleField.uncheck();
   await ruleField.check();
-  await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
+  await prompt.waitForFunction(() => !document.querySelector('#allow')?.disabled && document.querySelector('#scopePreview')?.textContent.includes('This application'));
   assert.equal(await prompt.evaluate(() => innerHeight), 448);
   assert.match(await prompt.locator('#scopePreview').textContent(), /This application/);
   assert(await originalAllow.evaluate((node) => node === document.querySelector('#allow')));
@@ -1155,12 +1229,12 @@ try {
     await fs.unlink(alternate);
   }
   await leaseDuration.selectOption('once');
-  await prompt.waitForFunction(() => !document.querySelector('#allow').disabled);
+  await prompt.waitForFunction(() => !document.querySelector('#allowForAWhile').disabled);
   await tabTo('allowForAWhile');
   assert.equal(decisions.length, 0);
   await prompt.keyboard.press('Enter');
   assert((await requestWindow(second.id)) === prompt, 'Expected the existing native permission window for ' + second.id);
-  await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
+  await prompt.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled === false);
   assert.deepEqual(
     decisions.map(({ action, scope, id }) => ({ action, scope, id })),
     [{ action: 'allow', scope: 'once', id: first.id }],
@@ -1189,7 +1263,9 @@ try {
   assert(await prompt.locator('#promptBody').evaluate((el) => el.scrollWidth <= el.clientWidth));
   await visibleActions();
   await shot('long-compact');
-  await prompt.locator('#promptReviewJump').click();
+  await chooseDuration(prompt, 'remember', true);
+  assert(await ruleField.isChecked());
+  await ruleField.uncheck();
   await ruleField.check();
   await prompt.waitForFunction(() => !document.querySelector('#allow').disabled);
   await ruleField.scrollIntoViewIfNeeded();
@@ -1236,15 +1312,11 @@ try {
           callDBus('org.kde.KWin', '/Scripting', 'org.kde.kwin.Scripting', 'unloadScript', ${JSON.stringify(name)});`);
       const deadline = Date.now() + 5000;
       while (Date.now() < deadline) {
-        const id = kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', script, name);
-        assert.match(id, /^\d+$/);
-        try {
-          kwin('/Scripting/Script' + id, 'org.kde.kwin.Script.run');
+        const hidden = await withKWinScript(script, name, async () => {
           await new Promise((resolve) => setTimeout(resolve, 100));
-          if (kwin('/Scripting', 'org.kde.kwin.Scripting.isScriptLoaded', name) === 'false') return;
-        } finally {
-          kwin('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name);
-        }
+          return kwin('/Scripting', 'org.kde.kwin.Scripting.isScriptLoaded', name) === 'false';
+        });
+        if (hidden) return;
       }
       assert.fail('KWin did not confirm a minimized, invisible permission window');
     }
@@ -1258,9 +1330,11 @@ try {
   const last = request('last-client', 'Last application', 'outgoing', timeoutSeconds);
   events.push(last);
   assert((await requestWindow(last.id)) === prompt, 'Expected the existing native permission window for ' + last.id);
+  await prompt.waitForFunction(() => !document.querySelector('#allowForAWhile')?.disabled);
+  assert.equal(await prompt.locator('#blockForAWhile').getAttribute('title'), 'Block this connection only.');
+  await chooseDuration(prompt, 'remember');
   await prompt.waitForFunction(() => !document.querySelector('#allow')?.disabled);
   assert.equal(await prompt.locator('#allow').getAttribute('title'), 'Save an Allow rule for this scope.');
-  assert.equal(await prompt.locator('#blockForAWhile').getAttribute('title'), 'Block this connection only.');
   assert(await prompt.locator('#requestMore #rememberSummary').isHidden());
   await prompt.locator('#allow').click();
   await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled);
@@ -1306,6 +1380,7 @@ try {
     run,
   );
   }
+  closingAfterChecks = true;
 } finally {
   await app?.close();
   observerServer.close();
@@ -1322,29 +1397,32 @@ async function verifyPolish(app, requestWindow) {
   await main.locator('#requestsTab').waitFor();
   const mainNative = await app.browserWindow(main);
   async function activate(native) {
-    const caption = await native.evaluate((w) => w.getTitle());
     const script = path.join(run, 'activate.js');
-    const name = 'flowgate-fixture-focus-' + Date.now();
-    await fs.writeFile(script, `for (const w of workspace.windowList()) {
-      if (w.pid === ${app.process().pid} && w.caption === ${JSON.stringify(caption)}) workspace.activeWindow = w;
-    }`);
-    const id = kwin('/Scripting', 'org.kde.kwin.Scripting.loadScript', script, name);
-    try {
-      kwin('/Scripting/Script' + id, 'org.kde.kwin.Script.run');
-      for (let i = 0; i < 20; i++) {
-        if (await native.evaluate((w) => w.isFocused())) return;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      assert.fail('KWin did not focus ' + caption);
-    } finally {
-      kwin('/Scripting', 'org.kde.kwin.Scripting.unloadScript', name);
-    }
+    // The renderer can be ready before KWin has mapped its surface.
+    const deadline = Date.now() + 3000;
+    let caption;
+    do {
+      caption = await native.evaluate((w) => w.getTitle());
+      const name = 'flowgate-fixture-focus-' + app.process().pid + '-' + Date.now();
+      await fs.writeFile(script, `for (const w of workspace.windowList()) {
+        if (w.pid === ${app.process().pid} && w.caption === ${JSON.stringify(caption)}) workspace.activeWindow = w;
+      }`);
+      const focused = await withKWinScript(script, name, async () => {
+        for (let i = 0; i < 5; i++) {
+          if (await native.evaluate((w) => w.isFocused())) return true;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        return false;
+      });
+      if (focused) return;
+    } while (Date.now() < deadline);
+    assert.fail('KWin did not focus ' + caption);
   }
   await activate(mainNative);
   events = [first];
   const prompt = await requestWindow(first.id);
   prompt.setDefaultTimeout(8000);
-  await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
+  await prompt.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled === false);
   assert(await mainNative.evaluate((w) => w.isFocused()), 'automatic popup must leave focus on the previous window');
   const native = await app.browserWindow(prompt);
   async function scaleCard() {
@@ -1367,19 +1445,27 @@ async function verifyPolish(app, requestWindow) {
     assert.equal(dims.scale, 1.5);
     assert.deepEqual(dims.screen, [800, 600]);
   } else assert.equal(dims.scale, 1);
-  const duration = prompt.getByLabel('Temporary duration');
+  const duration = prompt.locator('#decisionDuration');
   assert.equal(await duration.inputValue(), 'once');
   const label = (id) => prompt.locator('#' + id).innerText();
-  assert.equal(await label('allow'), 'Allow always');
-  assert.equal(await label('block'), 'Block always');
+  assert(await prompt.locator('#allow').isHidden());
+  assert(await prompt.locator('#block').isHidden());
   assert.equal(await label('allowForAWhile'), 'Allow once');
   assert.equal(await label('blockForAWhile'), 'Block once');
 
   async function verifyDurations(flow) {
-    await prompt.locator('#promptReviewJump').click();
-    await prompt.locator('#rememberPanel input[data-field=address]').check();
-    await duration.selectOption('60');
+    const initial = await prompt.locator('#allowForAWhile').boundingBox();
+    await chooseDuration(prompt, 'remember', true);
     await prompt.waitForFunction(() => document.querySelector('#allow')?.disabled === false);
+    assert.deepEqual(await prompt.locator('#allow').boundingBox(), initial);
+    assert.equal(await label('allow'), 'Allow always');
+    assert.equal(await label('block'), 'Block always');
+    const address = prompt.locator('#rememberPanel input[data-field=address]');
+    assert(await address.isChecked());
+    await address.uncheck();
+    await prompt.waitForFunction(() => document.querySelector('#decisionScopeSummary')?.innerText.includes('Any address'));
+    await duration.selectOption('60');
+    await prompt.waitForFunction(() => document.querySelector('#allowForAWhile')?.disabled === false);
     await prompt.locator('#promptBody').evaluate((body) => { body.scrollTop = 0; });
     assert((await prompt.locator('#requestMore').innerText()).includes(flow.local));
     assert.equal(await prompt.locator('#fieldRemote').innerText(), flow.remote);
@@ -1387,12 +1473,11 @@ async function verifyPolish(app, requestWindow) {
     assert.match(await prompt.locator('#promptCountdown').innerText(), /^\d+ s left$/);
     assert(await prompt.locator('#requestStatusLine').isHidden());
     for (const [id, text] of [
-      ['allow', 'Allow always'], ['block', 'Block always'],
-      ['allowForAWhile', 'Allow process · 1 min'], ['blockForAWhile', 'Block process · 1 min'],
+      ['allowForAWhile', 'Allow 1 min'], ['blockForAWhile', 'Block 1 min'],
     ]) assert.equal(await label(id), text);
     const visible = await prompt.evaluate(() => Object.fromEntries([
-      'requestApplication', 'requestPeer', 'promptCountdown', 'dismiss', 'forAWhileDuration',
-      'allow', 'block', 'allowForAWhile', 'blockForAWhile',
+      'requestApplication', 'requestPeer', 'promptCountdown', 'dismiss', 'decisionDuration',
+      'allowForAWhile', 'blockForAWhile',
     ].map((id) => {
       const el = document.getElementById(id);
       const lines = Array.from(el.getClientRects());
@@ -1406,11 +1491,11 @@ async function verifyPolish(app, requestWindow) {
     const bounds = await prompt.evaluate(() => {
       const rect = (id) => document.getElementById(id).getBoundingClientRect();
       return {
-        queueRight: Math.max(rect('dismiss').right, rect('forAWhileDuration').right),
-        actionsLeft: Math.min(rect('allow').left, rect('allowForAWhile').left),
+        queueRight: rect('dismiss').right, actionsLeft: rect('allowForAWhile').left,
+        durationBottom: rect('decisionDuration').bottom, actionsTop: rect('allowForAWhile').top,
       };
     });
-    assert(bounds.queueRight <= bounds.actionsLeft, JSON.stringify({ dims, bounds }));
+    assert(bounds.queueRight <= bounds.actionsLeft && bounds.durationBottom <= bounds.actionsTop, JSON.stringify({ dims, bounds }));
   }
   await verifyDurations(first.flow);
   await captureCard('action-durations.png');
@@ -1467,7 +1552,11 @@ async function verifyPolish(app, requestWindow) {
       await native.evaluate(w => w.setContentSize(320, 180));
       await prompt.waitForFunction(z => Math.abs(innerWidth * z - 320) <= 1 &&
         Math.abs(innerHeight * z - 180) <= 1, factor);
-      for (const id of ['detailsToggle', 'allow', 'block', 'allowForAWhile', 'blockForAWhile', 'dismiss', 'forAWhileDuration']) {
+      for (const id of ['detailsToggle', 'allowForAWhile', 'blockForAWhile', 'dismiss', 'decisionDuration', 'allow', 'block']) {
+        if (id === 'allow') {
+          await chooseDuration(prompt, 'remember');
+          await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+        }
         const reachable = await prompt.locator('#' + id).evaluate(el => {
           el.focus();
           el.scrollIntoView({ block: 'center' });
@@ -1479,6 +1568,7 @@ async function verifyPolish(app, requestWindow) {
         });
         assert(reachable, id + ' is accessible at ' + factor);
       }
+      await chooseDuration(prompt, '60');
     }
     await native.evaluate((w, [width, height]) => {
       w.webContents.setZoomFactor(1);
@@ -1506,8 +1596,8 @@ async function verifyPolish(app, requestWindow) {
     assert.deepEqual(clipped, []);
   }
   await main.locator(`#requestRows tr[data-id="${second.id}"]`).click();
-  assert(await main.getByRole('checkbox', { name: 'Remember', exact: true }).isVisible());
-  assert.equal(await main.locator('#block').innerText(), 'Block');
+  assert.equal(await main.locator('#decisionDuration').inputValue(), 'once');
+  assert.equal(await main.locator('#block').innerText(), 'Block once');
   assert.doesNotMatch(await main.locator('#decisionDock').innerText(), /\bDeny\b/);
   if (polish === 'scaled') {
     await main.locator('#block').scrollIntoViewIfNeeded();
@@ -1517,14 +1607,16 @@ async function verifyPolish(app, requestWindow) {
   }
   // Expire during edits on both surfaces. A running process and a retained
   // rule offer used to keep all four buttons active on the expired card.
-  await main.locator('#rememberToggle').check();
-  await main.locator('#promptReviewJump').click();
+  await chooseDuration(main, 'remember', true);
   await main.locator('#rememberDuration').selectOption('3600');
   await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
   const waitSummary = (page, text) => page.waitForFunction(expected =>
     document.getElementById('rememberPreview')?.innerText.includes(expected) &&
     !document.getElementById('allow')?.disabled, text);
   await waitSummary(main, 'Temporary rule');
+  await chooseDuration(prompt, 'remember', true);
+  await prompt.locator('#decisionZone').selectOption('any');
+  await prompt.locator('#rememberPanel input[data-field=port]').uncheck();
   await waitSummary(prompt, 'Permanent rule');
   await waitSummary(prompt, '1 pending request matches');
   // Both windows review the same event, but maintain independent drafts.
@@ -1616,9 +1708,15 @@ async function verifyPolish(app, requestWindow) {
   assert.notEqual(await prompt.evaluate(() => document.activeElement?.id), focused);
   assert.notEqual(await main.evaluate(() => document.activeElement?.id), 'rememberDuration');
   await captureCard('expired-running.png');
+  for (const id of ['allowForAWhile', 'blockForAWhile']) {
+    const hidden = prompt.locator('#' + id);
+    assert(await hidden.isHidden());
+    assert(await hidden.isDisabled());
+    await hidden.evaluate(el => el.click());
+  }
   for (const [page, ids] of [
-    [prompt, ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'forAWhileDuration', 'decisionZone', 'rememberDuration']],
-    [main, ['allow', 'block', 'rememberToggle', 'forAWhileToggle', 'rememberDuration', 'decisionZone']],
+    [prompt, ['allow', 'block', 'decisionDuration', 'decisionZone', 'rememberDuration']],
+    [main, ['allow', 'block', 'decisionDuration', 'rememberDuration', 'decisionZone']],
   ]) {
     await activate(page === main ? mainNative : native);
     assert(!await page.locator('#rememberPreview').isVisible());
@@ -1656,20 +1754,19 @@ async function verifyPolish(app, requestWindow) {
   // A new card must not inherit the duration, scope or focus of the old one.
   await prompt.locator('#dismiss').click();
   await requestWindow(first.id);
-  await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+  await prompt.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
   assert.equal(await duration.inputValue(), 'once');
-  assert.equal(await prompt.locator('#rememberPanel input[data-field=address]').isChecked(), false);
+  assert(await prompt.locator('#rememberPanel input[data-field=address]').isChecked());
   // A control connection loss invalidates the inspector even if its event is
   // retained. Replacing it must clear the editor and any focused action.
   await activate(mainNative);
   await main.locator(`#requestRows tr[data-id="${first.id}"]`).click();
-  await main.locator('#rememberToggle').check();
-  await main.locator('#promptReviewJump').click();
-  await main.locator('#rememberPanel input[data-field=address]').check();
+  await chooseDuration(main, 'remember', true);
+  await main.locator('#rememberPanel input[data-field=address]').uncheck();
   await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
   disconnected = true;
   await main.waitForFunction(() => document.getElementById('permissionTarget')?.textContent.includes('Disconnected'));
-  assert(await main.locator('#rememberToggle').isDisabled());
+  assert(await main.locator('#decisionDuration').isDisabled());
   assert(await main.locator('#allow').isDisabled());
   disconnected = false;
   await main.waitForFunction(() => document.getElementById('allow')?.disabled === false);
@@ -1678,16 +1775,15 @@ async function verifyPolish(app, requestWindow) {
   const replacement = request('replacement', 'Different application', 'outgoing');
   events = [first, replacement];
   await main.waitForFunction(() => document.getElementById('requestDetails')?.dataset.eventId === 'replacement');
-  assert(!await main.locator('#rememberToggle').isChecked());
-  assert(!await main.locator('#rememberPanel input[data-field=address]').isChecked());
+  assert.equal(await main.locator('#decisionDuration').inputValue(), 'once');
+  assert(await main.locator('#rememberPanel input[data-field=address]').isChecked());
   await main.keyboard.press('Enter');
   await main.waitForTimeout(100);
   assert.equal(decisions.length, 0);
   if (polish === 'scaled') {
     await mainNative.evaluate(w => w.webContents.setZoomFactor(2));
     await main.waitForFunction(() => devicePixelRatio === 2 && innerWidth <= 520);
-    await main.locator('#rememberToggle').check();
-    await main.locator('#promptReviewJump').click();
+    await chooseDuration(main, 'remember', true);
     await waitSummary(main, 'Permanent rule');
     for (const selector of ['.request-list', '#rememberPreview', '#decisionActions']) {
       const bounds = await main.locator(selector).evaluate(node => {

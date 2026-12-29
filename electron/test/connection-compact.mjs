@@ -222,9 +222,9 @@ try {
     }
     assert(prompt, 'Automatic independent prompt appeared');
   }
-  await prompt.locator('#allow').waitFor();
+  await prompt.locator(process.env.BASELINE ? '#allow' : '#allowForAWhile').waitFor();
   if (!process.env.BASELINE) {
-    await prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+    await prompt.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
   }
   const placement = await app.evaluate(({ BrowserWindow, screen }) => ({
     workArea: screen.getPrimaryDisplay().workArea,
@@ -243,7 +243,7 @@ try {
     const rule = prompt.locator('details[data-section="rule"]');
     const scope = prompt.locator('#rememberPanel input[data-field="address"]');
     const enabled = () =>
-      prompt.waitForFunction(() => document.getElementById('allow')?.disabled === false);
+      prompt.waitForFunction(() => document.querySelector('#decisionActions button:not([hidden]):enabled'));
     const disabled = () =>
       prompt.waitForFunction(() =>
         ['allow', 'block', 'allowForAWhile', 'blockForAWhile'].every(
@@ -259,8 +259,8 @@ try {
     );
     assert.equal(await page.locator('#requestRows tr').count(), 2);
     await page.locator('#requestRows tr').last().click({ trial: true });
-    assert.equal(await page.locator('#block').innerText(), 'Block');
-    assert.equal(await prompt.locator('#block').innerText(), 'Block always');
+    assert.equal(await page.locator('#block').innerText(), 'Block once');
+    assert(await prompt.locator('#block').isHidden());
     assert.equal(await prompt.locator('#blockForAWhile').innerText(), 'Block once');
     for (const window of [page, prompt]) {
       assert(await window.locator('#udpOnceNote').isHidden());
@@ -276,7 +276,12 @@ try {
     await prompt.keyboard.press('Enter');
     assert.equal(mutations, 0);
     assert.match(await details.innerText(), /Local Network/);
+    const duration = prompt.locator('#decisionDuration');
+    await duration.selectOption('remember');
+    assert.equal(await prompt.locator('#block').innerText(), 'Block always');
     assert(await rule.evaluate(el => el.open));
+    assert(await scope.isChecked());
+    await scope.uncheck();
     await scope.check();
     await enabled();
     assert(await scope.isChecked());
@@ -291,6 +296,8 @@ try {
     resolved = false;
     direction = 'outgoing';
     await enabled();
+    assert.equal(await duration.inputValue(), 'once');
+    if (await prompt.locator('#requestMore').isHidden()) await prompt.locator('#detailsToggle').click();
     assert.match(await details.textContent(), /This program → remote peer/);
     assert.match(
       await prompt.locator('#udpOnceNote').innerText(),
@@ -298,9 +305,12 @@ try {
     );
     await prompt.screenshot({ path: path.join(run, 'outgoing.png') });
     await prompt.setViewportSize({ width: 480, height: 500 });
-    for (const id of ['allow', 'block', 'allowForAWhile', 'blockForAWhile', 'forAWhileDuration']) {
+    for (const id of ['allowForAWhile', 'blockForAWhile', 'decisionDuration']) {
       await prompt.locator('#' + id).click({ trial: true });
     }
+    await duration.selectOption('remember');
+    await enabled();
+    for (const id of ['allow', 'block']) await prompt.locator('#' + id).click({ trial: true });
     await prompt.screenshot({ path: path.join(run, 'narrow.png') });
     disconnected = true;
     await disabled();
