@@ -44,6 +44,7 @@ func (r *Response) offerActivityOmission() bool {
 }
 
 type Request struct {
+	BlockGroup            string                 `json:"block_group,omitempty"`
 	OmitActivity          bool                   `json:"omit_activity,omitempty"`
 	TemporaryUDP          *temporaryudp.Request  `json:"temporary_udp,omitempty"`
 	AfterSnapshot         string                 `json:"after_snapshot,omitempty"`
@@ -98,6 +99,10 @@ type EnforcementStatus struct {
 	StopsAt time.Time `json:"stops_at"`
 }
 type Response struct {
+	// Separate negotiation preserves the 64-capability limit of existing clients.
+	BlockGroupCapability string            `json:"block_group_capability,omitempty"`
+	BlockGroupResult     *BlockGroupResult `json:"block_group_result,omitempty"`
+
 	TemporaryUDP     *temporaryudp.Response      `json:"temporary_udp,omitempty"`
 	PreviewToken     string                      `json:"preview_token,omitempty"`
 	WineRetryScope   string                      `json:"wine_retry_scope,omitempty"`
@@ -283,6 +288,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 					}
 					valid := json.Unmarshal(scanner.Bytes(), &q) == nil && q.Version == 1
 					var timing *editTiming
+					if valid && (q.Operation == "block-group-once" || q.BlockGroup != "") {
+						valid = q.Operation == "block-group-once" && validBlockDocument(scanner.Bytes())
+					}
 					if valid && q.Operation == "rule" && !readonly {
 						timing = &editTiming{accepted: accepted, decoded: time.Now()}
 					}
@@ -894,6 +902,10 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 								}
 								if e.Mode != "host-monitor" {
 									r.Events = cachedList.Events
+									if permissions.CanDecide && !readonly && e.ResolveBlockGroup != nil {
+										r.BlockGroupCapability = BlockGroupCapability
+										e.offerBlockGroups(published, r.Events, cred.Uid, admin)
+									}
 									r.ProcessLeases = &cachedList.Leases
 									r.NetworkZones = &cachedList.Zones
 									r.Rules, r.RuleStates = cachedList.Rules, cachedList.RuleStates
@@ -1053,6 +1065,14 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									r.ProcessLease, r.Settled, r.RequestEnded = &l, settled, true
 									r.ScopePreview = endedLeaseSentence(l)
 								}
+							}
+						case "block-group-once":
+							if readonly || !permissions.CanDecide || e.ResolveBlockGroup == nil {
+								r.ErrorCode, r.Error = "unavailable", "Grouped Block once requires decision authority"
+							} else {
+								result, er := e.blockGroupOnce(q, cred.Uid, admin)
+								ruleMutationError(&r, er)
+								r.BlockGroupResult = result
 							}
 						case "decide-pair":
 							// local-pair-v1: both sides of one verified local connection.

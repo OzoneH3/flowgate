@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/netip"
 	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"flowgate/internal/identity"
@@ -33,7 +34,7 @@ type blockScope struct {
 // Caller holds e.mu. Compute from live, unprojected evidence, including the
 // output-interface witness that is deliberately lost on JSON round trips.
 func (e *Engine) blockScopeLocked(v *Event, a identity.Attribution) string {
-	if v.State != "awaiting-decision" || v.LocalPeer != nil || v.DecisionEffects == nil ||
+	if v.blockEpoch != e.QueuePolicyEpoch() || v.State != "awaiting-decision" || v.LocalPeer != nil || v.DecisionEffects == nil ||
 		a.ReportedWine != nil || a.Association != nil || a.Table != nil || a.DescriptorReadFailure != nil ||
 		a.Fingerprint == "" || len(a.Sockets) != 1 || a.Sockets[0].Cookie == "" || a.Sockets[0].Inode == 0 {
 		return ""
@@ -45,7 +46,7 @@ func (e *Engine) blockScopeLocked(v *Event, a identity.Attribution) string {
 		return ""
 	}
 	app := p.Application
-	if app.Key != a.Application.Key || app.Revision != a.Application.Revision || app.Kind != a.Application.Kind ||
+	if !utf8.ValidString(p.Cgroup) || !utf8.ValidString(app.Key) || app.Key != a.Application.Key || app.Revision != a.Application.Revision || app.Kind != a.Application.Kind ||
 		app.HostExecutable != a.Application.HostExecutable || !utf8.ValidString(app.HostExecutable) ||
 		app.Prefix != a.Application.Prefix || app.Runtime != a.Application.Runtime || app.Executable != a.Application.Executable ||
 		!utf8.ValidString(app.Prefix) || !utf8.ValidString(app.Runtime) || !utf8.ValidString(app.Executable) || !utf8.ValidString(p.Executable) {
@@ -114,7 +115,7 @@ func (e *Engine) reviewedBlockScope(token string, ids []string, uid uint32, admi
 	}
 	seen := make(map[string]bool, len(ids))
 	for _, id := range ids {
-		if len(id) != 32 || seen[id] {
+		if len(id) != 32 || strings.ToLower(id) != id || seen[id] {
 			return "", mutationError("invalid_request", "Expected distinct request IDs")
 		}
 		if _, err := hex.DecodeString(id); err != nil {

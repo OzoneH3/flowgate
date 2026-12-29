@@ -34,6 +34,7 @@ type ListSnapshot struct {
 }
 
 type publishedList struct {
+	blockScopes map[string]string // pending ID to opaque scope before caller projection
 	// First published revision of each continuously pending request. A waiter
 	// can catch an arrival even if it reconnects after that publication.
 	pending       map[string]uint64
@@ -78,6 +79,7 @@ func (s *listReadState) publish(e *Engine) error {
 	defer s.publishMu.Unlock()
 	previous := s.published.Load()
 	var pending map[string]uint64
+	var blockScopes map[string]string
 	e.mu.Lock()
 	// This snapshot includes every arrival that has signalled so far.
 	select {
@@ -108,6 +110,12 @@ func (s *listReadState) publish(e *Engine) error {
 				since = previous.pending[row.ID]
 			}
 			pending[row.ID] = since
+			if scope := e.blockScopeLocked(event, event.Attribution); scope != "" {
+				if blockScopes == nil {
+					blockScopes = make(map[string]string)
+				}
+				blockScopes[row.ID] = scope
+			}
 		}
 	}
 	for _, rule := range e.rules {
@@ -143,7 +151,7 @@ func (s *listReadState) publish(e *Engine) error {
 		return fmt.Errorf("publish request snapshot: %w", err)
 	}
 	s.revision++
-	s.published.Store(&publishedList{pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
+	s.published.Store(&publishedList{blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
 	if previous != nil && previous.next != nil {
 		close(previous.next)
 	}

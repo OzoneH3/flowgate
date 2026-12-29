@@ -34,6 +34,10 @@ type prefetchSet struct {
 // is freshest), then takes e.mu for the caller's operation. Pair with
 // defer e.unlockResolved().
 func (e *Engine) lockResolved(selectRequests func() ([]*Event, []identity.Flow)) {
+	e.lockResolvedWith(selectRequests, e.Resolve)
+}
+
+func (e *Engine) lockResolvedWith(selectRequests func() ([]*Event, []identity.Flow), resolve func(identity.Flow) identity.Attribution) {
 	type job struct {
 		id   string
 		flow identity.Flow
@@ -56,7 +60,7 @@ func (e *Engine) lockResolved(selectRequests func() ([]*Event, []identity.Flow))
 	e.mu.Unlock()
 	set := prefetchSet{events: map[string]prefetchedAttribution{}, flows: map[string]prefetchedAttribution{}}
 	for _, j := range jobs {
-		r := prefetchedAttribution{a: e.Resolve(j.flow), at: e.Now()}
+		r := prefetchedAttribution{a: resolve(j.flow), at: e.Now()}
 		if j.id != "" {
 			set.events[j.id] = r
 		} else {

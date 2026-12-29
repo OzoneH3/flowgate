@@ -254,6 +254,7 @@ func serveCommand(args []string) error {
 	} else if len(wineBins) > 0 || len(winePrefixes) > 0 {
 		return fmt.Errorf("Wine runtime/prefix selection requires --wine-helper")
 	}
+	e.ResolveBlockGroup = socketResolvers.Fresh
 	e.TryOpening = identity.QueueOpeningResolver(packetWines)
 	if *shapeDiscover || *shapeInterface != "" {
 		preferences, er := db.ShapingPreferences()

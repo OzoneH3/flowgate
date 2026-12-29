@@ -367,6 +367,7 @@ func serve() error {
 			return err
 		}
 	}
+	e.ResolveBlockGroup = freshSocketResolve
 	l, err := daemon.Serve(p, e, false)
 	if err != nil {
 		return err

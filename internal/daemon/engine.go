@@ -40,8 +40,12 @@ type Event struct {
 	Permission       string               `json:"permission"`
 	// RequestGroup groups destination bursts (same verified application
 	// identity/UID, direction and protocol) for presentation only.
-	// Decisions still target one event ID, never every group member.
+	// This key never grants any decision authority.
 	RequestGroup string `json:"request_group,omitempty"`
+	// BlockGroup is set only in an authorized list projection.
+	BlockGroup      string `json:"block_group,omitempty"`
+	BlockGroupCount int    `json:"block_group_count,omitempty"`
+	blockEpoch      uint64 // immutable at prompt creation, unlike queue scheduling hints
 	// AskRule identifies the stored Ask rule that caused this prompt (absent
 	// when no rule matched and the default prompted).
 	AskRule *RuleVersionRef `json:"ask_rule,omitempty"`
@@ -233,6 +237,8 @@ type Engine struct {
 	rules              []policy.Rule
 	ruleBytes          int
 	Resolve            func(identity.Flow) identity.Attribution
+	// ResolveBlockGroup bypasses packet-path reuse for each reviewed member.
+	ResolveBlockGroup func(identity.Flow) identity.Attribution
 	// TryResolve, when set, reports false instead of waiting for a busy runtime census.
 	TryResolve func(identity.Flow) (identity.Attribution, bool)
 	// Only the packet worker can opt into a frozen initial TCP observation.
@@ -257,7 +263,8 @@ type Engine struct {
 func New(timeout time.Duration) *Engine {
 	return &Engine{
 		Zones: identity.DefaultNetworkZones(), Generation: randomID(), blockGroupKey: randomID(), events: map[string]*Event{},
-		Resolve: identity.NewUDPAttributionReuse(identity.Resolve).Resolve, LocalPeer: identity.ResolveLocalPeer,
+		ResolveBlockGroup: identity.Resolve,
+		Resolve:           identity.NewUDPAttributionReuse(identity.Resolve).Resolve, LocalPeer: identity.ResolveLocalPeer,
 		Now: time.Now, Timeout: timeout, Max: 256,
 		listReads: listReadState{promptWake: make(chan struct{}, 1)},
 	}
@@ -664,6 +671,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 			}
 		}
 		v.DecisionEffects = decisionEffects(&v)
+		v.blockEpoch = v.queuePolicyEpoch
 	}
 	if strings.HasPrefix(rule, wineRetryPrefix) {
 		c, _ := e.retryConsent(f, a, now)
@@ -789,6 +797,11 @@ func (e *Engine) decideLocked(id, action, scope string, uid uint32, admin bool, 
 	e.refreshZonesLocked()
 	now := e.Now()
 	e.expire(now)
+	return e.decideAtLocked(id, action, scope, uid, admin, reviewed, leaseDuration, now)
+}
+
+// The caller refreshes zones and expires old requests under this same lock.
+func (e *Engine) decideAtLocked(id, action, scope string, uid uint32, admin bool, reviewed *DecisionPreview, leaseDuration time.Duration, now time.Time) (Event, error) {
 	if action != "allow" && action != "block" {
 		return Event{}, fmt.Errorf("action must be allow or block")
 	}
