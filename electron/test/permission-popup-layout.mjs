@@ -152,9 +152,15 @@ let timeoutSeconds = 30;
 let timeoutRevision = 1;
 const timeoutEdits = [];
 const cardOperations = [];
+const scoped = ['scoped', 'scoped-layout', 'scoped-recording'].includes(polish)
+  ? (await import('./permission-scoped-temporary.mjs')).fixture({
+      generation, request, publish: list => { events = list; },
+    })
+  : undefined;
 function reply(q) {
   const now = new Date().toISOString();
   const r = { version: 1, generation, server_time: now, mode: 'isolated-lab', read_only: false };
+  if (scoped && q.operation === 'list') Object.assign(r, scoped.list());
   if (grouped && q.operation === 'list') r.block_group_capability = 'grouped-block-once-v1';
   if (polish === 'runtime-ownership' && q.operation === 'list') {
     r.process_session_capability = 'process-session-v1';
@@ -218,7 +224,7 @@ function reply(q) {
         event_id: e.id,
         token: 'review-' + q.id + '-' + q.action + '-' + (++nextReview),
         expires_at: new Date(Date.now() + reviewLifetime).toISOString(),
-        connection_network: zone,
+        connection_network: e.flow.network_scope,
         scope_preview: e.scope_previews[q.scope],
         summary: q.action + ' this application.',
         rule: {
@@ -237,7 +243,7 @@ function reply(q) {
             protocol: q.remember?.protocol ? e.flow.protocol : '*',
             remote_address: q.remember?.address ? e.remembered_filter.remote_address : '*',
             remote_port: q.remember?.port && e.flow.direction === 'outgoing' ? e.remembered_filter.remote_port : 0,
-            local_port: q.remember?.port && e.flow.direction === 'incoming' ? 50123 : 0,
+            local_port: q.remember?.port && e.flow.direction === 'incoming' ? e.remembered_filter.local_port : 0,
           },
         },
       },
@@ -319,6 +325,7 @@ async function listen(pathname, respond) {
       if (!input.includes('\n')) return;
       const query = JSON.parse(input);
       operation = query.operation;
+      if (scoped && pathname === endpoint && scoped.respond(query, socket)) return;
       if (grouped && query.operation === 'block-group-once')
         return grouped.receive(query, result => socket.end(JSON.stringify({
           version: 1, generation, server_time: new Date().toISOString(), mode: 'isolated-lab',
@@ -412,7 +419,11 @@ try {
     }
     throw Error('No permission window for ' + id + ': ' + app.windows().map((p) => p.url()));
   }
-  if (grouped) {
+  if (scoped) {
+    await scoped.verify({ app, requestWindow, mode: polish });
+    assert.deepEqual(decisions, [], 'no ordinary decision was submitted');
+    assert.deepEqual(savedRules, [], 'temporary decisions never save a rule');
+  } else if (grouped) {
     await grouped.verify({ app, requestWindow, request, decisions, generation, split: polish === 'split',
       publish: batch => { events = batch; } });
   } else if (polish === 'runtime-ownership') {
