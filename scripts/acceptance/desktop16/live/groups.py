@@ -45,5 +45,9 @@ def batch(n,base):
 
 if __name__=='__main__':
     check_guest()
+    view = state()
+    emit("begin", source=view["build"]["source"], sha=view["build"]["executable_sha256"],
+         generation=view["generation"])
     for i,n in enumerate((2,8,9,16,32,64)):
         batch(n,45600+4*i)
+    require(state()["generation"] == view["generation"], "generation drift")

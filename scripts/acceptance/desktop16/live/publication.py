@@ -30,7 +30,8 @@ def save_block(actor, remote_port):
     require(rule["executable"] == "/home/lab/bench/player" and rule["filter"]["uid"] == 1000
             and rule["action"] == "block" and int(rule["filter"].get("remote_port", 0)) == remote_port
             and rule["expires"] == draft["expires"], "unexpected rule")
-    emit("policy-added", id=rule["id"], action=rule["action"], expiry=rule["expires"])
+    emit("policy-added", id=rule["id"], action=rule["action"], expiry=rule["expires"],
+         protocol=draft["protocol"], remote_port=remote_port, address=draft["remote_address"])
     return expiry
 
 
@@ -59,6 +60,15 @@ def after_expiry(t, actor, expiry, extra):
         if time.monotonic() >= deadline:
             break
         time.sleep(.1)
+    if extra:
+        # The Block is restricted to B. The fresh socket on A
+        # must still receive a process decision before the deadline.
+        on_a = [r for r in log["records"] if r["kind"] == "final" and
+                r.get("flow", {}).get("remote", "").endswith(":"+str(t.base)) and
+                r["flow"]["local"].endswith(":24080")]
+        emit("allowed-service", remote_port=t.base, credits=[r["decision"]["source"] for r in on_a])
+        require(any(r["decision"]["source"] == "process_session" for r in on_a),
+                "no permission record for service A")
     emit("log", health=log["health"], records=[
         {k: v for k, v in r.items() if k in ("decision", "kind", "rule", "flow")}
         for r in decisions[:40]])
@@ -104,6 +114,8 @@ def check(order):
         emit("after-edit", remaining=initial)
         # Existing socket to A stays eligible only in the B-before-A sequence.
         t.verify(t.send(actor, 24000), before, "same-flow-control" if before else "same-flow-explicit-block", .35)
+        if before:
+            t.verify(t.send(actor, 24080), True, "fresh-service-control")
         require(time.time()+2 < expiry, "not enough time for active Block controls")
         t.verify(t.send(actor, 24100, 16, 16, True, extra=int(before)), False, "explicit-block", 1.25)
         require(not pending(base), "unexpected ask")

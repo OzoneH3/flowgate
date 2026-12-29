@@ -5,10 +5,12 @@ from unittest.mock import Mock, patch
 import publication as oracle
 
 
-def audit(source="user", port=24130, loss=0):
+def audit(source="user", port=24130, loss=0, allowed=True):
     record = {"kind": "final", "decision": {"source": source},
               "flow": {"local": f"local:{port}", "remote": "remote:45821"}}
-    return {"decision_log": {"records": [record], "health": {
+    other = {"kind": "final", "decision": {"source": "process_session"},
+             "flow": {"local": "local:24080", "remote": "remote:45820"}}
+    return {"decision_log": {"records": [record, other] if allowed else [record], "health": {
         "state": "ok", "dropped": loss, "write_failures": 0, "lost_in_failures": 0}}}
 
 
@@ -40,6 +42,10 @@ class Expiry(unittest.TestCase):
     def test_wrong_credit_does_not_retry_until_green(self):
         with self.assertRaises(RuntimeError):
             self.exercise(audit("process_session"), audit())
+
+    def test_missing_other_service_record(self):
+        with self.assertRaises(RuntimeError):
+            self.exercise(audit(allowed=False))
 
     def test_receipt_before_decision(self):
         with self.assertRaises(RuntimeError):
