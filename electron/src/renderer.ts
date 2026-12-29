@@ -3278,6 +3278,19 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     }
   }
   const unavailable = !!duration && (duration.value !== durationChoice || !!duration.selectedOptions[0]?.disabled);
+  const fixed = $('fixedScope');
+  if (fixed) {
+    fixed.hidden = $('rememberPanel')?.hidden === false || (session && !!$('sessionFields'));
+    fixed.classList.toggle('timed', forAWhileOn);
+    setCardText($('fixedScopeTitle'), unavailable ? 'Scope unavailable'
+      : forAWhileOn ? 'This process · fixed scope'
+      : count ? 'This request · matching group for Block' : 'This request · fixed scope');
+  }
+  const explanation = $('sessionExplanation');
+  if (explanation) {
+    explanation.hidden = !session;
+    $<HTMLButtonElement>('sessionRefresh').disabled = locked || !offered || sessionReview.busy;
+  }
   const sessionFields = $('sessionFields');
   if (sessionFields) {
     sessionFields.hidden = !session;
@@ -3548,8 +3561,7 @@ function renderLeases(container: HTMLElement | null, leases: ProcessLease[], own
   }
   container.hidden = leases.length === 0;
 }
-// The popup can offer both Once and Always at once. The integrated inspector
-// shows the currently selected mode. This is presentation only.
+// Both surfaces review the selected rule draft.
 function renderRuleSummary(e: ViewEvent | undefined, now: number, ruleMode: boolean) {
   const panel = $('rememberPreview');
   if (!panel) return;
@@ -3871,8 +3883,12 @@ function updateDecisions() {
       if (promptID && !keepPresentation) input.parentElement!.hidden = !remembering;
       if (input.dataset.field === 'application') continue;
       if (!ruleMode) {
+        const zoneBlocksProcess = decisionZone !== 'any' && input.dataset.field === 'process';
         input.disabled = !remembering || locked || input.dataset.available !== 'true' ||
-          ((processRemember || decisionZone !== 'any') && input.dataset.field === 'process');
+          ((processRemember || zoneBlocksProcess) && input.dataset.field === 'process');
+        if (promptID && input.dataset.field === 'process' && input.dataset.available === 'true')
+          input.parentElement!.title = zoneBlocksProcess ? 'Process rules require Any network.'
+            : 'Only this process instance. Inactive when it exits.';
         continue;
       }
       const endedProcess = input.dataset.field === 'process' && instanceEnded;

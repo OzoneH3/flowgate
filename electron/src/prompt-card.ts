@@ -226,6 +226,30 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const nodes: HTMLElement[] = [card];
   card.append(route, meta);
   card.append(notices);
+  // The popup has one scope area for the currently selected duration. Fixed
+  // scopes describe the request and never create editable rule predicates.
+  const scope = o.popup ? el('section', '', '', 'popupScope') : undefined;
+  const service = incoming ? 'Local port' : 'Remote port';
+  if (scope) {
+    scope.setAttribute('aria-label', 'Matching scope');
+    card.append(scope);
+    if (!reported) {
+      const fixed = el('fieldset', '', '', 'fixedScope');
+      fixed.append(el('legend', 'This request · fixed scope', '', 'fixedScopeTitle'));
+      const owner = e.attribution.owners.length === 1 && e.attribution.visibility_complete
+        ? e.attribution.owners[0] : undefined;
+      fixed.append(
+        el('span', owner ? 'Process ' + owner.pid : 'Owner unverified'),
+        el('span', direction + ' ' + protocol, 'once-match'),
+        el('span', direction + ' TCP and UDP', 'timed-match'),
+        el('span', service + ' ' + (port || 'unknown'), 'once-match'),
+        el('span', 'Any ' + service.toLowerCase(), 'timed-match'),
+        el('span', 'Remote address ' + (f.remote.address || 'unknown'), 'once-match remote-match'),
+        el('span', 'Any remote address', 'timed-match remote-match'),
+      );
+      scope.append(fixed);
+    }
+  }
   if (reported) {
     card.classList.add('reported-wine-request');
     const note = el('div', '', 'reported-consent-note');
@@ -244,7 +268,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       label.append(select);
       note.append(label);
     }
-    notices.append(note);
+    (scope || notices).append(note);
   }
 
   const details = el('section', '', 'request-details-view', 'requestMore');
@@ -259,9 +283,15 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const fields = el('fieldset', '', 'remember-panel', 'sessionFields');
     fields.hidden = true;
     fields.append(el('legend', 'Process scope'));
+    if (scope) {
+      const zone = e.flow.network_scope;
+      const pid = e.attribution.owners[0]?.pid;
+      fields.append(el('span', [pid && 'Process ' + pid, direction + ' ' + protocol,
+        zone?.state === 'known' && zone.zone && zoneLabel(zone.zone)].filter(Boolean).join(' · '), 'process-match'));
+    }
     for (const part of ['Address', 'Port']) {
       const current = part === 'Address' ? f.remote.address : port;
-      const label = el('label', part === 'Address' ? 'Remote address ' : 'Service port ');
+      const label = el('label', part === 'Address' ? 'Remote address ' : (scope ? service : 'Service port') + ' ');
       const select = el('select', '', '', 'session' + part);
       select.append(new Option('Current · ' + current, 'current'),
         new Option(part === 'Address' ? 'Any remote address' : 'Any service port', 'any'));
@@ -270,8 +300,11 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     }
     const refresh = el('button', 'Refresh review', 'link-button', 'sessionRefresh');
     refresh.type = 'button';
-    fields.append(el('p', '', '', 'sessionDescription'), refresh);
-    details.append(fields);
+    const explanation = scope ? el('div', '', '', 'sessionExplanation') : fields;
+    explanation.hidden = true;
+    explanation.append(el('p', '', '', 'sessionDescription'), refresh);
+    (scope || details).append(fields);
+    if (scope) details.append(explanation);
   }
   const app = section(details, 'Application', 'application', true).list;
   const identity = reported || e.attribution.application;
@@ -448,7 +481,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   }
   if (o.rememberMode) {
     const panel = el('fieldset', '', 'remember-panel', 'rememberPanel');
-    panel.hidden = !o.popup;
+    panel.hidden = true;
     const legend = el('legend');
     if (o.popup) legend.textContent = 'Rule scope';
     else legend.textContent = 'Create rule for:';
@@ -456,9 +489,12 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     // What the rule covers, concisely, before the click (helper/prefix scope).
     const target = el('p', rememberLabel(e.attribution.permission_target), 'remember-scope', 'rememberScope');
     if (e.attribution.permission_target?.shared_with_note) target.title = e.attribution.permission_target.shared_with_note;
-    panel.append(target);
-    const fields = panel;
-    for (const option of o.rememberOptions) {
+    if (scope) scopeSection.box.append(target);
+    else panel.append(target);
+    const order = ['application', 'process', 'protocol', 'port', 'address'];
+    const options = scope ? [...o.rememberOptions].sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field))
+      : o.rememberOptions;
+    for (const option of options) {
       const label = el('label', '', 'remember-field'),
         input = el('input');
       input.type = 'checkbox';
@@ -469,20 +505,14 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
         input.disabled = true;
         label.title = 'Application is always included';
       } else label.title = option.reason || '';
-      if (o.popup) {
-        label.append(input, el('span', option.label, 'scope-label'),
-          el('span', option.caption, 'scope-caption'), el('span', option.value || 'Unavailable', 'scope-value'));
-        if (option.field !== 'application') {
-          const short = el('span', '', 'scope-short');
-          if (option.field === 'address') short.append(el('span', 'Remote '), 'IP');
-          else if (option.field === 'process') short.append(el('span', 'This '), 'process');
-          else short.textContent = option.label;
-          label.append(short);
-          input.setAttribute('aria-label', option.label);
-          label.title = option.reason || option.label;
-        }
+      if (scope) {
+        const caption = option.field === 'application' ? 'Application'
+          : option.field === 'protocol' ? 'Protocol ' + option.label : option.label;
+        label.append(input, el('span', caption, 'scope-label'));
+        input.setAttribute('aria-label', option.field === 'application' ? 'Application ' + option.label : caption);
+        if (option.field !== 'application') label.title = option.reason || option.label;
       } else label.append(input, ' ' + option.label);
-      (option.field === 'application' ? panel : fields).append(label);
+      panel.append(label);
     }
     if (!o.popup || e.scope_previews.application) {
       const label = el('label', o.popup ? 'Rule expiry ' : 'Rule expires after ', 'remember-duration'),
@@ -499,7 +529,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     refresh.hidden = true;
     panel.append(refresh);
     statusSection.box.append(summary);
-    scopeSection.box.append(panel);
+    (scope || scopeSection.box).append(panel);
   }
   const note = el('p', '', 'decision-note', 'decisionNote'),
     review = el('p', '', 'decision-review', 'decisionReview'),

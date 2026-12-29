@@ -34,36 +34,14 @@
   border: 1px solid #479c9e;
   border-radius: 7px 2px;
 }
-#rememberPanel {
-  grid-template-columns: minmax(0, 1fr);
-  padding: 8px 14px 12px;
-  gap: 0;
-  margin: 6px 0;
-  border: 1px solid var(--line);
-  border-radius: 9px 2px;
-  background: var(--inset);
-}
-#rememberPanel legend { color: var(--text); font-weight: 700; }
+#popupScope fieldset { border-radius: 9px 2px; }
+#popupScope legend { color: var(--text); font-weight: 700; }
 #rememberScope { padding: 0 0 7px; color: var(--muted); font-size: 13px; }
-#rememberPanel .remember-field {
-  padding: 4px 6px;
-  border-bottom: 1px solid var(--rim);
-  gap: 10px;
-}
-#rememberPanel .remember-duration { margin-top: 9px; }
 input[type=checkbox] { accent-color: var(--cyan); }
 .prompt-shell :is(button, select) { border-radius: 6px 2px; }
 .prompt-shell :focus-visible { outline-color: var(--cyan); }
 
-#rememberPanel .remember-field:has(.scope-value) {
-  display: grid;
-  grid-template-columns: 18px minmax(7em, .7fr) minmax(0, 1fr);
-}
-.remember-field .scope-label { display: none; }
-.remember-field :is(.scope-caption, .scope-value) { display: block; }
-.scope-value { color: var(--muted); }
-
-#rememberPanel legend::before { content: ''; display: inline-block; width: 6px; height: .8em; background: var(--accent); transform: skewX(-28deg); margin-right: 8px; }
+#popupScope legend::before { content: ''; display: inline-block; width: 6px; height: .8em; background: var(--accent); transform: skewX(-28deg); margin-right: 8px; }
 #dismiss { background: #203136; font-weight: 600; }
 #allow { color: #e4ffb9; border-color: var(--accent); background: #22331e; }
 #block { border-color: #e67c87; }
