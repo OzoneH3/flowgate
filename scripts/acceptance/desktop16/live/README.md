@@ -96,3 +96,17 @@ starts on a mapped window, without also sending an activation request.
 The close path verifies that the tray item registered. Reopening uses
 the window API. The sequence must include two successful hides and returns.
 For a real sustained trial use an empty output directory and a fresh profile.
+
+For a negative check after an explicit process Allow, use a fresh disposable
+guest with this folder's scripts, a private desktop and an empty pending list.
+Set the UI target to `45324 session allow current-current` and run
+`python3 -Bu withdraw.py 45324 revoke` in the guest lab directory.
+On a separate port, use `45328 session allow current-current` with
+`python3 -Bu withdraw.py 45328 end`. The driver must change the second UI
+target to `end 45328` when the test emits `end-requested`. Require exactly
+one session click per case and one End now click in the second. Use only a
+test controller that leaves subsequent Once decisions to the fixture. The
+test waits for a new Ask on both a replacement socket and the formerly
+allowed tuple, answers Block once, and requires a separately allowed
+same-service control. Unlike a connected request/reply flow, the peer never
+sends traffic back on the authorized socket.
