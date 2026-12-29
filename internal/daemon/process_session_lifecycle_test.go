@@ -294,3 +294,66 @@ func TestProcessSessionTryHandoff(t *testing.T) {
 		t.Fatal("unrelated datagram deferred")
 	}
 }
+
+// Pause confirmation at the exact boundary between installation and the
+// unlocked, per-request revalidation pass. Never let a racing old dialog
+// decide for an already covered request, nor rewrite a prior Once decision.
+func TestProcessSessionSingleDecisionRace(t *testing.T) {
+	for _, first := range []bool{false, true} {
+		x := newSessionCase(t)
+		seed := x.Observe(x.flow(1), "udp")
+		second := x.Observe(x.flow(2), "udp")
+		review := x.preview(t, seed, "block", "current", "current")
+		once := func() error { _, err := x.Decide(second.ID, "allow", "once", x.p.UID, false); return err }
+		if first {
+			if err := once(); err != nil {
+				t.Fatal(err)
+			}
+			x.confirm(t, review)
+			if v := x.Observe(second.Flow, "udp"); v.State != "allowed" {
+				t.Fatal("prior Once overwritten", v.Rule)
+			}
+			continue
+		}
+		l, ids, err := x.installSession(review, x.p.UID, x.administrator(x.p.UID))
+		if err != nil || len(ids) != 1 || ids[0] != second.ID {
+			t.Fatal(ids, err)
+		}
+		if err := once(); err == nil {
+			t.Fatal("stale Once defeated process Block")
+		}
+		if !x.settleSessionMember(second.ID, l, x.p.UID, false) || x.RetainedState(second.ID, second.Attribution.Fingerprint) != "drop" {
+			t.Fatal("second request failed to settle")
+		}
+		if v := x.Observe(second.Flow, "udp"); v.State != "blocked" || v.Rule != sessionPrefix+l.ID {
+			t.Fatal(v.State, v.Rule)
+		}
+	}
+}
+
+func TestProcessSessionExpiryAndPartialVisibility(t *testing.T) {
+	x := newSessionCase(t)
+	now := time.Now()
+	x.Now = func() time.Time { return now }
+	r := x.rule("ask")
+	r.Expires = now.Add(8 * time.Second)
+	x.rules = []policy.Rule{r}
+	f := x.flow(1)
+	first := x.Observe(f, "udp")
+	l := x.confirm(t, x.preview(t, first, "block", "current", "current"))
+	pin := x.sessions[l.ID].session.pin
+	if why := x.phaseVetoLocked(x.flow(2), identity.Attribution{}, now, true); why != "possible process session restriction" {
+		t.Fatal("partial", why)
+	}
+	if why := x.phaseVetoLocked(x.flow(2), x.resolve(f), now, false); why != "restricted process session holder" {
+		t.Fatal("known", why)
+	}
+	now = r.Expires
+	x.pruneSessionsLocked(now)
+	if pin.Alive() || len(x.sessions) != 0 || x.sessionActive.Load() {
+		t.Fatal("expired permission remained active")
+	}
+	if v := x.Observe(f, "udp"); v.State != "awaiting-decision" {
+		t.Fatal("expired session", v.State)
+	}
+}

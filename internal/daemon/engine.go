@@ -893,6 +893,15 @@ func (e *Engine) decideAtLocked(id, action, scope string, uid uint32, admin bool
 		if (v.Attribution.ReportedWine != nil || v.queuePolicyEpoch != e.queuePolicyEpoch.Load()) && e.settleCurrentPolicyLocked(v, a, now, "policy changed before decision") {
 			return Event{}, mutationError("stale_decision", "Current policy already decided this request")
 		}
+		// A process permission is installed before its secondary requests
+		// are individually revalidated. An older dialog must not race that
+		// pass and mint a conflicting Once admission. The pending snapshot
+		// may veto this write, never settle or authorize a packet.
+		for _, l := range e.sessions {
+			if (l.Until.IsZero() || now.Before(l.Until)) && l.session.pending(v, now) {
+				return Event{}, mutationError("stale_decision", "A process permission covers this request. Refresh before deciding.")
+			}
+		}
 		var lease *processLease
 		if scope == ForAWhileScope {
 			// Validated before any mutation: refusal leaves the request pending.
