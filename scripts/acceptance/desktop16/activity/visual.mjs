@@ -329,7 +329,12 @@ export async function compact({ page, app, state, screenshot, point, settle }) {
   }
   assert(prompt, 'no standalone window');
   await prompt.waitForFunction(
-    () => !document.hidden && document.querySelector('#block:enabled'),
+    // Once can use the quick action while the persistent control is hidden and disabled.
+    () =>
+      !document.hidden &&
+      [...document.querySelectorAll('button:enabled')].some(
+        (e) => e.getClientRects().length && /^block( [0-9]+)? once$/i.test(e.innerText.trim()),
+      ),
     undefined,
     { timeout: 6000 },
   );
