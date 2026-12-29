@@ -1746,7 +1746,8 @@ function renderTree(refresh = false) {
     expiryTimer = setTimeout(() => renderTree(true), Math.ceil(projection.next - now));
   const orderKey = JSON.stringify([sort, descending, measurementSource, state.observation.context,
     state.observation.generation, $<HTMLInputElement>('search').value, $<HTMLSelectElement>('filter').value]);
-  const inspecting = selected !== 'overview' || scroller.matches(':hover, :focus-within') || now - scrolledAt < 1500;
+  const inspecting = scroller.matches(':hover') || focused === $('tree') ||
+    body.contains(focused) || now - scrolledAt < 1500;
   const hold = inspecting && orderKey === sortContext &&
     ['download_bps', 'upload_bps', 'downloaded', 'uploaded', 'count'].includes(sort);
   const flat = flatten(projection.roots, expanded, sort, descending, measurementSource, hold ? displayOrder : undefined);
@@ -2042,6 +2043,8 @@ function renderTree(refresh = false) {
   }
   if (focusedId && focused.isConnected && document.activeElement !== focused)
     focused.focus({ preventScroll: true });
+  if (focusedId && !focused.isConnected && document.activeElement === document.body)
+    $('tree').focus({ preventScroll: true });
   if (state?.observation.activity && recoveryScroll !== undefined) {
     $('tree').parentElement!.scrollTop = recoveryScroll;
     recoveryScroll = undefined;
@@ -2056,7 +2059,19 @@ function renderTree(refresh = false) {
           ?.focus({ preventScroll: true });
   for (const th of Array.from($('headers').children)) {
     const key = th.className.slice(4);
-    th.setAttribute('aria-sort', key === sort ? (descending ? 'descending' : 'ascending') : 'none');
+    const held = key === sort && hold;
+    th.toggleAttribute('data-held', held);
+    th.setAttribute('aria-sort', held ? 'other' : key === sort ? (descending ? 'descending' : 'ascending') : 'none');
+    const button = th.querySelector('button');
+    if (button) {
+      if (held) {
+        button.title = 'Order held while inspecting Activity. Values are live.';
+        button.setAttribute('aria-description', button.title);
+      } else {
+        button.removeAttribute('title');
+        button.removeAttribute('aria-description');
+      }
+    }
   }
 }
 function renderInfo() {

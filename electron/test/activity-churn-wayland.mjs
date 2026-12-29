@@ -135,6 +135,16 @@ async function test(zoom) {
       rates.add(await row(appID).locator('.rate-value').first().innerText());
     }
     assert.equal(rates.size, rank.length, 'rates still update while ordering is held');
+    const header = page.locator('#headers .col-download_bps');
+    assert.equal(await header.getAttribute('aria-sort'), 'other');
+    await page.locator('#search').focus();
+    await page.mouse.move(10, 4);
+    await advance();
+    assert.equal(await header.getAttribute('aria-sort'), 'descending');
+    const y = await app.evaluate(r => r.getBoundingClientRect().top);
+    await advance();
+    assert.notEqual(await app.evaluate(r => r.getBoundingClientRect().top), y);
+    await page.locator('#tree').focus();
     await advance('missing-app');
     assert.equal(await row(appID).getAttribute('aria-disabled'), 'true');
     await advance();

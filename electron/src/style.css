@@ -918,6 +918,7 @@ td.up { color: #c7daa8; background: #344b20; }
 #tree tr[aria-selected='true'] td.down, #tree tr[aria-selected='true'] td.up { background: transparent; }
 #tree th { height: 40px; padding: 0; font-size: 12px; line-height: 15px; }
 #tree th button { position: relative; display: block; height: 39px; min-height: 0; text-align: center; padding: 0 4px; color: inherit; opacity: 1; }
+#tree th[data-held] button:after { content: 'Ⅱ'; }
 #tree th[aria-sort] button:after { position: absolute; right: 3px; top: 1px; font-size: 10px; }
 #tree th button small { display: block; color: var(--fg-muted); font-size: 10px; line-height: 12px; }
 #tree td { height: var(--fg-row-height); font-size: 12px; line-height: 16px; padding: 0 6px; vertical-align: middle; }
