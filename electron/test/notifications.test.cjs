@@ -213,6 +213,9 @@ test('approaching deadlines release a retry early, and expiry or foreground revi
 test('the cooldown never covers another destination, local service, policy, group or daemon', () => {
   for (const change of [
     (e) => { e.flow.remote = '[2001:db8::2]:443'; },
+    // A changed incoming peer port still merits a notice, even at the
+    // same peer address and the same local service.
+    (e) => { e.flow.remote = '[2001:db8::1]:44002'; },
     (e) => { e.flow.local = '[2001:db8::1]:8080'; },
     (e) => { e.flow.protocol = 'tcp'; },
     (e) => { e.flow.direction = 'outgoing'; },

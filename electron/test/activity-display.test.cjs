@@ -178,6 +178,19 @@ test('a Windows socket directly under an attributed application falls back only 
     assert.equal(selection.resolve('s', next.index, next.a, 10100), expected);
   }
 });
+test('a process without a proven start has no retained selection or parent binding', () => {
+  const first = inventory(['s']);
+  const unproven = first.index.get(processId);
+  unproven.process.start_ticks = '';
+  assert.equal(track(processId)(first, 1), 'overview', 'losing identity invalidates a verified selection');
+  const selection = new ActivitySelection();
+  assert.equal(selection.resolve(processId, first.index, first.a, 2), processId);
+  const missing = inventory([]);
+  missing.index.delete(processId);
+  assert.equal(selection.resolve(processId, missing.index, missing.a, 3), 'overview');
+  assert.equal(selection.deadline, Infinity);
+});
+
 test('a recycled PID or socket never inherits selection or a previous process’s missing children', () => {
   const display = new ActivityDisplay();
   const first = inventory(['s']), changed = inventory(['other'], { start: '11' });
