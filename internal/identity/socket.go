@@ -58,6 +58,8 @@ func (f Flow) Key() string {
 }
 
 type Attribution struct {
+	execution                                                       *wineProof
+	executionFailure                                                string
 	wineDecision                                                    *wineDecision
 	WineUDPCheck                                                    *WineUDPCheck `json:"wine_udp_check,omitempty"`
 	udpReviewObserved                                               bool
@@ -358,7 +360,13 @@ func resolveOne(f Flow) Attribution {
 	return resolveSingle(f, false)
 }
 
-func resolveSingle(f Flow, queuedOpening bool) (result Attribution) {
+func resolveSingle(f Flow, queuedOpening bool) Attribution {
+	return resolveWithWineChannels(f, queuedOpening, nil, nil)
+}
+
+// Extra channel witnesses are confined to the Wine proof. They must never
+// appear as holders of the traffic socket or turn incomplete evidence positive.
+func resolveWithWineChannels(f Flow, queuedOpening bool, check func(map[string]bool) holderIdentities, extra map[string]bool) (result Attribution) {
 	begin := diagnostics.ObservationTime()
 	defer func() { result.diagnosticBegin = begin; result.diagnosticEnd = diagnostics.ObservationTime() }()
 	defer diagnostics.Begin(diagnostics.FullResolve).End()
@@ -384,7 +392,16 @@ func resolveSingle(f Flow, queuedOpening bool) (result Attribution) {
 		diagnosticNoSocket("resolve", f, sockets, begin)
 		return a
 	}
-	census, resolved := resolveFlowHolders(f, wanted, a.Sockets, queuedOpening)
+	var census HolderCensus
+	var resolved holderIdentities
+	if check == nil {
+		census, resolved = resolveFlowHolders(f, wanted, a.Sockets, queuedOpening)
+	} else {
+		for inode := range wanted {
+			extra[inode] = true
+		}
+		resolved = check(extra)
+	}
 	a.recordDescriptorReadFailure(census)
 	a.diagnosticIssues = resolved.Issues
 	a.singleUnreadableTable = resolved.singleUnreadableTable

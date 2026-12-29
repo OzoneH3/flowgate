@@ -64,6 +64,7 @@ type tableSnapshot struct {
 	Error                          uint32         `json:"error"`
 }
 type WineTable struct {
+	provider                string
 	mu                      sync.Mutex
 	cmd                     *exec.Cmd
 	input                   io.WriteCloser
@@ -554,6 +555,9 @@ func (w *WineTable) resolveAttributionLocked(f Flow, a Attribution) Attribution 
 	p, result := w.prepareCensusLocked(f, a, w.sameServer)
 	if p == nil {
 		return result
+	}
+	if w.provider != "" {
+		return w.executionCensus(p)
 	}
 	return w.completeCensusLocked(p, Resolve(f), w.imageRevisionProof)
 }

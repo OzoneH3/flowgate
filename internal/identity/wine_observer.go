@@ -15,6 +15,7 @@ import (
 )
 
 type WineObserverOptions struct {
+	SessionProviders       string
 	ReserveRenewalCapacity bool
 	Discover               bool
 	Helper                 string
@@ -42,6 +43,7 @@ type observedWine struct {
 	released bool
 }
 type WineObservers struct {
+	providers          map[string]string
 	activityDisplay    wineActivityDisplay // display-only; never read by a resolver
 	renewalPhases      renewalPhaseLog
 	ordinaryPhases     renewalPhaseLog
@@ -97,7 +99,14 @@ func NewWineObservers(o WineObserverOptions) (*WineObservers, error) {
 	if st, err := os.Stat(o.Scratch); err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
 		return nil, fmt.Errorf("private existing observer scratch directory required")
 	}
-	m := &WineObservers{options: o, helperHash: hash, sessions: map[string]*observedWine{}, census: make(chan struct{}, WineCensusLimit)}
+	providers, err := parseWineProviders(o.SessionProviders)
+	if err != nil {
+		return nil, err
+	}
+	if len(providers) > 0 && (os.Geteuid() != 0 || o.UID == 0) {
+		return nil, fmt.Errorf("Wine process sessions require a privileged observer and a separate desktop UID")
+	}
+	m := &WineObservers{providers: providers, options: o, helperHash: hash, sessions: map[string]*observedWine{}, census: make(chan struct{}, WineCensusLimit)}
 	if o.ReserveRenewalCapacity {
 		m.queueCensus = make(chan struct{}, 1)
 	}
@@ -373,6 +382,7 @@ func (m *WineObservers) selectBroker(a Attribution) (*Process, string, Attributi
 }
 
 func (a *Attribution) rejectWineSession(code, reason string) {
+	a.execution = nil
 	a.Application, a.Association, a.Table = nil, nil, nil
 	a.ReportedWine, a.WineUDPCheck, a.freshConnectionProof = nil, nil, false
 	a.Status = "unidentified"
@@ -384,6 +394,10 @@ func (m *WineObservers) sessionResolve(f Flow, a Attribution, broker *Process, b
 	return m.sessionResolvePriority(f, a, broker, bin, wait, false)
 }
 func (m *WineObservers) sessionResolvePriority(f Flow, a Attribution, broker *Process, bin string, wait, priority bool, grouped ...*wineGroupSession) (result Attribution, ok bool) {
+	// Never wait for the optional provider from a general packet worker.
+	if !wait && len(m.providers) > 0 {
+		return Attribution{}, false
+	}
 	m.admissionDemand.Add(1)
 	defer m.admissionDemand.Add(-1)
 	fail := func(reason string) Attribution {
@@ -580,6 +594,7 @@ func (m *WineObservers) setup(record *observedWine, broker *Process, bin string)
 		return
 	}
 	w.session = &session
+	w.provider = m.providers[session.Build]
 	w.startupDeadline = time.Now().Add(4 * time.Second)
 	if _, err = w.snapshot("tcp"); err != nil {
 		w.Close()

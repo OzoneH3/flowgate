@@ -10,6 +10,7 @@ import (
 // caller must still verify the current attribution, including runtime identity.
 // Only the daemon owns it. Do not copy, persist, or rebuild it from IPC.
 type SessionProcess struct {
+	wine   *wineWatch
 	handle *ProcessHandle
 	facts  holderTaskFacts
 	app    Application
@@ -46,7 +47,7 @@ func PinSessionProcess(generation string, p Process) (*SessionProcess, error) {
 		return nil, err
 	}
 	f, err := ownerFacts(p.PID, p.Start)
-	s := &SessionProcess{h, f, p.Application}
+	s := &SessionProcess{handle: h, facts: f, app: p.Application}
 	if err != nil || !factsMatchProcess(f, p) || !s.Current() {
 		h.Close()
 		return nil, errors.New("process changed or its credentials could not be verified")
@@ -54,7 +55,18 @@ func PinSessionProcess(generation string, p Process) (*SessionProcess, error) {
 	return s, nil
 }
 
-func (s *SessionProcess) Close() { s.handle.Close() }
+func (s *SessionProcess) Close() {
+	s.handle.Close()
+	if w := s.wine; w != nil {
+		s.handle.mu.Lock()
+		defer s.handle.mu.Unlock()
+		w.broker.Close()
+		if w.fd >= 0 {
+			unix.Close(w.fd)
+			w.fd = -1
+		}
+	}
+}
 
 // Alive is the final, inexpensive exit check on a queue write. Closing the
 // handle also invalidates all outstanding copies of the event.
@@ -66,6 +78,12 @@ func (s *SessionProcess) Alive() bool {
 		return false
 	}
 	fds := []unix.PollFd{{Fd: int32(h.fd), Events: unix.POLLIN}}
+	if w := s.wine; w != nil {
+		if !w.proof.available() || w.fd < 0 || w.broker.fd < 0 {
+			return false
+		}
+		fds = append(fds, unix.PollFd{Fd: int32(w.fd), Events: unix.POLLIN | unix.POLLRDHUP}, unix.PollFd{Fd: int32(w.broker.fd), Events: unix.POLLIN})
+	}
 	for range 2 {
 		n, err := unix.Poll(fds, 0)
 		if err != unix.EINTR {
@@ -87,6 +105,9 @@ func (s *SessionProcess) Matches(p Process) bool {
 // LeaderCurrent verifies the Linux leader including every UID/GID field and
 // supplementary group. It requires separate fresh runtime evidence for Wine.
 func (s *SessionProcess) LeaderCurrent() bool {
+	if s.wine != nil && !s.wine.proof.factsCurrent() {
+		return false
+	}
 	i := s.handle.Target
 	f, err := ownerFacts(i.PID, i.Start)
 	return err == nil && s.facts == f && s.Alive()
