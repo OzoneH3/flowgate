@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Cross-compile the disposable-guest actors only. Never launch them here.
+set -euo pipefail
+out=${1:?Pass a new directory under the checkout .workspace}
+workspace=$(git rev-parse --show-toplevel)/.workspace
+out=$(realpath -m "$out")
+[[ $out == "$workspace/"* ]] || exit 2
+mkdir -m 700 "$out"
+export TMPDIR="$out"
+cd "$(dirname "$0")"
+for role in game helper launcher unrelated; do
+    clang --target=x86_64-windows-gnu -fuse-ld=lld -fno-stack-protector \
+        -nostdlib -nostdinc -I/usr/include/wine/msvcrt -I/usr/include/wine/windows \
+        -DFG_ROLE="\"$role\"" -O2 -Wall -Wextra player.c \
+        -L/usr/lib/wine/x86_64-windows -lws2_32 -lkernel32 \
+        -Wl,--no-insert-timestamp -Wl,--entry,mainCRTStartup -Wl,--subsystem,console \
+        -o "$out/$role.exe"
+done
+(cd "$out" && sha256sum game.exe helper.exe launcher.exe unrelated.exe)
