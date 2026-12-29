@@ -229,6 +229,24 @@ func (e *Engine) clearSessionsLocked() {
 }
 
 func (e *Engine) pruneSessionsLocked(now time.Time) {
+	e.pruneSessionPinsLocked(now, nil)
+}
+
+// Only the periodic inventory may share Linux leader reads. A preview,
+// confirmation, policy edit or packet never consults this removal set.
+func (e *Engine) pruneSessionInventoryLocked(now time.Time) {
+	if len(e.sessions) < 2 {
+		e.pruneSessionsLocked(now)
+		return
+	}
+	pins := make([]*identity.SessionProcess, 0, len(e.sessions))
+	for _, l := range e.sessions {
+		pins = append(pins, l.session.pin)
+	}
+	e.pruneSessionPinsLocked(now, identity.StaleSessionPins(pins))
+}
+
+func (e *Engine) pruneSessionPinsLocked(now time.Time, stale map[*identity.SessionProcess]bool) {
 	for key, r := range e.sessionReviews {
 		if !now.Before(r.preview.ExpiresAt) || r.epoch != e.QueuePolicyEpoch() || !r.lease.session.pin.Alive() {
 			r.lease.session.pin.Close()
@@ -238,7 +256,7 @@ func (e *Engine) pruneSessionsLocked(now time.Time) {
 	for _, l := range e.sessions {
 		if !l.Until.IsZero() && !now.Before(l.Until) || l.session.view.NetworkRevision != e.Zones.Revision {
 			_ = e.retireSessionLocked(l, "policy expiry or network change")
-		} else if !l.session.pin.Current() {
+		} else if stale[l.session.pin] || (stale == nil && !l.session.pin.Current()) {
 			_ = e.retireSessionLocked(l, "process exited or identity unavailable during inventory")
 		}
 	}

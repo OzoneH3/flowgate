@@ -163,3 +163,46 @@ func TestSessionProcessWineBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionInventoryPerPinValidation(t *testing.T) {
+	p, err := Inspect(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pins []*SessionProcess
+	for range 4 {
+		s, err := PinSessionProcess("inventory", p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		pins = append(pins, s)
+	}
+	reads := 0
+	check := func(fail bool) map[*SessionProcess]bool {
+		return staleSessionPins(pins, func(pid int, start string) (holderTaskFacts, error) {
+			reads++
+			if fail {
+				return holderTaskFacts{}, os.ErrPermission
+			}
+			return ownerFacts(pid, start)
+		})
+	}
+	if len(check(false)) != 0 || reads != 1 {
+		t.Fatal("repeated leader read", reads)
+	}
+	pins[1].facts.Credentials += "changed"
+	pins[2].Close()
+	pins[3].app.Kind = "wine"
+	stale := check(false)
+	if reads != 2 || len(stale) != 3 || stale[pins[0]] {
+		t.Fatal("wrong pin withdrawn", reads, stale)
+	}
+	pins[1].facts = pins[0].facts
+	if len(check(true)) != 4 || reads != 3 {
+		t.Fatal("read failure not propagated")
+	}
+	if stale = check(false); len(stale) != 2 || reads != 4 {
+		t.Fatal("state leaked across publications")
+	}
+}

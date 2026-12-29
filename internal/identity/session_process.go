@@ -104,3 +104,45 @@ func (s *SessionProcess) Current() bool {
 	}
 	return true
 }
+
+// StaleSessionPins is for one locked inventory publication only. The result
+// identifies permissions to retire and cannot establish a live connection
+// right. No observations escape the call. Runtime identities are inspected
+// separately because they can differ even with the same Linux executable.
+func StaleSessionPins(pins []*SessionProcess) map[*SessionProcess]bool {
+	return staleSessionPins(pins, ownerFacts)
+}
+
+func staleSessionPins(pins []*SessionProcess, read func(int, string) (holderTaskFacts, error)) map[*SessionProcess]bool {
+	type leader struct {
+		pid   int
+		start string
+	}
+	type observation struct {
+		facts holderTaskFacts
+		err   error
+	}
+	observed := make(map[leader]observation)
+	stale := make(map[*SessionProcess]bool)
+	for _, s := range pins {
+		if s.app.Kind != "native" {
+			if !s.Current() {
+				stale[s] = true
+			}
+			continue
+		}
+		i := s.handle.Target
+		k := leader{i.PID, i.Start}
+		v, ok := observed[k]
+		if !ok {
+			v.facts, v.err = read(k.pid, k.start)
+			observed[k] = v
+		}
+		// An error is shared too. Check every pin against its own original
+		// credentials and its own pidfd, even when the process IDs match.
+		if v.err != nil || s.facts != v.facts || !s.Alive() {
+			stale[s] = true
+		}
+	}
+	return stale
+}
