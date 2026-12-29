@@ -19,6 +19,19 @@ class Receipts(unittest.TestCase):
         with patch("sessions.exchange", return_value=messages), patch("sessions.emit"):
             trial.verify(set(range(initial+1, len(source)+1)), allowed, "self-test", 0)
 
+    def test_individual_service_witness(self):
+        trial = self.trial
+        trial.expected[9] = (22001, 3, 45101)
+        trial.observed[9] = dict(ID=9, Source=22001, Address=3, Destination=45101)
+        with patch("sessions.emit") as emit:
+            trial.witness({9}, {"id": "second"}, "service")
+            emit.assert_called_once_with("receipt", stage="service", request_id="second",
+                                         label=9, source=22001, address=3, destination=45101)
+            trial.observed[9]["Destination"] = 45100
+            with self.assertRaises(RuntimeError):
+                trial.witness({9}, {"id": "second"}, "service")
+            self.assertEqual(emit.call_count, 1)
+
     def test_out_of_order_but_unique(self):
         self.verify([17000, 17001], True, [(2, 17001), (1, 17000)])
 

@@ -118,6 +118,15 @@ class Trial:
         self.permitted=wanted
         self.denied+=len(ids)*int(not allowed)
 
+    def witness(self,ids,request,stage):
+        """Join a verified synthetic receipt to the exact pending ID."""
+        packet,=ids
+        received=self.observed[packet]
+        src,address,dest=self.expected[packet]
+        require((received['ID'],received['Source'],received['Address'],received['Destination'])
+                == (packet,src,address,dest),'incorrect delivery witness')
+        emit('receipt',stage=stage,request_id=request['id'],label=packet,
+             source=src,address=address,destination=dest)
     def control(self,player,src,stage,a=2,extra=0):
         ids=self.send(player,src,a=a,extra=extra)
         event=wait(lambda:pending(self.base).get(src))

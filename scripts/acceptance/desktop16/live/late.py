@@ -41,6 +41,7 @@ def check():
         for port, packet in [(28108, newcomer), (28109, other)]:
             once(after[port], "allow")
             trial.verify(packet, True, "separate-allow")
+            trial.witness(packet, after[port], "separate-allow")
         trial.control(proc, 28110, "new-request")
         time.sleep(1)
         require(not pending(base) and not inventory() and trial.receive() == {9, 10, 11},

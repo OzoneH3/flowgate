@@ -33,6 +33,7 @@ class Expiry(unittest.TestCase):
             finally:
                 if asked and not arrived:
                     once.assert_called_once_with("id", "allow")
+                    trial.witness.assert_called_once_with({11}, "id", "after-expiry-fresh-allow")
                 else:
                     once.assert_not_called()
 

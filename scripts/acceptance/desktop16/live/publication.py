@@ -47,6 +47,7 @@ def after_expiry(t, actor, expiry, extra):
     if ask and not arrived:
         once(ask, "allow")
         t.verify(ids, True, "after-expiry-fresh-allow")
+        t.witness(ids, ask, "after-expiry-fresh-allow")
     # The log is asynchronous. Wait only for the test flow, never for a
     # particular decision. A process-session credit must remain a failure.
     deadline = time.monotonic() + 3
