@@ -209,6 +209,25 @@ try {
         continue;
       const [port, kind, action, scope] = task.split(' ');
       if (!/^4[5-9]\d{3}$/.test(port) || !text.includes(port)) continue;
+      if (kind === 'split') {
+        if (tick >= 2 || label !== 'Block ' + (8 - tick) + ' once') continue;
+        await delay(800);
+        assert.equal(await input.innerText(), label);
+        await w.locator('#blockChoices').click({ timeout: 2500 });
+        const one = w.locator('#blockOne'), all = w.locator('#blockMatching');
+        assert.equal(await one.innerText(), 'Block once');
+        assert.equal(await all.innerText(), label);
+        await w.screenshot({ path: 'split-' + tick + '.png' });
+        await delay(400);
+        assert.equal(w.url(),url);
+        const choice = tick ? all : one;
+        const chosen = await choice.innerText();
+        await choice.click({ timeout: 2000 });
+        log('split-click', { id, label, chosen, port });
+        clicked.add(id);
+        tick++;
+        continue;
+      }
       if (kind === 'gesture' && !perPort.has(port)) {
         if (label !== 'Block 2 once') continue;
         perPort.set(port, { start: Date.now(), clicks: 0 });

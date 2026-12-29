@@ -113,3 +113,13 @@ both trials. Compare the UI end-start, end-click and end-gone markers to
 the guest end-requested and removed observations with that uncertainty.
 Unlike a connected request/reply flow, the peer never
 sends traffic back on the authorized socket.
+
+On a client with the optional split Block menu, use a fresh UI instance
+and set its target to `45344 split`. In the isolated guest run
+`python3 -Bu challenge.py group 45344`. Require two distinct split-click
+IDs, with Block once from the eight-member offer followed by Block 7 once.
+The guest must report seven then zero remaining group members, the
+unrelated request still pending, eight audited Block decisions, no denied
+receipts and two individually approved controls. Count the two menu opens
+separately from the two decision confirmations. This is a supplemental
+interaction case. It does not replace the primary single-click group test.
