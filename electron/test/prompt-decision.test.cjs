@@ -454,6 +454,8 @@ test('permission names keep normal typography and disambiguate long Unicode suff
   const head = '🧑🏽‍💻e\u0301東京'.repeat(50);
   const left = compactName(head + 'West.exe', fits);
   const right = compactName(head + 'East.exe', fits);
+  const narrow = compactName('Archive' + 'Synchronization'.repeat(10), value => value.length <= 20);
+  assert.equal(narrow, 'ArchiveSy…ronization');
   assert.notEqual(left, right);
   for (const [result, suffix] of [[left, 'West.exe'], [right, 'East.exe']]) {
     assert.ok(fits(result));

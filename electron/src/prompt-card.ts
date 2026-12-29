@@ -68,7 +68,9 @@ export function compactName(name: string, fits: (value: string) => boolean) {
   let low = 0, high = parts.length - 1, best = '…';
   while (low <= high) {
     const count = (low + high) >>> 1;
-    const tail = Math.ceil(count * .4);
+    // On compact cards give the distinguishing suffix up to half the space.
+    // At larger widths keep the established 60/40 head-to-tail balance.
+    const tail = Math.max(Math.ceil(count * .4), Math.min(10, Math.ceil(count / 2)));
     const candidate = parts.slice(0, count - tail).join('') + '…' + parts.slice(parts.length - tail).join('');
     if (fits(candidate)) {
       best = candidate;
@@ -206,6 +208,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   more.setAttribute('aria-expanded', 'false');
   more.setAttribute('aria-controls', 'requestMore');
   meta.append(more, el('span', '', 'matching-count', 'requestMatches'));
+  if (o.popup && !reported) meta.append(el('span', requestProcessLabel(e), '', 'compactProcess'));
   const jump = el('button', 'Rule scope', 'link-button', 'promptReviewJump');
   jump.type = 'button';
   jump.hidden = true;
@@ -240,13 +243,15 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     if (!reported) {
       const fixed = el('fieldset', '', '', 'fixedScope');
       fixed.append(el('legend', 'This request · fixed scope', '', 'fixedScopeTitle'));
+      const remote = el('span', 'Remote address ' + (f.remote.address || 'unknown'), 'once-match remote-match');
+      remote.title = remote.textContent || '';
       fixed.append(
         el('span', requestProcessLabel(e)),
         el('span', direction + ' ' + protocol, 'once-match'),
         el('span', direction + ' TCP and UDP', 'timed-match'),
         el('span', service + ' ' + (port || 'unknown'), 'once-match'),
         el('span', 'Any ' + service.toLowerCase(), 'timed-match'),
-        el('span', 'Remote address ' + (f.remote.address || 'unknown'), 'once-match remote-match'),
+        remote,
         el('span', 'Any remote address', 'timed-match remote-match'),
       );
       scope.append(fixed);
@@ -565,11 +570,13 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     endpoint.hidden = open;
     more.setAttribute('aria-expanded', String(open));
     if (open) details.scrollTop = 0;
+    else if (o.popup) card.scrollTop = 0;
   };
   more.onclick = () => {
     const open = details.hidden === true;
     toggle(open);
     o.onDetails?.(open);
+    if (o.popup && open) details.scrollIntoView({ block: 'nearest' });
   };
   jump.onclick = () => {
     toggle(true);
@@ -577,6 +584,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     scopeSection.box.open = true;
     const target = details.querySelector<HTMLElement>('#rememberPanel:not([hidden])') || preview;
     details.scrollTop = target.getBoundingClientRect().top - details.getBoundingClientRect().top + details.scrollTop;
+    if (o.popup) details.scrollIntoView({ block: 'nearest' });
     details.focus({ preventScroll: true });
   };
   if (o.detailsOpen) toggle(true);
