@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>FlowGate · Desktop lab</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#132732;background:#f2f5f7;font:14px/1.5 system-ui,sans-serif}
+main{width:min(1360px,96%);margin:0 auto 3rem}header{background:#102b38;color:white;padding:2rem max(2%,(100% - 1360px)/2)}
+header p{max-width:76ch;color:#c6d3db;margin-bottom:0}small{font-variant-numeric:tabular-nums}h1{font-size:clamp(1.7rem,3vw,2.4rem);margin:.1rem 0}h2{font-size:1.04rem;letter-spacing:.01em;margin:.1rem 0 .55rem}h3{font-size:.94rem;margin:0}
+nav,.grid,.kpis{display:flex;flex-wrap:wrap;gap:.8rem}nav{align-items:center;margin:1.2rem 0}nav label{font-weight:600}
+select{font:inherit;margin-left:.5rem;border:1px solid #9faeba;border-radius:.35rem;background:white;color:#162e3e;padding:.44rem;max-width:65vw}
+a{color:#185883}#version{font-size:12px;overflow-wrap:anywhere}
+.kpis div,.grid article,section{background:white;border:1px solid #d5dfe6;border-radius:.55rem;padding:.9rem 1.1rem}
+.kpis div{flex:1 1 11rem;color:#436074;font-weight:600}.kpis b{display:block;color:#102b38;font-size:1.6rem;letter-spacing:-.03em}
+.grid article{flex:1 1 29rem;min-width:0}.grid{margin:1rem 0}
+.legend{font-size:12px;display:flex;gap:.7rem;align-items:center;min-height:1.8rem;flex-wrap:wrap}
+svg{display:block;width:100%;height:auto;overflow:visible}svg text{fill:#4c6575;font:12px system-ui}
+section{margin:.85rem 0}section p,small,.fine{color:#516677;font-size:13px}.fine{margin:.6rem 0}
+section p{max-width:100ch}table{width:100%;border-collapse:collapse;white-space:nowrap;font-size:13px}
+th,td{text-align:right;border-bottom:1px solid #e8edf0;padding:.48rem .6rem;font-variant-numeric:tabular-nums}
+th{background:#edf3f7;position:sticky;top:0}tr:last-child td{border-bottom:none}th:first-child,td:first-child{text-align:left}
+tr:hover td{background:#ebf9fc}.scroll{max-height:21rem;overflow:auto}#checks td:last-child{white-space:normal;text-align:left}
+strong{color:#7b4316}p{margin:.4rem 0}summary{cursor:pointer}footer{margin-top:1.2rem}code{overflow-wrap:anywhere}
+</style>
+<header><div style="font-size:.78rem;letter-spacing:.16em;color:#93e4d7">FLOWGATE  /  PHASE 16</div>
+<h1>Desktop workload lab</h1>
+<p>Guest daemon, isolated Electron and independent receiver measurements. Select a run and a workload to inspect time series. Full-run counters include unassigned transition intervals.</p></header>
+<main>
+<nav><label>Run<select id="run"></select></label><label>Window<select id="window"></select></label><label>Charts<select id="mode">
+<option>Overview</option><option>Memory</option><option>Workload</option><option>Visibility</option></select></label></nav>
+<div id="version"></div><p class="fine" id="notice"></p>
+<div class="kpis" id="kpis"></div>
+<div class="grid" id="charts"></div>
+<section><h2>Workload windows</h2><p>Time-weighted means from complete intervals. CPU uses one logical CPU as 100%. Service includes daemon. Counts exclude spans crossing a workload edge.</p><div id="phases" class="scroll"></div></section>
+<section><h2>Receiver reconciliation</h2><p>UDP shows unique peer receipts and unique echoes. HTTP shows server requests and completed bodies. Percentiles use successful measurements per chunk. TCP connect measures successful dials only. No pooled percentiles were reconstructed.</p><div id="delivery" class="scroll"></div></section>
+<section><h2>Same-state idle comparison</h2><p>Medians of equal-length sample tails in first and last idle blocks, up to 24 samples per state. Trends need repeated comparable observations.</p><div id="cooldown" class="scroll"></div></section>
+<section><h2>Observation checks</h2><p>Review all flagged degradation, incomplete data and clock or generation boundaries before comparison. A missing measurement is shown as a dash.</p><div id="checks" class="scroll"></div></section>
+<section><h2>Reading the evidence</h2><p>Guest and Electron clocks are aligned approximately using the supplied offset. UI time measures a renderer evaluation round trip. Renderer CPU includes all measured Tab processes. Hidden means the main window was observed hidden and does not establish a tray icon. The sampled queue depth can miss short bursts.</p>
+<p>Memory figures show RSS and the most recently reported Go live heap. Allocation is decimal MB/s. Rejection reasons can overlap. Queue counters alone cannot identify a socket, application or end-user symptom. The private peer measurements cover synthetic services only.</p>
+<footer id="links"></footer></section></main>
+<script>
+"use strict";
+const data=/*DATA*/;
+const el=id=>document.getElementById(id);
+const fmt=x=>x==null?"—":typeof x==="number"?x.toLocaleString("en",{maximumFractionDigits:3}):String(x);
+const node=(tag,txt)=>{const a=document.createElement(tag);if(txt!=null)a.textContent=txt;return a};
+const option=(id,v,title)=>el(id).add(new Option(title,v));
+const keyNames=["RUNS","INPUTS","CHECKS","DELIVERY","PHASES","GUEST","ELECTRON","QUEUES","VISIBILITY","COOLDOWN"];
+for(const k of keyNames){const a=node("a",k+".csv");a.href=k+".csv";el("links").append(a,"  ")}
+const keys=new Set(data.INPUTS?.map(x=>x.run)??data.RUNS.map(x=>x.run));
+for(const k of ["CHECKS","PHASES","DELIVERY"])for(const r of data[k])keys.add(r.run);
+for(const label of keys)option("run",label,label);
+function table(id,rows,cols){
+ const box=el(id);box.replaceChildren();
+ if(rows.length===0){box.append(node("small",id==="checks"?"No flags recorded.":"No comparable observations."));return}
+ const t=node("table"),h=t.createTHead().insertRow(),body=t.createTBody();
+ for(const title of Object.values(cols))h.append(node("th",title));
+ for(const item of rows){const tr=body.insertRow();for(const key of Object.keys(cols))tr.append(node("td",fmt(item[key])))}
+ box.append(t);
+}
+const svgNS="http://www.w3.org/2000/svg";
+function svg(tag,attrs={},text){
+ const s=document.createElementNS(svgNS,tag);
+ for(const [k,v] of Object.entries(attrs))s.setAttribute(k,v);
+ if(text!=null)s.textContent=text;return s;
+}
+const colors=["#096aa6","#ce541c","#117668"];
+const sets={
+ Overview:[
+ ["CPU · % of one logical CPU","GUEST",{daemon_pct:"Daemon",service_pct:"Service"}],
+ ["Electron CPU · %","ELECTRON",{main_pct:"Main",renderer_pct:"Renderer"}],
+ ["Scheduling contention · %","GUEST",{steal_pct:"vCPU steal"}],
+ ["Attribution refusals · attempts/s","GUEST",{rejections_s:"Both queues"}]],
+ Memory:[
+ ["Daemon memory · MiB","GUEST",{rss_mib:"RSS",live_mib:"Live heap"}],
+ ["Electron memory · MiB","ELECTRON",{main_mib:"Main",renderer_mib:"Renderer RSS sum"}],
+ ["Allocation · MB/s","GUEST",{alloc_mb_s:"Daemon"}],
+ ["Garbage collection · cycles/s","GUEST",{gc_s:"Daemon"}]],
+ Workload:[
+ ["Descriptor tables · per second","GUEST",{iterator_tables_s:"Iterator",fallback_tables_s:"Fallback"}],
+ ["Runtime counts","GUEST",{fd:"Descriptors",goroutines:"Goroutines"}],
+ ["Permission inventory","GUEST",{permissions:"Processes",pending:"Pending"}],
+ ["Sampled queue depth · packets","GUEST",{occupancy:"Both queues"}]],
+ Visibility:[
+ ["Renderer evaluation · ms","ELECTRON",{ui_ms:"Round trip"}],
+ ["Renderer rows","ELECTRON",{rows:"DOM rows",retained:"Retained"}],
+ ["JavaScript heap · MiB","ELECTRON",{heap_mib:"Renderer"}],
+ ["API sampling · ms","GUEST",{cost_ms:"Collection cost"}]]
+};
+function draw(title,rows,fields,left,right){
+ const card=node("article"),legend=node("div");legend.className="legend";
+ card.append(node("h3",title),legend);el("charts").append(card);
+ const keys=Object.keys(fields);
+ for(let i=0;i<keys.length;i++){const span=node("span","● "+fields[keys[i]]);span.style.color=colors[i];legend.append(span)}
+ const values=rows.flatMap(r=>keys.map(k=>r[k])).filter(Number.isFinite);
+ if(!values.length){card.append(node("small","No usable samples."));return}
+ const peak=Math.max(0.01,...values),sx=t=>56+485*(t-left)/Math.max(.001,right-left),sy=v=>152-135*v/peak;
+ const plot=svg("svg",{viewBox:"0 0 568 181",role:"img","aria-label":title});
+ for(const v of [0,peak/2,peak]){
+  plot.append(svg("line",{x1:56,x2:541,y1:sy(v),y2:sy(v),stroke:"#dce4ea"}),
+              svg("text",{x:51,y:sy(v)+4,"text-anchor":"end"},fmt(v)));
+ }
+ for(let i=0;i<=4;i++){const t=left+(right-left)*i/4;plot.append(svg("text",{x:sx(t),y:174,"text-anchor":"middle"},Math.round(t)+"s"))}
+ keys.forEach((key,i)=>{
+  let last=null,d="";
+  for(const r of rows){
+   if(!Number.isFinite(r[key])){last=null;continue}
+   d+=(last==null||r.sec-last>7.5?"M":"L")+sx(r.sec).toFixed(2)+" "+sy(r[key]).toFixed(2)+" ";
+   last=r.sec;
+   if(rows.length<50)plot.append(svg("circle",{cx:sx(r.sec),cy:sy(r[key]),r:2.4,fill:colors[i]}));
+  }
+  plot.append(svg("path",{d,stroke:colors[i],"stroke-width":1.7,fill:"none"}));
+ });
+ const output=node("small","Move across the chart to inspect individual samples.");
+ plot.addEventListener("pointermove",e=>{
+  const bounds=plot.getBoundingClientRect(),t=left+((e.clientX-bounds.left)/bounds.width*568-56)/485*(right-left);
+  const point=rows.reduce((a,b)=>Math.abs(a.sec-t)<=Math.abs(b.sec-t)?a:b);
+  output.textContent=fmt(point.sec)+"s · "+point.observed+" · "+keys.map(k=>fields[k]+" "+fmt(point[k])).join(" · ");
+ });
+ card.append(plot,output);
+}
+function display(rebuild){
+ const name=el("run").value,all=k=>data[k].filter(r=>r.run===name);
+ const setup=all("RUNS")[0]??{},phases=all("PHASES");
+ if(rebuild){el("window").replaceChildren();option("window","","Whole run");for(const w of phases)option("window",w.window,w.window+" · "+w.phase+(w.rate?" / "+w.rate+" Hz":""))}
+ const id=Number(el("window").value),part=k=>all(k).filter(r=>!id||id===r.window);
+ const w=id?part("PHASES")[0]:null;
+ const left=w?w.start-setup.start:0,right=w?w.end-setup.start:setup.elapsed_s;
+ el("version").textContent="Source "+fmt(setup.source)+" · daemon SHA-256 "+fmt(setup.daemon);
+ el("notice").textContent="Clock correction "+fmt(setup.host_minus_guest_s)+" s · Unassigned refusals "+fmt(setup.unassigned_refusals)+" · Invalid API pairs "+fmt(setup.invalid_pairs);
+ const items=[["Guest seconds",w?w.recorded_guest_s:setup.valid_guest_s],["Refusals",w?w.attribution_capacity_rejections:setup.attribution_capacity_rejections],["Peak steal %",w?w.steal_pct_p100:setup.max_steal_pct],["Run flags",all("CHECKS").length]];
+ el("kpis").replaceChildren();for(const [title,value] of items){const d=node("div",title);d.append(node("b",fmt(value)));el("kpis").append(d)}
+ el("charts").replaceChildren();
+ for(const [title,key,fields] of sets[el("mode").value])draw(title,part(key),fields,left,right);
+ table("phases",part("PHASES"),{window:"#",phase:"Phase",rate:"Hz setting",duration_s:"Exposure s",recorded_guest_s:"API s",recorded_ui_s:"UI s",observed:"Observed",daemon_pct:"Daemon %",service_pct:"Service %",main_pct:"Main %",renderer_pct:"Renderer %",ui_ms_p99:"UI p99 ms",alloc_mb_s:"MB/s",gc_s:"GC/s",iterator_tables_s:"Tables/s",attribution_capacity_rejections:"Refusals"});
+ table("delivery",part("DELIVERY"),{window:"#",role:"Role",sent:"Offered",errors:"Errors",received:"Peer",replies:"Completed",missing_completions:"Missing",receive_p50_ms:"Rx p50 ms",receive_p95_ms:"Rx p95",receive_p99_ms:"Rx p99",rtt_p50_ms:"RTT p50 ms",rtt_p95_ms:"RTT p95",rtt_p99_ms:"RTT p99",connect_p99_ms:"Connect p99 ms",peer_max_gap_ms:"Peer gap ms",peer_longest_missing:"Miss streak"});
+ table("cooldown",all("COOLDOWN"),{metric:"Metric",observed:"Observed",samples_each:"Samples each",before:"First idle",after:"Last idle",change:"Change"});
+ table("checks",all("CHECKS").map(r=>({...r,sec:r.t==null?null:r.t-setup.start})),{issue:"Check",sec:"Run time s",detail:"Observation"});
+}
+el("run").onchange=()=>display(true);for(const id of ["window","mode"])el(id).onchange=()=>display(false);display(true);
+</script></html>
