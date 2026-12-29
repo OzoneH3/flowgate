@@ -4,14 +4,14 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../../.." && pwd)
-test "$#" -ge 4 || { echo "Usage: $0 PACKAGE_ROOT ELECTRON_NODE_MODULES OUTPUT_PATH legacy|group|session";exit 2; }
+test "$#" -ge 4 || { echo "Usage: $0 PACKAGE_ROOT ELECTRON_NODE_MODULES OUTPUT_PATH legacy|group|session|scope|short";exit 2; }
 package=$(realpath "$1")
 deps=$(realpath "$2")
 root=$(realpath "$repo/.workspace")
 output=$(realpath -m "$3")
 case "$output" in "$root"/*) ;; *) echo "Use a fresh private directory under .workspace";exit 2;; esac
 case "$package" in "$root"/*) ;; *) echo "Use an isolated extracted package in .workspace";exit 2;; esac
-[[ "$4" == legacy || "$4" == group || "$4" == session ]]
+[[ "$4" == legacy || "$4" == group || "$4" == session || "$4" == scope || "$4" == short ]]
 test -d "$deps/playwright-core"
 test -x "$package/gui/runtime/electron"
 test -f "$package/gui/electron/dist/main.cjs"
@@ -56,7 +56,9 @@ dbus-daemon --config-file=/out/dbus.conf --nofork >dbus.log 2>&1 & db=$!
 trap "kill $db" EXIT
 for n in {1..80};do test -S run/dbus && break; sleep .1;done
 test -S run/dbus
-QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="qml.debug=true" kwin_wayland --virtual --width 1440 --height 1000 --socket private >kwin.log 2>&1 & wm=$!
+width=1440 height=1000
+if [[ $1 == short ]];then width=960 height=540;fi
+QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="qml.debug=true" kwin_wayland --virtual --width "$width" --height "$height" --socket private >kwin.log 2>&1 & wm=$!
 trap "kill $wm $db 2>/dev/null || true" EXIT
 for n in {1..100};do test -S run/private && break; sleep .1;done
 test -S run/private

@@ -429,6 +429,7 @@ export class Controller {
       scope: q.scope,
       ids,
       duration: q.duration_seconds,
+      remember: q.remember,
       at: performance.now(),
     };
     this.writes.push(entry);

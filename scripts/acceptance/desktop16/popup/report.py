@@ -92,23 +92,25 @@ def log_rows(file):
     return [json.loads(row) for row in file.read_text().splitlines() if row.strip()]
 
 
-def movie(directory, events):
-    frames = [e for e in events if e["kind"] == "frame" and e["case"] == "queued"]
-    assert frames, "queued capture was not requested or did not complete"
+def movie(directory, events, scope=False):
+    case = 'scope-switch' if scope else 'queued'
+    concat = 'scope.ffconcat' if scope else 'frames.ffconcat'
+    frames = [e for e in events if e["kind"] == "frame" and e["case"] == case]
+    assert frames, case + " capture was not requested or did not complete"
     stream = ["ffconcat version 1.0"]
     for i, frame in enumerate(frames):
         relative = frame["name"]
-        assert re.fullmatch(r"frames-queued/[0-9]+\.png", relative)
+        assert re.fullmatch("frames-" + case + r"/[0-9]+\.png", relative)
         assert (directory / relative).resolve().is_relative_to(directory)
         duration = (frames[i + 1]["ms"] - frame["ms"]) / 1000 if i + 1 < len(frames) else 0.15
         stream.extend([f"file {relative}", f"duration {duration:.6f}"])
-    (directory / "frames.ffconcat").write_text("\n".join(stream) + "\n")
+    (directory / concat).write_text("\n".join(stream) + "\n")
     subprocess.run([
         "ffmpeg", "-nostdin", "-v", "error", "-f", "concat", "-safe", "1",
-        "-protocol_whitelist", "file", "-i", "frames.ffconcat", "-an",
+        "-protocol_whitelist", "file", "-i", concat, "-an",
         "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=20",
         "-c:v", "libx264", "-threads", "1", "-crf", "17", "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart", "-n", "popup.mp4",
+        "-movflags", "+faststart", "-n", "scope.mp4" if scope else "popup.mp4",
     ], cwd=directory, check=True)
 
 
@@ -157,6 +159,51 @@ def replay_retries(events):
         assert not retry[-1]["rules"] and not retry[-1]["unresolved"]
 
 
+def replay_scope(events):
+    """Check that the foreground panel and submitted scope agree with the recorded action."""
+    for name in ("scope-switch", "scope-next-request", "scope-remember-wire", "scope-press-change"):
+        selected = [e for e in events if e["case"] == name]
+        if not any(e["kind"] == "end" and e["result"] == "PASS" for e in selected):
+            continue
+        panels = [e for e in selected if e["kind"] == "match-panel"]
+        writes = [e for e in selected if e["kind"] == "write"]
+        assert panels
+        for e in panels:
+            expected = {"session": "sessionFields", "remember": "rememberPanel"}
+            assert e["panel"] == expected.get(e["duration"], "fixedScope")
+            assert not e["overflow"]
+            assert all(f["disabled"] or (f["inViewport"] and f["hit"] and f["tabIndex"] >= 0)
+                       for f in e["fields"])
+        if name == "scope-switch":
+            assert not writes
+            geometry, = [e["cards"] for e in selected if e["kind"] == "scope-geometry"]
+            assert len(geometry) == 6
+            assert len({tuple(c["bounds"][k] for k in ("x", "y", "width", "height"))
+                        for c in geometry}) == 1
+            assert len({tuple(c["action"][k] for k in ("x", "y", "width", "height"))
+                        for c in geometry}) == 1
+            assert [e["duration"] for e in panels] == ["once", "60", "session", "session", "remember", "once"]
+            assert [[f["value"] for f in e["fields"] if f["key"] in ("sessionAddress", "sessionPort")]
+                    for e in panels[2:4]] == [["current", "current"], ["any", "any"]]
+        elif name == "scope-next-request":
+            assert not writes
+            assert len({e["id"] for e in selected if e["kind"] == "card"}) == 2
+            assert all(f["value"] == "current" for f in panels[-1]["fields"])
+        elif name == "scope-remember-wire":
+            assert len(writes) == 1
+            write = writes[0]
+            assert (write["operation"], write["scope"], write["action"]) == ("decide", "persistent", "block")
+            assert write["remember"] == dict(address=False, port=True, protocol=True, process=False)
+            assert [(e["filter"]["remote_address"], e["filter"]["local_port"]) for e in selected
+                    if e["kind"] == "accepted-fixture-rule"] == [("*", 443)]
+        else:
+            assert len(writes) == 1 and writes[0]["operation"] == "process-session-confirm"
+            assert writes[0]["match"] == {"address": "any", "port": "current"}
+            release = next(e for e in selected if e["kind"] == "release-target")
+            keyboard = next(e for e in selected if e["kind"] == "action" and e["method"] == "keyboard")
+            assert release["id"] == "allow" and release["ms"] < keyboard["ms"] <= writes[0]["at"]
+
+
 def report(directory, render=False):
     revision = json.loads((directory / "source.json").read_text())["source"]
     events = log_rows(directory / "events.jsonl")
@@ -171,6 +218,7 @@ def report(directory, render=False):
     assert (directory / "campaign.log").read_text().rstrip().endswith("done"), "Interrupted run"
     replay_queued(events)
     replay_retries(events)
+    replay_scope(events)
     rows = [dict(revision=revision, **batch(events, c, popup)) for c in cases]
     assert len(rows) == len({row["case"] for row in rows})
     failures = [row["case"] for row in rows if row["result"] != "PASS"]
@@ -179,6 +227,8 @@ def report(directory, render=False):
           sum(e["event"] == "activation" for e in popup))
     if render:
         movie(directory, events)
+        if any(e["case"] == "scope-switch" and e["kind"] == "frame" for e in events):
+            movie(directory, events, True)
     return rows
 
 

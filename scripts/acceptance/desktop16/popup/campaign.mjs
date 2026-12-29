@@ -9,8 +9,10 @@ assert.equal(process.env.XDG_RUNTIME_DIR, '/out/run');
 assert.equal(process.env.FLOWGATE_INSTALLED, '1');
 assert(!fs.existsSync('/run/flowgate-api'));
 const candidate = process.argv[2] !== 'legacy';
-const sessions = process.argv[2] === 'session';
-const select = new Set(process.argv.slice(3));
+const short = process.argv[2] === 'short';
+const scopePanel = short || process.argv[2] === 'scope';
+const sessions = scopePanel || process.argv[2] === 'session';
+const select = new Set(short ? ['scope-short'] : process.argv.slice(3));
 const filtering = select.size > 0;
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const iso = () => new Date().toISOString();
@@ -74,6 +76,7 @@ async function start() {
     chromiumSandbox: true,
     args: [
       '--ozone-platform=wayland',
+      ...(short ? ['--force-device-scale-factor=2'] : []),
       '/gui/electron',
       '--observer',
       observer,
@@ -566,8 +569,9 @@ async function sessionTest(
   }
   const changed = address === 'any' || port === 'any';
   if (changed) {
-    if (!(await p.locator('#sessionAddress').isVisible()))
-      await p.locator('#detailsToggle').click();
+    const inDetails = !(await p.locator('#sessionAddress').isVisible());
+    if (scopePanel) assert(!inDetails, 'scope hidden behind Details');
+    if (inDetails) await p.locator('#detailsToggle').click();
     for (const [field, value] of [
       ['Address', address],
       ['Port', port],
@@ -579,8 +583,8 @@ async function sessionTest(
         await until(valid, 'revised preview pair');
       }
     await sleep(500);
-    await snapshot(p, caseName + '-details');
-    await p.locator('#detailsToggle').click();
+    await snapshot(p, caseName + (inDetails ? '-details' : '-panel'));
+    if (inDetails) await p.locator('#detailsToggle').click();
   }
   await sleep(500);
   const state = await snapshot(p, caseName);
@@ -952,6 +956,10 @@ try {
   await test('expired', expired);
   for (const mode of ['arrival', 'disconnect', 'stale', ...(candidate ? ['partial'] : [])])
     await test(mode, () => splitResponse(mode));
+  if (scopePanel) {
+    const { scopeCases } = await import('./scope.mjs');
+    await scopeCases({ control, ready, test, snapshot, emit, recording, until, action, sleep, short });
+  }
   if (sessions) {
     if (fs.existsSync('session-fixtures'))
       for (const action of ['allow', 'block'])

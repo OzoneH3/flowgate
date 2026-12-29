@@ -105,3 +105,34 @@ A surface screenshot without native confirmation is insufficient.
   queued IDs, writes, card loads and retry ordering against the event stream.
   Treat test output as private and omit generated homes, caches and runtime
   sockets from any evidence bundle.
+
+## Scope controls on the popup
+
+For builds that expose matching directly on the prompt, use the `scope` role.
+This includes the session suite. Four extra checks record the active fieldset,
+field values, keyboard focusability, center hit tests and action geometry.
+Run `scope-switch scope-next-request scope-remember-wire scope-press-change`
+to isolate these four cases. Changing a duration alone must never submit a
+decision. A wider process match must never silently become the default for
+another request or a saved rule. A pointer held while Playwright changes an
+address selection must not confirm that changed review. A subsequent explicit
+keyboard action must submit the reviewed match exactly once. The receiver
+and real policy effects are outside this fixture.
+
+The offline report checks the active fieldset, preview shape and action order
+against the event stream. Include `queued` alongside `scope-switch` for
+`--movie` to write both popup.mp4 and scope.mp4.
+
+Use the `short` role without case names to constrain virtual KWin to
+960×540 with Chromium at 200%. The driver checks the duration selector
+and both action centers at each duration, then follows Tab to the process
+service selector or remembered expiry and checks the footer again. Review
+scroll offsets, clipping and rendered footage separately from reachability.
+
+Run `python3 -B short_report.py "$OUTPUT"` to replay the short role.
+The check correlates ten renderer and native-window samples with the
+latest passive KWin event for the popup, and rejects hidden or off-screen
+samples. A native UNCONFIRMED followed by RESIZED can show settled
+visibility while still failing the full campaign's initial placement gate.
+Always report the three compositor markers separately. A CSS hit test
+alone cannot reveal whether a tooltip obscured another control.
