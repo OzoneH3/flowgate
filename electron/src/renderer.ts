@@ -14,6 +14,9 @@ import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { reviewedBlockGroup, type BlockGroupChoice } from './block-group';
+import { processSessionOffer, type ProcessSessionChoice } from './process-session';
+import { renderSessions } from './session-list';
+import { narrowSession, SessionReview } from './session-review';
 import { ActivityDisplay } from './activity-display';
 import { rowStructure } from './row-structure';
 import { acceptsPublication, restoreActivity, type ActivityFrame } from './publication';
@@ -55,7 +58,6 @@ import {
   leaseHolds,
   leaseLine,
   leasesForRequest,
-  toggleDecisionOption,
   FOR_A_WHILE_TOOLTIP,
   defaultForAWhile,
   DEFAULT_FOR_A_WHILE_SECONDS,
@@ -191,21 +193,18 @@ let reviewSequence = 0,
   reviewChecking = false,
   reviewMessage = '',
   reviewFor = '';
-// A queued answer can carry its reviewed rule fields into the next popup.
-const queuedField = promptID && promptParams.get('rememberField');
-const queuedDuration = REMEMBER_DURATIONS.find(
-  ({ seconds }) => String(seconds) === promptParams.get('rememberDuration'),
-)?.seconds;
-const queuedAddress = queuedDuration !== undefined && (queuedField === 'address' || queuedField === 'endpoint');
-const queuedPort = queuedDuration !== undefined && (queuedField === 'port' || queuedField === 'endpoint');
-// Report explicit scope edits independently of the default rule preview.
-let popupRuleEdited = false;
-let rememberOn = Boolean(promptID),
-  rememberFields: RememberFields = { ...DEFAULT_REMEMBER, address: queuedAddress, port: queuedPort },
-  rememberDuration = queuedDuration ?? 0,
+// Duration and matching are always local to a single reviewed request.
+let durationChoice = 'once';
+let rememberOn = false,
+  rememberFields: RememberFields = { ...DEFAULT_REMEMBER },
+  rememberDuration = 0,
   reviewTimer: ReturnType<typeof setTimeout> | undefined;
-// The Pending requests sidebar still uses mutually exclusive checkboxes.
+let popupRuleEdited = false;
 let forAWhileOn = false;
+const sessionReview = new SessionReview();
+let sessionMatch = narrowSession();
+let groupChangedAt = -Infinity;
+let displayedFor = '';
 let popupTemporaryOnce = true;
 // decision-for-a-while-durations-v1 (FlowGate extension): the selected lease
 // duration; defaults to the user's last choice when the backend allows it.
@@ -225,18 +224,6 @@ const endedLeaseBusy = new Set<string>(),
 }
 function forAWhileMode() {
   return forAWhileSupported(state?.control.capabilities);
-}
-function setOption(option: 'forAWhile' | 'remember', checked: boolean) {
-  const next = toggleDecisionOption({ forAWhile: forAWhileOn, remember: rememberOn }, option, checked);
-  forAWhileOn = next.forAWhile && forAWhileMode();
-  rememberOn = next.remember;
-  const r = $<HTMLInputElement>('rememberToggle'),
-    f = $<HTMLInputElement>('forAWhileToggle');
-  if (r) r.checked = rememberOn;
-  if (f) f.checked = forAWhileOn;
-  cardNote = undefined;
-  syncRememberScope();
-  invalidateReview(0);
 }
 // Short inline text for one request card; technical detail lives in Details.
 let cardNote: { id: string; text: string; detail?: string; reviewToken?: string } | undefined;
@@ -321,7 +308,10 @@ async function prepareRequestRule() {
   }
 }
 function resetRemember() {
-  rememberOn = Boolean(promptID);
+  durationChoice = 'once';
+  sessionReview.reset();
+  sessionMatch = narrowSession();
+  rememberOn = false;
   forAWhileOn = false;
   forAWhileSeconds = defaultForAWhile(savedForAWhile, state ? forAWhileDurations(state.control) : [15]);
   rememberFields = { ...DEFAULT_REMEMBER };
@@ -1045,7 +1035,7 @@ if (promptID) {
     }
   });
 } else {
-  root.innerHTML = `<header class="toolbar"><strong class="brand">FLOWGATE</strong><span id="controlStatus" class="toolbar-status"></span><input id="search" type="search" aria-label="Search Activity" placeholder="Search"></header><nav class="tabs" aria-label="Views"><button id="activityTab" aria-selected="true">Activity</button><button id="requestsTab" aria-selected="false">Pending requests <span id="pendingCount">0</span></button><span id="tabsPaneControls" class="pane-controls"></span></nav><main id="activityView"><section id="trafficGraph"></section><section class="activity-main"><div class="filterbar"><select id="activitySource" aria-label="Activity measurement source"><option value="tcp">TCP</option><option value="udp">UDP</option></select><button id="openConnectionAnalysis" type="button" aria-expanded="false" aria-controls="connectionAnalysis">Analyze connections</button><button id="uploadLimits">Upload limits</button><button id="rateMode" aria-pressed="false" title="Switch between rate and total traffic">Rate</button><select id="columnPreset" aria-label="Column preset"><option value="status">Status</option><option value="details">Details</option></select><select id="filter" aria-label="Socket filter"><option value="all">All sockets</option><option value="active">Active TCP / connected UDP</option><option value="listening">Listening TCP / bound UDP</option></select><span class="filterbar-icons"><button id="expand" class="icon-button" title="Expand all" aria-label="Expand all">⊞</button><button id="collapse" class="icon-button" title="Collapse all" aria-label="Collapse all">⊟</button><button id="refreshNow" class="icon-button" title="Refresh now" aria-label="Refresh now">↻</button></span></div>${connectionAnalysisPanel}<div class="table-scroll"><table id="tree" role="treegrid" tabindex="0" aria-label="Application process socket activity"><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table></div><div id="activitySummary" class="summary"></div></section><aside id="activityDetails" hidden><h2>App details<span id="infoPaneControls" class="pane-controls"></span></h2><h3 id="selectedName">FlowGate Activity</h3><div id="selectedExecutable"></div><div class="info-scroll"><h3 id="infoProperties" class="info-section-title">Overview</h3><dl id="info"></dl><section id="infoRules"></section><section class="info-tools"><h3 class="info-section-title">Tools</h3><button id="infoOpenRules">Rule list</button><button id="infoOpenLog">Decision log</button><button id="infoOpenPending">Pending requests</button></section></div></aside></main><main id="requestsView" hidden><section class="request-list"><h2>Pending requests</h2><div id="pendingRequestActions" class="filterbar"></div><p class="hint">Each row groups similar requests. Review the oldest first. A rule can cover more requests. Dismissal grants nothing. Closing FlowGate leaves an independent controller running.</p><div class="table-scroll"><table id="requests"><thead><tr><th>Application</th><th>Direction</th><th>Protocol</th><th>Remote endpoint</th><th>Requests</th><th>State</th></tr></thead><tbody id="requestRows"></tbody></table></div><section id="temporaryDecisions" class="temporary-decisions" hidden><h3 title="Temporary decisions are kept in memory">Temporary decisions</h3><div id="leaseRows"></div></section><section id="permissionResultsView" class="permission-results" hidden><h3 title="Outcomes of submitted decisions">Results</h3><ol id="permissionResultRows"></ol></section></section><aside class="request-sidebar"><h2>Connection permission</h2><div id="requestDetails"></div></aside></main><footer><span id="footerSummary"></span><button id="resultsAttention" class="link-button results-attention" hidden></button><span id="feedback" role="status" aria-live="polite"></span></footer>`;
+  root.innerHTML = `<header class="toolbar"><strong class="brand">FLOWGATE</strong><span id="controlStatus" class="toolbar-status"></span><input id="search" type="search" aria-label="Search Activity" placeholder="Search"></header><nav class="tabs" aria-label="Views"><button id="activityTab" aria-selected="true">Activity</button><button id="requestsTab" aria-selected="false">Pending requests <span id="pendingCount">0</span></button><span id="tabsPaneControls" class="pane-controls"></span></nav><main id="activityView"><section id="trafficGraph"></section><section class="activity-main"><div class="filterbar"><select id="activitySource" aria-label="Activity measurement source"><option value="tcp">TCP</option><option value="udp">UDP</option></select><button id="openConnectionAnalysis" type="button" aria-expanded="false" aria-controls="connectionAnalysis">Analyze connections</button><button id="uploadLimits">Upload limits</button><button id="rateMode" aria-pressed="false" title="Switch between rate and total traffic">Rate</button><select id="columnPreset" aria-label="Column preset"><option value="status">Status</option><option value="details">Details</option></select><select id="filter" aria-label="Socket filter"><option value="all">All sockets</option><option value="active">Active TCP / connected UDP</option><option value="listening">Listening TCP / bound UDP</option></select><span class="filterbar-icons"><button id="expand" class="icon-button" title="Expand all" aria-label="Expand all">⊞</button><button id="collapse" class="icon-button" title="Collapse all" aria-label="Collapse all">⊟</button><button id="refreshNow" class="icon-button" title="Refresh now" aria-label="Refresh now">↻</button></span></div>${connectionAnalysisPanel}<div class="table-scroll"><table id="tree" role="treegrid" tabindex="0" aria-label="Application process socket activity"><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table></div><div id="activitySummary" class="summary"></div></section><aside id="activityDetails" hidden><h2>App details<span id="infoPaneControls" class="pane-controls"></span></h2><h3 id="selectedName">FlowGate Activity</h3><div id="selectedExecutable"></div><div class="info-scroll"><h3 id="infoProperties" class="info-section-title">Overview</h3><dl id="info"></dl><div id="appSessionRows" class="lease-info" hidden></div><section id="infoRules"></section><section class="info-tools"><h3 class="info-section-title">Tools</h3><button id="infoOpenRules">Rule list</button><button id="infoOpenLog">Decision log</button><button id="infoOpenPending">Pending requests</button></section></div></aside></main><main id="requestsView" hidden><section class="request-list"><h2>Pending requests</h2><div id="pendingRequestActions" class="filterbar"></div><p class="hint">Each row groups similar requests. Review the oldest first. A rule can cover more requests. Dismissal grants nothing. Closing FlowGate leaves an independent controller running.</p><div class="table-scroll"><table id="requests"><thead><tr><th>Application</th><th>Direction</th><th>Protocol</th><th>Remote endpoint</th><th>Requests</th><th>State</th></tr></thead><tbody id="requestRows"></tbody></table></div><section id="temporaryDecisions" class="temporary-decisions" hidden><h3 title="Temporary decisions are kept in memory">Temporary decisions</h3><div id="leaseRows"></div><div id="sessionRows" hidden></div></section><section id="permissionResultsView" class="permission-results" hidden><h3 title="Outcomes of submitted decisions">Results</h3><ol id="permissionResultRows"></ol></section></section><aside class="request-sidebar"><h2>Connection permission</h2><div id="requestDetails"></div></aside></main><footer><span id="footerSummary"></span><button id="resultsAttention" class="link-button results-attention" hidden></button><span id="feedback" role="status" aria-live="polite"></span></footer>`;
   // The GUI's own release identity (verified against its bundle manifest).
   void window.flowgate
     .guiBuild()
@@ -2098,6 +2088,7 @@ function renderInfo() {
   const r = liveRow || (retained ? { ...retained, rows: [], children: [] } : undefined);
   $('activityDetails').hidden = !r || r.kind === 'overview';
   activityPolicy?.update(liveRow, state);
+  renderSessions($('appSessionRows'), state, liveRow ?? null);
   setLiveText($('infoProperties'),
     r?.kind === 'socket'
       ? 'Connection properties'
@@ -2527,7 +2518,7 @@ let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 // Never infer a decision from the visible list, an application name or a count.
 // Standalone cards have a filtered frame prepared by main. Pending has the full list.
 function onceGroup(e: ViewEvent | undefined, now: number) {
-  if (!e || !actionable(e, 'once') ||
+  if (durationChoice !== 'once' || !e || !actionable(e, 'once') ||
       (promptID ? !popupTemporaryOnce : chosenScope !== 'once' || forAWhileOn)) return;
   const offer = promptID ? state.prompt?.blockGroup : reviewedBlockGroup(state.control, e);
   if (!offer || offer.id !== e.id || offer.block_group !== e.block_group ||
@@ -2650,7 +2641,8 @@ function syncCardLock(e: ViewEvent | undefined) {
     const end = validReviews(now)
       ? Math.min(...Object.values(decisionReviews).map(p => Date.parse(p.expires_at)), Date.parse(e.deadline))
       : Date.parse(e.deadline);
-    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil(Math.min(end, displayedGroup && displayedGroup.deadline > now ? displayedGroup.deadline : Infinity) - now)));
+    const due = Math.min(end, displayedGroup?.deadline ?? Infinity, sessionReview.expires());
+    deadlineTimer = setTimeout(updateDecisions, Math.min(2147483647, Math.ceil((due > now ? due : end) - now)));
     return;
   }
   // The popup duration lives outside the dock. Leave navigation, Details,
@@ -2662,7 +2654,7 @@ function syncCardLock(e: ViewEvent | undefined) {
     for (const control of group.querySelectorAll<Control>(id === 'decisionActions' ? 'button' : 'button,input,select'))
       control.disabled = true;
   }
-  for (const id of ['forAWhileDuration', 'wineAllowScope', 'futureApplicationRule', 'openSelectedPrompt']) {
+  for (const id of ['decisionDuration', 'sessionAddress', 'sessionPort', 'sessionRefresh', 'wineAllowScope', 'futureApplicationRule', 'openSelectedPrompt']) {
     const control = $<Control>(id);
     if (control) control.disabled = true;
   }
@@ -2861,6 +2853,7 @@ function renderRequests() {
     e ? [e.id, e.flow, e.attribution, e.deadline, e.scope_previews, e.decision_effects] : null,
     rememberMode(),
     forAWhileMode(),
+    state.control.process_session_capability, e?.process_session,
     forAWhileDurations(state.control),
     requestZoneRevision(),
     state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY),
@@ -2888,6 +2881,17 @@ function renderRequests() {
     const container = $('requestDetails');
     const requestChanged = replaced || container.dataset.eventId !== (e?.id ?? '') ||
       container.dataset.generation !== state.control.generation;
+    if (requestChanged && e) {
+      resetRemember();
+      // Keep application, protocol, destination and service as narrow as this
+      // request permits. Widening requires an explicit edit in Details.
+      const options = rememberOptions(e, eventName(e));
+      for (const field of ['address', 'port', 'protocol'] as const)
+        rememberFields[field] = !!options.find(o => o.field === field)?.available;
+      decisionZone = state.control.capabilities?.includes(REMEMBER_ZONE_CAPABILITY) &&
+        e.flow.network_scope?.state === 'known' && e.flow.network_scope.revision === requestZoneRevision() &&
+        !e.scope_previews['process-remember'] ? e.flow.network_scope.zone || 'any' : 'any';
+    }
     const previousWineScope = requestChanged ? undefined : $<HTMLSelectElement>('wineAllowScope')?.value;
     container.dataset.generation = state.control.generation ?? '';
     container.dataset.eventId = e?.id ?? '';
@@ -2926,6 +2930,7 @@ function renderRequests() {
         canSaveRules: canManageRules(state.control) && state.control.permissions?.can_manage_rules === true,
         rememberMode: rememberMode(),
         forAWhile: forAWhileMode(),
+        session: processSessionOffer(state.control, e),
         rememberOptions: rememberOptions(e, eventName(e)),
         forAWhileDurations: forAWhileDurations(state.control),
         pair: localPairView(e, state.control.events, state.control.capabilities),
@@ -2952,7 +2957,7 @@ function renderRequests() {
     const card = $('requestCard');
     const guard = (event: Event) => {
       const target = event.target as HTMLElement;
-      if (!target.closest('#decisionDock, #decisionActions, #rememberPanel, #forAWhileDuration, #wineAllowScope, #futureApplicationRule') ||
+      if (!target.closest('#decisionDock, #decisionActions, #rememberPanel, #decisionDuration, #sessionFields, #wineAllowScope, #futureApplicationRule') ||
           target.closest('#decisionReconcile')) return;
       if (card.isConnected && selectedInstance === instance && !cardLock(currentEvent())) return;
       event.preventDefault();
@@ -2967,9 +2972,11 @@ function renderRequests() {
         const groupButton = action === 'block' && temporary === !!promptID;
         const snapshot = () => ({
           disabled: control.disabled,
-          review: temporary ? undefined : decisionReviews[action]?.token,
+          review: durationChoice === 'session' ? currentSession()?.[action].token
+            : temporary ? undefined : decisionReviews[action]?.token,
           choice: groupButton ? displayedGroup?.choice : undefined,
-          mode: temporary ? popupTemporaryOnce ? 'once' : 'lease' : chosenScope,
+          mode: JSON.stringify([durationChoice, chosenScope, $<HTMLSelectElement>('wineAllowScope')?.value]),
+          changing: groupButton && performance.now() - groupChangedAt < 500,
         });
         let press: ReturnType<typeof snapshot> | undefined;
         control.onpointercancel = () => { press = undefined; };
@@ -2982,15 +2989,16 @@ function renderRequests() {
         control.onclick = event => {
           const down = press;
           press = undefined;
-          if (!control.isConnected || control.disabled || (!promptID && event.detail > 1)) return;
+          if (!control.isConnected || control.hidden || control.disabled || (!promptID && event.detail > 1)) return;
           const current = snapshot();
-          if ((down && (down.disabled || down.review !== current.review || down.mode !== current.mode ||
+          if ((!down && event.detail > 0) || current.changing || down?.changing || (down && (down.disabled || down.review !== current.review || down.mode !== current.mode ||
               !sameChoice(down.choice, current.choice))) ||
               (groupButton && !sameChoice(current.choice, onceGroup(currentEvent(), decisionNow())?.choice))) {
             if (currentEvent()?.id === e.id && !cardLock(e)) note(e, 'Review changed · confirm again');
             return;
           }
-          if (current.choice) void submitGroup(e.id, down?.choice ?? current.choice);
+          if (durationChoice === 'session') void submitSession(e.id, action);
+          else if (current.choice) void submitGroup(e.id, down?.choice ?? current.choice);
           else activate();
         };
       };
@@ -3012,42 +3020,47 @@ function renderRequests() {
         wineScope.value = previousWineScope;
       wineScope.onchange = () => updateDecisions();
     }
-    const rememberBox = $<HTMLInputElement>('rememberToggle');
-    if (rememberBox) {
-      rememberBox.checked = rememberOn;
-      rememberBox.onchange = () => setOption('remember', rememberBox.checked);
+    if (popupDuration) {
+      popupDuration.append($('decisionOptions'));
+      popupDuration.hidden = false;
+      popupDuration.onchange = guard;
     }
-    const whileBox = $<HTMLInputElement>('forAWhileToggle');
-    if (whileBox) {
-      whileBox.checked = forAWhileOn;
-      whileBox.onchange = () => setOption('forAWhile', whileBox.checked);
-    }
-    const leaseDuration = $<HTMLSelectElement>('forAWhileDuration');
-    if (leaseDuration) {
-      if (popupDuration) {
-        popupDuration.append($('forAWhileDurationWrap'));
-        popupDuration.hidden = false;
-        leaseDuration.addEventListener('change', guard, true);
+    const duration = $<HTMLSelectElement>('decisionDuration');
+    if (duration) {
+      if (![...duration.options].some(o => o.value === durationChoice)) {
+        const invalid = new Option('Unavailable · choose again', durationChoice);
+        invalid.disabled = true;
+        duration.append(invalid);
       }
-      forAWhileSeconds = defaultForAWhile(savedForAWhile, forAWhileDurations(state.control));
-      leaseDuration.value = promptID && popupTemporaryOnce ? 'once' : String(forAWhileSeconds);
-      leaseDuration.onchange = () => {
-        if (promptID) {
-          popupTemporaryOnce = leaseDuration.value === 'once';
-          if (popupTemporaryOnce) {
-            cardNote = undefined;
-            updateDecisions();
-            return;
-          }
-        }
-        const seconds = Number(leaseDuration.value);
-        if (!forAWhileDurations(state.control).includes(seconds)) return;
-        forAWhileSeconds = savedForAWhile = seconds;
+      duration.value = durationChoice;
+      duration.onchange = () => {
+        if (!card.isConnected || selectedInstance !== instance || cardLock(currentEvent()) ||
+            duration.disabled || duration.selectedOptions[0]?.disabled) return;
+        durationChoice = duration.value;
+        sessionReview.reset();
+        rememberOn = durationChoice === 'remember';
+        forAWhileOn = forAWhileMode() && forAWhileDurations(state.control).includes(Number(durationChoice));
+        popupTemporaryOnce = !forAWhileOn;
+        if (forAWhileOn) forAWhileSeconds = Number(durationChoice);
+        if (rememberMode() || chosenScope === 'once') syncRememberScope();
         cardNote = undefined;
-        void window.flowgate.preferences({ forAWhileSeconds: seconds }).catch(() => {});
-        updateDecisions();
+        popupRuleEdited = rememberOn;
+        if (durationChoice === 'session') void prepareSession();
+        invalidateReview(0);
       };
     }
+    for (const field of ['address', 'port'] as const) {
+      const select = $<HTMLSelectElement>(field === 'address' ? 'sessionAddress' : 'sessionPort');
+      if (!select) continue;
+      select.value = sessionMatch[field];
+      select.onchange = () => {
+        if (durationChoice !== 'session' || !card.isConnected || selectedInstance !== instance) return;
+        sessionMatch = { ...sessionMatch, [field]: select.value === 'any' ? 'any' : 'current' };
+        void prepareSession();
+      };
+    }
+    for (const id of ['sessionRefresh', 'refreshSessionChoice'])
+      if ($(id)) $(id).onclick = () => void prepareSession();
     const panel = $('rememberPanel');
     if (panel) {
       for (const input of panel.querySelectorAll<HTMLInputElement>('input[data-field]')) {
@@ -3176,6 +3189,7 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
   if (a.phase === 'submitting') return 'Submitting…';
   if (a.phase === 'unknown')
     return a.reconcile ? 'Result unknown · no retry sent. Use Check result.' : 'Result unknown · no retry sent.';
+  if (a.phase === 'rejected' && a.message === 'Skipped · refreshing') return a.message;
   if (a.phase === 'rejected') return 'Not decided: ' + shortError(a.message.replace(/^Backend rejected: /, ''));
   const verdict = /\bblocked\b/.test(a.message) || e?.state === 'blocked' ? 'Blocked' : 'Allowed';
   if (a.scope === 'wine-always') return 'Always allow saved for this version and Wine prefix.';
@@ -3189,6 +3203,158 @@ function shortAttempt(a: Attempt, e?: ViewEvent) {
     : a.rule
       ? `${verdict} · rule saved.`
       : `${verdict} once.`;
+}
+function sessionKey() {
+  const e = currentEvent();
+  return JSON.stringify([selectedInstance, sessionMatch, e?.sessionRevision, requestZoneRevision(),
+    e?.attribution.owners, e?.ask_rule, e?.flow.network_scope]);
+}
+function currentSession() {
+  const e = currentEvent();
+  if (durationChoice === 'session' && e && processSessionOffer(state.control, e) && !cardLock(e))
+    return sessionReview.reviewed(sessionKey(), decisionNow());
+}
+async function prepareSession() {
+  const e = currentEvent();
+  if (durationChoice !== 'session' || !e || !processSessionOffer(state.control, e) || cardLock(e)) return;
+  const draft = { id: e.id, generation: state.control.generation, session_match: { ...sessionMatch } };
+  const ready = sessionReview.prepare(sessionKey(), action =>
+    window.flowgate.processSessionPreview({ ...draft, action }));
+  cardNote = undefined;
+  updateDecisions();
+  await ready;
+  updateDecisions();
+}
+async function submitSession(id: string, action: ProcessSessionChoice['action']) {
+  const e = currentEvent();
+  const review = currentSession()?.[action];
+  if (!review || !e || e.id !== id || (promptID && !promptLayoutReady)) return;
+  const generation = state.control.generation;
+  const key = generation + ':' + e.id;
+  const confirmation = { generation, id, action, session_match: { ...sessionMatch }, preview_token: review.token };
+  sessionReview.reset();
+  localSubmitted.add(key);
+  cardNote = undefined;
+  updateDecisions();
+  try {
+    const result = await window.flowgate.processSession(confirmation);
+    recordDecisionResult(cardResults, id, generation, state.control.generation,
+      { text: result.message, detail: result.message, phase: result.phase });
+    if (result.phase !== 'acknowledged' && state.control.generation === generation && currentEvent()?.id === id)
+      cardNote = { id, text: result.message };
+  } catch (error) {
+    if (state.control.generation === generation && currentEvent()?.id === id)
+      cardNote = { id, text: shortError(errorText(error)) };
+  } finally {
+    localSubmitted.delete(key);
+    updateDecisions();
+  }
+}
+// Both surfaces present the same choice. A withdrawn capability leaves an
+// unavailable choice until the user deliberately selects another duration.
+function renderDuration(e: ViewEvent, now: number, count: number | undefined, similar: number,
+                        pacing: boolean, leaseReason: string) {
+  const duration = $<HTMLSelectElement>('decisionDuration');
+  const summary = $('decisionScopeSummary');
+  if (!summary) return;
+  const wine = $<HTMLSelectElement>('wineAllowScope');
+  const reported = !!e.attribution.reported_wine;
+  const session = durationChoice === 'session';
+  const review = currentSession();
+  const locked = pacing || !!cardLock(e);
+  const primary = !promptID || rememberOn || session || reported;
+  const ended = endedRequest(e);
+  const offered = !!processSessionOffer(state.control, e);
+  if (duration) {
+    duration.disabled = locked;
+    for (const option of duration.options) {
+      if (option.value === 'remember')
+        option.disabled = !rememberMode() || !canManageRules(state.control) ||
+          (e.attribution.permission_target?.kind === 'runtime-unverified' && !e.scope_previews['process-remember']);
+      else if (option.value === 'session') option.disabled = !offered;
+      else if (option.value === 'once') option.disabled = ended || !e.scope_previews.once;
+      else option.disabled = !forAWhileMode() || !!leaseReason || !forAWhileDurations(state.control).includes(Number(option.value));
+    }
+  }
+  const unavailable = !!duration && (duration.value !== durationChoice || !!duration.selectedOptions[0]?.disabled);
+  const sessionFields = $('sessionFields');
+  if (sessionFields) {
+    sessionFields.hidden = !session;
+    for (const field of sessionFields.querySelectorAll<HTMLInputElement>('select,button'))
+      field.disabled = locked || !offered || (field.id === 'sessionRefresh' && sessionReview.busy);
+  }
+  for (const id of ['allow', 'block'] as const) {
+    const main = $<HTMLButtonElement>(id);
+    const quick = $<HTMLButtonElement>(id + 'ForAWhile');
+    if (!main) continue;
+    main.hidden = !primary;
+    if (quick) quick.hidden = primary;
+    const button = primary ? main : quick;
+    if (!button || reported) continue;
+    const verb = id === 'allow' ? 'Allow' : 'Block';
+    if (session) {
+      setCardText(button, verb + ' until exit');
+      button.disabled = locked || !review;
+      button.title = review?.[id].permission.description || 'Review this process permission first.';
+    } else if (forAWhileOn) setCardText(button, verb + ' ' + durationLabel(forAWhileSeconds));
+    else if (!rememberOn && chosenScope === 'once')
+      setCardText(button, id === 'block' && count ? `Block ${count} once` : verb + ' once');
+    else if (rememberOn && rememberFields.process && !rememberDuration)
+      setCardText(button, verb + ' · process rule');
+    if (unavailable || (durationChoice === 'remember' && !rememberOn)) button.disabled = true;
+  }
+  let text = '', matches = '';
+  if (reported) {
+    text = wine?.value && wine.value !== 'once' ? 'Allow scope only · Block applies once' : 'Reported identity · this request only';
+  } else if (unavailable) {
+    text = ended ? 'Request ended · choose a supported future permission' : 'Option unavailable · choose another duration';
+  } else if (session) {
+    const p = review?.allow.permission;
+    if (p && review) {
+      const match = review.allow.matching;
+      if (match === review.block.matching) matches = match + (match === 1 ? ' match at review' : ' matches at review');
+      const port = p.direction === 'incoming' ? 'local port' : 'remote port';
+      text = [`PID ${p.pid}`, p.remote_address === '*' ? 'Any address' : 'This address',
+        p.service_port ? port + ' ' + p.service_port : 'any ' + port, 'Pending and future requests'].join(' · ');
+    } else text = sessionReview.busy ? 'Checking process scope…' :
+      sessionReview.message || 'Review changed · open Details to refresh';
+    const effect = 'Saved rules still apply · Open connections may stay active';
+    if ($('decisionWarning') && p)
+      setCardText($('decisionWarning'), [effect, cardNote?.id === e.id && cardNote.text].filter(Boolean).join(' · '));
+    for (const id of ['permissionScope', 'permissionTarget', 'scopePreview']) {
+      const field = $(id);
+      if (field) setCardText(field, p?.description || text);
+    }
+    const details = $('sessionDescription');
+    if (details) setCardText(details, p
+      ? [p.description, 'Review expires in ' + Math.ceil((sessionReview.expires() - decisionNow()) / 1000) + ' s.', 'Local ' + p.local_address + ' · ' + p.network_zone + ' · interface ' + p.interface_index,
+          'Applies to matching requests that would ask. Saved rules take precedence. Existing connections may stay open. Ends on process exit, lost verification, policy or network changes, manual revocation or controller restart.'].join(' ')
+      : text);
+  } else if (forAWhileOn) {
+    text = (ended ? 'Future requests only · ' : '') +
+      'This process · any address and port · TCP and UDP · this direction';
+  } else if (rememberOn) {
+    const preview = validReviews(now) ? decisionReviews.allow : undefined;
+    if (preview) {
+      const f = preview.rule.filter;
+      text = [rememberFields.process ? 'Process rule' : 'Saved rule',
+        f.remote_address === '*' || (!f.remote_address && !f.remote) ? 'Any address' : 'This address',
+        (e.flow.direction === 'incoming' ? f.local_port : f.remote_port || f.remote) ? 'This service' : 'Any port',
+        f.protocol === '*' ? 'TCP and UDP' : f.protocol.toUpperCase(),
+        preview.network_zone === 'any' ? 'Any network' : zoneLabel(preview.network_zone)].join(' · ');
+    } else text = ended ? 'Future connections only · review in Details' : 'Review saved rule in Details';
+  } else if (count) {
+    matches = count + (similar > count ? ' of ' + similar : '') + ' matching requests';
+    text = 'Same process and destination · Allow covers one request';
+  } else if (similar > 1) text = 'One request only · other requests may remain pending';
+  const matching = $('requestMatches');
+  if (matching) setCardText(matching, matches);
+  if (session && !review && !sessionReview.busy && !locked && offered) {
+    const refresh = $('refreshSessionChoice');
+    if (refresh) refresh.hidden = false;
+  } else if ($('refreshSessionChoice')) $('refreshSessionChoice').hidden = true;
+  setCardText(summary, text);
+  summary.title = text;
 }
 async function submitGroup(id: string, choice: BlockGroupChoice) {
   const e = currentEvent();
@@ -3215,6 +3381,7 @@ async function submitGroup(id: string, choice: BlockGroupChoice) {
 async function decideFromCard(id: string, action: 'allow' | 'block', temporaryAction = false, wineScope?: WineAllowScope) {
   syncRememberScope();
   const e = currentEvent();
+  if (durationChoice === 'session') return;
   if (!e || e.id !== id || cardLock(e) || (Boolean(promptID) && !promptLayoutReady))
     return;
   if (!e.attribution.reported_wine && promptID && !temporaryAction && (!rememberMode() || !rememberOn)) return;
@@ -3488,14 +3655,20 @@ function updateDecisions() {
   if (runtimeUnverified && !processRemember) rememberOn = false;
   syncRememberScope();
   updatePromptNavigation(e);
-  displayedGroup = onceGroup(e, now);
+  const nextGroup = onceGroup(e, now);
+  if (displayedFor === selectedInstance && !sameChoice(displayedGroup?.choice, nextGroup?.choice))
+    groupChangedAt = performance.now();
+  displayedFor = selectedInstance;
+  displayedGroup = nextGroup;
   const count = displayedGroup?.choice.ids.length;
   const groupDetail = e && count ? onceGroupDetail(e, count, similar) : '';
   if ($('onceScope') && e) setCardText($('onceScope'), groupDetail || e.scope_previews.once || '');
   if (!promptID) {
     const leases = activeLeases(state.control.processLeases, now);
     renderLeases($('leaseRows'), leases);
-    if ($('temporaryDecisions')) $('temporaryDecisions').hidden = leases.length === 0;
+    const sessions = renderSessions($('sessionRows'), state);
+    if ($('temporaryDecisions')) $('temporaryDecisions').hidden = !leases.length && !sessions;
+    renderSessions($('appSessionRows'), state, visible.find(v => v.row.id === selected)?.row ?? null);
   }
   renderLeases($('leaseInfo'), leasesForRequest(state.control.processLeases, e, now), e?.id);
   if ($('similarRequests'))
@@ -3534,7 +3707,7 @@ function updateDecisions() {
     }
   }
   const liveUDP = ordinaryUDP && !ended && e.state === 'awaiting-decision' && e.remainingMs > 0;
-  const onceCopy = liveUDP && (promptID ? popupTemporaryOnce : !temporary && chosenScope === 'once')
+  const onceCopy = liveUDP && durationChoice === 'once' && chosenScope === 'once'
     ? udpOnce(e) : undefined;
   const ruleCopy = liveUDP && needsDecisionReview() && validReviews(now)
     ? udpRemember(e, decisionReviews, now) : undefined;
@@ -3567,7 +3740,7 @@ function updateDecisions() {
     const b = $<HTMLButtonElement>(id);
     if (!b) continue;
     const ruleHint = id === 'allow' ? 'Save an Allow rule for this scope.' : 'Save a Block rule for this scope.';
-    if (promptID && !remembering) {
+    if (promptID && !remembering && durationChoice !== 'session') {
       b.disabled = true;
       b.title = '';
       continue;
@@ -3646,19 +3819,10 @@ function updateDecisions() {
     e.remainingMs <= 0;
   const scope = $<HTMLSelectElement>('scope');
   if (scope) scope.disabled = locked;
-  const toggle = $<HTMLInputElement>('rememberToggle');
   if (processRemember) {
     rememberFields = { ...rememberFields, process: true };
     const processBox = document.querySelector<HTMLInputElement>('#rememberPanel input[data-field=process]');
     if (processBox) processBox.checked = true;
-  }
-  if (toggle) {
-    toggle.disabled = (runtimeUnverified && !processRemember) || (ruleMode ? ruleDone || rulePinned || pacing : locked);
-    toggle.parentElement!.title = runtimeUnverified
-      ? e!.attribution.permission_target!.remember
-      : "Save a rule for the selected scope";
-    toggle.parentElement!.classList.toggle('unavailable', runtimeUnverified && !processRemember);
-    toggle.checked = rememberOn;
   }
   const scopeLine = $('permissionScope');
   if (scopeLine)
@@ -3667,17 +3831,6 @@ function updateDecisions() {
         ? `For a while: ${ended ? (endedLeaseReason(e, state.control.capabilities) || forAWhileNote(forAWhileSeconds)) : (liveLeaseUnavailable || forAWhileNote(forAWhileSeconds))}`
         : scopeLine.dataset.once) ||
       scopeLine.textContent;
-  const whileBox = $<HTMLInputElement>('forAWhileToggle');
-  if (whileBox) {
-    // An ended request offers For a while only while its exact process runs.
-    whileBox.disabled = ended
-      ? pacing || !leaseMode || leaseDone || endedLeaseBusy.has(e!.id)
-      : locked || !!liveLeaseUnavailable;
-    whileBox.parentElement!.title = ended
-      ? endedLeaseReason(e, state.control.capabilities) || FOR_A_WHILE_TOOLTIP
-      : liveLeaseUnavailable || FOR_A_WHILE_TOOLTIP;
-    whileBox.parentElement!.classList.toggle('unavailable', ended ? !leaseMode : !!liveLeaseUnavailable);
-  }
   const leaseReason = ended ? endedLeaseReason(e, state.control.capabilities) : liveLeaseUnavailable;
   for (const id of ['allowForAWhile', 'blockForAWhile']) {
     const button = $<HTMLButtonElement>(id);
@@ -3699,31 +3852,18 @@ function updateDecisions() {
     if (!keepPresentation)
       button.title = leaseReason ? '' : `${action} connections from this process for ${durationLabel(forAWhileSeconds)}.`;
   }
-  const onceOption = document.querySelector<HTMLOptionElement>('#forAWhileDuration option[value="once"]');
-  if (onceOption && e)
-    setCardText(onceOption, count ? 'Once · no rule' : ordinaryUDP ? 'Once · UDP' : 'This connection only');
   const showLease = (promptID ? !popupTemporaryOnce : temporary) && (!ended || leaseMode) && !leaseDone;
   if (!keepPresentation && $('forAWhileNote')) {
     $('forAWhileNote').hidden = !showLease || Boolean(promptID && leaseReason);
     $('forAWhileNote').textContent = forAWhileNote(forAWhileSeconds) +
       (liveUDP ? ' Queued packet effect unavailable for this option.' : '');
   }
-  if ($('forAWhileDurationWrap')) {
-    $('forAWhileDurationWrap').hidden = !promptID && !showLease;
-    const duration = $<HTMLSelectElement>('forAWhileDuration');
-    if (promptID) {
-      duration.disabled = pacing || (ended ? !leaseAvailable : locked);
-      duration.value = popupTemporaryOnce ? 'once' : String(forAWhileSeconds);
-      for (const option of duration.options)
-        option.disabled = option.value === 'once' ? ended || !e?.scope_previews.once : !!leaseReason;
-    } else duration.disabled = pacing || endedLeaseBusy.has(e?.id ?? '') || (!ended && locked);
-    if (!keepPresentation)
-      $('forAWhileExpiry').textContent = showLease && (!promptID || !leaseReason) ? expiryPreview(forAWhileSeconds, now) : '';
-  }
+  if (!keepPresentation && $('forAWhileExpiry'))
+    $('forAWhileExpiry').textContent = showLease && !leaseReason ? expiryPreview(forAWhileSeconds, now) : '';
   const panel = $('rememberPanel');
   if (panel) {
     if (!keepPresentation)
-      panel.hidden = (promptID ? runtimeUnverified && !processRemember : !remembering) || (ended && !ruleMode && !cardLock(e));
+      panel.hidden = !remembering || (runtimeUnverified && !processRemember) || (ended && !ruleMode && !cardLock(e));
     if (promptID && !keepPresentation) $('rememberScope').hidden = !remembering;
     for (const input of panel.querySelectorAll<HTMLInputElement>('input[data-field]')) {
       if (promptID && !keepPresentation) input.parentElement!.hidden = !remembering;
@@ -3912,8 +4052,6 @@ function updateDecisions() {
       warnings.push('Unverified identity');
     if (e.attribution.permission_target?.shared_with_note)
       warnings.push(e.attribution.permission_target.kind === 'helper' ? 'Rule shared across this Wine prefix' : 'Shared permission · check rule scope');
-    if (!e.attribution.reported_wine && !ended && promptID && (!rememberMode() || !rememberOn))
-      warnings.push('Saved rules unavailable');
     if (!e.scope_previews.once && !e.attribution.reported_wine && !ended) warnings.push('Once unavailable');
     if (onceCopy) {
       if (effects?.allow_once === 'discard_future_only') warnings.push('Allow once: future sends only · queued packets discarded · retry required');
@@ -3921,8 +4059,7 @@ function updateDecisions() {
       if (!effects?.allow_once || !effects?.block_once) warnings.push('Once: packet effect unavailable');
       if (effects?.once_window_seconds) warnings.push('Once · ' + durationLabel(effects.once_window_seconds));
     }
-    if (showLease) warnings.push(leaseReason || 'This process · ' + durationLabel(forAWhileSeconds) +
-      (liveUDP ? ' · packet effect unavailable' : ''));
+    if (showLease && (leaseReason || liveUDP)) warnings.push(leaseReason || 'Queued UDP packet effect unavailable');
     if (ended && ruleMode) warnings.push('Future connections only');
     if (cardNote?.id === e.id) warnings.push(cardNote.text);
     if (failure) warnings.push(endedSummary(failure));
@@ -3942,13 +4079,11 @@ function updateDecisions() {
   }
   const retryGrant = acknowledgedRetryGrant(e?.attempt);
   if (e?.attribution.reported_wine) {
-    for (const id of ['decisionOptions', 'rememberPanel', 'forAWhileDurationWrap', 'forAWhileNote',
+    for (const id of ['rememberPanel', 'forAWhileNote',
       'allowForAWhile', 'blockForAWhile', 'futureApplicationRule', 'createRule']) {
       const control = $(id);
       if (control) control.hidden = true;
     }
-    const remember = $<HTMLInputElement>('rememberToggle');
-    if (remember) remember.disabled = true;
     const wineScope = $<HTMLSelectElement>('wineAllowScope');
     const retriesAvailable = canReviewWineRetries(e, 'wine-retries');
     if (wineScope) {
@@ -3981,6 +4116,7 @@ function updateDecisions() {
     const preview = $('scopePreview');
     if (preview) preview.textContent = scopeText?.textContent || e.scope_previews.once || '';
   }
+  if (e) renderDuration(e, now, count, similar, pacing, leaseReason);
   const expiry = document.querySelector<HTMLElement>('.expiry');
   if (expiry && (!keepPresentation || promptID)) {
     const limited = !!e && (!e.attribution.visibility_complete || e.attribution.status !== 'directly-associated');
@@ -4060,7 +4196,7 @@ function consume(next: ClientState, source: 'state' | 'clock' = 'state') {
   // card only countdown and queue navigation can change between full frames.
   // Expiry, peers, leases and review renewal still take the full lock path.
   if (promptID && source === 'clock' && promptLayoutReady && popupTemporaryOnce &&
-      !next.prompt?.blockGroup && next.control.events.length === 1 && !next.control.processLeases?.length) {
+      durationChoice !== 'session' && !next.prompt?.blockGroup && next.control.events.length === 1 && !next.control.processLeases?.length) {
     const event = currentEvent();
     if (event && !event.attribution.reported_wine && !cardLock(event) && validReviews(decisionNow())) {
       updatePromptNavigation(event);

@@ -448,17 +448,18 @@ test('compact card: first view is short, everything technical behind one Details
   const technical = details[0].textContent;
   for (const shown of [e.attribution.application.executable, 'PID 4242 · start 987654 · UID 1000', e.reason, e.deadline, 'socket inode'])
     assert.ok(technical.includes(shown), `Details lists ${shown}`);
-  for (const shown of ['Outgoing connection · TCP', 'curl', '10.1.0.2', 'Port 443'])
+  for (const shown of ['Outgoing TCP', 'curl', '10.1.0.2', 'Port 443'])
     assert.ok(visible.includes(shown), `compact view shows ${shown}`);
   // Scope is presented before either decision in the same panel.
   const options = byId('decisionOptions');
-  assert.deepEqual(options.children.map(c => c.children[0]?.id), ['rememberToggle', 'forAWhileToggle']);
+  assert.deepEqual(options.children.map(c => c.id), ['durationLabel', 'decisionScopeSummary']);
   assert.deepEqual(byId('decisionActions').children.map(c => c.id), ['allow', 'block']);
   for (const id of ['permissionTarget', 'rememberPanel', 'rememberPreview', 'udpOnceNote', 'forAWhileNote'])
     assert.ok(inside.has(byId(id)), id);
   assert.ok(!visible.includes('4242'));
   assert.ok(all.indexOf(byId('permissionTarget')) < all.indexOf(byId('allow')));
-  assert.equal(byId('forAWhileToggle').parent.title, lease.FOR_A_WHILE_TOOLTIP);
+  assert.equal(byId('decisionDuration').children[0].value, 'once');
+  assert.ok(byId('decisionDuration').children.some(c => c.value === 'remember'));
   assert.ok(byId('rememberPanel').hidden, 'Remember panel collapsed until checked');
   assert.ok(byId('forAWhileNote').hidden);
   assert.ok(byId('rememberDuration'));
@@ -476,7 +477,7 @@ test('compact card: first view is short, everything technical behind one Details
 test('compact card: For a while absent without the capability', () => {
   const { byId } = card({}, { forAWhile: false });
   assert.equal(byId('forAWhileToggle'), undefined);
-  assert.ok(byId('rememberToggle'));
+  assert.deepEqual(byId('decisionDuration').children.map(o => o.value), ['once', 'remember']);
 });
 
 test('no Save application rule UI remains in the renderer or style', () => {
@@ -508,7 +509,7 @@ test('permission card keeps ended status in Details and the timer in the footer'
 
 test('attribution categories stay in Details and preserve the original evidence and controls', () => {
   const baseline = card();
-  const controls = c => ['allow', 'block', 'rememberToggle', 'forAWhileToggle'].map(id => ({
+  const controls = c => ['allow', 'block', 'decisionDuration', 'decisionScopeSummary'].map(id => ({
     id, disabled: !!c.byId(id).disabled, checked: !!c.byId(id).checked,
   }));
   for (const [code, label] of [[undefined, undefined], ['native_owner_observed', 'Native owner observed'], ['future_category', 'Unrecognized attribution category']]) {

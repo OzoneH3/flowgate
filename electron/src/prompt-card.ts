@@ -1,9 +1,10 @@
 import { accountLabel } from './accounts';
 import { applicationHeading } from './application-heading';
 import { attributionReasonLabel } from './attribution-reason';
+import { zoneLabel } from './network-zones';
 import { connectionPresentation } from './connection-presentation';
 import { REMEMBER_DURATIONS, type RememberOption } from './decision-remember';
-import { FOR_A_WHILE_NOTE, FOR_A_WHILE_TOOLTIP, durationLabel } from './process-lease';
+import { FOR_A_WHILE_NOTE, durationLabel } from './process-lease';
 import { PREVIOUS_REVISION_NOTICE, previousRevisionTitle, wineChoices } from './prompt-decision';
 import type { Application, ViewEvent } from './protocol';
 import { gameIconApplication, provenanceDetails, targetLines } from './provenance';
@@ -16,6 +17,7 @@ export interface CardOptions {
   name: string;
   popup?: boolean;
   rememberMode: boolean;
+  session?: boolean;
   canSaveRules?: boolean;
   forAWhile: boolean;
   rememberOptions: RememberOption[];
@@ -43,14 +45,6 @@ function row(list: HTMLElement, label: string, value: string, id = '') {
 }
 function addClass(node: HTMLElement, name: string) {
   node.className = node.className ? node.className + ' ' + name : name;
-}
-function checkbox(id: string, label: string, className: string, title = '') {
-  const wrap = el('label', '', className),
-    box = el('input', '', '', id);
-  box.type = 'checkbox';
-  wrap.append(box, ' ' + label);
-  if (title) wrap.title = title;
-  return wrap;
 }
 /** One expandable Details section with its own field list. */
 function section(parent: HTMLElement, title: string, key: string, open = false) {
@@ -135,7 +129,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const bar = el('h3', '', 'connection-banner nl-bar', 'connectionHeader');
   const direction = e.flow.direction === 'incoming' ? 'Incoming' : e.flow.direction === 'outgoing' ? 'Outgoing' : 'Unknown';
   bar.append(el('span', '', `nl-direction nl-${e.flow.direction === 'incoming' ? 'in' : 'out'}`),
-    el('span', `${direction} connection · ${protocol || 'Unknown protocol'}`, 'nl-bar-text'));
+    el('span', `${direction} ${protocol || 'Unknown protocol'}${e.flow.network_scope?.state === 'known' && e.flow.network_scope.zone ? ' · ' + zoneLabel(e.flow.network_scope.zone) : ''}`, 'nl-bar-text'));
   const reported = e.attribution.reported_wine?.application;
   const sides = fromTo(e, summary);
   const programCell = () => {
@@ -207,12 +201,18 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   more.type = 'button';
   more.setAttribute('aria-expanded', 'false');
   more.setAttribute('aria-controls', 'requestMore');
-  meta.append(more);
+  meta.append(more, el('span', '', 'matching-count', 'requestMatches'));
   const jump = el('button', 'Rule scope', 'link-button', 'promptReviewJump');
   jump.type = 'button';
   jump.hidden = true;
   jump.setAttribute('aria-controls', 'requestMore');
   meta.append(jump, o.popup ? el('span', '', '', 'promptCountdown') : status);
+  if (o.session) {
+    const refresh = el('button', 'Refresh review', 'link-button', 'refreshSessionChoice');
+    refresh.type = 'button';
+    refresh.hidden = true;
+    meta.append(refresh);
+  }
   const notices = el('div', '', 'request-notices');
   if (o.pair?.pairIds?.length) {
     const waiting = o.pair.sides.filter(side => side.phase === 'pending').length;
@@ -224,10 +224,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   notices.append(el('div', '', '', 'decisionWarning'), el('div', '', '', 'ruleWarning'));
   const card = el('section', '', 'nl-card', 'requestCard');
   const nodes: HTMLElement[] = [card];
-  const offered = e.scope_previews.persistent || e.scope_previews.application || e.scope_previews['process-remember'];
-  const filters = o.popup && o.rememberMode && offered ? el('div', '', 'rule-filters') : undefined;
   card.append(route, meta);
-  if (filters) card.append(filters);
   card.append(notices);
   if (reported) {
     card.classList.add('reported-wine-request');
@@ -239,18 +236,14 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       const labels = {
         'wine-always': 'Always allow',
         'wine-retries': '5 minutes',
-        'wine-process': 'Until this program exits',
+        'wine-process': 'Until this process exits',
         'wine-remember': 'Remember for holder checks only',
       };
+      select.append(new Option('Once', 'once'));
       for (const scope of choices) select.append(new Option(labels[scope], scope));
       label.append(select);
       note.append(label);
     }
-    note.append(
-      el('p', 'Block once saves no rule. New connections may prompt again.'),
-      el('p', e.permission),
-      el('p', e.scope_previews[choices[0]] || '', 'reported-scope', 'wineScopeText'),
-    );
     notices.append(note);
   }
 
@@ -258,6 +251,28 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   details.hidden = true;
   details.setAttribute('aria-label', 'Request details');
   details.tabIndex = 0;
+  if (reported) {
+    const wine = section(details, 'Reported by Wine', 'reported', true);
+    wine.box.append(el('p', e.permission), el('p', '', 'reported-scope', 'wineScopeText'));
+  }
+  if (o.session) {
+    const fields = el('fieldset', '', 'remember-panel', 'sessionFields');
+    fields.hidden = true;
+    fields.append(el('legend', 'Process scope'));
+    for (const part of ['Address', 'Port']) {
+      const current = part === 'Address' ? f.remote.address : port;
+      const label = el('label', part === 'Address' ? 'Remote address ' : 'Service port ');
+      const select = el('select', '', '', 'session' + part);
+      select.append(new Option('Current · ' + current, 'current'),
+        new Option(part === 'Address' ? 'Any remote address' : 'Any service port', 'any'));
+      label.append(select);
+      fields.append(label);
+    }
+    const refresh = el('button', 'Refresh review', 'link-button', 'sessionRefresh');
+    refresh.type = 'button';
+    fields.append(el('p', '', '', 'sessionDescription'), refresh);
+    details.append(fields);
+  }
   const app = section(details, 'Application', 'application', true).list;
   const identity = reported || e.attribution.application;
   row(app, reported ? 'Reported name' : 'Name', identity?.name || 'Unavailable', 'requestFullName');
@@ -393,8 +408,6 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     button.type = 'button';
     actions.append(button);
   }
-  if (!o.popup && o.rememberMode)
-    options.append(checkbox('rememberToggle', 'Remember', 'remember-toggle', "Create rule and don't ask me again"));
   if (o.popup) {
     for (const [id, label, style] of [
       ['allowForAWhile', 'Allow once', 'allow'],
@@ -406,20 +419,24 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       actions.append(button);
     }
   }
-  if (!o.popup && o.forAWhile)
-    options.append(checkbox('forAWhileToggle', 'For a while', 'option-toggle for-a-while-toggle', FOR_A_WHILE_TOOLTIP));
-  if (o.popup || (o.forAWhile && (o.forAWhileDurations?.length ?? 0) > 1)) {
-    const wrap = el('span', '', 'for-a-while-duration', 'forAWhileDurationWrap'),
-      select = el('select', '', '', 'forAWhileDuration');
-    select.setAttribute('aria-label', o.popup ? 'Temporary duration' : 'For a while duration');
-    if (o.popup) select.append(new Option(e.flow.protocol === 'udp' ? 'Once · UDP' : 'This connection only', 'once'));
+  const summaryLine = el('div', '', 'decision-scope-summary', 'decisionScopeSummary');
+  summaryLine.setAttribute('role', 'status');
+  if (!reported) {
+    const label = el('label', 'Apply to ', 'decision-duration', 'durationLabel');
+    const select = el('select', '', '', 'decisionDuration');
+    select.append(new Option('Once', 'once'));
     if (o.forAWhile)
-      for (const d of o.forAWhileDurations!) select.append(new Option(durationLabel(d), String(d)));
-    wrap.append(select);
+      for (const seconds of o.forAWhileDurations || [])
+        select.append(new Option('For a while · ' + durationLabel(seconds), String(seconds)));
+    if (o.session) select.append(new Option('Until this process exits', 'session'));
+    if (o.rememberMode && (e.scope_previews.application || e.scope_previews.persistent ||
+        e.scope_previews['process-remember'] || e.request_rule))
+      select.append(new Option('Remember', 'remember'));
+    label.append(select);
+    options.append(label);
     effects.box.append(el('span', '', 'for-a-while-expiry', 'forAWhileExpiry'));
-    wrap.hidden = true;
-    options.append(wrap);
   }
+  options.append(summaryLine);
   dock.append(controls);
   const onceNote = el('div', '', 'udp-effects', 'udpOnceNote');
   onceNote.hidden = true;
@@ -429,10 +446,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     note.hidden = true;
     effects.box.append(note);
   }
-  let rulePanel: HTMLFieldSetElement | undefined;
   if (o.rememberMode) {
     const panel = el('fieldset', '', 'remember-panel', 'rememberPanel');
-    rulePanel = panel;
     panel.hidden = !o.popup;
     const legend = el('legend');
     if (o.popup) legend.textContent = 'Rule scope';
@@ -442,7 +457,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     const target = el('p', rememberLabel(e.attribution.permission_target), 'remember-scope', 'rememberScope');
     if (e.attribution.permission_target?.shared_with_note) target.title = e.attribution.permission_target.shared_with_note;
     panel.append(target);
-    const fields = filters ? el('div', '', 'rule-fields') : panel;
+    const fields = panel;
     for (const option of o.rememberOptions) {
       const label = el('label', '', 'remember-field'),
         input = el('input');
@@ -469,7 +484,6 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
       } else label.append(input, ' ' + option.label);
       (option.field === 'application' ? panel : fields).append(label);
     }
-    if (filters) panel.append(fields);
     if (!o.popup || e.scope_previews.application) {
       const label = el('label', o.popup ? 'Rule expiry ' : 'Rule expires after ', 'remember-duration'),
         duration = el('select', '', '', 'rememberDuration');
@@ -485,7 +499,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     refresh.hidden = true;
     panel.append(refresh);
     statusSection.box.append(summary);
-    (filters || scopeSection.box).append(panel);
+    scopeSection.box.append(panel);
   }
   const note = el('p', '', 'decision-note', 'decisionNote'),
     review = el('p', '', 'decision-review', 'decisionReview'),
@@ -512,12 +526,6 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
 
   // The disclosure is outside the scrollport, even at the last detail.
   const toggle = (open: boolean) => {
-    // Keep a single set of bound inputs. The expanded editor shows the full
-    // address, process and identity alongside the authoritative preview.
-    if (filters && rulePanel) {
-      if (open) scopeSection.box.insertBefore(rulePanel, preview);
-      else filters.append(rulePanel);
-    }
     details.hidden = !open;
     endpoint.hidden = open;
     more.setAttribute('aria-expanded', String(open));

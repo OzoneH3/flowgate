@@ -1943,3 +1943,12 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
 .enforcement-summary, #limitEnforcementNotice {white-space:pre-line;overflow-wrap:anywhere;line-height:1.35;font-size:inherit;margin-block:4px}
 .enforcement-summary.has-gap, #limitEnforcementNotice {border-inline-start:3px solid #e6a23c;padding-inline-start:6px}
 #limitEnforcementNotice {max-height:4.2em;overflow:auto}
+
+.request-list .temporary-decisions { max-height: 35%; overflow: auto; }
+.lease summary, #sessionFields, #decisionScopeSummary { overflow-wrap: anywhere; }
+#sessionFields { min-width: 0; display: grid; gap: 6px; }
+#sessionFields select { max-width: 100%; }
+#decisionOptions .decision-duration { display: flex; align-items: center; gap: 8px; width: 100%; }
+#decisionDuration { min-width: 0; flex: 1; }
+#decisionScopeSummary, #sessionDescription { color: var(--muted); font-size: 13px; }
+#requestMatches { font-weight: 600; }

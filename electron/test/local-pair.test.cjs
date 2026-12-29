@@ -154,7 +154,7 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
   assert.equal(byId('requestApplication').textContent.replace('◇', ''), 'Timberborn');
   assert.equal(byId('requestOwner').textContent, 'socket owner rundll32.exe');
   assert.equal(byId('requestDestination').textContent, 'Local printing service (cupsd)');
-  assert.equal(byId('connectionHeader').textContent, 'Outgoing connection · TCP');
+  assert.equal(byId('connectionHeader').textContent, 'Outgoing TCP');
   assert.equal(byId('requestExecutable').textContent, '/c/rundll32.exe');
   assert.equal(byId('fieldRemote').textContent, '127.0.0.1:631');
   assert.match(byId('pairWarning').textContent, /includes the incoming side/);
@@ -162,7 +162,7 @@ test('request card: Timberborn -> cupsd first view is short; the pair lives in D
   assert.ok(byId('requestStatusLine'));
   assert.equal(byId('detailsToggle').text, 'Details');
   assert.deepEqual(byId('decisionActions').children.map(c => c.id), ['allow', 'block']);
-  assert.deepEqual(byId('decisionOptions').children.map(c => c.children[0]?.id), ['rememberToggle', 'forAWhileToggle']);
+  assert.deepEqual(byId('decisionOptions').children.map(c => c.id), ['durationLabel', 'decisionScopeSummary']);
   // Nothing about paired hooks, no raw diagnostics in the first view.
   for (const gone of ['Allow both', 'Block both', 'pairAllow', 'pairBlock', 'localPair'])
     assert.ok(!all.some((n) => n.id === gone || n.text === gone), gone);

@@ -573,20 +573,21 @@ function card(e, options = {}) {
   return { root, byId: (id) => all.find((n) => n.id === id) };
 }
 
-test('card: duration selector beside the decision controls, hidden until For a while is checked', () => {
-  const { byId } = card(ev('a'), { forAWhileDurations: DURATIONS });
-  const wrap = byId('forAWhileDurationWrap');
-  assert.ok(wrap && wrap.hidden, 'hidden by default (renderer shows it only with For a while)');
-  assert.equal(wrap.parent.id, 'decisionOptions', 'grouped with the scope controls');
-  assert.deepEqual(byId('forAWhileDuration').children.map((o) => [o.text, o.value]), DURATIONS.map((d) => [lease.durationLabel(d), String(d)]));
+test('card: one selector starts with Once, offers only the supported durations and keeps expiry in Details', () => {
+  const { byId } = card(ev('a'), { forAWhileDurations: DURATIONS, session: true });
+  assert.equal(byId('durationLabel').parent.id, 'decisionOptions');
+  assert.deepEqual(byId('decisionDuration').children.map(o => [o.text, o.value]), [
+    ['Once', 'once'],
+    ...DURATIONS.map(d => ['For a while · ' + lease.durationLabel(d), String(d)]),
+    ['Until this process exits', 'session'],
+  ]);
+  assert.equal(byId('sessionAddress').children[0].value, 'current');
+  assert.equal(byId('sessionPort').children[0].value, 'current');
   assert.ok(byId('forAWhileExpiry'));
-  const options = byId('decisionOptions').children.map(c => c.id || c.children[0]?.id);
-  assert.deepEqual(options, ['rememberToggle', 'forAWhileToggle', 'forAWhileDurationWrap']);
-  // Old backend (only 15 s): no selector.
-  assert.equal(card(ev('a'), { forAWhileDurations: [15] }).byId('forAWhileDuration'), undefined);
+  const legacy = card(ev('a'), { forAWhileDurations: [15] });
+  assert.deepEqual(legacy.byId('decisionDuration').children.map(o => o.value), ['once', '15']);
+  assert.equal(legacy.byId('sessionFields'), undefined);
   const src = fs.readFileSync(path.join(__dirname, '../src/renderer.ts'), 'utf8');
-  assert.match(src, /\$\('forAWhileDurationWrap'\)\.hidden = !promptID && !showLease/);
-  assert.match(src, /preferences\(\{ forAWhileSeconds: seconds \}\)/, 'choice persisted in preferences');
   assert.match(src, /scope: 'for-a-while' as const,\s*\/\/[^\n]*\n\s*\.\.\.\(forAWhileSeconds !== 15/, 'card decision carries the selected duration');
 });
 
@@ -814,12 +815,12 @@ test('End now never claims a missing or mismatched acknowledgement succeeded', a
   const first = sessionPreview(sessionChoice()).permission;
   world.sessions = [first];
   await b.pollControl();
-  for (response of ['drop', { revoked_session_id: 'a'.repeat(32) }]) {
+  for (response of ['drop', { error: 'Removal interrupted', error_code: 'unavailable' }, { revoked_session_id: 'a'.repeat(32) }]) {
     const reply = await b.revokeProcessSession({ id: first.id, generation: 'g' });
     assert.equal(reply.phase, 'unknown');
     await until(() => !b.view().control.reconciling);
   }
-  assert.equal(sent.filter(q => q.operation === 'process-session-revoke').length, 2);
+  assert.equal(sent.filter(q => q.operation === 'process-session-revoke').length, 3);
 });
 test('session inventory distinguishes current empty, unavailable and unsupported; cards receive no session list', async t => {
   const { promptState } = require('../dist/test/prompt-state.cjs');
