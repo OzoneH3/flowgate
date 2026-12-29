@@ -499,3 +499,24 @@ func (g *gate) activateLocked(p plan) (*udp.Permission, string) {
 	}
 	return perm, ""
 }
+
+// TemporaryScopes returns immutable copies under the same lock as activation.
+// With a token, consult the stored proposal, never the confirmation payload.
+// The daemon serializes both permission installations with its policy mutex.
+func (g *gate) TemporaryScopes(token string) []udp.Scope {
+	g.Lock()
+	defer g.Unlock()
+	if token != "" {
+		if p, ok := g.ui.previews[token]; ok {
+			return []udp.Scope{p.preview.Scope}
+		}
+		return nil // an existing receipt is a replay, never a new installation
+	}
+	var scopes []udp.Scope
+	for _, p := range g.ui.permissions {
+		if p != nil {
+			scopes = append(scopes, p.Scope)
+		}
+	}
+	return scopes
+}

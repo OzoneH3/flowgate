@@ -163,3 +163,25 @@ func TestTemporaryUDPPeerWindowAndTerminalReview(t *testing.T) {
 		t.Fatal("expired inspection still available")
 	}
 }
+
+func TestTemporaryUDPScopeSnapshot(t *testing.T) {
+	g := &gate{}
+	stored := udp.Scope{Target: "exact", Peer: "192.0.2.1", Port: 443, Protocol: "udp4"}
+	pending := udp.Scope{Port: 53, Protocol: "udp4"}
+	g.ui.previews = map[string]plan{"token": {preview: udp.Preview{Scope: pending}}}
+	g.ui.permissions[1] = &udp.Permission{Scope: stored}
+	active := g.TemporaryScopes("")
+	preview := g.TemporaryScopes("token")
+	if len(active) != 1 || active[0] != stored || len(preview) != 1 || preview[0] != pending || len(g.TemporaryScopes("missing")) != 0 {
+		t.Fatal(active, preview)
+	}
+	active[0].Port = 8000
+	preview[0].Peer = stored.Peer
+	if g.TemporaryScopes("")[0] != stored || g.TemporaryScopes("token")[0] != pending {
+		t.Fatal("exposed mutable gate state")
+	}
+	delete(g.ui.previews, "token")
+	if len(g.TemporaryScopes("token")) != 0 {
+		t.Fatal("consumed token remained installable")
+	}
+}

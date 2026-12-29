@@ -129,6 +129,7 @@ type Item struct {
 	attachment           uint64
 	ReleaseEpoch         uint64
 	ReleaseUntil         time.Time
+	PermissionEndNS      uint64 // Optional absolute CLOCK_BOOTTIME cutoff on ordinary receiver tickets.
 	key                  binding
 	session, version     uint64
 	Zone                 uint32

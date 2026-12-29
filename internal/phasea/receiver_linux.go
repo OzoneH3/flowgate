@@ -118,6 +118,12 @@ func (g *gate) Permit(p *Item, cookie uint64, owner string, deadline time.Time) 
 	t := ticket{Key: binding{Flow: p.proof.Flow, Wire: p.proof.Wire},
 		Cutoff:  min(n+min(ticketLife, uint64(remain)), p.proof.Start+uint64(61*time.Second)),
 		Session: g.session, Recipient: cookie, Label: p.proof.Label, Arrival: p.proof.Start, OriginalStamp: p.proof.OriginalStamp, Priority: p.Original, Version: reverse}
+	if p.PermissionEndNS != 0 {
+		t.Cutoff = min(t.Cutoff, p.PermissionEndNS)
+		if t.Cutoff <= n {
+			return errors.New("temporary permission expired")
+		}
+	}
 	key := Deliver | p.Ingress
 	if err := g.pending.put(p.receipt(key), t, 1); err != nil {
 		g.removed["receiver_issue_failed"]++
