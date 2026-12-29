@@ -357,3 +357,43 @@ test('Wayland route preparation preserves the first pending request for notifica
   assert.equal(notices.length, 1);
   assert.match(manager.status(false), /^Notifications requested/);
 });
+
+test('temporary inventory and expiry cannot generate notices or suppress fresh actionable traffic', () => {
+  const t = setup();
+  const active = [{ id: 'temporary', action: 'block', identity_scope: 'application',
+    direction: 'incoming', protocol: 'udp', remote_address: '*', service_port: 0 }];
+  const inventory = (s, rows = active) => {
+    s.control.scoped_temporary_capability = 'scoped-temporary-v1';
+    s.control.scopedTemporaryPermissions = rows;
+    return s;
+  };
+  const initial = state(Array.from({ length: 8 }, (_, i) => String(i)));
+  for (const e of initial.control.events) e.request_group = 'app';
+  t.manager.update(inventory(initial, []), false);
+  assert.equal(pending(initial).length, 8);
+  assert.equal(t.notices.length, 1);
+  const closed = inventory(initial);
+  for (const e of closed.control.events) e.state = 'blocked';
+  t.manager.update(closed, false);
+  assert.equal(t.manager.counts().live, 0);
+  assert.equal(pending(closed).length, 0);
+  for (let i = 0; i < 59; i++) {
+    t.advance(5000);
+    t.manager.update(inventory(state([])), false);
+  }
+  assert.equal(t.notices.length, 1);
+  // A new daemon request always goes to review, regardless of what the
+  // displayed application-wide permission might appear to cover.
+  const different = inventory(retry('other'));
+  different.control.events[0].flow.remote = '[2001:db8::8]:44001';
+  t.manager.update(different, false);
+  assert.equal(pending(different).length, 1);
+  assert.equal(t.notices.length, 2);
+  t.advance(5000);
+  t.manager.update(inventory(state([]), []), false);
+  assert.equal(t.notices.length, 2);
+  t.manager.update(inventory(retry('post-expiry'), []), false);
+  assert.equal(t.notices.length, 3);
+  t.notices.at(-1).emit('click');
+  assert.equal(t.clicked.at(-1).id, 'post-expiry');
+});

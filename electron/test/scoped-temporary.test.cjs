@@ -419,3 +419,34 @@ test('separately negotiated Windows lifetime routes once, never sends process ID
     { version: 1, operation: 'process-session-revoke', ...end },
   ]);
 });
+
+test('session inventory changes retire previews even for another app, clock changes alone do not', async t => {
+  const { b, w, control } = await controller(t);
+  const d = choice();
+  const { token } = await b.scopedTemporaryPreview(d);
+  w.scoped_temporary_permissions = [{ ...active(), application: 'other', event_id: id(90) }];
+  await b.pollControl();
+  const revision = control().events[0].temporaryRevision;
+  assert.notEqual(revision, d.temporaryRevision);
+  assert.equal((await b.scopedTemporary({ ...d, preview_token: token })).phase, 'rejected');
+  w.scoped_temporary_permissions[0].remaining_ms -= 1000;
+  w.server_time = iso(now + 1000);
+  await b.pollControl();
+  assert.equal(control().events[0].temporaryRevision, revision);
+  w.scoped_temporary_permissions = [];
+  await b.pollControl();
+  assert.notEqual(control().events[0].temporaryRevision, revision);
+});
+
+test('stale permission inventory is labelled only during reconciliation, including a failed refresh', async t => {
+  let fail = false;
+  const { b, control } = await controller(t, q => fail && q.operation === 'list' ? 'drop' : undefined);
+  for (fail of [false, true]) {
+    b.invalidateTemporary();
+    assert.equal(control().scopedTemporaryRefreshing, true);
+    assert.equal(control().scopedTemporaryPermissions, undefined);
+    await b.pollControl();
+    assert.equal(control().scopedTemporaryRefreshing, undefined);
+    assert.equal(control().connected, !fail);
+  }
+});
