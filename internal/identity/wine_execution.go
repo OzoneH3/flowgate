@@ -199,18 +199,35 @@ func (w *WineTable) executionCensus(p *preparedWineCensus) (result Attribution) 
 		return a
 	}
 	result = w.finishAdmissionCensus(p, again, second, w.imageRevisionProof, func() bool { return w.session.current() && w.sameServer(p.broker) })
-	why = "Wine ownership or process generation changed during observation"
-	if result.Application == nil || result.Table == nil || !second.singleCopyOf(row) || second.Kind != "" || second.Skipped != 0 ||
-		second.Schema != 3 || !x.peersCurrent() || !w.sameServer(&b) || !w.session.current() {
-		return result
-	}
-	final, _, err := queryWineObject(b, s, false)
-	if err != nil || obj != final || !x.factsCurrent() || client.Check() != nil || broker.Check() != nil {
-		return result
-	}
-	x.fingerprint = result.Fingerprint
-	if x.valid(result) {
-		result.execution = x
+	switch {
+	case result.Application == nil || result.Table == nil:
+		why = "Wine application or runtime table could not be verified again"
+	case !second.singleCopyOf(row) || second.Kind != "" || second.Skipped != 0 || second.Schema != 3:
+		why = "Windows socket ownership changed or the second census was incomplete"
+	case !x.peersCurrent():
+		why = "Wine message channel changed or became unavailable"
+	case !w.sameServer(&b) || !w.session.current():
+		why = "Wine server or observer generation changed"
+	default:
+		final, _, err := queryWineObject(b, s, false)
+		switch {
+		case err != nil:
+			why = "Exclusive Windows handle could not be verified again"
+		case obj != final:
+			why = "Windows socket handle or execution changed"
+		case !x.factsCurrent():
+			why = "Wine process credentials or namespace evidence changed"
+		case client.Check() != nil:
+			why = "Wine client process is no longer current"
+		case broker.Check() != nil:
+			why = "Wine broker process is no longer current"
+		default:
+			why = "Final Windows execution proof does not match the socket"
+			x.fingerprint = result.Fingerprint
+			if x.valid(result) {
+				result.execution = x
+			}
+		}
 	}
 	return result
 }

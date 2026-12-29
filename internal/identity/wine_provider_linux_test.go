@@ -4,6 +4,9 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestWineProviderExplicitBuild(t *testing.T) {
@@ -70,5 +73,67 @@ func TestWineProviderBound(t *testing.T) {
 		if _, err := parseWineProviders(value); err == nil {
 			t.Fatal("accepted invalid pins")
 		}
+	}
+}
+
+func TestWineProviderInterruptedWait(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		interrupts int
+		step       time.Duration
+		want       error
+		calls      int
+	}{
+		{"resume", 1, 5 * time.Millisecond, nil, 2},
+		{"expired", 1, 12 * time.Millisecond, unix.ETIMEDOUT, 1},
+		{"ready too late", 0, 12 * time.Millisecond, unix.ETIMEDOUT, 1},
+		{"storm", 4, time.Millisecond, unix.EINTR, 3},
+		{"timeout", 0, 0, unix.ETIMEDOUT, 1},
+		{"other error", 0, 0, unix.EBADF, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(pair[0])
+			defer unix.Close(pair[1])
+			req, _ := objectRequest(Socket{Cookie: "6500000000000000", Inode: 32523}, true)
+			now := time.Unix(1, 0)
+			calls := 0
+			err = requestWineObject(pair[0], req, func() time.Time { return now }, func(p []unix.PollFd, ts *unix.Timespec, sig *unix.Sigset_t) (int, error) {
+				if len(p) != 1 || int(p[0].Fd) != pair[0] || p[0].Revents != 0 || time.Duration(ts.Nano()) != 12*time.Millisecond-time.Duration(calls)*tc.step {
+					t.Fatal(p, ts, calls)
+				}
+				calls++
+				now = now.Add(tc.step)
+				if calls == 1 {
+					var got [32]byte
+					if n, e := unix.Read(pair[1], got[:]); e != nil || n != 32 || got != req {
+						t.Fatal(n, e, got)
+					}
+				}
+				if calls <= tc.interrupts {
+					p[0].Revents = unix.POLLIN
+					return -1, unix.EINTR
+				}
+				switch tc.name {
+				case "timeout":
+					return 0, nil
+				case "other error":
+					return -1, unix.EBADF
+				}
+				if e := unix.Send(pair[1], []byte{1}, unix.MSG_NOSIGNAL); e != nil {
+					t.Fatal(e)
+				}
+				return unix.Ppoll(p, ts, sig)
+			})
+			if err != tc.want || calls != tc.calls {
+				t.Fatal(err, calls)
+			}
+			if _, err = unix.Read(pair[1], req[:]); err != unix.EAGAIN {
+				t.Fatalf("request repeated: %v", err)
+			}
+		})
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -105,12 +106,8 @@ func queryWineObject(b Process, s Socket, watch bool) (wineObject, int, error) {
 	if err != nil || int(peer.Pid) != b.PID || peer.Uid != b.UID {
 		return wineObject{}, -1, errors.New("provider peer changed")
 	}
-	if err = unix.Send(fd, request[:], unix.MSG_NOSIGNAL); err != nil {
+	if err = requestWineObject(fd, request, time.Now, unix.Ppoll); err != nil {
 		return wineObject{}, -1, err
-	}
-	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	if n, err := unix.Poll(poll, 12); err != nil || n != 1 || poll[0].Revents&unix.POLLIN == 0 {
-		return wineObject{}, -1, errors.New("provider unavailable")
 	}
 	var raw [64]byte
 	control := make([]byte, unix.CmsgSpace(unix.SizeofUcred))
@@ -141,4 +138,37 @@ func queryWineObject(b Process, s Socket, watch bool) (wineObject, int, error) {
 		return obj, fd, nil
 	}
 	return obj, -1, nil
+}
+
+// A watch request allocates server state. Send it exactly once. A signal can
+// interrupt the wait, but must never restart either the request or the budget.
+func requestWineObject(fd int, request [32]byte, now func() time.Time, wait func([]unix.PollFd, *unix.Timespec, *unix.Sigset_t) (int, error)) error {
+	if err := unix.Send(fd, request[:], unix.MSG_NOSIGNAL); err != nil {
+		return err
+	}
+	deadline := now().Add(12 * time.Millisecond)
+	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
+	for attempt := 0; attempt < 3; attempt++ {
+		left := deadline.Sub(now())
+		if left <= 0 {
+			return unix.ETIMEDOUT
+		}
+		timeout := unix.NsecToTimespec(int64(left))
+		poll[0].Revents = 0
+		n, err := wait(poll, &timeout, nil)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 || !now().Before(deadline) {
+			return unix.ETIMEDOUT
+		}
+		if n != 1 || poll[0].Revents&unix.POLLIN == 0 {
+			return errors.New("provider unavailable")
+		}
+		return nil
+	}
+	return unix.EINTR
 }
