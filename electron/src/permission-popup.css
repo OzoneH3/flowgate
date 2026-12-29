@@ -456,10 +456,10 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   #popupScope #temporaryFields { font-size: 12px; }
 }
 #promptLeaseDuration #durationCaption { width: auto; height: auto; }
+#app:has(#durationCaption.review-time) #promptCountdown { display: none; }
 #app #decisionDuration:focus-visible { outline-offset: -2px; outline-width: 2px; }
 @media (min-width: 311px) and (max-height: 259px) {
   #promptLeaseDuration #durationCaption { flex: 0 0 76px; font-size: 12px; }
-  #app:has(#durationCaption.review-time) #promptCountdown { display: none; }
   #durationCaption.review-time { color: #ffd77e; font-variant-numeric: tabular-nums; }
 }
 @media (max-width: 440px) {
