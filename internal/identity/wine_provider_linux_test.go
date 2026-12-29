@@ -57,3 +57,18 @@ func TestWineObjectFrame(t *testing.T) {
 		}
 	}
 }
+
+func TestWineProviderBound(t *testing.T) {
+	var pins []string
+	for _, digit := range []string{"1", "2", "3", "4", "5"} {
+		pins = append(pins, "wine:"+strings.Repeat(digit, 64))
+	}
+	if _, err := parseWineProviders(strings.Join(pins[:4], ",")); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{strings.Join(pins, ","), pins[0] + "00", "wine:", pins[0] + ",proton:" + strings.TrimPrefix(pins[0], "wine:")} {
+		if _, err := parseWineProviders(value); err == nil {
+			t.Fatal("accepted invalid pins")
+		}
+	}
+}

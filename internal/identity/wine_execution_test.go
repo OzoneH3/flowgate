@@ -161,3 +161,90 @@ func TestWineExecutionWatch(t *testing.T) {
 		}
 	}
 }
+
+func TestWineExecutionPidfdIndependence(t *testing.T) {
+	for _, end := range []string{"client", "broker", "watch"} {
+		t.Run(end, func(t *testing.T) {
+			first, _ := pinnedTestShell(t)
+			other, _ := pinnedTestShell(t)
+			c, err := Inspect(first.Process.Pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := Inspect(other.Process.Pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin, err := PinSessionProcess("lab", c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pin.Close()
+			broker, err := pinLeader(b, "lab")
+			if err != nil {
+				t.Fatal(err)
+			}
+			pair, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+			if err != nil {
+				broker.Close()
+				t.Fatal(err)
+			}
+			w := executionFixture("/app/one.exe", "/env/one", "udp").execution
+			pin.wine = &wineWatch{proof: w, broker: broker, fd: pair[0]}
+			if !pin.Alive() {
+				t.Fatal("failed before change")
+			}
+			if end == "watch" {
+				unix.Close(pair[1])
+				if !InstanceRunning(c.PID, c.Start) || !InstanceRunning(b.PID, b.Start) {
+					t.Fatal("unexpected process exit")
+				}
+			} else {
+				defer unix.Close(pair[1])
+				child, survivor := first, b
+				if end == "broker" {
+					child, survivor = other, c
+				}
+				if err := child.Process.Kill(); err != nil {
+					t.Fatal(err)
+				}
+				_ = child.Wait()
+				if !InstanceRunning(survivor.PID, survivor.Start) {
+					t.Fatal("unrelated process ended")
+				}
+				if n, err := unix.Poll([]unix.PollFd{{Fd: int32(pair[0]), Events: unix.POLLIN | unix.POLLRDHUP}}, 0); err != nil || n != 0 {
+					t.Fatal("watch was not independent")
+				}
+			}
+			if pin.Alive() {
+				t.Fatal("lost proof remained live")
+			}
+		})
+	}
+}
+
+func TestWineExecutionHolderChanges(t *testing.T) {
+	for _, proto := range []string{"tcp", "udp"} {
+		a := executionFixture("/app/one.exe", "/env/one", proto)
+		x := a.execution
+		seen := holderIdentities{Complete: true, Owners: map[string][]Process{"socket:[33]": a.Owners, "socket:[9]": {x.broker}, "socket:[10]": {x.client}}}
+		if !x.channels(seen) {
+			t.Fatal("first observation")
+		}
+		other := x.client
+		other.PID += 100
+		other.ThreadGroup = other.PID
+		native := other
+		native.Application = Application{Kind: "native", Executable: other.Executable}
+		for _, extra := range []Process{x.client, other, native} {
+			seen.Owners["socket:[33]"] = append(a.Owners, extra)
+			if x.channels(seen) {
+				t.Fatal("extra holder", proto, extra.PID, extra.Application.Kind)
+			}
+		}
+		seen.Owners["socket:[33]"] = []Process{other}
+		if x.channels(seen) {
+			t.Fatal("changed holder")
+		}
+	}
+}
