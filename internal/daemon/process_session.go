@@ -21,6 +21,11 @@ type SessionMatch struct {
 }
 
 type ProcessSession struct {
+	IdentityScope   string                  `json:"identity_scope,omitempty"`
+	DurationSeconds int64                   `json:"duration_seconds,omitempty"`
+	PolicyExpiresAt *time.Time              `json:"policy_expires_at,omitempty"`
+	ExpiresAt       *time.Time              `json:"expires_at,omitempty"`
+	RemainingMS     *int64                  `json:"remaining_ms,omitempty"`
 	WineExecution   *identity.WineExecution `json:"wine_execution,omitempty"`
 	ID              string                  `json:"id"`
 	EventID         string                  `json:"event_id"`
@@ -57,13 +62,14 @@ type SessionPreview struct {
 // One pin has one owner: an unconfirmed review or a live permission.
 // Borrowed pointers in events never extend its lifetime.
 type sessionBinding struct {
-	creator uint32
-	view    ProcessSession
-	pin     *identity.SessionProcess
-	flow    identity.Flow
-	matches []string
-	ask     RuleVersionRef
-	cgroup  string
+	temporary *temporaryLimit
+	creator   uint32
+	view      ProcessSession
+	pin       *identity.SessionProcess
+	flow      identity.Flow
+	matches   []string
+	ask       RuleVersionRef
+	cgroup    string
 }
 type sessionReview struct {
 	preview     SessionPreview

@@ -44,6 +44,7 @@ func (r *Response) offerActivityOmission() bool {
 }
 
 type Request struct {
+	TemporaryMatch        *TemporaryMatch        `json:"temporary_match,omitempty"`
 	SessionMatch          *SessionMatch          `json:"session_match,omitempty"`
 	BlockGroup            string                 `json:"block_group,omitempty"`
 	OmitActivity          bool                   `json:"omit_activity,omitempty"`

@@ -157,7 +157,8 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
-	WineProcessSessions      bool // immutable after startup
+	scopedClock              func() int64 // CLOCK_BOOTTIME by default, immutable after setup
+	WineProcessSessions      bool         // immutable after startup
 	udpSessions              atomic.Pointer[udpSessionScopes]
 	sessionActive            atomic.Bool // scheduling hint only; never authorizes a packet
 	wineRetirements          []WineSessionEnd
