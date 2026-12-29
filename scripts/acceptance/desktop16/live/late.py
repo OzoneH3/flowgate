@@ -42,12 +42,23 @@ def check():
             once(after[port], "allow")
             trial.verify(packet, True, "separate-allow")
             trial.witness(packet, after[port], "separate-allow")
-        trial.control(proc, 28110, "new-request")
+        fresh = trial.send(proc, 28110)
+        last = wait(lambda: pending(base).get(28110))
+        require(not trial.receive() & fresh, "premature later delivery")
+        once(last, "allow")
+        trial.verify(fresh, True, "new-request")
+        trial.witness(fresh, last, "new-request")
         time.sleep(1)
         require(not pending(base) and not inventory() and trial.receive() == {9, 10, 11},
                 "late receipt or pending")
         require(state()["generation"] == first["generation"] and digest(state()) == policy,
                 "generation or saved policy changed")
+        for label in sorted(early | newcomer | other | fresh):
+            source, address, service = trial.expected[label]
+            request = last if source == 28110 else before[source]
+            emit("sender", label=label, source=source, address=address, destination=service,
+                 request_id=request["id"], reviewed=request["id"] in ids,
+                 received=label in trial.observed)
         emit("verified", members=8, blocked_received=0, individually_answered=3, received=3)
 
 
