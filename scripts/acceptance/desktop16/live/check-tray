@@ -1,0 +1,27 @@
+set -eu -o pipefail
+out=$1
+[[ $out =~ ^[a-zA-Z0-9]+$ ]] && test ! -e "$out" || exit 2
+bash "$S/ui" locked "$out" &
+app=$!
+trap 'touch "$out"/stop;wait "$app"' EXIT
+for i in {1..120};do test ! -f "$out/ready" || break; sleep .1;done
+test -e "$out/ready"
+for op in visible minimized tray visible tray visible;do
+ printf '%s' "$op" >"$out"/z
+ mv "$out/z" "$out/mode"
+ sleep 7
+ test ! -e "$out"/fault
+ kill -0 "$app"
+done
+python3 -IB - "$out/events.jsonl" <<'PY'
+import json,sys
+x=[json.loads(line) for line in open(sys.argv[1])]
+states=[]
+for r in x:
+ if r['event']=='sample':
+    m,=[w for w in r['windows'] if w['main']]
+    mode="minimized" if m["min"] else "visible" if m["visible"] else "tray"
+    print(r["state"],mode)
+    if mode==r["state"] and (not states or states[-1]!=mode):states.append(mode)
+assert states[-5:]==["minimized","tray","visible","tray","visible"],states
+PY

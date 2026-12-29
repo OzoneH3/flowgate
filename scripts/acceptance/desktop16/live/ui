@@ -10,14 +10,25 @@ mkdir "$dir"; mkdir "$dir"/{run,tmp,home}
 test -S "$D/bridge/control" && test -S "$D/bridge/observer" || exit 3
 cp "$S"/client.mjs "$dir/"
 cp "$S"/bus.conf "$dir/"
+cp "$S"/tray.py "$S"/../popup/kwin.js "$dir/"
 exec taskset -c 2,10 bwrap --die-with-parent --unshare-net --unshare-pid --unshare-uts --hostname fg16-ui --unshare-ipc --ro-bind /usr /usr --ro-bind /etc /etc --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /sbin --proc /proc --dev /dev --dev-bind /dev/dri/renderD128 /dev/dri/renderD128 --dev-bind /dev/nvidiactl /dev/nvidiactl --dev-bind /dev/nvidia0 /dev/nvidia0 --dev-bind /dev/nvidia-uvm /dev/nvidia-uvm --ro-bind /sys /sys --tmpfs /run --bind "$dir" /work --ro-bind "${PLAYWRIGHT_MODULES:?}" /work/node_modules --ro-bind "$D/bridge" /bridge --ro-bind "$D/$arm/gui" /gui --bind "$dir/tmp" /tmp --chdir /work env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/work/home TMPDIR=/tmp XDG_RUNTIME_DIR=/work/run XDG_CACHE_HOME=/work/home/cache XDG_DATA_HOME=/work/home/data XDG_CONFIG_HOME=/work/home/config XDG_CURRENT_DESKTOP=KDE DBUS_SESSION_BUS_ADDRESS=unix:path=/work/run/dbus FLOWGATE_INSTALLED=1 END_UTC="$(date -u -d '+5 hours' +%FT%TZ)" bash -c '
 set -eu
 dbus-daemon --config-file=/work/bus.conf --nofork >bus.log 2>&1 & db=$!
 sleep .4
-QT_FORCE_STDERR_LOGGING=1 kwin_wayland --virtual --width 1440 --height 1000 --socket private >kwin.log 2>&1 & wm=$!
-trap "kill $wm $db 2>/dev/null || true" EXIT
+python3 -IB tray.py >tray.log 2>&1 & watchpid=$!
+for n in {1..60};do test -e watcher-ready && break; sleep .1;done
+test -e watcher-ready
+QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="qml.debug=true" kwin_wayland --virtual --width 1440 --height 1000 --socket private >kwin.log 2>&1 & wm=$!
+trap "kill $wm $watchpid $db 2>/dev/null || true" EXIT
 for n in {1..50};do test -S run/private && break; sleep .1;done
 test -S run/private
 export WAYLAND_DISPLAY=private QT_QPA_PLATFORM=wayland
+for n in {1..70};do
+  if qdbus6 org.kde.KWin /Scripting 2>/dev/null |grep -q Scripting.loadScript;then break;fi
+  sleep .1
+done
+id=$(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript /work/kwin.js popup-audit)
+[[ "$id" =~ ^[0-9]+$ ]]
+qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run
 DEBUG=pw:browser node client.mjs >events.jsonl
 '

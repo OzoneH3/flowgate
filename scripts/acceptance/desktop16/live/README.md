@@ -78,3 +78,21 @@ After reviewing eight held requests, the client adds a ninth equivalent socket
 and a tenth on another port. The old review must cover exactly eight members.
 Verify that both additions require individual decisions and that a fresh
 eleventh socket also prompts. Keep the receiver live for the final drain.
+
+## Checking the display before sustained collection
+
+Use a fresh private virtual KWin lab as above with Python dbus and PyGObject, qdbus6 and the sibling popup/kwin.js script. Inside the prepared lab run
+`bash "$S/check-tray" tray` with the selected build under `$D/locked`.
+This requires a new output directory name. Run the preflight before each
+sustained series. The headless watcher lives only on the private bus. It
+provides registration for the real Electron status icon. No physical panel
+or user notification behavior is inferred. Closing the window without that
+host can legitimately quit the application.
+
+The minimized flag uses the latest main-window KWin event when available.
+The original Electron flag is kept in electronMin alongside that event.
+A hidden window is distinct from a minimized window. The minimized check
+starts on a mapped window, without also sending an activation request.
+The close path verifies that the tray item registered. Reopening uses
+the window API. The sequence must include two successful hides and returns.
+For a real sustained trial use an empty output directory and a fresh profile.

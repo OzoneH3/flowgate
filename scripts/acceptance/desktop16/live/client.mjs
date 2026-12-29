@@ -28,7 +28,7 @@ const fault = (event, detail = {}) => {
 };
 app.on('close', () => {
   log('exit', { stopping });
-  if (!stopping) process.exitCode = 2;
+  if (!stopping) fault('earlyExit');
 });
 app.on('window', (w) => {
   log('window');
@@ -71,15 +71,20 @@ try {
       ? fs.readFileSync('mode', 'utf8').trim()
       : 'visible';
     if (state !== control && ['tray', 'visible', 'minimized'].includes(state)) {
+      if (state === 'tray') assert(fs.existsSync('registered'), 'tray item missing');
       const info = await app.evaluate(({ BrowserWindow }, target) => {
         const w = BrowserWindow.getAllWindows().find((w) =>
           w.webContents.getURL().endsWith('index.html'),
         );
-        if (target === 'tray') w.close();
-        else {
+        if (target === 'tray') {
+          if (w.isMinimized()) w.restore();
+          w.close();
+        } else if (target === 'minimized') {
+          if (!w.isVisible()) w.showInactive();
+          w.minimize();
+        } else {
           w.show();
-          if (target === 'minimized') w.minimize();
-          else w.restore();
+          w.restore();
         }
         return w.getBounds();
       }, state);
@@ -103,6 +108,16 @@ try {
           focused: w.isFocused(),
         })),
       }));
+      const record = fs.readFileSync('kwin.log', 'utf8').trimEnd().split('\n')
+        .reverse().find(line => line.includes('POPUP_AUDIT {') && line.includes('"title":"FlowGate"'));
+      if (record) {
+        const obs = JSON.parse(record.slice(record.indexOf('{')));
+        for (const w of met.windows.filter(w => w.main)) {
+          w.electronMin = w.min;
+          w.compositor = obs;
+          w.min = w.visible && obs.minimized;
+        }
+      }
       const start = performance.now();
       const counts = await main.evaluate(() => ({
         rows: document.querySelectorAll('tr').length,
