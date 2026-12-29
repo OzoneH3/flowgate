@@ -459,6 +459,7 @@ export function flatten(
   key: string,
   descending: boolean,
   source?: MeasurementSource,
+  previousOrder?: ReadonlyMap<string, number>,
 ): { row: Row; depth: number; branches: boolean[] }[] {
   const result: { row: Row; depth: number; branches: boolean[] }[] = [];
   const value = (r: Row): number | string =>
@@ -492,6 +493,12 @@ export function flatten(
       // Not-running applications with rules stay at the bottom in every sort order.
       if (!!(a.inactive || a.program?.inactive) !== !!(b.inactive || b.program?.inactive)) return (a.inactive || a.program?.inactive) ? 1 : -1;
       if (a.inactive && b.inactive) return a.label.localeCompare(b.label) || a.id.localeCompare(b.id);
+      // During inspection existing siblings keep their places. New arrivals
+      // sort among themselves after them, without moving the reviewed row.
+      if (previousOrder) {
+        const rank = (previousOrder.get(a.id) ?? Infinity) - (previousOrder.get(b.id) ?? Infinity);
+        if (rank) return rank;
+      }
       const av = value(a),
         bv = value(b);
       if (['upload_bps', 'download_bps'].includes(key) && (av === -1 || bv === -1) && av !== bv)

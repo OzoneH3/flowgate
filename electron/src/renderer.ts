@@ -13,6 +13,7 @@ import { setupObservedUsage, showObservedUsage, updateObservedUsage } from './ob
 import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
+import { ActivityDisplay } from './activity-display';
 import { rowStructure } from './row-structure';
 import { acceptsPublication, restoreActivity, type ActivityFrame } from './publication';
 import { firewallPresentation } from './protection-model';
@@ -517,6 +518,11 @@ let sequence = '';
 let eventSignature = '';
 let detailSignature = '';
 let roots: Row[] = [];
+const display = new ActivityDisplay();
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let displayOrder = new Map<string, number>();
+let sortContext = '';
+let scrolledAt = -Infinity;
 let visible: ReturnType<typeof flatten> = [];
 let sort = 'name',
   descending = false;
@@ -866,7 +872,8 @@ function statusStrip(r: Row) {
       });
       renderInfo();
       if (presentation?.panes.info !== 'docked') showFloatingRuleStatus();
-      activityPolicy?.activateForRow(r, state, direction, button);
+      const current = allRows(roots).find(row => row.id === r.id);
+      if (current && button.isConnected) activityPolicy?.activateForRow(current, state, direction, button);
     };
     strip.append(button);
   }
@@ -1077,6 +1084,7 @@ if (promptID) {
         key === 'download_bps' ? rateKeys()[0] : key === 'upload_bps' ? rateKeys()[1] : key;
       descending = sort === actual ? !descending : /bps|loaded/.test(actual);
       sort = actual;
+      displayOrder.clear();
       renderTree();
     };
     th.append(b);
@@ -1223,6 +1231,7 @@ if (promptID) {
     renderTree();
     renderInfo();
   };
+  $('tree').parentElement!.addEventListener('scroll', () => { scrolledAt = performance.now(); });
   $('tree').onkeydown = (e) => {
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) e.preventDefault();
     let index = visible.findIndex((v) => v.row.id === selected);
@@ -1264,6 +1273,9 @@ function buildTree() {
     for (const child of children) child.parent = 'overview';
     roots = [overview(a, children, hostLabel), ...observationGroups, ...inactive];
   }
+  const view = JSON.stringify([state.observation.context, state.observation.generation,
+    $<HTMLInputElement>('search').value, $<HTMLSelectElement>('filter').value]);
+  display.observe(roots, a, view, performance.now());
   const all = allRows(roots);
   let r = all.find((r) => r.id === selected);
   if (a && r && selectedSocket?.id === selected && socketSelection(r, a) !== selectedSocket.identity) {
@@ -1281,7 +1293,7 @@ function buildTree() {
     const ids = new Set(all.map((r) => r.id));
     for (const id of expanded) if (id !== 'unidentified' && id !== 'kernel-lifecycle' && !ids.has(id)) expanded.delete(id);
   }
-  renderTree();
+  renderTree(true);
   renderInfo();
   const counts = activityRowCounts(roots);
   const detailedSummary = a ? `${counts.displayed} displayed / ${a.rows.length} observed sockets · ${counts.lifecycle} closing TCP · ${counts.unresolved} unresolved/shared · ${a.complete ? 'Complete census' : 'Partial visibility'}` : state.observation.message;
@@ -1688,11 +1700,11 @@ function setupPaneControls() {
 }
 const renderedRows = new Map<
   string,
-  { signature: string; presentation: string; policyRevision: number; node: HTMLTableRowElement }
+  { signature: string; binding: string; presentation: string; policyRevision: number; node: HTMLTableRowElement }
 >();
 let treePolicyRevision = 0;
 let treeDirty = false;
-function renderTree() {
+function renderTree(refresh = false) {
   // Keep the model, footer and open reviews current on other tabs. Only the
   // hidden table can wait, and callers expect its rows as soon as the tab opens.
   treeDirty = tab !== 'activity' && !!state?.observation.activity;
@@ -1724,13 +1736,68 @@ function renderTree() {
   const focusedPolicy = focused?.classList.contains('policy-cell')
     ? { id: focused.closest('tr')?.dataset.id, direction: focused.dataset.direction }
     : undefined;
-  visible = flatten(roots, expanded, sort, descending, measurementSource);
   const body = $('rows');
+  const scroller = $('tree').parentElement!;
+  const now = performance.now();
+  const projection = display.project(roots, now);
+  clearTimeout(expiryTimer);
+  if (Number.isFinite(projection.next))
+    expiryTimer = setTimeout(() => renderTree(true), Math.ceil(projection.next - now));
+  const orderKey = JSON.stringify([sort, descending, measurementSource, state.observation.context,
+    state.observation.generation, $<HTMLInputElement>('search').value, $<HTMLSelectElement>('filter').value]);
+  const inspecting = selected !== 'overview' || scroller.matches(':hover, :focus-within') || now - scrolledAt < 1500;
+  const hold = inspecting && orderKey === sortContext &&
+    ['download_bps', 'upload_bps', 'downloaded', 'uploaded', 'count'].includes(sort);
+  const flat = flatten(projection.roots, expanded, sort, descending, measurementSource, hold ? displayOrder : undefined);
+  const live = new Map(allRows(roots).map(row => [row.id, row]));
+  visible = flat.filter(v => !projection.retained.has(v.row.id)).map(v => ({ ...v, row: live.get(v.row.id)! }));
+  const preserve = refresh && inspecting && orderKey === sortContext && scroller.scrollTop > 0;
+  const scroll = preserve ? scroller.scrollTop : 0;
+  const first = body.firstElementChild as HTMLElement | null;
+  const height = preserve && first ? first.getBoundingClientRect().height : 0;
+  const anchor = height ? (body.children[Math.floor(scroll / height)] as HTMLElement | undefined)?.dataset.id : undefined;
+  const oldRank = anchor ? displayOrder.get(anchor) : undefined;
+  sortContext = orderKey;
+  displayOrder = new Map(flat.map(({row}, i) => [row.id, i]));
+  const focusRow = focused?.closest('tr') as HTMLTableRowElement | null;
+  const focusedId = focusRow?.dataset.id;
   const ordered: HTMLTableRowElement[] = [];
   const liveIds = new Set<string>();
-  for (const { row: r, depth, branches } of visible) {
-    liveIds.add(r.id);
-    const rowSignature = rowStructure(r, depth, selected === r.id, expanded.has(r.id), branches);
+  for (const { row, depth, branches } of flat) {
+    if (liveIds.has(row.id)) continue;
+    liveIds.add(row.id);
+    const cached = renderedRows.get(row.id);
+    if (projection.retained.has(row.id)) {
+      const status = state.observation.activity?.complete ? 'No longer listed' : 'Not observed';
+      const signature = JSON.stringify(['retained', depth, row.label, status]);
+      if (cached?.signature === signature) {
+        ordered.push(cached.node);
+        continue;
+      }
+      const node = element('tr');
+      node.dataset.id = row.id;
+      node.dataset.retained = '';
+      node.setAttribute('aria-disabled', 'true');
+      node.setAttribute('aria-level', String(depth + 1));
+      const name = element('td', '', 'name depth-' + depth);
+      name.colSpan = $('headers').childElementCount;
+      name.append(element('span', row.label, 'row-name-text'), element('span', ' · ' + status, 'row-inactive-note'));
+      node.append(name);
+      replaceKeyedRow(cached?.node, node);
+      renderedRows.set(row.id, { signature, binding: '', presentation: '', policyRevision: -1, node });
+      ordered.push(node);
+      continue;
+    }
+    const r = live.get(row.id)!;
+    const binding = rowStructure(r, depth, false, expanded.has(r.id));
+    // Descendant turnover invalidates policy inputs, not the identity of
+    // the parent row. Refresh controls independently of the row shell.
+    const rowSignature = !r.inactive && ['application','process','overview','launch','program'].includes(r.kind)
+      ? JSON.stringify([r.kind, r.parent, depth, r.label, r.presentationLabel, r.identityNote,
+          r.applicationZone, r.pid, r.process, r.runtimeApplication?.application, r.displayApplication,
+          r.program, r.requestEvent?.id, r.requestEvent?.state,
+          expanded.has(r.id), !!row.children.length])
+      : binding;
     const rateValues = rateKeys().map((key) => sum(r.rows, key, measurementSource));
     const totalValues = (['downloaded', 'uploaded'] as Metric[]).map((key) =>
       sum(r.rows, key, measurementSource),
@@ -1742,7 +1809,6 @@ function renderTree() {
       rateValues,
       totalValues,
     ]);
-    const cached = renderedRows.get(r.id);
     if (cached?.signature === rowSignature) {
       // A click can have changed the DOM since this signature was produced.
       const active = String(selected === r.id);
@@ -1768,13 +1834,20 @@ function renderTree() {
         }
         cached.presentation = cellPresentation;
       }
-      if (cached.policyRevision !== treePolicyRevision) {
+      setLiveText(cached.node.cells[4], r.applicationZone ? '—' : String(r.rows.length));
+      const guides = cached.node.querySelector('.tree-guides');
+      if (guides) branches.forEach((continues, i) => {
+        const name = i === branches.length - 1 ? (continues ? 'tree-junction' : 'tree-elbow') : (continues ? 'tree-trunk' : '');
+        if (guides.children[i].className !== name) guides.children[i].className = name;
+      });
+      if (cached.policyRevision !== treePolicyRevision || cached.binding !== binding) {
         const policy = statusStrip(r),
           previous = cached.node.querySelector('.rule-status')!;
         // Keep unchanged controls/focus. Handlers capture only the stable row ID;
         // current row identity is resolved by renderInfo and the main rule service.
         if (previous.innerHTML !== policy.innerHTML) previous.replaceWith(policy);
         cached.policyRevision = treePolicyRevision;
+        cached.binding = binding;
       }
       const status=cached.node.querySelector<HTMLElement>('.connection-status-slot');
       if (status) {
@@ -1792,7 +1865,7 @@ function renderTree() {
     }
     tr.setAttribute('aria-level', String(depth + 1));
     tr.setAttribute('aria-selected', String(selected === r.id));
-    if (r.children.length) tr.setAttribute('aria-expanded', String(expanded.has(r.id)));
+    if (row.children.length) tr.setAttribute('aria-expanded', String(expanded.has(r.id)));
     const selectTreeRow = () => {
       selected = selectKeyedRow(renderedRows, selected, r.id);
       renderInfo();
@@ -1808,7 +1881,7 @@ function renderTree() {
     };
     tr.ondblclick = (event) => {
       if ((event.target as HTMLElement).closest('button,input,select')) return;
-      if (r.children.length) {
+      if (row.children.length) {
         if (expanded.has(r.id)) expanded.delete(r.id);
         else expanded.add(r.id);
         renderTree();
@@ -1831,12 +1904,12 @@ function renderTree() {
     }
     const toggle = element(
       'button',
-      r.children.length ? (expanded.has(r.id) ? '◢' : '▷') : '',
+      row.children.length ? (expanded.has(r.id) ? '◢' : '▷') : '',
       'disclosure',
     );
     toggle.tabIndex = -1;
     toggle.setAttribute('aria-label', (expanded.has(r.id) ? 'Collapse ' : 'Expand ') + r.label);
-    toggle.disabled = !r.children.length;
+    toggle.disabled = !row.children.length;
     toggle.onclick = (e) => {
       e.stopPropagation();
       if (expanded.has(r.id)) {
@@ -1947,7 +2020,7 @@ function renderTree() {
     // shifts every following sibling and turns one selection change into N moves.
     replaceKeyedRow(cached?.node, tr);
     renderedRows.set(r.id, {
-      signature: rowSignature,
+      signature: rowSignature, binding,
       presentation: cellPresentation,
       policyRevision: treePolicyRevision,
       node: tr,
@@ -1962,6 +2035,12 @@ function renderTree() {
   for (let i = 0; i < ordered.length; i++)
     if (body.children[i] !== ordered[i]) body.insertBefore(ordered[i], body.children[i] || null);
   while (body.children.length > ordered.length) body.lastElementChild!.remove();
+  if (anchor && oldRank !== undefined) {
+    const rank = displayOrder.get(anchor);
+    if (rank !== undefined && rank !== oldRank) scroller.scrollTop = scroll + (rank - oldRank) * height;
+  }
+  if (focusedId && focused.isConnected && document.activeElement !== focused)
+    focused.focus({ preventScroll: true });
   if (state?.observation.activity && recoveryScroll !== undefined) {
     $('tree').parentElement!.scrollTop = recoveryScroll;
     recoveryScroll = undefined;
@@ -2002,7 +2081,7 @@ function renderInfo() {
   const retained = !liveRow && retainedSelection?.row;
   const r = liveRow || (retained ? { ...retained, rows: [], children: [] } : undefined);
   $('activityDetails').hidden = !r || r.kind === 'overview';
-  activityPolicy?.update(r, state);
+  activityPolicy?.update(liveRow, state);
   setLiveText($('infoProperties'),
     r?.kind === 'socket'
       ? 'Connection properties'
