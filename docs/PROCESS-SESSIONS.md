@@ -132,7 +132,10 @@ conflicting process permission or wait for a timed permission to end.
   attribution. It applies to verified holders, regardless of which process
   originally created the descriptor. Shared and uncertain evidence cannot
   establish this right. A fresh observation can cover a frozen batch of
-  already queued datagrams on the same flow.
+  already queued datagrams on the same flow. If a short-lived socket
+  closes before the holder check completes, even a permitted datagram
+  can drop. Fresh holder checks also cost CPU and can increase latency
+  on a busy UDP socket.
 * Wine requires direct corroboration of the Windows executable, revision,
   runtime and prefix in addition to the Linux process proof. Reports,
   runtime tables, launcher ancestry, sibling processes and persistent
@@ -142,9 +145,10 @@ conflicting process permission or wait for a timed permission to end.
   permission. A separate launch cannot inherit it.
 * Sessions fill an Ask outcome only. Configured Allow and Block decisions
   keep precedence. The winner, Ask version, conflict list and scope must
-  still match. No session creates an independent socket grant. Matching
-  decisions enter the Decision Log with the permission ID. The initial
-  user decision and later `process_session` decisions have distinct sources.
+  still match. No session creates an independent socket grant. The
+  Decision Log identifies the initial user decision and later
+  `process_session` decisions by permission ID and distinct sources.
+  An ordinary reply does not create its own process permission record.
 * Process exit, loss of required process proof, relevant expiry, revocation,
   daemon restart and policy or network resets end the permission. Even an
   unrelated rule edit can cause a reset. Closing the controller leaves
@@ -155,7 +159,9 @@ conflicting process permission or wait for a timed permission to end.
   Final Allow writes and retries check exit and invalidation. The final
   pidfd poll alone does not detect an exec between attribution and write.
   Revocation does not disconnect established TCP or retract UDP replies
-  already covered by connection tracking. On paths requiring a fresh
+  already covered by connection tracking. An established reply can
+  reach a socket after it acquires a second holder, without another
+  daemon ownership check. On paths requiring a fresh
   ordinary reply decision, an expired or evicted send witness can prevent
   delivery even while the process permission remains active.
 
