@@ -150,6 +150,15 @@ try {
       assert.equal(await box.count(), 1);
       assert.match(await box.innerText(), /player/);
       await main.screenshot({ path: 'end-' + key + '.png' });
+      await main.evaluate(() => {
+        const feedback = document.getElementById('feedback');
+        if (!feedback || feedback.textContent === 'Process permission ended')
+          throw new Error('Need fresh feedback for End now');
+        window.__testEndNow = [];
+        new MutationObserver(() => {
+          window.__testEndNow.push({ at: Date.now(), text: feedback.textContent });
+        }).observe(feedback, { characterData: true, childList: true, subtree: true });
+      });
       log('end-start', { port: key });
       await box
         .getByRole('button', { name: /End now/ })
@@ -158,6 +167,14 @@ try {
       log('end-click', { port: key });
       await box.waitFor({ state: 'detached', timeout: 6500 });
       log('end-gone', { port: key });
+      await main.waitForFunction(
+        () => window.__testEndNow.some(e => e.text === 'Process permission ended'),
+        undefined, { timeout: 3500 },
+      );
+      const ack = await main.evaluate(() =>
+        window.__testEndNow.find(e => e.text === 'Process permission ended'),
+      );
+      log('end-ack', { port: key, ...ack });
       await main.locator('#activityTab').click({ timeout: 3000 });
     }
     for (const w of app
