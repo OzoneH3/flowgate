@@ -144,7 +144,7 @@ test('notices summarize by request group: 51 identical attempts are one notice',
 });
 
 
-test('an uninterrupted burst coalesces despite renewed block sets and attempts, then alerts again after clearance', () => {
+test('a live burst stays coalesced and a later equivalent retry waits at most 30 s from dispatch', () => {
   const t = setup();
   const batch = (ids, token) => {
     const s = state(ids);
@@ -170,9 +170,140 @@ test('an uninterrupted burst coalesces despite renewed block sets and attempts, 
   assert.equal(t.notices.length, 1);
   t.manager.update(state([]), false);
   t.manager.update(batch(['e','f'], 'd'), false);
+  assert.equal(t.notices.length, 1);
+  assert.equal(t.manager.counts().queued, 1);
+  t.advance(25999);
+  t.manager.update(batch(['f','g'], 'e'), false);
+  assert.equal(t.notices.length, 1, 'retries do not reset or bypass the cooldown');
+  t.advance(1);
+  t.manager.update(batch(['g','h'], 'f'), false);
   assert.equal(t.notices.length, 2);
   t.notices[1].emit('click');
-  assert.deepEqual(t.clicked, [{ generation: 'g', id: 'e', group: 'g:app' }]);
+  assert.deepEqual(t.clicked, [{ generation: 'g', id: 'g', group: 'g:app' }]);
+});
+function retry(id, remainingMs = 45000) {
+  const s = state([id]);
+  Object.assign(s.control.events[0], { request_group: 'app', remainingMs });
+  return s;
+}
+test('approaching deadlines release a retry early, and expiry or foreground review cancels it', () => {
+  const t = setup();
+  t.manager.update(retry('first'), false);
+  t.manager.update(state([]), false);
+  t.advance(5000);
+  const s = retry('later', 5000);
+  t.manager.update(s, false);
+  assert.equal(pending(s).length, 1);
+  assert.equal(t.notices.length, 1);
+  t.advance(2000);
+  t.manager.update(retry('later', 3000), false);
+  assert.equal(t.notices.length, 2);
+  t.manager.update(state([]), false);
+  t.advance(4000);
+  t.manager.update(retry('expired'), false);
+  t.manager.update(retry('expired', 0), false);
+  assert.equal(t.manager.counts().queued, 0);
+  t.manager.update(retry('active'), false);
+  t.manager.update(retry('active'), true);
+  t.advance(30000);
+  t.manager.update(retry('active'), false);
+  assert.equal(t.notices.length, 2);
+  assert.equal(t.manager.counts().recent, 0);
+});
+test('the cooldown never covers another destination, local service, policy, group or daemon', () => {
+  for (const change of [
+    (e) => { e.flow.remote = '[2001:db8::2]:443'; },
+    (e) => { e.flow.local = '[2001:db8::1]:8080'; },
+    (e) => { e.flow.protocol = 'tcp'; },
+    (e) => { e.flow.direction = 'outgoing'; },
+    (e) => { e.ask_rule = { id: 'new', version: 1 }; },
+    (e) => { e.request_group = 'other'; },
+    (_, c) => { c.generation = 'next'; },
+  ]) {
+    const t = setup(), s = retry('other');
+    t.manager.update(retry('first'), false);
+    t.manager.update(state([]), false);
+    t.advance(3500);
+    change(s.control.events[0], s.control);
+    t.manager.update(s, false);
+    assert.equal(t.notices.length, 2);
+  }
+});
+test('ephemeral source ports do not re-alert, unrelated arrivals do and reconnect preserves a waiting retry', () => {
+  const t = setup();
+  const send = (id, port) => {
+    const s = retry(id);
+    Object.assign(s.control.events[0].flow, { direction: 'outgoing', local: '127.0.0.1:' + port });
+    return s;
+  };
+  t.manager.update(send('first', 45001), false);
+  t.manager.update(state([]), false);
+  t.advance(4500);
+  const s = send('retry', 45002);
+  s.control.events.push(event('unrelated'));
+  t.manager.update(s, false);
+  assert.equal(t.notices.length, 2);
+  t.notices[1].emit('click');
+  assert.equal(t.clicked[0].id, 'unrelated');
+  t.manager.update({ control: { ...state([]).control, connected: false } }, false);
+  t.advance(4000);
+  t.manager.update(send('retry', 45002), false);
+  assert.equal(t.notices.length, 2);
+  t.advance(22000);
+  t.manager.update(send('retry', 45002), false);
+  assert.equal(t.notices.length, 3);
+  t.notices[2].emit('click');
+  assert.equal(t.clicked[1].id, 'retry');
+});
+test('a different destination joining a queued retry is advertised with its own request id', () => {
+  const t = setup();
+  t.manager.update(retry('first'), false);
+  t.manager.update(state([]), false);
+  t.advance(4000);
+  const s = retry('cooling');
+  t.manager.update(s, false);
+  const other = retry('other').control.events[0];
+  other.flow.remote = '[2001:db8::99]:8443';
+  s.control.events.push(other);
+  t.manager.update(s, false);
+  assert.equal(t.notices.length, 2);
+  assert.match(t.notices[1].content.body, /::99\]:8443/);
+  t.notices[1].emit('click');
+  assert.equal(t.clicked[0].id, 'other');
+});
+test('an imminent deadline can precede the ordinary batch interval without starving other groups', () => {
+  const t = setup();
+  t.manager.update(retry('first'), false);
+  t.advance(1000);
+  const ordinary = event('ordinary');
+  t.manager.update({ control: { ...state([]).control, events: [ordinary] } }, false);
+  const s = retry('urgent', 1800);
+  s.control.events.push(ordinary);
+  t.manager.update(s, false);
+  t.notices[1].emit('click');
+  assert.equal(t.clicked[0].id, 'urgent');
+  t.advance(2000);
+  t.manager.update(state(['ordinary']), false);
+  t.notices[2].emit('click');
+  assert.equal(t.clicked[1].id, 'ordinary');
+});
+test('delivery failures do not silence later equivalent bursts and cooldown entries are bounded', () => {
+  const t = setup();
+  t.manager.update(retry('first'), false);
+  t.notices[0].emit('failed');
+  t.manager.update(state([]), false);
+  t.advance(4000);
+  t.manager.update(retry('later'), false);
+  assert.equal(t.notices.length, 2);
+  for (let i = 0; i < 6; i++) {
+    const s = state(Array.from({ length: 150 }, (_, j) => i + '-' + j));
+    for (const e of s.control.events) e.request_group = e.id;
+    t.advance(3100);
+    t.manager.update(s, false);
+  }
+  assert.equal(t.manager.counts().recent, 512);
+  t.manager.close();
+  assert.equal(t.manager.counts().recent, 0);
 });
 test('reported Wine retries coalesce by live presentation group without a block set', () => {
   const t = setup();
@@ -199,7 +330,7 @@ test('popup-only delivery creates no desktop notifications while requests remain
     t.advance(5000);
   }
   assert.equal(t.notices.length,0);
-  assert.deepEqual(t.manager.counts(),{seen:0,queued:0,live:0});
+  assert.deepEqual(t.manager.counts(),{seen:0,queued:0,live:0,recent:0});
   assert.equal(pending(state(['a','b'])).length,2,'pending requests still feed tray/popup');
   assert.equal(t.manager.status(true), 'System notifications off; permission requests use the popup and tray.');
   assert.equal(t.manager.status(false), 'System notifications off; permission requests use the popup.');

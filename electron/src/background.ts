@@ -51,7 +51,7 @@ export class Background {
           timeoutType: 'default',
         }),
       (ref) => (ref ? this.review(ref) : this.show(true)),
-      Date.now,
+      () => performance.now(),
       notifyForAutomaticPrompt,
     );
     void this.checkHost();

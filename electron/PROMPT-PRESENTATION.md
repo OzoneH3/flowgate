@@ -79,6 +79,12 @@ placement integration, use the notification when available or open
 **Pending requests** directly. A hidden popup or dismissed notification
 does not grant access.
 
+On desktops that use system notifications, another burst to the same endpoint
+in the same request group can share a notification for up to 30 seconds. A
+request nearing its deadline can alert sooner. New requests still appear in
+**Pending requests** and the tray count immediately. This cooldown only
+affects desktop alerts. It never submits a decision or delays a popup.
+
 ## Checking the compact layout
 
 For both keyboard focus checks, run the launcher from the repository root

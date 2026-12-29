@@ -59,7 +59,7 @@ test('only File → Quit from a visible, focused, unminimized main window skips 
           if (name === 'node:child_process') return { execFile: () => {} };
           return require(name);
         },
-        setInterval, clearInterval,
+        setInterval, clearInterval, performance,
       });
       const instance = new module.exports.Background(main, new Set(), () => ({
         control: { connected: true, events: [{ state: 'awaiting-decision', remainingMs: 1000 }] },
@@ -89,7 +89,7 @@ test('no-tray login keeps the main window unmapped, while ordinary no-tray start
     const electron = { nativeImage: { createFromPath: () => ({}) }, Notification: { isSupported: () => true } };
     let finishProbe, maps = 0, changes = 0;
     vm.runInNewContext(background, {
-      module, __dirname: path.dirname(__dirname), setInterval, clearInterval,
+      module, __dirname: path.dirname(__dirname), setInterval, clearInterval, performance,
       require: name => name === 'electron' ? electron : name === 'node:child_process'
         ? { execFile: (_name, _args, _options, finish) => { finishProbe = finish; } } : require(name),
     });
@@ -128,7 +128,7 @@ test('tray distinguishes a disconnected queue from a verified zero and refreshes
     },
   };
   vm.runInNewContext(background, {
-    module, __dirname: path.dirname(__dirname), setInterval, clearInterval,
+    module, __dirname: path.dirname(__dirname), setInterval, clearInterval, performance,
     require: name => name === 'electron' ? electron : name === 'node:child_process'
       ? { execFile: () => {} } : require(name),
   });
