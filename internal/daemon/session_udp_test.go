@@ -111,3 +111,30 @@ func TestSessionRoutingInventoryAndLeader(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionRoutingLatePinLoss(t *testing.T) {
+	x := newSessionCase(t)
+	f := x.flow(1)
+	l := x.confirm(t, x.preview(t, x.Observe(f, "udp"), "allow", "current", "current"))
+	s := x.sessions[l.ID].session
+	f.NetworkScope = x.Zones.ClassifyFlow(f)
+	a := x.resolve(f)
+	app := *a.Application
+	a.Application = &app
+	a.Owners[0].Application.Hosted = &identity.Hosted{}
+	if s.matchesOwner(f, a) {
+		t.Fatal("owner-only hosted identity bypassed pin validation")
+	}
+
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	stale := identity.StaleSessionPins([]*identity.SessionProcess{s.pin})
+	if stale[s.pin] {
+		t.Fatal("live pin marked stale")
+	}
+	s.pin.Close()
+	x.pruneSessionPinsLocked(x.Now(), stale)
+	if len(x.sessions) != 0 || x.NeedsUDPObservation(f) {
+		t.Fatal("exit after inventory check escaped retirement")
+	}
+}

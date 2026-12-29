@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,7 +200,7 @@ func TestProcessSessionExistingRestrictionExpires(t *testing.T) {
 			other := otherSessionRule(x, "block")
 			other.Expires = now.Add(time.Second)
 			disabled := block
-			disabled.ID, disabled.Disabled, disabled.Expires = "off", true, other.Expires
+			disabled.ID, disabled.Disabled, disabled.Expires = "off", true, other.Expires.Add(time.Second)
 			later := block
 			later.ID, later.Expires, later.Filter.RemoteAddress = "later", block.Expires.Add(time.Second), "10.0.0.9"
 			x.rules = []policy.Rule{later, block, other, disabled}
@@ -242,5 +243,35 @@ func TestProcessSessionPreviewExpiresWithRestriction(t *testing.T) {
 	now = block.Expires
 	if _, _, err := x.confirmSession(q, x.p.UID, x.administrator(x.p.UID)); err == nil || len(x.sessions) != 0 {
 		t.Fatal("review crossed restriction expiry")
+	}
+}
+
+// A final write uses real time. Simulate a delayed writer by evaluating the
+// request in the past and leaving its pin open until after the guard runs.
+func TestProcessSessionPolicyHorizonAtWrite(t *testing.T) {
+	x := newSessionCase(t)
+	now := time.Now().Add(-time.Hour)
+	x.Now = func() time.Time { return now }
+	block := x.rule("block")
+	block.Filter.RemoteAddress = "10.0.0.7"
+	block.Expires = now.Add(15 * time.Second)
+	x.rules = []policy.Rule{block}
+	v := x.Observe(x.flow(1), "udp")
+	q := x.preview(t, v, "allow", "any", "any")
+	review := x.sessionReviews[q.PreviewToken].preview
+	if !strings.Contains(review.Permission.Description, block.Expires.UTC().Format(time.RFC3339Nano)) {
+		t.Fatal("review omitted the policy limit")
+	}
+	l := x.confirm(t, q)
+	if l.Description != review.Permission.Description {
+		t.Fatal("installed permission changed the reviewed limit")
+	}
+	send := x.Observe(x.flow(2), "udp")
+	_, deadline := send.QueueSchedulingHint()
+	if send.State != "allowed" || !deadline.Equal(block.Expires) || !send.SessionLive() {
+		t.Fatal("missing policy deadline on fresh session send", send.State, deadline)
+	}
+	if guard := x.RetainedSessionGuard(v.ID); guard == nil || guard() {
+		t.Fatal("retained Allow could cross an intersecting rule expiry")
 	}
 }
