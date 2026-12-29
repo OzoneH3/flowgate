@@ -66,6 +66,11 @@ content. Limit concurrent waits and back off on `busy`.
 After a generation change discard cached targets, previews and edit authority.
 A socket disappearing during a write leaves the result unknown.
 
+After a rule edit, refresh `list` even if the daemon generation is unchanged.
+An active [process permission](PROCESS-SESSIONS.md#rule-edits-and-expiry)
+can keep its ID across an independent edit. Discard old process previews
+and grouped Block offers. Obtain new ones from the daemon before deciding.
+
 ## Submitting changes
 
 - Bind edits to the returned generation, exact target and current version.

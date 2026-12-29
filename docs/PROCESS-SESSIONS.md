@@ -87,7 +87,9 @@ It estimates matching pending rows at review time. It can change before
 confirmation. Both new arrivals and replacement sockets can qualify.
 Changing action or scope requires another review. The token expires at
 `expires_at`, within 30 seconds and no later than the request deadline
-or an applicable earlier rule expiry.
+or an applicable earlier rule expiry. This timestamp limits confirmation.
+The permission's `description` includes the UTC policy cutoff when one
+applies. Display it verbatim. Check the active inventory for retirement.
 
 ```json
 {"version":1,"operation":"process-session-confirm","generation":"GENERATION","id":"REQUEST_ID","action":"allow","session_match":{"address":"current","port":"current"},"preview_token":"TOKEN"}
@@ -134,8 +136,10 @@ conflicting process permission or wait for a timed permission to end.
   establish this right. A fresh observation can cover a frozen batch of
   already queued datagrams on the same flow. If a short-lived socket
   closes before the holder check completes, even a permitted datagram
-  can drop. Fresh holder checks also cost CPU and can increase latency
-  on a busy UDP socket.
+  can drop. A lone UDP datagram that might need a process permission
+  can start the check without waiting to collect more datagrams. Traffic
+  already queued together can still incur that wait. Every batch needs
+  its own evidence. This can cost more CPU than a saved rule.
 * Wine requires direct corroboration of the Windows executable, revision,
   runtime and prefix in addition to the Linux process proof. Reports,
   runtime tables, launcher ancestry, sibling processes and persistent
@@ -143,6 +147,10 @@ conflicting process permission or wait for a timed permission to end.
   process needs its own decision. Re-executing the identical image with
   unchanged evidence in the same live Linux process can retain the
   permission. A separate launch cannot inherit it.
+  In controlled Wine and Proton tests, the Windows image could be
+  identified even though the game and server shared a UDP descriptor
+  or the server alone held a TCP socket. In both cases the daemon
+  refused process lifetime. Never substitute the broker's lifetime.
 * Sessions fill an Ask outcome only. Configured Allow and Block decisions
   keep precedence. The winner, Ask version, conflict list and scope must
   still match. No session creates an independent socket grant. The
@@ -150,11 +158,11 @@ conflicting process permission or wait for a timed permission to end.
   `process_session` decisions by permission ID and distinct sources.
   An ordinary reply does not create its own process permission record.
 * Process exit, loss of required process proof, relevant expiry, revocation,
-  daemon restart and policy or network resets end the permission. Even an
-  unrelated rule edit can cause a reset. Closing the controller leaves
-  active permissions in memory. Creation and retirement invalidate older
-  pending group offers and process previews. In-flight verdicts can fail
-  closed on this change, including the remaining packets of a frozen batch.
+  daemon restart and network classification resets end the permission.
+  Closing the controller leaves active permissions in memory. Creation
+  and retirement invalidate older pending group offers and process
+  previews. In-flight verdicts can fail closed on this change, including
+  the remaining packets of a frozen batch.
 * New decisions and retained admissions still check policy and ownership.
   Final Allow writes and retries check exit and invalidation. The final
   pidfd poll alone does not detect an exec between attribution and write.
@@ -164,6 +172,33 @@ conflicting process permission or wait for a timed permission to end.
   daemon ownership check. On paths requiring a fresh
   ordinary reply decision, an expired or evicted send witness can prevent
   delivery even while the process permission remains active.
+
+### Rule edits and expiry
+
+The daemon compares the ordered rules that could affect the entire
+reviewed scope before and after each successful rule publication. An
+edit to another application's own rule can leave the same permission
+active if the relevant rules are unchanged and the process, network
+and Ask checks still pass. Each new decision still checks the current
+policy and the socket holders.
+
+Changing the triggering Ask, adding a matching Block or deleting an
+overlapping restriction retires the permission. Reverting the edit
+does not restore it. The comparison is conservative. Shared rules for
+root, program presets, broad filters, inactive entries or version changes
+can require a new decision even when today's destination is unaffected.
+
+At preview time, the earliest future expiry among enabled rules that
+could intersect the scope also limits the permission. This includes
+Allow rules and restrictions on other destinations in a wildcard scope.
+For example, if a Block on server B expires in ten minutes, a permission
+for any address granted from server A ends by then. A permission limited
+to server A can continue if the Block applies only to B.
+
+Even when a permission survives, publication invalidates its previous
+verdicts, held-packet checks, reply witnesses and pending previews.
+An in-flight packet can drop and a reply may require another verified
+send. Refresh the list and review any pending decisions again.
 
 ## Partial results and recovery
 
