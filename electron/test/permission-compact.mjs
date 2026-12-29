@@ -106,8 +106,20 @@ async function geometry(page, native) {
         problems.push(id + ' overflow ' + [el.scrollHeight, el.clientHeight, el.scrollWidth, el.clientWidth]);
     }
     if (document.getElementById('requestMore').hidden) {
-      if (document.querySelector('#rememberPanel input')?.getBoundingClientRect().width)
-        problems.push('rule filters leaked outside Details');
+      const duration = document.getElementById('decisionDuration').value;
+      const scope = document.querySelector('#popupScope');
+      const panel = scope?.querySelector(duration === 'remember' ? '#rememberPanel' : '#fixedScope');
+      if (!panel?.getBoundingClientRect().width) problems.push('scope missing for ' + duration);
+      if (document.querySelector('#requestMore #rememberPanel, #requestMore #sessionFields'))
+        problems.push('matching controls hidden in Details');
+      for (const control of scope?.querySelectorAll('input,select,button') || []) {
+        const r = control.getBoundingClientRect();
+        if (!r.width || !r.height) continue;
+        if (duration !== 'remember' && !control.disabled) problems.push('editable fixed scope');
+        if (r.left < 0 || r.top < 0 || r.bottom > innerHeight || r.right > innerWidth ||
+            !control.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)))
+          problems.push('obscured ' + (control.id || control.dataset.field));
+      }
       if (document.getElementById('requestDetails').dataset.eventId === 'compact-7' &&
           document.querySelector('#decisionDuration option[value=remember]'))
         problems.push('unexpected Remember option');
@@ -141,10 +153,12 @@ export async function verifyCompact({
   const records = [];
   const ready = async (n) => {
     await popup.waitForFunction(
-      ([id, action]) =>
-        document.getElementById('requestDetails')?.dataset.eventId === id &&
-        document.getElementById(action)?.disabled === false,
-      ['compact-' + n, baseline && n !== 7 ? 'allow' : 'allowForAWhile'],
+      ([id, legacy]) => {
+        const remember = legacy || document.getElementById('decisionDuration')?.value === 'remember';
+        return document.getElementById('requestDetails')?.dataset.eventId === id &&
+          document.getElementById(remember ? 'allow' : 'allowForAWhile')?.disabled === false;
+      },
+      ['compact-' + n, baseline && n !== 7],
     );
     await popup.evaluate(() => document.fonts.ready);
   };
@@ -179,6 +193,49 @@ export async function verifyCompact({
     await main.evaluate((id) => window.flowgate.openPrompt(id), 'compact-' + n);
     await ready(n);
   };
+  // Capture the same live card across the fixture's offered durations. The
+  // rule editor must be operable before Details has ever been opened.
+  const checkScope = async n => {
+    const flow = n === 2 ? 'incoming-tcp' : 'outgoing-udp';
+    const duration = popup.locator('#decisionDuration');
+    assert.equal(await duration.inputValue(), 'once');
+    for (const [value, label] of [
+      ['once', 'once'], ['15', '15 s'], ['60', '1 min'], ['300', '5 min'],
+      ['600', '10 min'], ['1800', '30 min'], ['3600', '1 h'], ['remember', 'always'],
+    ]) {
+      if (value !== 'once') await duration.selectOption(value);
+      await ready(n);
+      assert.equal(await duration.inputValue(), value);
+      assert(await popup.locator('#requestMore').isHidden());
+      const scope = popup.locator('#popupScope');
+      if (value === 'remember') {
+        // A theme can leave an input visible while hiding its caption.
+        const captions = scope.locator('#rememberPanel .remember-field .scope-label:visible');
+        assert.equal(await captions.count(), 5);
+        assert((await captions.allTextContents()).every(text => text.trim()));
+        for (const field of ['address', 'protocol', 'port', 'process'])
+          assert(await scope.locator('input[data-field=' + field + ']').isVisible(), flow + ' ' + field);
+        assert(await scope.locator('#decisionZone').isVisible());
+        assert(await scope.locator('#rememberDuration').isVisible());
+        assert.equal(await scope.locator('input[data-field=port]').getAttribute('aria-label'),
+          n === 2 ? 'Local port 50123' : 'Remote port 443');
+      } else {
+        const text = await scope.locator('#fixedScope').innerText();
+        assert.match(text, value === 'once' ? /This request/i : /This process/i);
+        assert.match(text, n === 2 ? /TCP/ : /UDP/);
+        if (value === 'once') assert.match(text, n === 2 ? /50123/ : /443/);
+      }
+      for (const verb of ['Allow', 'Block']) {
+        const id = verb.toLowerCase() + (value === 'remember' ? '' : 'ForAWhile');
+        assert.equal(await popup.locator('#' + id).innerText(), verb + ' ' + label);
+      }
+      await measure(flow + ' ' + value);
+      await save('scope-' + flow + '-' + value);
+    }
+    await duration.selectOption('once');
+    await ready(n);
+    assert.equal(decisions.length, 0);
+  };
   await measure('initial');
   await save('01');
   if (baseline && scale !== 1) return;
@@ -189,15 +246,22 @@ export async function verifyCompact({
   await measure('queue burst');
   for (const n of [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17]) {
     await select(n);
+    if (!baseline && scale === 1 && (n === 2 || n === 3)) await checkScope(n);
     if (!baseline && (n === 8 || n === 12)) {
       await popup.locator('#decisionDuration').selectOption('remember');
       await popup.waitForFunction(() => !document.getElementById('allow').disabled);
     }
     if (n === 11) await popup.locator(baseline ? '#forAWhileDuration' : '#decisionDuration').selectOption('60');
     if (n === 12) {
-      if (!baseline) await popup.locator('#promptReviewJump').click();
-      await popup.locator('#rememberPanel input[data-field=protocol]').check();
+      const protocol = popup.locator('#rememberPanel input[data-field=protocol]');
+      if (!baseline) {
+        assert(await popup.locator('#requestMore').isHidden());
+        await protocol.uncheck();
+        await ready(n);
+      }
+      await protocol.check();
       await ready(n);
+      if (!baseline) await popup.locator('#promptReviewJump').click();
       await popup.locator('#rememberPreview').evaluate((el) => el.scrollIntoView({ block: 'start' }));
     }
     if (n === 13 || n === 14) {
@@ -267,7 +331,8 @@ export async function verifyCompact({
   await popup.locator('#decisionDuration').selectOption('remember');
   await popup.waitForFunction(() => !document.getElementById('allow').disabled);
   // A response for a superseded draft must not re-enable the old choice.
-  await popup.locator('#promptReviewJump').click();
+  assert(await popup.locator('#requestMore').isHidden());
+  assert(await popup.locator('#popupScope #rememberDuration').isVisible());
   await popup.locator('#rememberDuration').selectOption('600');
   for (let i = 0; i < 100 && delayedPreviews.length < 2; i++) await sleep(20);
   assert.equal(delayedPreviews.length, 2);

@@ -129,7 +129,8 @@ async function listen(endpoint) {
   return server;
 }
 const servers = [await listen(api), await listen(obs)];
-let app, main, popup;
+let app, main, popup, initial;
+const placements = [];
 const wait = async (condition, label) => {
   const until = Date.now() + 9000;
   while (Date.now() < until) {
@@ -154,7 +155,18 @@ async function offer(n, outgoing = true) {
   }, 'popup ' + n);
   popup.setDefaultTimeout(8000);
   await popup.locator('#decisionDuration option[value="session"]').waitFor({ state: 'attached' });
-  await popup.locator('#decisionDuration').selectOption('session');
+  const duration = popup.locator('#decisionDuration');
+  if (n === 1) {
+    for (const choice of ['once', '60', '3600']) {
+      await duration.selectOption(choice);
+      await popup.locator('#allowForAWhile').waitFor();
+      assert.equal(await duration.inputValue(), choice);
+      assert(await popup.locator('#sessionFields').isHidden());
+      await checkPlacement(choice);
+      if (choice !== '3600') await capture(popup, choice === 'once' ? 'once' : 'temporary');
+    }
+  }
+  await duration.selectOption('session');
 }
 async function ready(page = popup) {
   await page.waitForFunction(() => ['allow', 'block'].every(id => {
@@ -177,18 +189,56 @@ async function ready(page = popup) {
   }
   console.log('Scope', await summary.innerText());
 }
-async function geometry() {
+async function checkPlacement(stage) {
   const result = await popup.evaluate(() => {
-    const positions = ['allow','block','decisionScopeSummary'].map(id => {
-      const el = document.getElementById(id);
-      const r = el.getBoundingClientRect();
+    const positions = ['allow', 'block'].map(id => {
+      const visible = [id, id + 'ForAWhile'].map(key => document.getElementById(key))
+        .filter(el => el?.getClientRects().length);
+      if (visible.length !== 1) throw Error('Expected one visible ' + id + ' button');
+      const r = visible[0].getBoundingClientRect();
       return [r.left, r.top, r.right, r.bottom];
     });
+    for (const id of ['decisionDuration', 'decisionScopeSummary']) {
+      const r = document.getElementById(id).getBoundingClientRect();
+      positions.push([r.left, r.top, r.right, r.bottom]);
+    }
     return { width: innerWidth, height: innerHeight, positions };
   });
   for (const [left, top, right, bottom] of result.positions)
-    assert(left >= 0 && top >= 0 && right <= result.width + 1 && bottom <= result.height + 1, JSON.stringify(result));
-  return result;
+    assert(left >= 0 && top >= 0 && right > left && bottom > top && right <= result.width + 1 && bottom <= result.height + 1, JSON.stringify(result));
+  initial ??= result;
+  assert.equal(result.width, 560 * scale / 100);
+  assert.deepEqual(result, initial, 'Stable permission window and button positions at ' + stage);
+  placements.push({ stage, ...result });
+}
+
+const selectorTops = () => popup.locator('#popupScope #sessionFields select').evaluateAll(fields =>
+  fields.map(field => Math.round(field.getBoundingClientRect().top)));
+
+async function checkScope(direction, address = 'current', port = 'current') {
+  assert(await popup.locator('#requestMore').isHidden(), 'Scope editing must not require Details');
+  const scope = popup.locator('#popupScope #sessionFields');
+  assert(await scope.isVisible(), 'Both selectors must be on the main popup');
+  assert.equal(await popup.locator('#requestMore #sessionFields').count(), 0);
+  const outgoing = direction === 'outgoing';
+  const labels = await scope.innerText();
+  assert.match(labels, outgoing ? /Outgoing TCP/i : /Incoming UDP/i);
+  assert.match(labels, outgoing ? /Remote port/i : /Local port/i);
+  assert.match(labels, /4281/);
+  assert.match(labels, /Internet/i);
+  for (const [name, value] of [['Address', address], ['Port', port]]) {
+    const select = scope.locator('select#session' + name);
+    assert(await select.isVisible() && await select.isEnabled());
+    assert.equal(await select.inputValue(), value);
+    const current = name === 'Address' ? '198.51.100.27' : outgoing ? '443' : '50123';
+    assert((await select.locator('option[value="current"]').textContent()).includes(current));
+    assert(await select.evaluate(el => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight &&
+        document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === el;
+    }), 'Unobstructed ' + name + ' selector on the primary popup');
+  }
+  await checkPlacement([direction, address, port].join(' / '));
 }
 try {
   app = await _electron.launch({
@@ -211,9 +261,9 @@ try {
   await offer(1);
   await ready();
   assert.match(await popup.locator('#decisionScopeSummary').innerText(), /4281.*443/);
-  const initial = await geometry();
-  assert.equal(initial.width, 560 * scale / 100);
-  console.log('Initial', initial);
+  await checkScope('outgoing');
+  const reviewedPosition = await selectorTops();
+  console.log('Initial', initial, 'selector positions', reviewedPosition);
   const allow = popup.locator('#allow');
   const first = await allow.boundingBox();
   await popup.mouse.move(first.x + 14, first.y + 10);
@@ -222,12 +272,14 @@ try {
     !document.getElementById('refreshSessionChoice').hidden);
   await popup.mouse.up();
   assert.match(await popup.locator('#decisionScopeSummary').innerText(), /review expired/i);
+  await checkPlacement('expired preview');
+  assert.deepEqual(await selectorTops(), reviewedPosition, 'expiry does not shift scope controls');
   await capture(popup, 'expired-review');
   assert.equal(submitted.length, 0, 'expired review cannot submit a press begun before expiry');
   validity = 30000;
   await popup.locator('#refreshSessionChoice').click();
   await ready();
-  assert.deepEqual(await geometry(), initial);
+  await checkScope('outgoing');
   const timer = await popup.locator('#promptCountdown').innerText();
   assert.match(timer, /Review.*[0-9]+ s/);
   await popup.waitForFunction(initial => {
@@ -238,10 +290,23 @@ try {
   assert.match(outgoing, /Outgoing TCP.*198[.]51[.]100[.]27.*443/);
   assert.doesNotMatch(outgoing, /(?:allow|block) outgoing/i);
   await capture(popup, 'allow-review');
+  const service = popup.locator('#sessionPort');
+  const previousReviews = new Set(previews.keys());
+  await service.press('End');
+  await ready();
+  await checkScope('outgoing', 'current', 'any');
+  assert.match(await popup.locator('#sessionDescription').textContent(), /Any remote port/);
+  await capture(popup, 'outgoing-any-port');
+  await service.press('Home');
+  await ready();
+  await checkScope('outgoing');
+  assert.equal(submitted.length, 0);
   await popup.locator('#allow').click();
   await listing.waitFor();
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].action, 'allow');
+  assert(!previousReviews.has(submitted[0].preview_token),
+    'returning to the original port must require a fresh review');
   assert.deepEqual(submitted[0].session_match, { address: 'current', port: 'current' });
   await capture(main, 'inventory-summary');
   await listing.locator('summary').click();
@@ -262,12 +327,19 @@ try {
 
   await offer(2, false);
   await ready();
-  await popup.locator('#detailsToggle').click();
+  await checkScope('incoming');
+  assert.match(await popup.locator('#sessionDescription').textContent(), /local port 50123/);
+  await capture(popup, 'incoming-current');
   await popup.locator('#sessionAddress').selectOption('any');
   await ready();
+  await checkScope('incoming', 'any');
+  assert.match(await popup.locator('#sessionDescription').textContent(), /Any remote address.*local port 50123/);
+  await capture(popup, 'incoming-any-address');
+  const editingPosition = await selectorTops();
   fault = 'delay';
   await popup.locator('#sessionPort').selectOption('any');
   await wait(() => delayed.length === 2, 'delayed preview pair');
+  assert.deepEqual(await selectorTops(), editingPosition, 'checking a new scope keeps controls in place');
   const block = popup.locator('#block');
   assert(await block.isDisabled());
   const rect = await block.boundingBox();
@@ -277,13 +349,17 @@ try {
   await ready();
   assert.equal(submitted.length, 1);
   assert.match(await popup.locator('#decisionScopeSummary').innerText(), /any .*any /i);
+  await checkScope('incoming', 'any', 'any');
+  await popup.locator('#detailsToggle').click();
+  await popup.locator('#requestMore #sessionDescription').waitFor();
+  await checkPlacement('Details open');
   const incoming = await popup.locator('#sessionDescription').innerText();
   assert.match(incoming, /Incoming UDP.*Any remote address.*Any local port/);
   assert.doesNotMatch(incoming, /(?:allow|block) incoming/i);
   await capture(popup, 'scope-details');
   await popup.locator('#detailsToggle').click();
   await ready();
-  assert.deepEqual(await geometry(), initial);
+  await checkScope('incoming', 'any', 'any');
   await capture(popup, 'block-review');
   await block.click();
   await listing.waitFor();
@@ -302,6 +378,7 @@ try {
   await popup.waitForFunction(() => /changed|expired/i.test(document.getElementById('decisionScopeSummary').innerText));
   assert(await popup.locator('#allow').isDisabled());
   assert(await popup.locator('#block').isDisabled());
+  await checkPlacement('invalid preview');
   await capture(popup, 'preview-rejected');
   fault = 'policy';
   await popup.locator('#detailsToggle').click();
@@ -313,6 +390,7 @@ try {
   assert.equal(permissions.length, 0);
   await popup.waitForFunction(() => document.body.innerText.includes('Policy changed'));
   assert(await popup.locator('#allow').isDisabled());
+  await checkPlacement('policy rejection');
   await capture(popup, 'policy-rejected');
   offline = true;
   await main.waitForFunction(() => !document.querySelector('#sessionRows details') &&
@@ -324,6 +402,7 @@ try {
   fault = '';
   await offer(4);
   await ready();
+  await checkScope('outgoing');
   assert.equal(submitted.length, 3);
   await main.locator('#requestRows tr[data-id="' + hex(4) + '"]').click();
   fault = 'delay';
@@ -339,6 +418,8 @@ try {
   fault = '';
   for (const send of delayed.splice(0)) send();
   await ready(main);
+  assert(await main.locator('#sessionFields').isHidden());
+  assert.equal(await main.locator('#requestMore #sessionFields').count(), 1);
   assert(await control.isEnabled());
   assert.deepEqual(await control.boundingBox(), bounds, 'Pending button stayed under the pointer');
   await main.mouse.up();
@@ -362,7 +443,7 @@ try {
   await listing.waitFor({ state: 'detached' });
   assert.equal(revoked.length, 2);
   assert.deepEqual(extra, []);
-  console.log('PASS Allow and Block, scope changes, inactive click, rejection, revoke, exit and reconnect', run);
+  console.log('PASS direct process scope, stable placement, Allow and Block, rejection, revoke, exit and reconnect', run);
 } catch (error) {
   for (const [name, page] of [['pending', main], ['popup', popup]]) {
     if (!page || page.isClosed()) continue;
@@ -371,7 +452,7 @@ try {
   }
   throw error;
 } finally {
-  await fs.writeFile(path.join(run, 'evidence.json'), JSON.stringify({ scale, submitted, revoked, extra }, null, 2));
+  await fs.writeFile(path.join(run, 'evidence.json'), JSON.stringify({ scale, placements, submitted, revoked, extra }, null, 2));
   await app?.close();
   for (const s of servers) s.close();
 }

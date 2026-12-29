@@ -392,6 +392,27 @@ function card(over = {}, options = {}) {
   return { root, all, byId, e };
 }
 
+test('popup keeps matching controls on the card and the process explanation in Details', () => {
+  const { byId } = card({
+    scope_previews: { ...awaitingEvent().scope_previews, application: 'This application' },
+  }, { popup: true, session: true });
+  const scope = new Set(byId('popupScope').walk());
+  const details = new Set(byId('requestMore').walk());
+  for (const id of ['fixedScope', 'sessionAddress', 'sessionPort', 'rememberPanel', 'rememberDuration']) {
+    assert(scope.has(byId(id)), id);
+    assert(!details.has(byId(id)), id);
+  }
+  assert(details.has(byId('sessionDescription')));
+  assert(!byId('fixedScope').hidden);
+  assert(byId('sessionFields').hidden);
+  assert(byId('rememberPanel').hidden);
+  for (const id of ['sessionAddress', 'sessionPort'])
+    assert.deepEqual(byId(id).children.map(option => option.value), ['current', 'any']);
+  const older = card({}, { popup: true });
+  assert.equal(older.byId('rememberDuration'), undefined);
+  assert.equal(older.byId('sessionFields'), undefined);
+});
+
 test('permission names keep normal typography and disambiguate long Unicode suffixes', () => {
   const { compactName } = require('../dist/test/prompt-card.cjs');
   const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });

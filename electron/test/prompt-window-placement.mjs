@@ -200,14 +200,18 @@ try {
     const duration = page.locator('#decisionDuration');
     await page.waitForFunction(() => document.getElementById('decisionDuration')?.disabled === false);
     assert.equal(await duration.inputValue(), 'once');
+    assert(await page.locator('#requestMore').isHidden());
+    assert.match(await page.locator('#popupScope #fixedScope').innerText(), /This request/i);
     await duration.selectOption('remember');
     assert.equal(await duration.inputValue(), 'remember');
-    if (await page.locator('#requestMore').isHidden()) await page.locator('#detailsToggle').click();
+    await page.locator('#popupScope #rememberPanel').waitFor();
+    assert(await page.locator('#requestMore').isHidden());
+    assert.equal(await page.locator('#requestMore #rememberPanel').count(), 0);
     await page.locator('#allow').waitFor();
   }
   await reviewRule(prompt);
   await wait(() => pendingPreviews.has('allow') && pendingPreviews.has('block'));
-  assert(await prompt.locator('#requestMore #rememberPanel').isVisible());
+  assert(await prompt.locator('#popupScope #rememberPanel').isVisible());
   assert(await prompt.locator('#allow').isDisabled());
   assert(await prompt.locator('#block').isDisabled());
   releasePreviews();
@@ -269,6 +273,9 @@ try {
     assert.equal(actual.geometry.y + height, actual.area.y + actual.area.height);
     const ruleSection = await page.locator('#promptReviewJump').boundingBox();
     assert(ruleSection && ruleSection.y + ruleSection.height <= height);
+    const scope = await page.locator('#popupScope #rememberPanel').boundingBox();
+    assert(scope && scope.x >= 0 && scope.y >= 0 &&
+      scope.x + scope.width <= width && scope.y + scope.height <= height);
     const actions = {};
     for (const action of ['allow', 'block']) {
       const button = page.locator('#' + action);
@@ -277,7 +284,7 @@ try {
       assert(actions[action].enabled && rect && rect.y + rect.height <= height);
     }
     await page.screenshot({ path: path.join(run, label + '.png') });
-    return { native, ...actual, actions, ruleSection };
+    return { native, ...actual, actions, ruleSection, scope };
   };
   result.first = await inspect(prompt, 'hidden-main-detached-info');
   await sleep(1200);

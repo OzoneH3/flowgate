@@ -271,7 +271,7 @@ function reply(q) {
       'conditional-rule-delete-v1',
       'application-rule-delete-v1',
     ],
-    for_a_while_durations: [15, 60, 3600],
+    for_a_while_durations: polish === 'compact' ? [15, 60, 300, 600, 1800, 3600] : [15, 60, 3600],
     network_zones: {
       model: 'configured-prefix-v1',
       revision: 'zones',
@@ -367,10 +367,20 @@ async function chooseDuration(page, value, details = false) {
   await page.waitForFunction(() => document.getElementById('decisionDuration')?.disabled === false);
   await selector.selectOption(value);
   assert.equal(await selector.inputValue(), value);
+  const popup = new URL(page.url()).pathname === '/prompt.html';
+  if (popup) {
+    const active = value === 'remember' ? 'rememberPanel' : value === 'session' ? 'sessionFields' : 'fixedScope';
+    await page.locator('#popupScope #' + active).waitFor();
+    assert.equal(await page.locator('#requestMore #rememberPanel, #requestMore #sessionFields').count(), 0);
+    if (active === 'fixedScope') {
+      assert.match(await page.locator('#fixedScope').innerText(), value === 'once' ? /This request/i : /This process/i);
+      assert.equal(await page.locator('#popupScope :is(input, select, button):enabled:visible').count(), 0);
+    }
+  }
   if (details && await page.locator('#requestMore').isHidden())
     await page.locator('#detailsToggle').click();
   if (value === 'remember' && details)
-    await page.locator('#requestMore #rememberPanel').waitFor();
+    await page.locator(popup ? '#popupScope #rememberPanel' : '#requestMore #rememberPanel').waitFor();
 }
 let app;
 try {
@@ -465,8 +475,9 @@ try {
       await p.waitForFunction(() => document.getElementById('allowForAWhile')?.disabled === false);
       assert.equal(await p.locator('#decisionDuration').inputValue(), 'once');
       assert(await p.locator('#requestMore').isHidden());
-      await chooseDuration(p, 'remember', true);
+      await chooseDuration(p, 'remember');
       await ready();
+      assert(await p.locator('#requestMore').isHidden(), 'editing scope must not open Details');
       assert.equal(await p.locator('#rememberPanel .remember-field:has(input:not([data-field=application])):visible').count(), 4);
       assert.equal(await p.locator('#rememberPanel select:visible').count(), 2);
       assert.equal(await field('port').getAttribute('aria-label'), port);
@@ -501,7 +512,10 @@ try {
     assert.equal(reviewed.remote_port, 443);
     assert.equal(reviewed.network_zone, 'internet');
     await capture('selected');
-    assert(await p.locator('#requestMore #rememberPanel').isVisible());
+    assert(await p.locator('#requestMore').isHidden());
+    await p.locator('#detailsToggle').click();
+    assert(await p.locator('#requestMore').isVisible());
+    assert(await p.locator('#popupScope #rememberPanel').isVisible());
     assert.equal(await network.inputValue(), 'internet');
     await p.locator('#detailsToggle').click();
     assert(await original.evaluate(el => el.checked && el === document.querySelector('#rememberPanel input[data-field=port]')));
@@ -514,7 +528,7 @@ try {
     assert.deepEqual(await p.locator('#allow').boundingBox(), button);
     await capture('incoming');
     assert.deepEqual(decisions, []);
-    console.log('PASS rule filters in Details, mouse, keyboard, scope previews, Details round trip and request reset');
+    console.log('PASS direct rule filters, mouse, keyboard, scope previews, Details round trip and request reset');
   } else if (polish === 'expiry') {
     const retry = request('retry', 'Live retry', 'outgoing');
     retry.first_seen = new Date(start + 2).toISOString();
