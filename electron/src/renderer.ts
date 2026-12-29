@@ -14,7 +14,7 @@ import { matchesApplicationZone } from './application-zones';
 import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { reviewedBlockGroup, type BlockGroupChoice } from './block-group';
-import { processSessionOffer, type ProcessSessionChoice } from './process-session';
+import { processSessionScope, processSessionOffer, type ProcessSessionChoice } from './process-session';
 import { renderSessions } from './session-list';
 import { narrowSession, SessionReview } from './session-review';
 import { ActivityDisplay } from './activity-display';
@@ -106,7 +106,7 @@ import { canDecide, canManageRules, isWineAllowScope, isSavedWineScope, type Win
 import type { Application } from './protocol';
 import { verifiedLaunch } from './provenance';
 import { TrafficGraph } from './graph';
-import { setupWorkflows, updateWorkflows, openRule, resumeRuleEditor, setRuleListReturn } from './workflows';
+import { setupWorkflows, updateWorkflows, updateCreateRule, openRule, resumeRuleEditor, setRuleListReturn } from './workflows';
 import { setupDecisionLog, showDecisionLog, updateDecisionLog } from './decision-log-view';
 import { runtimeBadge, runtimeDegradation } from './runtime-checks';
 import { queueHealthNow, queueHealthWarning } from './queue-health';
@@ -2942,6 +2942,7 @@ function renderRequests() {
         },
       }),
     );
+    if (!promptID) updateCreateRule(state);
     stopNameObserver = observeRequestName(container);
     const actions = $('decisionActions');
     if (promptID) {
@@ -3317,18 +3318,19 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
       text = [`PID ${p.pid}`, p.remote_address === '*' ? 'Any address' : 'This address',
         p.service_port ? port + ' ' + p.service_port : 'any ' + port, 'Pending and future requests'].join(' · ');
     } else text = sessionReview.busy ? 'Checking process scope…' :
-      sessionReview.message || 'Review changed · open Details to refresh';
+      sessionReview.message || (decisionNow() >= sessionReview.expires() ? 'Review expired' : 'Review changed');
     const effect = 'Saved rules still apply · Open connections may stay active';
     if ($('decisionWarning') && p)
       setCardText($('decisionWarning'), [effect, cardNote?.id === e.id && cardNote.text].filter(Boolean).join(' · '));
-    for (const id of ['permissionScope', 'permissionTarget', 'scopePreview']) {
-      const field = $(id);
-      if (field) setCardText(field, p?.description || text);
-    }
+    const remaining = Math.max(0, Math.ceil((sessionReview.expires() - decisionNow()) / 1000));
+    if (p && $('promptCountdown')) setCardText($('promptCountdown'), 'Review · ' + remaining + ' s');
+    if ($('permissionScope')) setCardText($('permissionScope'), p ? 'Until this process exits' : text);
+    if ($('permissionTarget')) setCardText($('permissionTarget'), p ? p.application_name + ' · PID ' + p.pid : text);
+    if ($('scopePreview')) setCardText($('scopePreview'), p ? processSessionScope(p) : text);
     const details = $('sessionDescription');
     if (details) setCardText(details, p
-      ? [p.description, 'Review expires in ' + Math.ceil((sessionReview.expires() - decisionNow()) / 1000) + ' s.', 'Local ' + p.local_address + ' · ' + p.network_zone + ' · interface ' + p.interface_index,
-          'Applies to matching requests that would ask. Saved rules take precedence. Existing connections may stay open. Ends on process exit, lost verification, policy or network changes, manual revocation or controller restart.'].join(' ')
+      ? [processSessionScope(p) + '.', 'Local ' + p.local_address + ' · ' + p.network_zone + ' · interface ' + p.interface_index + '.',
+          'Review expires in ' + remaining + ' s. Applies to matching pending and new requests that would ask. Saved rules take precedence. Existing connections may stay open. Ends on process exit, lost verification, policy or network changes, manual revocation or controller restart.'].join(' ')
       : text);
   } else if (forAWhileOn) {
     text = (ended ? 'Future requests only · ' : '') +

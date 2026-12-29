@@ -107,13 +107,17 @@ test('main process rejects non-main management calls prior to dispatch and prese
     validateBlockGroupChoice: choice => choice,
     validateProcessSessionChoice: choice => choice,
     validateProcessSessionRevocation: choice => choice,
+    processSessionScope: require('../dist/test/process-session.cjs').processSessionScope,
     promptTransitioning: ref => ref.transitioning,
     requireOpenCard: () => {},
     quitting: true,
     backend: {
       processSessionPreview: d => writes.push(d),
       processSession: async d => { writes.push(d); return { phase: 'unknown', message: 'Unknown' }; },
-      view: () => ({ control: { processSessions: [{ id: 'selected', event_id: 'source', application_name: 'Viewer', pid: 88 }] } }),
+      view: () => ({ control: { processSessions: [{
+        id: 'selected', event_id: 'source', application_name: 'Viewer', pid: 88,
+        direction: 'incoming', protocol: 'udp', remote_address: '192.0.2.7', service_port: 8020,
+      }] } }),
       revokeProcessSession: async d => { writes.push(d); return { phase: 'unknown', message: 'Unconfirmed' }; },
       blockGroupOnce: async choice => {
         writes.push(choice);
@@ -187,7 +191,7 @@ test('main process rejects non-main management calls prior to dispatch and prese
   await end(main, choice);
   assert.equal(backendResults.at(-1)[1], 'source');
   assert.equal(backendResults.at(-1)[2].application, 'Viewer');
-  assert.match(backendResults.at(-1)[2].detail, /Viewer.*88.*Unconfirmed/);
+  assert.match(backendResults.at(-1)[2].detail, /Viewer.*88.*Incoming UDP.*192\.0\.2\.7.*local port 8020.*Unconfirmed/);
   assert.equal(writes.at(-1), choice);
   for (const op of ['process-session:preview', 'process-session:confirm']) {
     const handler = handlers.get(op);

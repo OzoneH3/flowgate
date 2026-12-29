@@ -155,3 +155,15 @@ export function matchesProcessSession(s: ProcessSession, d: ProcessSessionChoice
     s.remote_address === (d.session_match.address === 'any' ? '*' : host(f.remote)) &&
     s.service_port === (d.session_match.port === 'any' ? 0 : port);
 }
+
+// For incoming traffic the service belongs to the local machine. The address
+// selector always controls the remote peer, independent of direction.
+export function processSessionScope(session: ProcessSession): string {
+  const incoming = session.direction === 'incoming';
+  const port = incoming ? 'local port' : 'remote port';
+  return [
+    (incoming ? 'Incoming ' : 'Outgoing ') + session.protocol.toUpperCase(),
+    session.remote_address === '*' ? 'Any remote address' : 'Remote ' + session.remote_address,
+    session.service_port ? port + ' ' + session.service_port : 'Any ' + port,
+  ].join(' · ');
+}

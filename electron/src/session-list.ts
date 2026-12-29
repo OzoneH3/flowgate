@@ -1,18 +1,8 @@
 import type { Row } from './model';
 import type { ClientState, Process } from './protocol';
-import { canRevokeProcessSession, PROCESS_SESSION_CAPABILITY, type ProcessSession } from './process-session';
+import { processSessionScope, canRevokeProcessSession, PROCESS_SESSION_CAPABILITY, type ProcessSession } from './process-session';
 
-// For incoming traffic the service belongs to the local machine. The address
-// selector always controls the remote peer, independent of direction.
-export function processSessionScope(session: ProcessSession): string {
-  const incoming = session.direction === 'incoming';
-  const port = incoming ? 'local port' : 'remote port';
-  return [
-    (incoming ? 'Incoming ' : 'Outgoing ') + session.protocol.toUpperCase(),
-    session.remote_address === '*' ? 'Any remote address' : 'Remote ' + session.remote_address,
-    session.service_port ? port + ' ' + session.service_port : 'Any ' + port,
-  ].join(' · ');
-}
+export { processSessionScope } from './process-session';
 
 function matchesProcess(s: ProcessSession, p: Process | undefined) {
   return p && p.uid === s.uid && p.pid === s.pid && p.start_ticks === s.start &&
@@ -47,6 +37,7 @@ const lists = new WeakMap<HTMLElement, Map<string, ReturnType<typeof entry>>>();
 function entry(s: ProcessSession, generation: string) {
   const box = node('details', '', 'lease');
   box.dataset.session = s.id;
+  box.dataset.action = s.action;
   const name = s.application_name || s.executable;
   const label = [s.action === 'allow' ? 'Allow' : 'Block', name, 'PID ' + s.pid,
     processSessionScope(s), 'Until this process exits'].join(' · ');

@@ -1945,6 +1945,7 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
 #limitEnforcementNotice {max-height:4.2em;overflow:auto}
 
 .request-list .temporary-decisions { max-height: 35%; overflow: auto; }
+.lease[data-action="block"] summary { color: var(--fg-block); }
 .lease summary, #sessionFields, #decisionScopeSummary { overflow-wrap: anywhere; }
 #sessionFields { min-width: 0; display: grid; gap: 6px; }
 #sessionFields select { max-width: 100%; }

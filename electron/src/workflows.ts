@@ -959,6 +959,11 @@ export function updateWorkflows(next: ClientState) {
     confirmation.close();
     status('No rules deleted. Controller changed. Review and confirm again.');
   }
+  updateCreateRule(next);
+}
+// A card can mount between publications. Adding this row one tick later
+// would move the decision buttons even while a press is in progress.
+export function updateCreateRule(next: ClientState) {
   const detail = $('requestDetails');
   const decisionDock = detail?.querySelector('#decisionDock');
   if (decisionDock && !decisionDock.querySelector('#createRule')) {
@@ -976,8 +981,8 @@ export function updateWorkflows(next: ClientState) {
     const id = detail.dataset.eventId;
     b.disabled =
       detail.hasAttribute('data-inactive') ||
-      !writable() ||
-      !state.control.events.some(
+      !canManageRules(next.control) ||
+      !next.control.events.some(
         (e) =>
           e.id === id &&
           e.remembered_filter &&

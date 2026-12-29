@@ -62,7 +62,7 @@ import { Backend, call } from './backend';
 import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
 import { validateBlockGroupChoice } from './block-group';
-import { validateProcessSessionChoice, validateProcessSessionRevocation } from './process-session';
+import { processSessionScope, validateProcessSessionChoice, validateProcessSessionRevocation } from './process-session';
 import { retainedRuleAvailable, validateRequestRule } from './request-rule';
 import { endedLeaseResult, requestLock, validateEndedLease } from './prompt-decision';
 import { attemptResult, failureResult, pairSubmissionOutcome } from './permission-results';
@@ -1447,7 +1447,7 @@ app.whenReady().then(async () => {
       severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
       ...(session && { application: session.application_name }),
       text: r.message,
-      detail: session ? session.application_name + ' · PID ' + session.pid + ' · ' + r.message : r.message,
+      detail: session ? session.application_name + ' · PID ' + session.pid + ' · ' + processSessionScope(session) + ' · ' + r.message : r.message,
     }));
   });
   ipcMain.handle('block-group-once', (e, value) => {
