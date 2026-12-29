@@ -47,3 +47,25 @@ Use a fresh GUI per recording. Put the guest actor through a single scenario wit
 The driver takes about 800 ms to confirm a stable Once card. Arrivals that accumulate in that period may be grouped. This affects action counts. Do not extrapolate them to a person's response speed. Electron creation and focus events start after instrumentation attaches. A prewarmed popup can be reused, and a focus event does not imply a human noticed a card. Distinguish these counts from measured decisions.
 
 Use a fresh output directory per GUI and send the 14 attempts while the launcher stays open. Do not mix the separately answered positive control into the interaction count. Timing offsets start at the observed clear event in the guest. Same-tuple retries are intentionally a different trial in retry.py.
+
+## Expiring policy overlap
+
+Run only in a freshly seeded disposable guest with two unused destination pairs.
+Use `python3 -B test_publication.py` offline to check the oracle first.
+The live regression saves short-lived rules in the test database. Use an empty
+session inventory, a working log without losses and an unused source port 24130.
+
+* For `python3 -Bu publication.py after` set the test client's target to
+  `45800 session allow any-any`. At gui-close, close the test client and create
+  uiClosed in the guest bench directory. At gui-open launch a new observer and
+  create uiOpened. A newly published Block must retire this permission at once.
+* Run `python3 -Bu publication.py before` separately. The guest creates a
+  service-specific Block before confirming a broader process permission on
+  another service. The initially permitted service must keep working. The
+  permission must end by the time the intersecting Block expires.
+
+Check both arms for zero deliveries under Block, empty inventory at expiry,
+and a fresh prompt on a new socket before the receiver gets its positive control.
+The final decision must have user credit. The log can lag behind delivery.
+The script waits up to three seconds for a final record on this exact test flow.
+Use a fresh guest on repetition to avoid matching earlier audits.
