@@ -196,6 +196,7 @@ test('group reply confirms only blocked members, including races with expiry and
   assert.equal(ack.phase, 'acknowledged');
   assert.match(ack.message, /Blocked 4 once.*4 skipped/);
   assert.deepEqual(ack.result, blockResult(choice.ids, ['expired', 'unavailable', 'changed', 'retry']).block_group_result);
+  assert(b.view().control.events.slice(0, 4).every(e => e.attempt?.message === 'Skipped · refreshing'));
   assert.deepEqual(b.view().control.events.filter(e => e.state === 'blocked').map(e => e.id), choice.ids.slice(4));
   await until(() => !b.view().control.reconciling);
   assert.deepEqual(visible(b).sort(), choice.ids.slice(2, 4));

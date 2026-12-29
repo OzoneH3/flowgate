@@ -1519,7 +1519,7 @@ export class Backend {
         const refresh: Attempt = {
           phase: outcome.phase === 'unknown' ? 'unknown' : 'rejected',
           scope: 'once',
-          message: outcome.message,
+          message: outcome.phase === 'acknowledged' ? 'Skipped · refreshing' : outcome.message,
         };
         this.groupRefresh.add(refresh);
         for (const id of d.ids) {
