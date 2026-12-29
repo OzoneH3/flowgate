@@ -147,6 +147,7 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	blockGroupKey            string                            // per-daemon secret, never serialized
 	wineRetries              map[wineRetryKey]wineRetryConsent // guarded by mu, memory only
 	queuePolicyEpoch         atomic.Uint64
 	connectionChecksDisabled bool
@@ -255,7 +256,7 @@ type Engine struct {
 
 func New(timeout time.Duration) *Engine {
 	return &Engine{
-		Zones: identity.DefaultNetworkZones(), Generation: randomID(), events: map[string]*Event{},
+		Zones: identity.DefaultNetworkZones(), Generation: randomID(), blockGroupKey: randomID(), events: map[string]*Event{},
 		Resolve: identity.NewUDPAttributionReuse(identity.Resolve).Resolve, LocalPeer: identity.ResolveLocalPeer,
 		Now: time.Now, Timeout: timeout, Max: 256,
 		listReads: listReadState{promptWake: make(chan struct{}, 1)},
