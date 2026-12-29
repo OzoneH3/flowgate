@@ -101,6 +101,13 @@ type EnforcementStatus struct {
 	StopsAt time.Time `json:"stops_at"`
 }
 type Response struct {
+	TemporaryCapability   string            `json:"scoped_temporary_capability,omitempty"`
+	TemporaryDurations    []int64           `json:"scoped_temporary_durations,omitempty"`
+	TemporaryPreview      *SessionPreview   `json:"scoped_temporary_preview,omitempty"`
+	TemporaryPermission   *ProcessSession   `json:"scoped_temporary_permission,omitempty"`
+	TemporaryPermissions  *[]ProcessSession `json:"scoped_temporary_permissions,omitempty"`
+	TemporaryEnds         *[]WineSessionEnd `json:"scoped_temporary_ends,omitempty"`
+	TemporaryUnsettled    []string          `json:"scoped_temporary_unsettled,omitempty"`
 	WineSessionCapability string            `json:"wine_process_session_capability,omitempty"`
 	WineRetirements       []WineSessionEnd  `json:"wine_process_session_ends,omitempty"`
 	WineSessions          *[]ProcessSession `json:"wine_process_sessions,omitempty"`
@@ -297,6 +304,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 						return
 					}
 					valid := json.Unmarshal(scanner.Bytes(), &q) == nil && q.Version == 1
+					if valid && (strings.HasPrefix(q.Operation, "scoped-temporary-") || q.TemporaryMatch != nil) {
+						valid = validTemporaryDocument(scanner.Bytes(), q)
+					}
 					if valid && (strings.HasPrefix(q.Operation, "process-session-") || q.SessionMatch != nil) {
 						valid = validSessionDocument(scanner.Bytes(), q)
 					}
@@ -918,6 +928,10 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									if permissions.CanDecide && !readonly && e.ResolveBlockGroup != nil {
 										r.BlockGroupCapability = BlockGroupCapability
 										e.offerBlockGroups(published, r.Events, cred.Uid, admin)
+										r.TemporaryCapability = ScopedTemporaryCapability
+										r.TemporaryDurations = scopedDurations
+										r.TemporaryPermissions = &cachedList.Temporary
+										r.TemporaryEnds = &cachedList.TemporaryEnds
 										r.SessionCapability = ProcessSessionCapability
 										r.Sessions = &cachedList.Sessions
 										if e.WineProcessSessions {
@@ -927,6 +941,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 										for i := range r.Events {
 											v := &r.Events[i]
 											if why, ok := published.sessionReasons[v.ID]; ok && v.State == "awaiting-decision" {
+												v.ScopedTemporary = temporaryOffer(v, why, e.WineProcessSessions)
 												v.ProcessSession = "process"
 												if why != "" {
 													v.ProcessSession = "unsupported"
@@ -1095,7 +1110,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									r.ScopePreview = endedLeaseSentence(l)
 								}
 							}
-						case "process-session-preview", "process-session-confirm", "process-session-revoke", winePreview, wineConfirm:
+						case "process-session-preview", "process-session-confirm", "process-session-revoke", winePreview, wineConfirm, scopedPreview, scopedConfirm, scopedRevoke:
 							if readonly || r.ReadOnly || !permissions.CanDecide || e.ResolveBlockGroup == nil || e.Mode == "host-monitor" {
 								r.ErrorCode, r.Error = "unavailable", "Active decision authority required"
 							} else if q.Generation == "" || q.Generation != e.Generation {
@@ -1103,12 +1118,17 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							} else {
 								var er error
 								switch q.Operation {
+								case scopedPreview:
+									r.TemporaryPreview, er = e.previewSession(q, cred.Uid, admin)
+								case scopedConfirm:
+									r.TemporaryPermission, r.Settled, er = e.confirmSessionWithReport(q, cred.Uid, admin, &r.TemporaryUnsettled)
+									r.ServerTime = e.Now()
 								case "process-session-preview", winePreview:
 									r.SessionPreview, er = e.previewSession(q, cred.Uid, admin)
 								case "process-session-confirm", wineConfirm:
 									r.Session, r.Settled, er = e.confirmSession(q, cred.Uid, admin)
-								case "process-session-revoke":
-									er = e.revokeSession(q.ID, cred.Uid, admin)
+								case "process-session-revoke", scopedRevoke:
+									er = e.revokePermission(q.ID, cred.Uid, admin, q.Operation == scopedRevoke)
 									if er == nil {
 										r.RevokedSessionID = q.ID
 									}
