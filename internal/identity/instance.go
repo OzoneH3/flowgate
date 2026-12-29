@@ -1,6 +1,7 @@
 package identity
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"golang.org/x/sys/unix"
@@ -49,9 +50,9 @@ func BootID() string {
 	return bootID
 }
 func threadGroup(base string) int {
-	for _, line := range strings.Split(string(readBound(base+"/status", 8192)), "\n") {
-		if strings.HasPrefix(line, "Tgid:") {
-			v, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "Tgid:")))
+	for line := range bytes.SplitSeq(readBound(base+"/status", 8192), []byte("\n")) {
+		if bytes.HasPrefix(line, []byte("Tgid:")) {
+			v, _ := strconv.Atoi(strings.TrimSpace(string(line[len("Tgid:"):])))
 			return v
 		}
 	}

@@ -161,13 +161,15 @@ func Inspect(pid int) (Process, error) {
 		// Only argv[0], corroborated by an executable mapping, identifies the image. Arguments may name another program.
 		args := strings.Split(string(readBound(base+"/cmdline", 65536)), "\x00")
 		candidates := map[string]string{}
-		for _, line := range strings.Split(maps, "\n") {
-			f := strings.Fields(line)
+		for line := range strings.SplitSeq(maps, "\n") {
+			var scratch [8]string
+			f := mappingFields(line, scratch[:0])
 			if len(f) < 6 {
 				continue
 			}
 			path := strings.Join(f[5:], " ")
-			if strings.HasSuffix(strings.ToLower(path), ".exe") || strings.HasSuffix(strings.ToLower(path), ".exe.so") {
+			lower := strings.ToLower(path)
+			if strings.HasSuffix(lower, ".exe") || strings.HasSuffix(lower, ".exe.so") {
 				candidates[path] = f[4]
 			}
 		}

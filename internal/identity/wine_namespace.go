@@ -181,12 +181,12 @@ func (w *WineTable) mappedObserver(p Process) bool {
 		return false
 	}
 	base := fmt.Sprintf("/proc/%d", p.PID)
-	return observerMappingMatches(base, string(readBound(base+"/maps", 2<<20)), expected, os.Stat)
+	return observerMappingMatches(base, wineMappingPrefix(base+"/maps"), expected, os.Stat)
 }
 
 func observerMappingMatches(base, maps string, expected os.FileInfo, stat func(string) (os.FileInfo, error)) bool {
 	inode := strconv.FormatUint(expected.Sys().(*syscall.Stat_t).Ino, 10)
-	for _, line := range strings.Split(maps, "\n") {
+	for line := range strings.SplitSeq(maps, "\n") {
 		// SameFile requires the configured helper's inode. Only matching rows
 		// need a fresh stat through the process root to verify the device too.
 		if !strings.Contains(line, inode) {

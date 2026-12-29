@@ -17,11 +17,12 @@ func conflictingWineImage(p Process, path, revision, maps string) bool {
 		return true
 	}
 	inode, _, _ := strings.Cut(revision, ":")
-	for _, line := range strings.Split(maps, "\n") {
+	for line := range strings.SplitSeq(maps, "\n") {
 		if !strings.HasSuffix(line, path) {
 			continue
 		}
-		fields := strings.Fields(line)
+		var scratch [8]string
+		fields := mappingFields(line, scratch[:0])
 		if len(fields) >= 6 && fields[4] != "0" && fields[4] != inode && strings.Join(fields[5:], " ") == path {
 			return true
 		}
@@ -66,8 +67,9 @@ func wineTableImageWithMapping(p Process, path, revision, maps string, mappingSt
 		return false
 	}
 	headerMapped, sectionMapped := false, false
-	for _, line := range strings.Split(maps, "\n") {
-		fields := strings.Fields(line)
+	for line := range strings.SplitSeq(maps, "\n") {
+		var scratch [8]string
+		fields := mappingFields(line, scratch[:0])
 		if len(fields) < 6 || strings.Join(fields[5:], " ") != path || !strings.HasPrefix(fields[1], "r") {
 			continue
 		}

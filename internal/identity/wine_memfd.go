@@ -38,7 +38,7 @@ func processStartUnix(start string) int64 {
 			break
 		}
 	}
-	for _, line := range strings.Split(string(readBound("/proc/stat", 1<<20)), "\n") {
+	for line := range strings.SplitSeq(string(readBound("/proc/stat", 1<<20)), "\n") {
 		if strings.HasPrefix(line, "btime ") {
 			boot, _ = strconv.ParseUint(strings.TrimSpace(line[6:]), 10, 64)
 			break
@@ -155,8 +155,12 @@ func wineMemfdImageBefore(base, path, maps string, cutoff int64) bool {
 		dev          string
 	}
 	objects := map[string]mapping{}
-	for _, line := range strings.Split(maps, "\n") {
-		f := strings.Fields(line)
+	for line := range strings.SplitSeq(maps, "\n") {
+		if !strings.Contains(line, "/memfd:wine-mapping") {
+			continue
+		}
+		var scratch [8]string
+		f := mappingFields(line, scratch[:0])
 		if len(f) < 6 || f[5] != "/memfd:wine-mapping" || f[4] == "0" {
 			continue
 		}

@@ -710,7 +710,7 @@ func (w *WineTable) helperPeersCounted(broker *Process, activity bool) int {
 // evidence are still established by Inspect and wineTableImageVisible. Errors
 // or generation/executable changes fall through to full inspection.
 func mayBeWineProcess(pid int) bool {
-	return wineProcessCandidate(pid, processStat, link, inspectProcessMaps)
+	return wineProcessCandidate(pid, processStat, link, classifyProcessMaps)
 }
 
 func wineProcessCandidate(pid int, stat func(string) (string, int, error), readLink func(string) string, scan func(string, string) (string, bool, error)) bool {
@@ -807,7 +807,7 @@ func readWineImageMaps(pid int, activity bool) string {
 	if activity {
 		diagnostics.Count(diagnostics.ActivityImageMaps, 1)
 	}
-	return string(readBound(fmt.Sprintf("/proc/%d/maps", pid), 2<<20))
+	return wineMappingPrefix(fmt.Sprintf("/proc/%d/maps", pid))
 }
 
 // Broker-only and broker+same-client snapshots have the same authority when
