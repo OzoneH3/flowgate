@@ -288,8 +288,12 @@ func (e *Engine) RetainedSessionGuard(id string) func() bool {
 		if v.sessionPin == nil {
 			return nil
 		}
-		pin, until := v.sessionPin, v.retryUntil
-		return func() bool { return pin.Alive() && (until.IsZero() || time.Now().Before(until)) }
+		// A disjoint rule edit can preserve the pin, but an in-flight
+		// retained verdict must never carry an old check across publication.
+		pin, until, epoch := v.sessionPin, v.retryUntil, e.QueuePolicyEpoch()
+		return func() bool {
+			return e.QueuePolicyEpoch() == epoch && pin.Alive() && (until.IsZero() || time.Now().Before(until))
+		}
 	}
 	return func() bool { return false }
 }

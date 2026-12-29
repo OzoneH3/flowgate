@@ -1111,7 +1111,7 @@ func (e *Engine) SetRules(rules []policy.Rule) error {
 			return err
 		}
 	}
-	e.rules = rules
+	e.replaceRulesLocked(rules)
 	e.ruleBytes = size
 	e.pruneHandlesLocked()
 	e.resetCachedLocked("policy replaced")

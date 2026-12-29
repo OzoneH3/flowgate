@@ -229,7 +229,7 @@ func (e *Engine) settleCurrentPolicyLocked(v *Event, a identity.Attribution, now
 func (e *Engine) resetCachedLocked(reason string) {
 	// Invalidating the ephemeral plane also stops its heartbeat on failure.
 	_ = phasea.Invalidate()
-	e.resetDecisionsLocked(reason, false)
+	e.resetScopedDecisionsLocked(reason, false, "")
 }
 
 // A mutation of a single, explicit application target can preserve the
@@ -247,10 +247,12 @@ func (e *Engine) resetRuleCacheLocked(reason string, changed policy.Rule) {
 	e.resetScopedDecisionsLocked(reason, false, f.Application)
 }
 func (e *Engine) resetDecisionsLocked(reason string, zoneRefresh bool) {
+	// A network or general reset has no before/after rule proof.
+	e.clearSessionsLocked()
 	e.resetScopedDecisionsLocked(reason, zoneRefresh, "")
 }
 func (e *Engine) resetScopedDecisionsLocked(reason string, zoneRefresh bool, changedApp string) {
-	e.clearSessionsLocked()
+	// Rule publications already revalidated sessions in replaceRulesLocked.
 	e.queuePolicyEpoch.Add(1)
 	e.settlePendingLocked(reason)
 	e.dropCachedLocked(zoneRefresh, changedApp)

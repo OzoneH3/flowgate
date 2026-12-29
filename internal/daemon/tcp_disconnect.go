@@ -39,7 +39,7 @@ type tcpBlockEdit struct {
 
 func (e *Engine) publishRuleStateLocked(next []policy.Rule) {
 	before := e.rules
-	e.rules = next
+	e.replaceRulesLocked(next)
 	e.ruleBytes = 0
 	if e.tcpDisconnect == nil {
 		return
