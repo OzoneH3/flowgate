@@ -55,7 +55,8 @@ identifiers. The selected values must all be present exactly once.
 
 Choose `allow` or `block`. Check the returned `scoped_temporary_preview`.
 
-* `token` is single-use. The outer `expires_at` is the review limit,
+* A `token` authorizes at most one successful commit. A malformed submission
+  can leave the review outstanding. The outer `expires_at` is the review limit,
   at most 30 seconds and bounded by request and policy deadlines.
 * `matching` counts currently eligible pending IDs, including the trigger.
   The count is an estimate. Only [grouped Block once](PROCESS-SESSIONS.md#block-a-reviewed-group-once)
@@ -82,9 +83,11 @@ can invalidate a review. Review again after any conflict.
 
 On success check `scoped_temporary_permission` against the proposed record.
 It now has `expires_at` and `remaining_ms`. The trigger is settled at commit.
-The daemon attempts the remaining eligible IDs with independent resolution
-and a shared two-second processing budget. New arrivals can qualify under
-the installed permission. Each `settled` item contains a request `id`,
+The daemon resolves each remaining candidate independently. It starts
+these checks only within two seconds of entering confirmation, including
+installation time. A check already underway can finish later. Its packet
+and permission deadlines still apply. New arrivals can qualify under the
+installed permission. Each `settled` item contains a request `id`,
 `state` of `allowed` or `blocked`, and `rule` equal to `session:` followed
 by the permission ID. The optional `scoped_temporary_unsettled` lists other
 commit-time candidates whose settlement was not confirmed. Refresh the
@@ -149,6 +152,11 @@ A prior Once or legacy tuple admission retains its independent semantics.
 A fixed permission creates no new independent tuple lease or acceleration
 grant. History for eligible retries can be evicted even while the timer
 continues. The audit source is `user` for direct settlement and
-`scoped_temporary` for subsequent decisions. The scope is `scoped-temporary`.
+`scoped_temporary` for subsequent logged decisions under the timer. The
+scope is `scoped-temporary`. Ordinary replies and established traffic can
+use existing connection state without a separate scoped decision record.
+If only a newer observation qualifies, the earlier unverified pending ID
+can close as a Block even when the new request is allowed. Check request
+IDs and ownership evidence before comparing the two outcomes.
 The shared active limit is 256 including legacy process leases, with at
 most 64 active process-lifetime and fixed permissions per UID combined.
