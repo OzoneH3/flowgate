@@ -364,7 +364,11 @@ func TestProcessSessionExpiryAndPartialVisibility(t *testing.T) {
 // evidence becomes available. Model that transition here by withholding a
 // pairing field without changing the socket fingerprint.
 func TestProcessSessionNewEvidenceVeto(t *testing.T) {
-	for _, action := range []string{"allow", "block"} {
+	for _, tc := range []struct{ action, source string }{
+		{"allow", "identity_changed"}, {"allow", "timeout"},
+		{"block", "identity_changed"}, {"block", "timeout"},
+	} {
+		action, source := tc.action, tc.source
 		x := newSessionCase(t)
 		path := filepath.Join(t.TempDir(), "decisions.db")
 		writer, err := decisionlog.Open(path, x.Generation, x.Mode, true)
@@ -400,6 +404,11 @@ func TestProcessSessionNewEvidenceVeto(t *testing.T) {
 		if x.settleSessionMember(second.ID, l, x.p.UID, false) {
 			t.Fatal("veto gave authority to old evidence")
 		}
+		if source == "timeout" {
+			// expire() owns the original outcome at the exact boundary, even
+			// when the same Observe replaces that expired entry immediately.
+			x.Now = func() time.Time { return second.Deadline }
+		}
 		if v := x.Observe(f, "udp"); v.ID == second.ID || v.Rule != sessionPrefix+l.ID {
 			t.Fatal(v.ID, v.Rule)
 		}
@@ -429,7 +438,7 @@ func TestProcessSessionNewEvidenceVeto(t *testing.T) {
 				pending++
 			case decisionlog.KindFinal:
 				final++
-				if row.Decision == nil || row.Decision.Action != "block" || row.Decision.Source != "identity_changed" || row.Decision.LeaseID != "" {
+				if row.Decision == nil || row.Decision.Action != "block" || row.Decision.Source != source || row.Decision.LeaseID != "" {
 					t.Fatal(row.Decision)
 				}
 			}
