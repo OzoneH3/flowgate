@@ -1,0 +1,82 @@
+#!/bin/bash
+# Builds one observer server per selected runtime. Does not launch Wine.
+set -euo pipefail
+umask 077
+here=$(cd "$(dirname "$0")" && pwd -P)
+root=$(git -C "$here" rev-parse --show-toplevel)
+out=$(realpath -m "${1:?usage: replay new-output-directory archive-directory-or-fetch [wine ge11 ge19]}")
+archives=${2:?use archive directory, fetch or tree:/absolute/prepared-source}
+shift 2
+if (($# == 0)); then set -- wine ge11 ge19; fi
+if [[ -e "$out" || "$out" != "$root"/.workspace/* ]]; then
+    echo "Use a fresh destination below .workspace" >&2
+    exit 1
+fi
+tree=()
+case "$archives" in
+    tree:*)
+        if (($# != 1)); then echo 'Select one variant for a local tree' >&2; exit 1; fi
+        tree=(--ro-bind "$(realpath "${archives#tree:}")" "/input")
+        ;;
+    fetch) ;;
+    *) archives=$(realpath "$archives") ;;
+esac
+mkdir -p "$out"/{home,tmp,downloads}
+cp -a "$here" "$out/overlay"
+cd "$out"
+export HOME=$PWD/home TMPDIR=$PWD/tmp XDG_CACHE_HOME=$PWD/home/.cache PYTHONDONTWRITEBYTECODE=1
+# The compiler embeds __FILE__. For an exact repeat, mount this disposable
+# build under its original virtual path inside the mount namespace only.
+v=$(realpath -m "${FG_BUILD_ROOT:-$PWD}")
+[[ "$v" == "$root"/.workspace/* ]] || exit 1
+ids=()
+contained() {
+    bwrap --die-with-parent --unshare-all "${ids[@]}" --new-session --cap-drop ALL \
+        --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin \
+        --ro-bind /etc/ld.so.cache /etc/ld.so.cache --proc /proc --dev /dev --dir /tmp \
+        "${tree[@]}" --bind "$PWD" "$v" --chdir "$v" --clearenv --setenv HOME "$v/home" \
+        --setenv TMPDIR "$v/tmp" --setenv PATH /usr/bin --setenv LANG C --setenv TZ UTC \
+        --setenv PYTHONDONTWRITEBYTECODE 1 --setenv SOURCE_DATE_EPOCH 1780000000 -- "$@"
+}
+unpack() {
+    local key=$1 dest=$2 source tarfile=downloads/$1.tar.gz
+    case "$key" in
+        wine) source=wine-mirror/wine/tar.gz/refs/tags/wine-11.23 ;;
+        ge11) source=ValveSoftware/wine/tar.gz/c53678ab22a85f0fad3588dd34f0452a463bd015 ;;
+        ge19) source=ValveSoftware/wine/tar.gz/7f082c6bc0fefc57c20b6081f65046a22ee8441e ;;
+        ge11parent) source=GloriousEggroll/proton-ge-custom/tar.gz/c0c2ee35e6d4d3bff4d39c6246ac46636434feb8 ;;
+        ge19parent) source=GloriousEggroll/proton-ge-custom/tar.gz/ba902ccae8f8a56cce149154490078c8f0b780be ;;
+        staging) source=wine-staging/wine-staging/tar.gz/6cc805ea57132eeaf44764e9213823c9b8d0d300 ;;
+        *) echo "Unsupported build" >&2; exit 1 ;;
+    esac
+    if [[ "$archives" == fetch ]]; then
+        curl -q --proto '=https' --max-filesize 268435456 --fail --connect-timeout 10 \
+            --max-time 150 --retry 2 -sSL -o "$tarfile" "https://codeload.github.com/$source"
+    else
+        cp --reflink=auto "$archives/$key.tar.gz" "$tarfile"
+    fi
+    awk -v file="$tarfile" '$2==file' overlay/archives.sha256 | sha256sum -c -
+    mkdir "$dest"
+    contained tar --no-same-owner --no-same-permissions -xzf "$tarfile" -C "$dest" --strip-components=1
+}
+for key in "$@"; do
+    case "$key" in wine|ge11|ge19) ;; *) echo "Invalid variant" >&2; exit 1 ;; esac
+    mode=ready
+    if (("${#tree[@]}")); then
+        contained cp -a --reflink=auto /input "$key.src"
+    else
+        unpack "$key" "$key.src"
+        if [[ "$key" != wine ]]; then
+            unpack "${key}parent" "${key}parent"
+            if [[ ! -d staging ]]; then unpack staging staging; fi
+            mode=prepare
+        fi
+    fi
+    contained ./overlay/build "$key" "$mode"
+    sha256sum "obs-$key.build/server/wineserver" | tee -a binaries.sha256
+done
+contained ./overlay/check
+# Test only the synthetic harness under UID 0 inside a private user
+# namespace. It has no capabilities, guest runtime or host network.
+ids=(--uid 0 --gid 0)
+contained ./overlay/check

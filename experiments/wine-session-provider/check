@@ -1,0 +1,7 @@
+#!/bin/bash
+# Called by replay in a disposable bwrap namespace.
+set -eu
+cd "$(dirname "$0")"/..
+gcc -std=gnu11 -O1 -g -fsanitize=undefined,address -fno-sanitize-recover=all -Wall -Wextra -Werror \
+    -Wno-unused-parameter -DFG_USER_THREADS=1 -o tmp/check overlay/check.c
+timeout 15 tmp/check

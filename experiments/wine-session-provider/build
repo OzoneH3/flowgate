@@ -1,0 +1,32 @@
+#!/bin/bash
+# Called from replay in a disposable, offline bwrap namespace.
+set -euo pipefail
+key=${1:?missing Wine server variant}
+case "$key" in wine|ge11|ge19) ;; *) exit 2 ;; esac
+if [[ "${2:-}" == prepare ]]; then
+    # The pinned Valve trees omit generated files needed by Wine's makedep.
+    python3 -B overlay/valve.py "$key" > "$key.package.log"
+    (
+        cd "$key.src"
+        autoreconf -fi
+        (cd dlls/winevulkan && ./make_vulkan -x vk.xml -X video.xml)
+        ./tools/make_specfiles > make_specfiles.log
+    )
+fi
+src=$PWD/obs-$key.src
+python3 -B overlay/apply.py "$key" "$key.src" "$src"
+for f in request process sock handle; do
+    diff -u --label "a/server/$f.c" --label "b/server/$f.c" \
+        "$key.src/server/$f.c" "$src/server/$f.c" || test $? = 1
+done > "$key.patch"
+mkdir "obs-$key.build"
+cd "obs-$key.build"
+echo "Configuring $key"
+CFLAGS="-O2 -pipe -fno-omit-frame-pointer -fstack-protector-strong" CXXFLAGS="-O2 -pipe" \
+    "$src/configure" --enable-win64 --disable-tests --without-mingw --without-x \
+    --without-freetype --without-wayland --without-vulkan > cfg.log 2>&1 || { tail -15 cfg.log; exit 1; }
+echo "Compiling $key"
+make -j2 server/wineserver >build.log 2>&1 || { tail -15 build.log; exit 1; }
+file server/wineserver
+readelf --version-info server/wineserver | awk '/Name: GLIBC/{print $3}' | sort -Vu | tail -1
+readelf -d server/wineserver | grep NEEDED
