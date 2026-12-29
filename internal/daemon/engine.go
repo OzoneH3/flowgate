@@ -903,10 +903,11 @@ func (e *Engine) decideAtLocked(id, action, scope string, uid uint32, admin bool
 		}
 		// A process permission is installed before its secondary requests
 		// are individually revalidated. An older dialog must not race that
-		// pass and mint a conflicting Once admission. The pending snapshot
-		// may veto this write, never settle or authorize a packet.
+		// pass and mint a conflicting Once admission. Execution proof can
+		// improve without changing a socket fingerprint. Either observation
+		// may veto the write. Neither may settle it here.
 		for _, l := range e.sessions {
-			if (l.Until.IsZero() || now.Before(l.Until)) && l.session.pending(v, now) {
+			if (l.Until.IsZero() || now.Before(l.Until)) && (l.session.pending(v, now) || l.session.pendingWith(v, a, now)) {
 				return Event{}, mutationError("stale_decision", "A process permission covers this request. Refresh before deciding.")
 			}
 		}

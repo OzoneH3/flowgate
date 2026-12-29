@@ -150,8 +150,12 @@ func (s *sessionBinding) matchesOwner(f identity.Flow, a identity.Attribution) b
 }
 
 func (s *sessionBinding) pending(v *Event, now time.Time) bool {
+	return s.pendingWith(v, v.Attribution, now)
+}
+
+func (s *sessionBinding) pendingWith(v *Event, a identity.Attribution, now time.Time) bool {
 	return v.State == "awaiting-decision" && now.Before(v.Deadline) && v.LocalPeer == nil && v.Rule == s.view.Rule &&
-		slices.Equal(v.Conflicts, s.matches) && s.matchesOwner(v.Flow, v.Attribution) &&
+		slices.Equal(v.Conflicts, s.matches) && s.matchesOwner(v.Flow, a) &&
 		(v.AskRule == nil && s.ask.ID == "" || v.AskRule != nil && *v.AskRule == s.ask)
 }
 

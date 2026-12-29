@@ -357,3 +357,37 @@ func TestProcessSessionExpiryAndPartialVisibility(t *testing.T) {
 		t.Fatal("expired session", v.State)
 	}
 }
+
+// A runtime table can identify an endpoint before independent lifetime
+// evidence becomes available. Model that transition here by withholding a
+// pairing field without changing the socket fingerprint.
+func TestProcessSessionNewEvidenceVeto(t *testing.T) {
+	for _, action := range []string{"allow", "block"} {
+		x := newSessionCase(t)
+		first := x.Observe(x.flow(1), "udp")
+		f := x.flow(2)
+		old := x.resolve(f)
+		old.Status = "unverified"
+		x.Resolve = func(identity.Flow) identity.Attribution { return old }
+		second := x.Observe(f, "udp")
+		x.Resolve = x.resolve
+		if second.State != "awaiting-decision" {
+			t.Fatal(second.State)
+		}
+		q := x.preview(t, first, action, "current", "current")
+		l, ids, err := x.installSession(q, x.p.UID, x.administrator(x.p.UID))
+		if err != nil || len(ids) != 0 {
+			t.Fatal(ids, err)
+		}
+		opposite := map[string]string{"allow": "block", "block": "allow"}[action]
+		if _, err := x.Decide(second.ID, opposite, "once", x.p.UID, false); err == nil {
+			t.Fatal("old dialog defeated a newly verified process permission")
+		}
+		if x.settleSessionMember(second.ID, l, x.p.UID, false) {
+			t.Fatal("veto gave authority to old evidence")
+		}
+		if v := x.Observe(f, "udp"); v.ID == second.ID || v.Rule != sessionPrefix+l.ID {
+			t.Fatal(v.ID, v.Rule)
+		}
+	}
+}
