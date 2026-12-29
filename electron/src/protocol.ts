@@ -12,6 +12,13 @@ import {
   type ProcessSession, type ProcessSessionChoice, type ProcessSessionConfirmation, type ProcessSessionPreview,
   type ProcessSessionRevocation, type ProcessSessionSubmission,
 } from './process-session';
+import {
+  SCOPED_TEMPORARY_CAPABILITY, parseScopedTemporaryOffer, parseScopedTemporaryDurations,
+  parseScopedTemporaryPermissions, parseScopedTemporaryEnds, parseScopedTemporaryPreview,
+  parseScopedTemporaryPermission, parseWineExecution, type ScopedTemporaryChoice,
+  type ScopedTemporaryConfirmation, type ScopedTemporaryOffer, type ScopedTemporaryPermission,
+  type ScopedTemporaryEnd, type ScopedTemporaryPreview, type ScopedTemporarySubmission, type WineExecution,
+} from './scoped-temporary';
 import { parseAttributionReasonCode } from './attribution-reason';
 import { parseRuntimeChecks } from './runtime-checks';
 import { parseQueueHealth } from './queue-health';
@@ -162,7 +169,7 @@ export interface Traffic {
   download_bps?: number;
 }
 export interface RuntimeApplication { wine_shaping_identity?: boolean; display_verified_at?: string; display_source?: string; application: Application; uid: number; evidence: RuntimeTable; }
-export interface RuntimeTable { runtime: string; prefix: string; broker_pid: number; broker_start_ticks: string; socket_cookie: string; uid: number; method: string; windows_handle_holders: {pid:number; creation_time:string; image:string}[]; }
+export interface RuntimeTable { table_generation?: string; runtime: string; prefix: string; broker_pid: number; broker_start_ticks: string; socket_cookie: string; uid: number; method: string; windows_handle_holders: {pid:number; creation_time:string; image:string}[]; }
 export interface SocketRow {
   checked_holder?: { pid: number; start_ticks: string; uid: number; executable: string; revision: string };
   shared_executable?: string;
@@ -275,6 +282,7 @@ export interface RequestEvent {
     local: string;
     remote: string;
     netns?: string;
+    interface_index?: number;
     network_scope?: SocketRow['network_scope'];
   };
   attribution: {
@@ -301,6 +309,8 @@ export interface RequestEvent {
   block_group_count?: number;
   process_session?: 'process' | 'unsupported';
   process_session_reason?: string;
+  scoped_temporary?: ScopedTemporaryOffer;
+  wine_execution?: WineExecution;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
   ask_rule?: { id: string; version: number };
   // request-application-rule-v1: retained verified identity for a future rule.
@@ -368,6 +378,13 @@ export interface Permissions {
 export interface Reply {
   process_session_capability?: string;
   process_sessions?: ProcessSession[];
+  scoped_temporary_capability?: string;
+  scoped_temporary_durations?: number[];
+  scoped_temporary_permissions?: ScopedTemporaryPermission[];
+  scoped_temporary_ends?: ScopedTemporaryEnd[];
+  scoped_temporary_preview?: ScopedTemporaryPreview;
+  scoped_temporary_permission?: ScopedTemporaryPermission;
+  scoped_temporary_unsettled?: string[];
   process_session_preview?: ProcessSessionPreview;
   process_session?: ProcessSession;
   revoked_session_id?: string;
@@ -456,6 +473,7 @@ export interface Attempt {
   leaseUntil?: string;
 }
 export interface ViewEvent extends RequestEvent {
+  temporaryRevision?: number;
   // Local invalidation marker only. A popup never needs the other requests.
   reviewRevision?: number;
   sessionRevision?: number;
@@ -494,6 +512,11 @@ export interface ClientState {
     block_group_capability?: string;
     process_session_capability?: string;
     processSessions?: ProcessSession[];
+    scoped_temporary_capability?: string;
+    scopedTemporaryDurations?: number[];
+    scopedTemporaryPermissions?: ScopedTemporaryPermission[];
+    scopedTemporaryRefreshing?: boolean;
+    scopedTemporaryEnds?: ScopedTemporaryEnd[];
     queueHealth?: import('./queue-health').QueueHealth;
     runtimeChecks?: import('./runtime-checks').RuntimeCheck[];
     daemonBuild?: import('./build-info').DaemonBuild;
@@ -615,6 +638,11 @@ export interface Bridge {
   // local-pair-v1: one decision for both sides of a verified local pair.
   decidePair(value: PairChoice): Promise<PairSubmission>;
   blockGroupOnce(value: BlockGroupChoice): Promise<BlockGroupSubmission>;
+  scopedTemporaryPreview(value: ScopedTemporaryChoice): Promise<ScopedTemporaryPreview>;
+  scopedTemporary(value: ScopedTemporaryConfirmation): Promise<ScopedTemporarySubmission>;
+  revokeScopedTemporary(value: ProcessSessionRevocation): Promise<ScopedTemporarySubmission>;
+  openTemporaryPermissions(generation: string): Promise<void>;
+  onTemporaryPermissions(update: () => void): () => void;
   processSessionPreview(value: ProcessSessionChoice): Promise<ProcessSessionPreview>;
   processSession(value: ProcessSessionConfirmation): Promise<ProcessSessionSubmission>;
   revokeProcessSession(value: ProcessSessionRevocation): Promise<ProcessSessionSubmission>;
@@ -870,6 +898,7 @@ function event(v: unknown): RequestEvent {
       local: string(f.local),
       remote: string(f.remote),
       netns: typeof f.netns === 'string' ? f.netns.slice(0, 128) : undefined,
+      ...(Number.isSafeInteger(f.interface_index) && { interface_index: Number(f.interface_index) }),
       network_scope: parseConnectionZone(f.network_scope),
     },
     attribution: {
@@ -1001,6 +1030,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
       throw Error('Invalid request snapshot metadata');
     snapshotRevision = r.snapshot_revision;
   }
+  const scoped = r.scoped_temporary_capability === SCOPED_TEMPORARY_CAPABILITY;
   const result: Reply = {
     peer_uid: typeof r.peer_uid === 'number' && Number.isInteger(r.peer_uid) &&
       r.peer_uid >= 0 && r.peer_uid <= 0xffffffff ? r.peer_uid : undefined,
@@ -1024,6 +1054,12 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     process_session_capability: r.process_session_capability === PROCESS_SESSION_CAPABILITY ? PROCESS_SESSION_CAPABILITY : undefined,
     process_sessions: r.process_session_capability === PROCESS_SESSION_CAPABILITY
       ? parseProcessSessions(r.process_sessions) : undefined,
+    scoped_temporary_capability: scoped ? SCOPED_TEMPORARY_CAPABILITY : undefined,
+    scoped_temporary_durations: scoped ? parseScopedTemporaryDurations(r.scoped_temporary_durations) : undefined,
+    scoped_temporary_permissions: scoped ? parseScopedTemporaryPermissions(r.scoped_temporary_permissions) : undefined,
+    scoped_temporary_ends: scoped ? parseScopedTemporaryEnds(r.scoped_temporary_ends) : undefined,
+    scoped_temporary_preview: parseScopedTemporaryPreview(r.scoped_temporary_preview),
+    scoped_temporary_permission: parseScopedTemporaryPermission(r.scoped_temporary_permission, 'committed'),
     process_session_preview: parseProcessSessionPreview(r.process_session_preview),
     process_session: parseProcessSession(r.process_session),
     revoked_session_id: string(r.revoked_session_id) || undefined,
@@ -1034,7 +1070,15 @@ export function parseReply(raw: unknown, operation?: string): Reply {
           version: ruleVersion(object(r.deleted_rule).version ?? null),
         }
       : undefined,
-    events: array(r.events, 256).map(event),
+    events: array(r.events, 256).map(value => {
+      const row = event(value);
+      if (scoped) {
+        const raw = object(value);
+        row.scoped_temporary = parseScopedTemporaryOffer(raw.scoped_temporary);
+        row.wine_execution = parseWineExecution(raw.wine_execution);
+      }
+      return row;
+    }),
     rules: array(r.rules, MAX_RULE_ENTRIES)
       .map(parseRule)
       .sort((a, b) => a.id.localeCompare(b.id)),
@@ -1094,6 +1138,24 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     queue_health: parseQueueHealth(r.queue_health),
     build: parseDaemonBuild(r.build),
   };
+  // A malformed acknowledgement cannot prove either a refusal or a successful
+  // write. In particular settledList must not silently trim a grant receipt.
+  if (operation === 'scoped-temporary-confirm' &&
+      ((r.scoped_temporary_permission !== undefined && !result.scoped_temporary_permission) ||
+       (r.settled !== undefined && (!Array.isArray(r.settled) || r.settled.length !== result.settled?.length))))
+    throw Error('Invalid temporary permission acknowledgement');
+  if (operation === 'scoped-temporary-confirm' && r.scoped_temporary_unsettled !== undefined) {
+    const ids = r.scoped_temporary_unsettled;
+    const seen = new Set(result.settled?.map(x => x.id));
+    if (!Array.isArray(ids) || ids.length + seen.size > 256 || !result.scoped_temporary_permission)
+      throw Error('Invalid temporary permission report');
+    for (const id of ids) {
+      if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) || seen.has(id))
+        throw Error('Invalid temporary permission report');
+      seen.add(id);
+    }
+    result.scoped_temporary_unsettled = ids;
+  }
   if (r.permissions !== undefined || result.capabilities.includes('explicit-administrator-v1')) {
     const p = object(r.permissions);
     if (
@@ -1779,7 +1841,7 @@ function parseRuntimeTable(value: unknown): RuntimeTable | undefined {
  if(value===undefined || value===null)return;
  const r=object(value);
  const holders=array(r.windows_handle_holders,32).map((v)=>{const h=object(v);return {pid:number(h.pid),creation_time:string(h.creation_time).slice(0,32),image:string(h.image).slice(0,4096)};});
- return {runtime:string(r.runtime),prefix:string(r.prefix).slice(0,4096),broker_pid:number(r.broker_pid),broker_start_ticks:string(r.broker_start_ticks),socket_cookie:string(r.socket_cookie),uid:number(r.uid),method:string(r.method).slice(0,1024),windows_handle_holders:holders};
+ return {...(string(r.table_generation) && { table_generation: string(r.table_generation) }),runtime:string(r.runtime),prefix:string(r.prefix).slice(0,4096),broker_pid:number(r.broker_pid),broker_start_ticks:string(r.broker_start_ticks),socket_cookie:string(r.socket_cookie),uid:number(r.uid),method:string(r.method).slice(0,1024),windows_handle_holders:holders};
 }
 
 // Display/edit witness for a backend-verified Windows socket association.

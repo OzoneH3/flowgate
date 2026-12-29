@@ -53,6 +53,11 @@ import {
   validateProcessSessionRevocation, type ProcessSessionChoice, type ProcessSessionConfirmation,
   type ProcessSessionPreview, type ProcessSessionRevocation, type ProcessSessionSubmission,
 } from './process-session';
+import {
+  canRevokeScopedTemporary, matchesScopedTemporary, matchesCommittedTemporary, offeredTemporaryChoice,
+  validateScopedTemporaryChoice, type ScopedTemporaryChoice, type ScopedTemporaryConfirmation,
+  type ScopedTemporaryPreview, type ScopedTemporarySubmission,
+} from './scoped-temporary';
 // The exact saved scope must be acknowledged. An unrelated or narrower
 // permission is not confirmation of the user's Always allow choice.
 function matchesWineAlways(e: RequestEvent, rule: Rule) {
@@ -328,6 +333,8 @@ export class Backend {
       control: {
         ...this.state.control,
         serverNow,
+        scopedTemporaryPermissions: this.state.control.scopedTemporaryPermissions?.filter(p =>
+          !!p.expires_at && Date.parse(p.expires_at) > serverNow && (p.remaining_ms ?? 0) > 0),
         clockAnchor: this.reply?.snapshot_revision
           ? { serverTime: this.reply.server_time, snapshotRevision: this.reply.snapshot_revision }
           : undefined,
@@ -341,6 +348,7 @@ export class Backend {
         events: events.map((e) => ({
           ...e,
           reviewRevision: this.reviewRevisions.get(e.id),
+          temporaryRevision: this.temporaryRevisions.get(e.id)?.revision,
           sessionRevision: e.process_session ? this.sessionRevision : undefined,
           remainingMs: Math.max(0, Date.parse(e.deadline) - serverNow),
           attempt: this.attempts.get(e.id),
@@ -368,6 +376,7 @@ export class Backend {
     const c = this.state.control;
     if (generation !== c.generation) return;
     this.mutationEpoch++;
+    this.invalidateTemporary();
     this.pendingPair = undefined;
     this.pendingInventory = undefined;
     this.policyLast = -Infinity;
@@ -389,12 +398,14 @@ export class Backend {
   };
   async ruleMutation<T>(run: () => Promise<T>): Promise<T> {
     this.mutationEpoch++;
+    this.invalidateTemporary();
     this.pendingPair = undefined;
     this.policyLast = -Infinity;
     try {
       return await run();
     } finally {
       this.mutationEpoch++;
+      this.invalidateTemporary();
       this.pendingPair = undefined;
       this.policyLast = -Infinity;
       await this.refreshRuleContext();
@@ -743,6 +754,10 @@ export class Backend {
         block_group_capability: r.block_group_capability,
         process_session_capability: r.process_session_capability,
         processSessions: r.process_sessions,
+        scoped_temporary_capability: r.scoped_temporary_capability,
+        scopedTemporaryDurations: r.scoped_temporary_durations,
+        scopedTemporaryPermissions: r.scoped_temporary_permissions,
+        scopedTemporaryEnds: r.scoped_temporary_ends,
         runtimeChecks: r.runtime_checks,
         queueHealth: r.queue_health,
         daemonBuild: r.build,
@@ -789,6 +804,11 @@ export class Backend {
         message: 'Controller disconnected · enforcement state unknown · ' + (e as Error).message,
         process_session_capability: undefined,
         processSessions: undefined,
+        scoped_temporary_capability: undefined,
+        scopedTemporaryDurations: undefined,
+        scopedTemporaryPermissions: undefined,
+        scopedTemporaryRefreshing: undefined,
+        scopedTemporaryEnds: undefined,
         policy: undefined,
         policyError: 'Controller disconnected; authoritative policy cleared.',
         trafficMonitor: undefined,
@@ -945,6 +965,7 @@ export class Backend {
       }
     }
     this.reviewGroups = next;
+    this.updateTemporaryRevisions(r, now);
     for (const [token, held] of this.sessionPreviews) {
       if (!r?.process_session_capability || held.authority !== this.reviewAuthority ||
           !this.reviewRevisions.has(held.choice.id) || Date.parse(held.preview.expires_at) <= now)
@@ -1515,6 +1536,146 @@ export class Backend {
     this.reconcileSoon();
     return { phase: 'acknowledged', message: r.scope_preview || p.sentence, text, result: p };
   }
+  // Bind the card to the reviewed request and authority, independently from
+  // grouped Once and Remember, which depend on the exact current queue.
+  private temporarySequence = 0;
+  private temporaryAuthority = '';
+  private temporaryRevisions = new Map<string, { key: string; revision: number }>();
+  private temporaryPreviews = new Map<string, {
+    choice: ScopedTemporaryChoice; preview: ScopedTemporaryPreview; expires: number;
+  }>();
+  private invalidateTemporary() {
+    this.temporaryPreviews.clear();
+    this.temporaryRevisions.clear();
+    this.state.control.scopedTemporaryPermissions = undefined;
+    this.state.control.scopedTemporaryRefreshing = true;
+  }
+  private updateTemporaryRevisions(r: Reply | undefined, now: number) {
+    const next = new Map<string, { key: string; revision: number }>();
+    if (r?.scoped_temporary_capability && r.scoped_temporary_durations && r.scoped_temporary_permissions) {
+      const authority = JSON.stringify([this.reviewAuthority, this.mutationEpoch, r.peer_uid, r.mode,
+        r.scoped_temporary_capability, r.scoped_temporary_durations,
+        r.scoped_temporary_permissions.map(p => p.id).sort(), r.process_sessions?.map(p => p.id).sort()]);
+      const sameAuthority = this.temporaryAuthority === authority;
+      this.temporaryAuthority = authority;
+      const seen = new Set<string>();
+      for (const e of r.events) {
+        if (seen.has(e.id)) {
+          next.delete(e.id);
+          continue;
+        }
+        seen.add(e.id);
+        if (!e.scoped_temporary?.identities.length || e.state !== 'awaiting-decision' ||
+            !(Date.parse(e.deadline) > now)) continue;
+        const a = e.attribution, app = a.application;
+        const key = JSON.stringify([e.first_seen, e.deadline, e.flow, e.ask_rule, e.scoped_temporary,
+          e.wine_execution, a.status, a.visibility_complete, a.runtime_table, !!a.reported_wine, !!e.local_peer,
+          app?.kind, app?.key, app?.revision, app?.prefix, app?.executable,
+          a.owners.map(o => [o.uid, o.pid, o.start_ticks]).sort(), a.sockets]);
+        const prior = this.temporaryRevisions.get(e.id);
+        next.set(e.id, sameAuthority && prior?.key === key ? prior : { key, revision: ++this.temporarySequence });
+      }
+    }
+    this.temporaryRevisions = next;
+    for (const [token, held] of this.temporaryPreviews)
+      if (next.get(held.choice.id)?.revision !== held.choice.temporaryRevision ||
+          Date.parse(held.preview.expires_at) <= now || held.expires <= performance.now())
+        this.temporaryPreviews.delete(token);
+  }
+  private temporaryTarget(d: ScopedTemporaryChoice) {
+    const c = this.view().control, e = c.events.find(item => item.id === d.id);
+    if (!this.stopped && e && offeredTemporaryChoice(c, e, d)) return e;
+  }
+  async scopedTemporaryPreview(raw: ScopedTemporaryChoice): Promise<ScopedTemporaryPreview> {
+    const choice = validateScopedTemporaryChoice(raw);
+    if (!this.controller || !this.temporaryTarget(choice)) throw Error('Temporary permission unavailable');
+    const { temporaryRevision, ...wire } = choice;
+    const start = performance.now();
+    const r = await call(this.controller, { operation: 'scoped-temporary-preview', ...wire });
+    const preview = r.scoped_temporary_preview, e = this.temporaryTarget(choice);
+    if (r.error) throw Error(r.error);
+    if (r.error_code || r.read_only || r.generation !== choice.generation || !e || !preview ||
+        Date.parse(preview.expires_at) > Date.parse(e.deadline) ||
+        !matchesScopedTemporary(preview.permission, choice, e))
+      throw Error('Temporary permission preview changed. Refresh review.');
+    const cap = preview.permission.policy_expires_at;
+    const expiry = Math.min(Date.parse(preview.expires_at), cap ? Date.parse(cap) : Infinity);
+    // Keep an independent monotonic limit even if the server clock changes.
+    const expires = start + (expiry - Date.parse(r.server_time));
+    if (expiry <= this.now() || expires <= performance.now()) throw Error('Temporary permission preview expired');
+    if (this.temporaryPreviews.size >= 128)
+      this.temporaryPreviews.delete(this.temporaryPreviews.keys().next().value!);
+    this.temporaryPreviews.set(preview.token, { choice, preview, expires });
+    return preview;
+  }
+  async scopedTemporary(raw: ScopedTemporaryConfirmation): Promise<ScopedTemporarySubmission> {
+    const d = validateScopedTemporaryChoice(raw, true);
+    const { preview_token, ...choice } = d;
+    const held = this.temporaryPreviews.get(preview_token), e = this.temporaryTarget(d);
+    const cap = held?.preview.permission.policy_expires_at;
+    if (!this.controller || !held || !e || this.atDecisionLimit() || held.expires <= performance.now() ||
+        JSON.stringify(held.choice) !== JSON.stringify(choice) || Date.parse(held.preview.expires_at) <= this.now() ||
+        (cap && Date.parse(cap) <= this.now()) || !matchesScopedTemporary(held.preview.permission, d, e))
+      return { phase: 'rejected', message: 'Temporary permission preview changed or expired. Refresh review.' };
+    for (const [token, entry] of this.temporaryPreviews)
+      if (entry.choice.id === d.id) this.temporaryPreviews.delete(token);
+    const submission: Attempt = { phase: 'submitting', message: 'Waiting for temporary permission acknowledgement' };
+    this.attempts.set(d.id, submission);
+    this.emit();
+    const finish = (outcome: ScopedTemporarySubmission, reply?: Reply) => {
+      if (this.attempts.get(d.id) === submission) {
+        const attempt: Attempt = { phase: outcome.phase, message: outcome.message };
+        if (attempt.phase !== 'acknowledged') this.refreshAttempts.add(attempt);
+        this.attempts.set(d.id, attempt);
+      }
+      this.refreshSessions(d.generation, reply);
+      return outcome;
+    };
+    const unknown = () => finish({ phase: 'unknown', message: 'Temporary permission outcome unknown. No automatic retry.' });
+    let r: Reply;
+    try {
+      const { temporaryRevision, ...wire } = d;
+      r = await call(this.controller, { operation: 'scoped-temporary-confirm', ...wire });
+    } catch {
+      return unknown();
+    }
+    if (r.generation !== d.generation || r.read_only) return unknown();
+    const permission = r.scoped_temporary_permission, settled = r.settled;
+    if (r.error && !permission && !settled?.length && r.error_code !== 'snapshot_unavailable')
+      return finish({ phase: 'rejected', message: r.error });
+    const state = d.action === 'allow' ? 'allowed' : 'blocked';
+    if (r.error || r.error_code || !permission || !matchesCommittedTemporary(permission, held.preview.permission, r.server_time) ||
+        !settled?.some(x => x.id === d.id) || new Set(settled.map(x => x.id)).size !== settled.length ||
+        settled.some(x => !/^[0-9a-f]{32}$/.test(x.id) || x.state !== state || x.rule !== 'session:' + permission.id))
+      return unknown();
+    const unsettled = r.scoped_temporary_unsettled?.length ?? 0;
+    return finish({
+      phase: 'acknowledged', permission, settled: settled.length, unsettled,
+      message: (d.action === 'allow' ? 'Temporary Allow' : 'Temporary Block') + ' · ' +
+        settled.length + ' settled' + (unsettled ? ', ' + unsettled + ' unconfirmed' : '') +
+        '. Check Pending for other requests.',
+    }, r);
+  }
+  async revokeScopedTemporary(raw: ProcessSessionRevocation): Promise<ScopedTemporarySubmission> {
+    const d = validateProcessSessionRevocation(raw), c = this.view().control;
+    const permission = c.scopedTemporaryPermissions?.find(p => p.id === d.id);
+    if (!this.controller || this.stopped || c.generation !== d.generation || !permission ||
+        !canRevokeScopedTemporary(c, permission) || this.sessionRevocations.has(d.id))
+      return { phase: 'rejected', message: 'Temporary permission no longer available. Review active permissions.' };
+    this.sessionRevocations.add(d.id);
+    const unknown: ScopedTemporarySubmission = { phase: 'unknown', message: 'End permission outcome unknown. No automatic retry.' };
+    try {
+      const r = await call(this.controller, { operation: 'scoped-temporary-revoke', ...d });
+      if (r.error || r.error_code || r.generation !== d.generation || r.read_only || r.revoked_session_id !== d.id)
+        return unknown;
+      return { phase: 'acknowledged', message: 'Temporary permission ended' };
+    } catch {
+      return unknown;
+    } finally {
+      this.sessionRevocations.delete(d.id);
+      this.refreshSessions(d.generation);
+    }
+  }
   private sessionTarget(d: ProcessSessionChoice) {
     const c = this.view().control;
     const e = c.events.find(x => x.id === d.id);
@@ -1547,6 +1708,7 @@ export class Backend {
       this.sessionRevision++;
       this.reconcileAfter = this.listIssued;
       if (reply) this.settle(generation, reply.settled ?? [], reply.server_time, reply.snapshot_revision);
+      this.invalidateTemporary();
       this.emit();
     }
     this.reconcileSoon();

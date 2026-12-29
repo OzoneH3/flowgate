@@ -62,6 +62,7 @@ import { Backend, call } from './backend';
 import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
 import { validateBlockGroupChoice } from './block-group';
+import { scopedTemporaryScope, validateScopedTemporaryChoice } from './scoped-temporary';
 import { processSessionScope, validateProcessSessionChoice, validateProcessSessionRevocation } from './process-session';
 import { retainedRuleAvailable, validateRequestRule } from './request-rule';
 import { endedLeaseResult, requestLock, validateEndedLease } from './prompt-decision';
@@ -1432,6 +1433,40 @@ app.whenReady().then(async () => {
       throw Error('Process permission belongs to a different or transitioning request');
     requireOpenCard(d);
   };
+  ipcMain.handle('scoped-temporary:preview', (e, value) => {
+    trusted(e, 'prompt');
+    const d = validateScopedTemporaryChoice(value);
+    requireSessionCard(e, d);
+    return backend.scopedTemporaryPreview(d);
+  });
+  ipcMain.handle('scoped-temporary:confirm', (e, value) => {
+    trusted(e, 'prompt');
+    const d = validateScopedTemporaryChoice(value, true);
+    requireSessionCard(e, d);
+    return trackResult(d.generation, d.id, backend.scopedTemporary(d), r => ({
+      severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
+      text: r.message, detail: r.permission ? scopedTemporaryScope(r.permission) + ' · ' + r.permission.description : r.message,
+    }));
+  });
+  ipcMain.handle('scoped-temporary:revoke', (e, value) => {
+    trusted(e);
+    const d = validateProcessSessionRevocation(value);
+    const permission = backend.view().control.scopedTemporaryPermissions?.find(p => p.id === d.id);
+    return trackResult(d.generation, permission?.event_id || d.id, backend.revokeScopedTemporary(d), r => ({
+      severity: r.phase === 'acknowledged' ? 'ok' : r.phase === 'unknown' ? 'unknown' : 'error',
+      ...(permission && { application: permission.application_name }),
+      text: r.message, detail: permission ? scopedTemporaryScope(permission) + ' · ' + permission.description +
+        ' · ' + r.message : r.message,
+    }));
+  });
+  ipcMain.handle('scoped-temporary:open', (e, generation) => {
+    trusted(e, 'prompt');
+    const ref = promptRefs.get(e.sender.id);
+    if (!generation || generation !== backend.view().control.generation ||
+        (ref && (promptTransitioning(ref) || ref.generation !== generation))) throw Error('Controller changed');
+    showMain(true);
+    if (!main.isDestroyed()) main.webContents.send('scoped-temporary:manage');
+  });
   ipcMain.handle('process-session:preview', (e, value) => {
     trusted(e, 'prompt');
     const d = validateProcessSessionChoice(value);

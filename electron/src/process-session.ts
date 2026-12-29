@@ -83,25 +83,33 @@ export function validateProcessSessionChoice(raw: unknown, confirm = false) {
     ...(confirm ? { preview_token: d.preview_token } : {}) };
 }
 
-export function parseProcessSession(raw: unknown): ProcessSession | undefined {
+// The fixed-duration and process-lifetime contracts share the identity and
+// boundary fields. Each caller must also validate its own lifetime and protocol.
+export function parseSessionFields(raw: unknown): Omit<ProcessSession, 'lifetime' | 'protocol'> | undefined {
   const s = raw as ProcessSession;
   if (!s || !id(s.id) || !id(s.event_id) || !action(s.action) ||
-      (s.direction !== 'incoming' && s.direction !== 'outgoing') || (s.protocol !== 'tcp' && s.protocol !== 'udp') ||
+      (s.direction !== 'incoming' && s.direction !== 'outgoing') ||
       !text(s.application) || !text(s.application_name) || !text(s.executable) || !text(s.revision) ||
       (s.kind !== 'native' && s.kind !== 'wine') || (s.kind === 'wine' ? !text(s.prefix) : !!s.prefix) ||
       !integer(s.pid, 1, 0x7fffffff) || !text(s.start) || !integer(s.uid, 0, 0xffffffff) ||
       !text(s.local_address) || s.local_address === '*' || !text(s.remote_address) || !integer(s.service_port, 0, 65535) ||
       (s.network_zone !== 'local' && s.network_zone !== 'internet') || !text(s.network_revision) ||
-      !integer(s.interface_index, 0, 0xffffffff) || !text(s.rule) || s.lifetime !== 'process' || !text(s.description))
+      !integer(s.interface_index, 0, 0xffffffff) || !text(s.rule) || !text(s.description))
     return;
   return {
-    id: s.id, event_id: s.event_id, action: s.action, direction: s.direction, protocol: s.protocol,
+    id: s.id, event_id: s.event_id, action: s.action, direction: s.direction,
     application: s.application, application_name: s.application_name, executable: s.executable,
     revision: s.revision, kind: s.kind, prefix: s.prefix || undefined, pid: s.pid, start: s.start, uid: s.uid,
     local_address: s.local_address, remote_address: s.remote_address, service_port: s.service_port,
     network_zone: s.network_zone, network_revision: s.network_revision, interface_index: s.interface_index,
-    rule: s.rule, lifetime: s.lifetime, description: s.description,
+    rule: s.rule, description: s.description,
   };
+}
+export function parseProcessSession(raw: unknown): ProcessSession | undefined {
+  const s = raw as ProcessSession;
+  if (s?.lifetime !== 'process' || (s.protocol !== 'tcp' && s.protocol !== 'udp')) return;
+  const fields = parseSessionFields(raw);
+  if (fields) return { ...fields, lifetime: s.lifetime, protocol: s.protocol };
 }
 // Undefined means unconfirmed. Never turn a truncated or malformed inventory
 // into an authoritative empty list, or expose an ambiguous revocation target.

@@ -44,6 +44,7 @@ await build({
     'src/block-group.ts',
     'src/process-session.ts',
     'src/session-review.ts',
+    'src/scoped-temporary.ts',
     'src/session-list.ts',
     'src/prompt-state.ts',
     'src/decision-remember.ts',

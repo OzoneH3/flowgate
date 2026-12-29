@@ -32,6 +32,7 @@ test('permission preload exposes request controls and their supporting reads onl
     'dismissPrompt',
     'onClock',
     'openFutureApplicationRule',
+    'openTemporaryPermissions',
     'preferences',
     'processSession',
     'processSessionPreview',
@@ -39,6 +40,8 @@ test('permission preload exposes request controls and their supporting reads onl
     'requestForAWhile',
     'requestRulePreview',
     'requestRuleSave',
+    'scopedTemporary',
+    'scopedTemporaryPreview',
     'snapshot',
     'subscribe',
   ]);
@@ -49,6 +52,8 @@ test('permission preload exposes request controls and their supporting reads onl
     'ruleDelete',
     'applicationRuleDelete',
     'revokeProcessSession',
+    'revokeScopedTemporary',
+    'onTemporaryPermissions',
     'evaluation',
     'protection',
     'extended',
@@ -105,6 +110,7 @@ test('main process rejects non-main management calls prior to dispatch and prese
     promptDocumentMatches: require('../dist/test/prompt-state.cjs').promptDocumentMatches,
     promptRefs: new Map([[2, prompt]]),
     validateBlockGroupChoice: choice => choice,
+    validateScopedTemporaryChoice: choice => choice,
     validateProcessSessionChoice: choice => choice,
     validateProcessSessionRevocation: choice => choice,
     processSessionScope: require('../dist/test/process-session.cjs').processSessionScope,
@@ -112,6 +118,8 @@ test('main process rejects non-main management calls prior to dispatch and prese
     requireOpenCard: () => {},
     quitting: true,
     backend: {
+      scopedTemporaryPreview: d => writes.push(d),
+      scopedTemporary: async d => { writes.push(d); return { phase: 'unknown', message: 'Unknown' }; },
       processSessionPreview: d => writes.push(d),
       processSession: async d => { writes.push(d); return { phase: 'unknown', message: 'Unknown' }; },
       view: () => ({ control: { processSessions: [{
@@ -193,7 +201,12 @@ test('main process rejects non-main management calls prior to dispatch and prese
   assert.equal(backendResults.at(-1)[2].application, 'Viewer');
   assert.match(backendResults.at(-1)[2].detail, /Viewer.*88.*Incoming UDP.*192\.0\.2\.7.*local port 8020.*Unconfirmed/);
   assert.equal(writes.at(-1), choice);
-  for (const op of ['process-session:preview', 'process-session:confirm']) {
+  assert.throws(() => handlers.get('scoped-temporary:revoke')(card, choice), /Unexpected IPC origin/);
+  assert.throws(() => handlers.get('scoped-temporary:revoke')(pane, choice), /Unexpected IPC origin/);
+  assert.throws(() => handlers.get('scoped-temporary:open')(pane, choice.generation), /Unexpected IPC origin/);
+  assert.throws(() => handlers.get('scoped-temporary:open')(card, 'old'), /Controller changed/);
+  for (const op of ['process-session:preview', 'process-session:confirm',
+    'scoped-temporary:preview', 'scoped-temporary:confirm']) {
     const handler = handlers.get(op);
     assert.throws(() => handler(pane, choice), /Unexpected IPC origin/);
     assert.throws(() => handler(card, { ...choice, id: 'other' }), /different or transitioning/);

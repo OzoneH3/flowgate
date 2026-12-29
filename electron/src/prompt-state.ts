@@ -65,6 +65,8 @@ export function promptState(state: ClientState, ref: RequestRef): ClientState {
       connected: bound && c.connected,
       generation: c.generation,
       readOnly: !bound || c.readOnly,
+      scoped_temporary_capability: bound ? c.scoped_temporary_capability : undefined,
+      scopedTemporaryDurations: bound ? c.scopedTemporaryDurations : undefined,
       process_session_capability: bound ? c.process_session_capability : undefined,
       mode: '',
       message: '',
