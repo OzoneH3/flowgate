@@ -24,6 +24,7 @@ test('permission preload exposes request controls and their supporting reads onl
     'accountName',
     'applicationIcons',
     'applicationMetadata',
+    'blockGroupOnce',
     'decide',
     'decidePair',
     'decisionPreview',
@@ -53,7 +54,7 @@ test('permission preload exposes request controls and their supporting reads onl
     assert.equal(typeof main[operation], 'function');
 });
 
-test('main process rejects non-main management calls prior to dispatch and preserves card duration preferences', () => {
+test('main process rejects non-main management calls prior to dispatch and preserves card duration preferences', async () => {
   // Exercise the real registered handlers with inert services. No daemon is contacted.
   const source = fs.readFileSync(path.join(__dirname, '../src/main.ts'), 'utf8');
   function between(start, end) {
@@ -81,12 +82,16 @@ test('main process rejects non-main management calls prior to dispatch and prese
     isDestroyed: () => false,
   }));
   const saved = { ui: { forAWhileSeconds: 60, keepInTray: true } };
+  const prompt = { id: 'selected', generation: 'one' };
+  const backendResults = [];
   const compiled = transformSync(
     [
       between('type AuxiliarySender', 'function presentationSender'),
       source.slice(ruleStart, source.indexOf("  ipcMain.handle('evaluation:state'", ruleStart)),
       between("  ipcMain.handle('extended:action'", "  ipcMain.handle('extended:state'"),
       between("  ipcMain.handle('prompt:preferences'", "  ipcMain.handle('preferences'"),
+      between("  ipcMain.handle('block-group-once'", '  // local-pair-v1:'),
+      between('function trackResult<T>', '// Closed by FlowGate'),
     ].join('\n'),
     { loader: 'ts' },
   ).code;
@@ -94,7 +99,18 @@ test('main process rejects non-main management calls prior to dispatch and prese
     URL,
     windows,
     promptDocumentMatches: require('../dist/test/prompt-state.cjs').promptDocumentMatches,
-    promptRefs: new Map([[2, { id: 'selected', generation: 'one' }]]),
+    promptRefs: new Map([[2, prompt]]),
+    validateBlockGroupChoice: choice => choice,
+    promptTransitioning: ref => ref.transitioning,
+    requireOpenCard: () => {},
+    quitting: true,
+    backend: {
+      blockGroupOnce: async choice => {
+        writes.push(choice);
+        return { phase: 'unknown', message: 'Block once outcome unknown' };
+      },
+      noteResult: (...args) => backendResults.push(args),
+    },
     paneRoles: new Map([[3, 'info']]),
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
     rules: service,
@@ -135,6 +151,26 @@ test('main process rejects non-main management calls prior to dispatch and prese
   assert.deepEqual({ ...preference(card, { forAWhileSeconds: 300 }) }, { forAWhileSeconds: 300 });
   assert.equal(writes.at(-1), 'preference');
   assert.deepEqual({ ...saved.ui }, { forAWhileSeconds: 300, keepInTray: true });
+
+  const block = handlers.get('block-group-once');
+  const choice = { id: 'selected', generation: 'one', ids: ['selected', 'other'] };
+  assert.throws(() => block(pane, choice), /Unexpected IPC origin/);
+  assert.throws(() => block({ ...card, senderFrame: {} }, choice), /Untrusted IPC sender/);
+  assert.throws(() => block(card, { ...choice, id: 'other' }), /different or transitioning/);
+  assert.throws(() => block(card, { ...choice, generation: 'new' }), /different or transitioning/);
+  prompt.transitioning = true;
+  assert.throws(() => block(card, choice), /different or transitioning/);
+  assert.equal(writes.at(-1), 'preference');
+  prompt.transitioning = false;
+  await block(card, choice);
+  await block(main, choice);
+  assert.deepEqual(writes.slice(-2), [choice, choice]);
+  assert.equal(backendResults.length, 2);
+  for (const [generation, id, result] of backendResults) {
+    assert.equal(generation, choice.generation);
+    assert.equal(id, choice.id);
+    assert.equal(result.severity, 'unknown', 'retain an unconfirmed outcome even if every request has gone');
+  }
 });
 
 test('permission frames retain only the selected request, its paired peer and nonidentifying queue totals', () => {

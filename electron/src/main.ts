@@ -61,6 +61,7 @@ import type { Preferences } from './protocol';
 import { Backend, call } from './backend';
 import { UDPDesk } from './udp-desk';
 import { validateDecision } from './protocol';
+import { validateBlockGroupChoice } from './block-group';
 import { retainedRuleAvailable, validateRequestRule } from './request-rule';
 import { endedLeaseResult, requestLock, validateEndedLease } from './prompt-decision';
 import { attemptResult, failureResult, pairSubmissionOutcome } from './permission-results';
@@ -1415,6 +1416,22 @@ app.whenReady().then(async () => {
       }
     }, () => {});
     return trackResult(d.generation, d.id, run, (a) => attemptResult(a, d.action));
+  });
+  ipcMain.handle('block-group-once', (e, value) => {
+    trusted(e, 'prompt');
+    const choice = validateBlockGroupChoice(value);
+    const ref = promptRefs.get(e.sender.id);
+    if (ref && (promptTransitioning(ref) || ref.generation !== choice.generation || ref.id !== choice.id))
+      throw Error('Block once belongs to a different or transitioning request');
+    requireOpenCard(choice);
+    // The automatic prompt stays pinned during submission. Only confirmed
+    // members get an acknowledged attempt and trigger normal dismissal.
+    return trackResult(choice.generation, choice.id, backend.blockGroupOnce(choice), outcome => ({
+      severity: outcome.phase === 'unknown' ? 'unknown' : outcome.phase === 'rejected' ? 'error'
+        : outcome.result?.skipped ? 'warning' : 'ok',
+      text: outcome.message,
+      detail: outcome.result?.skipped ? 'Skipped requests may still need a decision. Review Pending requests.' : outcome.message,
+    }));
   });
   // local-pair-v1: a permission window may decide only the pair of its own request.
   ipcMain.handle('decide-pair', (e, value) => {

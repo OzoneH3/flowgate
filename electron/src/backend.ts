@@ -47,6 +47,7 @@ import {
 import { forAWhileDurations, forAWhileSupported, type ProcessLease } from './process-lease';
 import { wineRetryOffer, endedLeaseAvailable, validateEndedLease, type EndedLeaseChoice } from './prompt-decision';
 import { LOCAL_PAIR_CAPABILITY, pairResultText, validatePairChoice, type PairChoice, type PairSubmission } from './local-pair';
+import { blockGroup, blockGroupResult, validateBlockGroupChoice, type BlockGroupChoice, type BlockGroupSubmission } from './block-group';
 // The exact saved scope must be acknowledged. An unrelated or narrower
 // permission is not confirmation of the user's Always allow choice.
 function matchesWineAlways(e: RequestEvent, rule: Rule) {
@@ -188,6 +189,7 @@ export class Backend {
   private reply?: Reply;
   private received = 0;
   private attempts = new Map<string, Attempt>();
+  private groupRefresh = new WeakSet<Attempt>();
   private reviewFailures = new Map<string, {
     generation: string; event: RequestEvent; failure: DecisionReviewFailure; until: number;
   }>();
@@ -712,6 +714,12 @@ export class Backend {
         }
       }
       for (const [id, attempt] of this.attempts) {
+        // A skipped or unconfirmed member is locked until a list issued
+        // after the response. The group outcome remains in Pending results.
+        if (this.groupRefresh.has(attempt)) {
+          if (this.reconcileAfter === undefined) this.attempts.delete(id);
+          continue;
+        }
         // The ended card outlives the list entry. Keep its separate grant for
         // the same bounded review period, or it would say nothing was submitted.
         if (this.reviewFailures.has(id) && acknowledgedRetryGrant(attempt)) continue;
@@ -722,6 +730,7 @@ export class Backend {
         (r.permissions?.can_manage_rules ?? (r.mode !== 'host-enforcement' || r.enforcement?.state === 'active'));
       this.state.control = {
         snapshotStarted,
+        block_group_capability: r.block_group_capability,
         runtimeChecks: r.runtime_checks,
         queueHealth: r.queue_health,
         daemonBuild: r.build,
@@ -1223,6 +1232,10 @@ export class Backend {
       ? this.decideInner(d)
       : this.ruleMutation(() => this.decideInner(d, onRuleAcknowledged));
   }
+  private atDecisionLimit() {
+    // A group reserves multiple IDs with a single shared submission.
+    return new Set([...this.attempts.values()].filter(a => a.phase === 'submitting')).size >= 8;
+  }
   private async decideInner(raw: Decision, onRuleAcknowledged?: () => void): Promise<Attempt> {
     const d = validateDecision(raw);
     const c = this.state.control;
@@ -1246,7 +1259,7 @@ export class Backend {
       // For a while decides like Once (plus a backend lease); same admission.
       !e.scope_previews[d.scope === 'for-a-while' ? 'once' : d.scope] ||
       this.attempts.has(d.id) ||
-      [...this.attempts.values()].filter((a) => a.phase === 'submitting').length >= 8
+      this.atDecisionLimit()
     )
       throw Error('Request is no longer actionable; refresh authoritative state');
     const zoned =
@@ -1480,6 +1493,73 @@ export class Backend {
     this.emit();
     this.reconcileSoon();
     return { phase: 'acknowledged', message: r.scope_preview || p.sentence, text, result: p };
+  }
+  async blockGroupOnce(raw: BlockGroupChoice): Promise<BlockGroupSubmission> {
+    const d = validateBlockGroupChoice(raw);
+    const c = this.view().control;
+    const representative = c.events.find(e => e.id === d.id);
+    const current = representative && blockGroup(c, representative);
+    const ids = new Set(d.ids);
+    if (this.stopped || !this.controller || !current || this.atDecisionLimit() || current.generation !== d.generation ||
+        current.block_group !== d.block_group || current.ids.length !== d.ids.length ||
+        current.ids.some(id => !ids.has(id))) {
+      this.reconcileSoon();
+      return { phase: 'rejected', message: 'Requests changed. Review the current requests before blocking.' };
+    }
+
+    // Reserve all members synchronously before any other window can decide
+    // one of them. Only the exact reviewed IDs are sent, never a new arrival.
+    const submitting: Attempt = { phase: 'submitting', scope: 'once', message: 'Waiting for Block once acknowledgement' };
+    for (const id of d.ids) this.attempts.set(id, submitting);
+    this.emit();
+    const finish = (outcome: BlockGroupSubmission, reply?: Reply) => {
+      if (this.state.control.generation === d.generation) {
+        const blocked = outcome.result?.members.filter(m => m.status === 'blocked') ?? [];
+        const accepted = new Set(blocked.map(m => m.id));
+        const refresh: Attempt = {
+          phase: outcome.phase === 'unknown' ? 'unknown' : 'rejected',
+          scope: 'once',
+          message: outcome.message,
+        };
+        this.groupRefresh.add(refresh);
+        for (const id of d.ids) {
+          if (this.attempts.get(id) !== submitting) continue;
+          this.attempts.set(id, accepted.has(id)
+            ? { phase: 'acknowledged', scope: 'once', message: 'Blocked once' }
+            : refresh);
+        }
+        this.reconcileAfter = this.listIssued;
+        if (reply && blocked.length) {
+          this.settle(d.generation, blocked.map(m => ({ id: m.id, state: 'blocked' })),
+            reply.server_time, reply.snapshot_revision);
+        }
+        this.emit();
+      }
+      this.reconcileSoon();
+      return outcome;
+    };
+    const unknown = () => finish({ phase: 'unknown', message: 'Block once outcome unknown. No automatic retry.' });
+    let reply: Reply;
+    try {
+      reply = await call(this.controller, {
+        operation: 'block-group-once', generation: d.generation, block_group: d.block_group, event_ids: d.ids,
+      });
+    } catch {
+      return unknown();
+    }
+    if (reply.error) {
+      if (reply.block_group_result !== undefined ||
+          !['invalid_request', 'generation_conflict', 'stale_decision', 'unavailable', 'forbidden'].includes(reply.error_code ?? '') ||
+          (reply.generation !== d.generation && reply.error_code !== 'generation_conflict')) return unknown();
+      return finish({ phase: 'rejected', message: 'Block once refused. ' + reply.error });
+    }
+    const result = blockGroupResult(reply.block_group_result, d.ids);
+    if (!result || reply.generation !== d.generation || reply.error_code) return unknown();
+    return finish({
+      phase: 'acknowledged',
+      message: `Blocked ${result.blocked} once` + (result.skipped ? ` · ${result.skipped} skipped` : ''),
+      result,
+    }, reply);
   }
   /** Keeps a submission outcome for review (newest first, bounded). */
   noteResult(generation: string, eventId: string, outcome: Pick<PermissionResult, 'severity' | 'text' | 'detail'>) {

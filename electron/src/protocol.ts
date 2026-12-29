@@ -6,6 +6,7 @@ import {
   type ProtectionView,
 } from './protection-model';
 import { parseConnectionZone } from './connection-presentation';
+import { blockGroupOffer, GROUP_BLOCK_CAPABILITY, type BlockGroupChoice, type BlockGroupSubmission } from './block-group';
 import { parseAttributionReasonCode } from './attribution-reason';
 import { parseRuntimeChecks } from './runtime-checks';
 import { parseQueueHealth } from './queue-health';
@@ -291,6 +292,8 @@ export interface RequestEvent {
   scope_previews: Partial<Record<Scope | WineAllowScope | 'for-a-while' | 'process-remember', string>>;
   // Equivalent repeated requests share a group (backend `request_group`).
   request_group?: string;
+  block_group?: string;
+  block_group_count?: number;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
   ask_rule?: { id: string; version: number };
   // request-application-rule-v1: retained verified identity for a future rule.
@@ -356,6 +359,8 @@ export interface Permissions {
   can_decide: boolean;
 }
 export interface Reply {
+  block_group_capability?: string;
+  block_group_result?: unknown;
   peer_uid?: number;
   temporary_udp?: unknown;
   preview_token?: string;
@@ -448,6 +453,7 @@ export interface ViewEvent extends RequestEvent {
 export interface ClientState {
   firewallMenu?: { protection: ProtectionView; evaluation: EvaluationState };
   prompt?: {
+    blockGroup?: BlockGroupChoice & { remainingMs: number };
     pendingRequests: number;
     pendingGroups: number;
     nextGroups: number;
@@ -472,6 +478,7 @@ export interface ClientState {
     evaluation?: DaemonEvaluationStatus;
   };
   control: {
+    block_group_capability?: string;
     queueHealth?: import('./queue-health').QueueHealth;
     runtimeChecks?: import('./runtime-checks').RuntimeCheck[];
     daemonBuild?: import('./build-info').DaemonBuild;
@@ -592,6 +599,7 @@ export interface Bridge {
   decide(value: Decision): Promise<Attempt>;
   // local-pair-v1: one decision for both sides of a verified local pair.
   decidePair(value: PairChoice): Promise<PairSubmission>;
+  blockGroupOnce(value: BlockGroupChoice): Promise<BlockGroupSubmission>;
   decisionPreview(value: Decision): Promise<import('./decision-remember').DecisionPreview>;
   decisionReconcile(value: {
     generation: string;
@@ -863,6 +871,7 @@ function event(v: unknown): RequestEvent {
       sockets: parseOwnSockets(a.sockets),
     },
     scope_previews: previews,
+    ...blockGroupOffer(e.block_group, e.block_group_count),
     decision_effects: decisionEffects(e.decision_effects),
     remembered_filter: e.remembered_filter ? ruleFilter(e.remembered_filter) : undefined,
     request_group:
@@ -990,6 +999,8 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     error: string(r.error),
     error_code: string(r.error_code),
     capabilities: array(r.capabilities, 64).map(string),
+    block_group_capability: r.block_group_capability === GROUP_BLOCK_CAPABILITY ? GROUP_BLOCK_CAPABILITY : undefined,
+    block_group_result: r.block_group_result,
     deleted_rules: r.deleted_rules,
     deleted_rule: r.deleted_rule
       ? {

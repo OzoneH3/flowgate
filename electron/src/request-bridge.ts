@@ -23,6 +23,7 @@ export const requestBridge = {
   },
   decide: (d: Decision) => ipcRenderer.invoke('decide', d),
   decidePair: (d) => ipcRenderer.invoke('decide-pair', d),
+  blockGroupOnce: (d) => ipcRenderer.invoke('block-group-once', d),
   decisionPreview: (d) => ipcRenderer.invoke('decision:preview', d),
   decisionReconcile: (d) => ipcRenderer.invoke('decision:reconcile', d),
   requestRulePreview: (d) => ipcRenderer.invoke('request-rule:preview', d),

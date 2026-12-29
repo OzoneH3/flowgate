@@ -69,6 +69,7 @@ async function fixture(t, { caps = CAPS, handle } = {}) {
     world = { events: [], leases: [], hold: false, held: [], serverTime: () => new Date().toISOString() };
   const base = (events = world.events) => ({
     version: 1, generation: world.generation || 'g', read_only: false, mode: 'daemon-monitor', server_time: world.serverTime(),
+    ...(world.groupCapability ? { block_group_capability: world.groupCapability } : {}),
     ...(world.snapshotRevision ? { snapshot_revision: world.snapshotRevision, snapshot_at: world.serverTime() } : {}),
     capabilities: caps, for_a_while_durations: DURATIONS,
     permissions: { role: 'administrator', observation_scope: 'machine', policy_scope: 'machine', can_manage_rules: true, can_decide: true },
@@ -112,6 +113,148 @@ const until = (fn) =>
     tick();
   });
 
+// The signed offer covers individual event IDs. The old request_group alone
+// must never confer this authority, even when endpoint labels are identical.
+const signedGroup = 'a'.repeat(128);
+const groupedEvents = (n = 8) => Array.from({ length: n }, (_, i) =>
+  ev((i + 1).toString(16).padStart(32, '0'), {
+    request_group: 'visual',
+    block_group: signedGroup,
+    block_group_count: n,
+    flow: { ...ev('x').flow, local: '10.1.0.1:' + (40000 + i) },
+  }));
+function offer(world, n = 8) {
+  world.groupCapability = 'grouped-block-once-v1';
+  world.events = groupedEvents(n);
+  return { generation: 'g', id: world.events[1].id, block_group: signedGroup, ids: world.events.map(e => e.id) };
+}
+function blockResult(ids, statuses = []) {
+  const members = ids.map((id, i) => ({ id, status: statuses[i] ?? 'blocked' }));
+  const blocked = members.filter(m => m.status === 'blocked').length;
+  return { block_group_result: { blocked, skipped: ids.length - blocked, members } };
+}
+test('one grouped Block once reserves exactly eight requests and keeps newer arrivals and unrelated requests open', async t => {
+  const unrelated = ev('d'.repeat(32), { request_group: 'visual' });
+  const arrival = ev('e'.repeat(32), { request_group: 'visual' });
+  const { b, world, release, sent } = await fixture(t, {
+    handle(q, w) {
+      w.events = [unrelated, arrival];
+      return blockResult(q.event_ids);
+    },
+  });
+  const choice = offer(world);
+  world.events.push(unrelated);
+  await b.pollControl();
+  world.hold = true;
+  const stale = b.pollControl();
+  await until(() => world.held.length === 1);
+  const submission = b.blockGroupOnce(choice);
+  assert.equal(b.view().control.events.filter(e => e.attempt?.phase === 'submitting').length, 8);
+  assert.equal((await b.blockGroupOnce(choice)).phase, 'rejected', 'repeated click cannot race a submission');
+  const ack = await submission;
+  assert.equal(ack.phase, 'acknowledged');
+  assert.equal(ack.result.blocked, 8);
+  assert.equal(ack.result.skipped, 0);
+  assert.deepEqual(visible(b), [unrelated.id]);
+  release();
+  await stale;
+  assert.deepEqual(visible(b), [unrelated.id], 'a held list cannot revive the submitted eight');
+  await until(() => !b.view().control.reconciling);
+  assert.deepEqual(visible(b).sort(), [unrelated.id, arrival.id]);
+  assert.deepEqual(sent.filter(q => q.operation !== 'list'), [{
+    version: 1, operation: 'block-group-once', generation: 'g', block_group: signedGroup, event_ids: choice.ids,
+  }]);
+});
+test('256 incoming IPv6 attempts with distinct remote source ports use one reviewed request', async t => {
+  const { b, world, sent } = await fixture(t, {
+    handle(q, w) {
+      w.events = [];
+      return blockResult(q.event_ids);
+    },
+  });
+  const choice = offer(world, 256);
+  for (const [i, event] of world.events.entries())
+    event.flow = { direction: 'incoming', protocol: 'udp', family: 'ipv6',
+      local: '[2001:db8:1::1]:4000', remote: '[2001:db8:2::1]:' + (40100 + i) };
+  await b.pollControl();
+  const ack = await b.blockGroupOnce(choice);
+  assert.equal(ack.phase, 'acknowledged');
+  assert.equal(ack.result.blocked, 256);
+  assert.equal(sent.filter(q => q.operation !== 'list').length, 1);
+  await until(() => !b.view().control.reconciling);
+});
+test('group reply confirms only blocked members, including races with expiry and external decisions', async t => {
+  const { b, world } = await fixture(t, {
+    handle(q, w) {
+      w.events = w.events.slice(2, 4);
+      return blockResult(q.event_ids, ['expired', 'unavailable', 'changed', 'retry']);
+    },
+  });
+  const choice = offer(world);
+  await b.pollControl();
+  const ack = await b.blockGroupOnce(choice);
+  assert.equal(ack.phase, 'acknowledged');
+  assert.match(ack.message, /Blocked 4 once.*4 skipped/);
+  assert.deepEqual(ack.result, blockResult(choice.ids, ['expired', 'unavailable', 'changed', 'retry']).block_group_result);
+  assert.deepEqual(b.view().control.events.filter(e => e.state === 'blocked').map(e => e.id), choice.ids.slice(4));
+  await until(() => !b.view().control.reconciling);
+  assert.deepEqual(visible(b).sort(), choice.ids.slice(2, 4));
+  assert(b.view().control.events.every(e => !e.attempt));
+});
+test('Block once group validates a complete live signed list and never falls back to single requests', async t => {
+  const { b, world, sent } = await fixture(t);
+  for (const change of [
+    w => delete w.groupCapability,
+    w => w.groupCapability = 'grouped-block-once-v2',
+    w => w.events.pop(),
+    w => w.events[0].block_group_count++,
+    w => w.events[0].block_group = 'b'.repeat(128),
+    w => w.events[0].attribution.owners[0].start_ticks = '10',
+    w => w.events[0].attribution.owners[0].uid++,
+    w => w.events[0].attribution.application.key = 'other',
+    w => w.events[0].flow.remote = '10.1.0.2:8443',
+    w => w.events[0].deadline = new Date(Date.now() - 1).toISOString(),
+    w => w.events[0].state = 'allowed',
+    w => w.generation = 'new',
+  ]) {
+    const choice = offer(world);
+    change(world);
+    await b.pollControl();
+    assert.equal((await b.blockGroupOnce(choice)).phase, 'rejected', String(change));
+    await b.pollControl();
+  }
+  world.generation = 'g';
+  const choice = offer(world);
+  await b.pollControl();
+  for (const bad of [{ action: 'allow' }, { scope: 'always' }, { ids: [choice.id] },
+    { ids: [choice.id, choice.id] }, { ids: groupedEvents(257).map(e => e.id) }, { block_group: 'visual' }])
+    await assert.rejects(b.blockGroupOnce({ ...choice, ...bad }), /Invalid Block once selection/);
+  for (const bad of [{ ids: choice.ids.slice(1) }, { block_group: 'f'.repeat(128) }, { generation: 'older' }])
+    assert.equal((await b.blockGroupOnce({ ...choice, ...bad })).phase, 'rejected');
+  assert(sent.every(q => q.operation === 'list'));
+});
+test('lost, contradictory or incomplete group receipts stay unknown and are never resubmitted', async t => {
+  let response;
+  const { b, world, sent } = await fixture(t, { handle: () => response });
+  const choice = offer(world);
+  await b.pollControl();
+  let writes = 0;
+  for (response of ['drop', {}, { generation: 'old', ...blockResult(choice.ids) },
+    { error: 'publication failed', error_code: 'snapshot_unavailable' },
+    blockResult(choice.ids.slice(1)), blockResult([...choice.ids].reverse()), blockResult(choice.ids, ['granted']),
+    { block_group_result: { ...blockResult(choice.ids).block_group_result, blocked: 0 } }]) {
+    const outcome = await b.blockGroupOnce(choice);
+    assert.equal(outcome.phase, 'unknown');
+    assert(b.view().control.events.every(e => e.attempt?.phase === 'unknown'));
+    await until(() => !b.view().control.reconciling);
+    assert.equal(sent.filter(q => q.operation !== 'list').length, ++writes);
+    assert(b.view().control.events.every(e => !e.attempt));
+  }
+  response = { error: 'request changed', error_code: 'stale_decision' };
+  assert.equal((await b.blockGroupOnce(choice)).phase, 'rejected');
+  await until(() => !b.view().control.reconciling);
+  assert.equal(sent.filter(q => q.operation !== 'list').length, ++writes);
+});
 test('reconcileListed: a stale list never reopens; only a newer observation may', () => {
   const settled = new Map([[settlementKey('g', 'a'), { issued: 5, serverTime: 1000, state: 'allowed', until: Infinity }]]);
   const listed = [ev('a'), ev('b')];
