@@ -27,10 +27,13 @@ import (
 type UDPAttributionReuse struct {
 	resolve func(Flow) Attribution
 	// Try, when set, is the non-waiting form of resolve used by TryResolve.
-	Try         func(Flow) (Attribution, bool)
-	Sockets     func() ([]Socket, error)
-	PortSockets func(uint16) ([]Socket, error)
-	Running     func(pid int, start string) bool
+	Try func(Flow) (Attribution, bool)
+	// RequireObservation is a scheduling hint. A hit forces the ordinary
+	// cache-miss resolver, including its non-waiting behavior for TryResolve.
+	RequireObservation func(Flow) bool
+	Sockets            func() ([]Socket, error)
+	PortSockets        func(uint16) ([]Socket, error)
+	Running            func(pid int, start string) bool
 	// Facts reads the recorded owner's raw task facts. Tests substitute models;
 	// production reads /proc. Runtime classification belongs to the full resolver.
 	Facts   func(pid int, start string) (holderTaskFacts, error)
@@ -42,8 +45,13 @@ type UDPAttributionReuse struct {
 
 	mu      sync.Mutex
 	entries map[string]*reusedAttribution
+	ports   map[uint16]int // local port occupancy, bounded by entries
+	// A bypass also invalidates older in-flight stores. Colliding ports can
+	// only miss an insertion and require another independent resolution.
+	withdrawn [256]uint64
 }
 type reusedAttribution struct {
+	port        uint16
 	attribution Attribution
 	facts       holderTaskFacts // leader facts captured after the full resolution
 	verified    time.Time
@@ -62,7 +70,7 @@ func factsMatchProcess(f holderTaskFacts, p Process) bool {
 }
 
 func NewUDPAttributionReuse(resolve func(Flow) Attribution) *UDPAttributionReuse {
-	return &UDPAttributionReuse{resolve: resolve, PortSockets: UDPPortSockets, Running: InstanceRunning, Facts: ownerFacts, Now: time.Now, Async: func(fn func()) { go fn() }, Refresh: 10 * time.Second, Window: 30 * time.Second, Max: 256, entries: map[string]*reusedAttribution{}}
+	return &UDPAttributionReuse{resolve: resolve, PortSockets: UDPPortSockets, Running: InstanceRunning, Facts: ownerFacts, Now: time.Now, Async: func(fn func()) { go fn() }, Refresh: 10 * time.Second, Window: 30 * time.Second, Max: 256, entries: map[string]*reusedAttribution{}, ports: map[uint16]int{}}
 }
 
 func reuseKey(f Flow, s Socket) string {
@@ -109,29 +117,57 @@ func (r *UDPAttributionReuse) TryResolve(f Flow) (Attribution, bool) {
 }
 
 func (r *UDPAttributionReuse) resolveWith(f Flow, resolve func(Flow) (Attribution, bool)) (Attribution, bool) {
+	if f.Protocol == "udp" && r.RequireObservation != nil && r.RequireObservation(f) {
+		r.withdraw(f.Local.Port())
+		return resolve(f)
+	}
 	if !reuseEligible(f) {
 		return resolve(f)
 	}
-	if a, ok := r.lookup(f); ok {
-		return a, true
+	port := f.Local.Port()
+	r.mu.Lock()
+	ticket, occupied := r.withdrawn[uint8(port)], r.ports[port] != 0
+	r.mu.Unlock()
+	if occupied {
+		if a, ok := r.lookup(f); ok {
+			return a, true
+		}
 	}
 	a, ok := resolve(f)
 	if ok {
-		r.store(f, a)
+		r.store(f, a, ticket)
 	}
 	return a, ok
 }
 
-// lookup probes for an existing verified native owner. An empty index
-// cannot supply one. A concurrent store can only send this request to a
-// full independent resolution. Its initial and final dumps are unchanged.
-func (r *UDPAttributionReuse) lookup(f Flow) (Attribution, bool) {
-	r.mu.Lock()
-	empty := len(r.entries) == 0
-	r.mu.Unlock()
-	if empty {
-		return Attribution{}, false
+func (r *UDPAttributionReuse) removeLocked(key string) {
+	v := r.entries[key]
+	delete(r.entries, key)
+	r.ports[v.port]--
+	if r.ports[v.port] == 0 {
+		delete(r.ports, v.port)
 	}
+}
+
+// A socket can be used in both directions and with different local addresses.
+// Forget the whole port before observing it independently, even on a busy
+// Try. A refresh additionally requires the original entry to remain current.
+func (r *UDPAttributionReuse) withdraw(port uint16) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.withdrawn[uint8(port)]++
+	if r.ports[port] != 0 {
+		for k, v := range r.entries {
+			if v.port == port {
+				r.removeLocked(k)
+			}
+		}
+	}
+}
+
+// A non-empty port index only warrants a lookup. It never replaces a socket
+// dump. A concurrent insertion can only cause a redundant fresh observation.
+func (r *UDPAttributionReuse) lookup(f Flow) (Attribution, bool) {
 	var sockets []Socket
 	var err error
 	if r.Sockets != nil { // explicit injected full-census provider
@@ -165,7 +201,7 @@ func (r *UDPAttributionReuse) reuse(f Flow, key string) (Attribution, bool) {
 	if !r.verifyOwner(a.Owners[0], stored) {
 		r.mu.Lock()
 		if r.entries[key] == entry {
-			delete(r.entries, key)
+			r.removeLocked(key)
 		}
 		r.mu.Unlock()
 		return Attribution{}, false
@@ -235,10 +271,10 @@ func (r *UDPAttributionReuse) refresh(f Flow, key string, old *reusedAttribution
 		return
 	}
 	if !same {
-		delete(r.entries, key)
+		r.removeLocked(key)
 		return
 	}
-	r.entries[key] = &reusedAttribution{attribution: a, facts: facts, verified: now}
+	r.entries[key] = &reusedAttribution{port: old.port, attribution: a, facts: facts, verified: now}
 }
 
 func (r *UDPAttributionReuse) currentLocked(key string, entry *reusedAttribution, now time.Time) bool {
@@ -246,13 +282,13 @@ func (r *UDPAttributionReuse) currentLocked(key string, entry *reusedAttribution
 		return false
 	}
 	if age := now.Sub(entry.verified); age < 0 || age >= r.Window {
-		delete(r.entries, key)
+		r.removeLocked(key)
 		return false
 	}
 	return true
 }
 
-func (r *UDPAttributionReuse) store(f Flow, a Attribution) {
+func (r *UDPAttributionReuse) store(f Flow, a Attribution, ticket uint64) {
 	if !reusable(a) {
 		return
 	}
@@ -267,17 +303,24 @@ func (r *UDPAttributionReuse) store(f Flow, a Attribution) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.Now()
+	port := f.Local.Port()
+	if ticket != r.withdrawn[uint8(port)] {
+		return
+	}
 	var oldestKey string
 	var oldest *reusedAttribution
 	for k, v := range r.entries {
 		if now.Sub(v.verified) >= r.Window {
-			delete(r.entries, k)
+			r.removeLocked(k)
 		} else if oldest == nil || v.verified.Before(oldest.verified) {
 			oldestKey, oldest = k, v
 		}
 	}
 	if _, replacing := r.entries[key]; !replacing && len(r.entries) >= r.Max && oldest != nil {
-		delete(r.entries, oldestKey)
+		r.removeLocked(oldestKey)
 	}
-	r.entries[key] = &reusedAttribution{attribution: a, facts: facts, verified: now}
+	if r.entries[key] == nil {
+		r.ports[port]++
+	}
+	r.entries[key] = &reusedAttribution{port: port, attribution: a, facts: facts, verified: now}
 }

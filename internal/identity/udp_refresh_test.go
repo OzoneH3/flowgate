@@ -32,11 +32,11 @@ func TestUDPRefreshCannotPublishAfterReplacementOrWithdrawal(t *testing.T) {
 				invalidate := func() {
 					switch change {
 					case "evicted":
-						delete(r.entries, key)
+						r.removeLocked(key)
 					case "replaced":
 						value := old.attribution
 						value.Fingerprint = "fresh foreground census"
-						r.store(f, value)
+						r.store(f, value, 0)
 						replacement = r.entries[key]
 					case "expired":
 						x.now = x.now.Add(r.Window - r.Refresh)
