@@ -63,7 +63,7 @@ test('live listing keeps an open disclosure and clears it on removal, authority 
   assert(renderSessions(list, snapshot()));
   const details = list.firstChild;
   details.open = true;
-  assert.match(details.firstChild.textContent, /Active · Block · Synthetic.exe · PID 704.*Until this process exits/);
+  assert.match(details.firstChild.textContent, /Active · Block · Synthetic.exe · Linux PID 704.*Until this process exits/);
   assert.match(details.children[1].children.map(c => c.textContent).join(' '), /Wine prefix .*established connections open/);
   assert(renderSessions(list, snapshot()));
   assert.equal(list.firstChild, details);

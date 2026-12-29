@@ -103,6 +103,7 @@ await build({
     'src/daemon-evaluation.ts',
     'src/evaluation.ts',
     'src/prompt-summary.ts',
+    'src/ownership.ts',
     'src/permission-results.ts',
     'src/runtime-checks.ts',
     'src/queue-health.ts',

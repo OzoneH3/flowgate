@@ -230,13 +230,13 @@ test('lease line shows remaining time and disappears at expiry or when the lease
     { id: 'bad', action: 'maybe', pid: 1, until: 'x' },
   ]);
   assert.equal(parsed.length, 2, 'malformed entry dropped individually');
-  assert.equal(lease.leaseLine(parsed[0], now), 'For a while: Block · process 77 · In · 12 s left');
+  assert.equal(lease.leaseLine(parsed[0], now), 'For a while: Block · Linux PID 77 · In · 12 s left');
   assert.deepEqual(lease.activeLeases(parsed, now).map((l) => l.id), ['L1']);
   assert.deepEqual(lease.activeLeases(parsed, now + 12000), []);
   const details = Object.fromEntries(lease.leaseDetails(parsed[0]));
   assert.equal(details.Application, 'curl');
   assert.equal(details.Executable, '/usr/bin/curl');
-  assert.equal(details.Process, 'PID 77 · start 55');
+  assert.equal(details.Process, 'Linux PID 77 · start 55');
   assert.equal(details.UID, '1000');
   assert.equal(details.Direction, 'Incoming');
   assert.match(details.Expires, /2026-10-19T12:00:12Z/);
@@ -411,6 +411,39 @@ test('popup keeps matching controls on the card and the process explanation in D
   const older = card({}, { popup: true });
   assert.equal(older.byId('rememberDuration'), undefined);
   assert.equal(older.byId('sessionFields'), undefined);
+});
+
+test('popup and Pending separate Windows identity, Linux holders and unsupported process lifetime', () => {
+  const reason = 'Requires one verified process leader and socket, without broker, report or shared ownership';
+  const app = { kind: 'wine', key: 'win', prefix: '/prefix', revision: 'r', name: 'Atlas.exe',
+    executable: '/prefix/Atlas.exe', display_name: 'Atlas via broker' };
+  const broker = { pid: 64, uid: 1000, start_ticks: '701', application: { key: 'broker' } };
+  const table = { broker_pid: 64, broker_start_ticks: '701', uid: 1000, prefix: app.prefix, runtime: '11.0',
+    method: 'two snapshots', socket_cookie: '42',
+    windows_handle_holders: [{ pid: 32, creation_time: '133900000000000001', image: 'Atlas.exe' }] };
+  for (const popup of [true, false]) for (const protocol of ['tcp', 'udp']) {
+    const owners = protocol === 'tcp' ? [broker] : [broker, { ...broker, pid: 65, application: app }];
+    const event = { flow: { ...awaitingEvent().flow, protocol }, process_session: 'unsupported', process_session_reason: reason,
+      attribution: { ...awaitingEvent().attribution, application: app, status: 'corroborated-runtime-table',
+        runtime_table: table, owners } };
+    const { byId } = card(event, { popup, sessionSupported: true });
+    assert.match(byId('requestApplication').textContent, /Atlas\.exe/);
+    if (popup) {
+      assert.match(byId('fixedScope').textContent, /Windows PID 32/);
+      assert.doesNotMatch(byId('fixedScope').textContent, /64|65/);
+    }
+    const details = byId('requestMore').textContent;
+    assert.match(details, /Wine broker · Linux PID 64 · start 701/);
+    assert.match(details, protocol === 'tcp' ? /only observed Linux holder/ : /Shared by multiple Linux processes/);
+    assert.match(details, /Wine\/Proton · 11\.0/);
+    assert.match(details, /Until this process exits · Unavailable/);
+    const duration = byId('decisionDuration');
+    assert.equal(duration.children.find(o => o.value === 'session').disabled, true);
+    assert.equal(byId(duration.attrs['aria-describedby']).textContent, reason);
+    assert.equal(byId('sessionFields'), undefined);
+    const legacy = card(event, { popup });
+    assert(!legacy.byId('decisionDuration').children.some(o => o.value === 'session'));
+  }
 });
 
 test('permission names keep normal typography and disambiguate long Unicode suffixes', () => {

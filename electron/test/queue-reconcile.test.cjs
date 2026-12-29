@@ -426,7 +426,7 @@ test('ended request whose process runs: For a while creates the lease only, sett
   assert.deepEqual(plan, { kind: 'ended-lease', choice: { generation: 'g', id: 'ended', action: 'block', duration_seconds: 60 } });
   const r = await b.requestForAWhile(plan.choice);
   assert.equal(r.lease.pid, 4242);
-  assert.equal(pd.endedLeaseResult(r.lease), 'For a while: Block for process 4242 (1 min). This ended request was not delivered.');
+  assert.equal(pd.endedLeaseResult(r.lease), 'For a while: Block for Linux PID 4242 (1 min). This ended request was not delivered.');
   assert.deepEqual(visible(b), ['sibling'], 'queued same-process request removed by the settled id; sibling stays');
   assert.equal(b.view().control.processLeases[0].id, 'L1');
   // No decision or rule operation; a repeated click returns the same result without a second call.
@@ -513,8 +513,8 @@ test('durations: offered set, saved default, expiry preview, validated decisions
   const listed = b.view().control.processLeases[0];
   assert.equal(listed.seconds, 3600);
   const t0 = Date.parse(backendUntil) - 3600000;
-  assert.equal(lease.leaseLine(listed, t0 + 1000), 'For a while: Block · process 4242 · Out · 60 min left');
-  assert.equal(lease.leaseLine(listed, Date.parse(backendUntil) - 30000), 'For a while: Block · process 4242 · Out · 30 s left');
+  assert.equal(lease.leaseLine(listed, t0 + 1000), 'For a while: Block · Linux PID 4242 · Out · 60 min left');
+  assert.equal(lease.leaseLine(listed, Date.parse(backendUntil) - 30000), 'For a while: Block · Linux PID 4242 · Out · 30 s left');
   // A 1-hour lease keeps the popup card only briefly (15 s), not for the hour.
   assert.ok(lease.leaseHolds({ processLeases: [listed], events: [] }, 'a', t0 + 5000));
   assert.ok(!lease.leaseHolds({ processLeases: [listed], events: [] }, 'a', t0 + 20000));

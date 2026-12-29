@@ -867,8 +867,11 @@ test('verified UDP request uses the Windows PID and never offers the broker as a
   const { connectionFields } = require('../dist/test/prompt-summary.cjs');
   const e = {
     flow: {direction:'outgoing',protocol:'udp',local:'192.0.2.1:35010',remote:'198.51.100.1:8000'},
-    attribution: {owners:[{pid:42}], visibility_complete:true,
-      runtime_table:{broker_pid:42,windows_handle_holders:[{pid:236}]}},
+    attribution: {owners:[{pid:42,uid:1000,start_ticks:'41'}], visibility_complete:true,
+      status:'corroborated-runtime-table',
+      application:{kind:'wine',key:'alpha',revision:'r',prefix:'/p',executable:'/p/Alpha.exe'},
+      runtime_table:{broker_pid:42,broker_start_ticks:'41',uid:1000,prefix:'/p',
+        windows_handle_holders:[{pid:236,creation_time:'133900000000000001',image:'Alpha.exe'}]}},
   };
   const entry = () => rememberOptions(e,'Alpha.exe').find(o => o.field === 'process');
   assert.equal(connectionFields(e).process, 'Windows PID 236');
