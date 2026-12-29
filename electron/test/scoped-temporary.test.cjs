@@ -353,3 +353,69 @@ for (const proto of ['tcp', 'udp']) {
     assert.equal(parseScopedTemporaryPermission({ ...p, wine_execution: undefined }, 'preview'), undefined);
   });
 }
+
+test('separately negotiated Windows lifetime routes once, never sends process IDs, and revokes its exact inventory row', async t => {
+  const { processSessionOffer, canRevokeProcessSession } = require('../dist/test/process-session.cjs');
+  const source = windows('tcp', 'Alpha.exe', '/fixture/one');
+  source.wine_process_session = 'process';
+  const { duration_seconds, identity_scope, ...permission } = windowsPermission(source);
+  permission.lifetime = 'windows-process';
+  const d = { generation: 'g', id: source.id, wine: true, session_match: { address: 'current', port: 'current' }, action: 'block' };
+  const { b, control, w, sent } = await controller(t, (q, w) => {
+    if (q.operation === 'process-session-wine-preview')
+      return { process_session_preview: { ...preview(), permission } };
+    if (q.operation === 'process-session-wine-confirm') {
+      w.events = [];
+      w.wine_process_sessions = [permission];
+      return { process_session: permission, settled: [{ id: source.id, state: 'blocked', rule: 'session:' + permission.id }] };
+    }
+    if (q.operation === 'process-session-revoke') {
+      w.wine_process_sessions = [];
+      delete w.wine_process_session_capability;
+      w.wine_process_session_ends = [{ id: permission.id, uid: 1000, reason: 'manual revocation', ended_at: w.server_time }];
+      return { revoked_session_id: permission.id };
+    }
+  }, w => {
+    w.events = [source];
+    w.process_session_capability = 'process-session-v1';
+    w.process_sessions = [];
+    w.wine_process_sessions = [];
+    delete w.scoped_temporary_capability;
+  });
+  assert.equal(processSessionOffer(control(), control().events[0]), false);
+  await assert.rejects(b.processSessionPreview(d), /unavailable/);
+  w.wine_process_session_capability = 'wine-process-session-v1';
+  await b.pollControl();
+  const c = promptState(b.view(), { id: d.id, generation: 'g' }).control;
+  assert.equal(processSessionOffer(c, c.events[0]), true);
+  assert.equal(c.wineProcessSessions, undefined);
+  const { wine, ...native } = d;
+  await assert.rejects(b.processSessionPreview(native), /unavailable/);
+  const review = await b.processSessionPreview(d);
+  assert.equal(review.permission.wine_execution.windows_pid, 32);
+  assert.equal((await b.processSession({ ...native, preview_token: review.token })).phase, 'rejected');
+  w.events[0].wine_process_session = 'unsupported';
+  w.events[0].wine_process_session_reason = 'Proof expired';
+  await b.pollControl();
+  assert.equal(control().events[0].wine_process_session_reason, 'Proof expired');
+  w.events[0].wine_process_session = 'process';
+  await b.pollControl();
+  assert.equal((await b.processSession({ ...d, preview_token: review.token })).phase, 'rejected');
+  const valid = await b.processSessionPreview(d);
+  assert.equal((await b.processSession({ ...d, preview_token: valid.token })).phase, 'acknowledged');
+  await b.pollControl();
+  assert.equal(control().processSessions.length, 0);
+  assert.equal(control().wineProcessSessions.length, 1);
+  assert.equal(canRevokeProcessSession(control(), control().wineProcessSessions[0]), true);
+  const end = { id: permission.id, generation: 'g' };
+  assert.equal((await b.revokeProcessSession(end)).phase, 'rejected');
+  assert.equal((await b.revokeScopedTemporary(end)).phase, 'rejected');
+  assert.equal((await b.revokeProcessSession({ ...end, wine: true })).phase, 'acknowledged');
+  await b.pollControl();
+  assert.equal(control().wineProcessSessionEnds[0].reason, 'manual revocation');
+  assert.deepEqual(sent, [
+    ...Array(2).fill({ version: 1, operation: 'process-session-wine-preview', ...native }),
+    { version: 1, operation: 'process-session-wine-confirm', ...native, preview_token: valid.token },
+    { version: 1, operation: 'process-session-revoke', ...end },
+  ]);
+});

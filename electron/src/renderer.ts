@@ -15,7 +15,7 @@ import { ApplicationCallers } from './application-callers';
 import { replaceKeyedRow, selectKeyedRow } from './keyed-rows';
 import { reviewedBlockGroup, type BlockGroupChoice } from './block-group';
 import { blockSplit, sameChoice } from './block-split';
-import { PROCESS_SESSION_CAPABILITY, processSessionScope, processSessionOffer, type ProcessSessionChoice } from './process-session';
+import { PROCESS_SESSION_CAPABILITY, WINE_PROCESS_SESSION_CAPABILITY, processSessionScope, processSessionOffer, type ProcessSessionChoice } from './process-session';
 import { activityRuntimeFields, identityWarning, linuxHolder, runtimeFields, windowsName } from './ownership';
 import { renderTemporary } from './temporary-list';
 import { renderSessions } from './session-list';
@@ -2338,7 +2338,9 @@ function renderInfo() {
         field(info, 'Recorded ' + label, value);
       field(info, 'Recorded Wine prefix', e.attribution.runtime_table.prefix);
     }
-    if (e.process_session === 'unsupported' && e.process_session_reason)
+    if (e.wine_process_session === 'unsupported' && e.wine_process_session_reason)
+      field(info, 'Windows process permission at request', e.wine_process_session_reason);
+    else if (e.wine_process_session !== 'process' && e.process_session === 'unsupported' && e.process_session_reason)
       field(info, 'Process permission at request', e.process_session_reason);
     field(info, 'Recorded caller', e.attribution.owners.map(p => `${linuxHolder(p, e.attribution.runtime_table)} · ${p.provenance?.invocation?.path || p.provenance?.parent?.invocation?.path || p.provenance?.parent?.executable || 'caller unavailable'}`).join('\n'));
     field(info, 'Request history', 'Request evidence retained by the daemon; absence of a current socket does not establish that the process exited.');
@@ -2882,6 +2884,7 @@ function renderRequests() {
     rememberMode(),
     forAWhileMode(),
     state.control.scoped_temporary_capability, state.control.scopedTemporaryDurations, e?.scoped_temporary,
+    state.control.wine_process_session_capability, e?.wine_process_session, e?.wine_process_session_reason,
     state.control.process_session_capability, e?.process_session, e?.process_session_reason,
     forAWhileDurations(state.control),
     requestZoneRevision(),
@@ -2965,7 +2968,8 @@ function renderRequests() {
         temporaryDurations: state.control.scopedTemporaryDurations,
         forAWhile: forAWhileMode() && (endedRequest(e) || state.control.scoped_temporary_capability !== SCOPED_TEMPORARY_CAPABILITY),
         session: processSessionOffer(state.control, e),
-        sessionSupported: state.control.process_session_capability === PROCESS_SESSION_CAPABILITY,
+        sessionSupported: state.control.process_session_capability === PROCESS_SESSION_CAPABILITY ||
+          state.control.wine_process_session_capability === WINE_PROCESS_SESSION_CAPABILITY,
         rememberOptions: rememberOptions(e, eventName(e)),
         forAWhileDurations: forAWhileDurations(state.control),
         pair: localPairView(e, state.control.events, state.control.capabilities),
@@ -3329,7 +3333,7 @@ async function submitTemporary(id: string, action: ScopedTemporaryChoice['action
 }
 function sessionKey() {
   const e = currentEvent();
-  return JSON.stringify([selectedInstance, sessionMatch, e?.sessionRevision, requestZoneRevision(),
+  return JSON.stringify([selectedInstance, sessionMatch, e?.sessionRevision, e?.wine_process_session, e?.wine_execution, requestZoneRevision(),
     e?.attribution.owners, e?.ask_rule, e?.flow.network_scope]);
 }
 function currentSession() {
@@ -3340,7 +3344,8 @@ function currentSession() {
 async function prepareSession() {
   const e = currentEvent();
   if (durationChoice !== 'session' || !e || !processSessionOffer(state.control, e) || cardLock(e)) return;
-  const draft = { id: e.id, generation: state.control.generation, session_match: { ...sessionMatch } };
+  const draft = { id: e.id, generation: state.control.generation,
+    ...(e.wine_process_session === 'process' && { wine: true as const }), session_match: { ...sessionMatch } };
   const ready = sessionReview.prepare(sessionKey(), action =>
     window.flowgate.processSessionPreview({ ...draft, action }));
   cardNote = undefined;
@@ -3354,7 +3359,8 @@ async function submitSession(id: string, action: ProcessSessionChoice['action'])
   if (!review || !e || e.id !== id || (promptID && !promptLayoutReady)) return;
   const generation = state.control.generation;
   const key = generation + ':' + e.id;
-  const confirmation = { generation, id, action, session_match: { ...sessionMatch }, preview_token: review.token };
+  const confirmation = { generation, id, action,
+    ...(review.permission.lifetime === 'windows-process' && { wine: true as const }), session_match: { ...sessionMatch }, preview_token: review.token };
   sessionReview.reset();
   localSubmitted.add(key);
   cardNote = undefined;
@@ -3496,12 +3502,13 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     if ($('scopePreview')) setCardText($('scopePreview'), text);
   } else if (session) {
     const p = review?.allow.permission;
+    const owner = p?.wine_execution ? 'Windows PID ' + p.wine_execution.windows_pid : 'Linux PID ' + p?.pid;
     if (p && review) {
       const match = review.allow.matching;
       if (match === review.block.matching) matches = match + (match === 1 ? ' match at review' : ' matches at review');
       const port = p.direction === 'incoming' ? 'local port' : 'remote port';
-      text = [`Linux PID ${p.pid}`, p.remote_address === '*' ? 'Any address' : 'This address',
-        p.service_port ? port + ' ' + p.service_port : 'any ' + port, 'Pending and future requests'].join(' · ');
+      text = [owner, p.remote_address === '*' ? 'Any address' : 'This address',
+        p.service_port ? port + ' ' + p.service_port : 'any ' + port, 'Matching retries until exit'].join(' · ');
     } else text = sessionReview.busy ? 'Checking process scope…' :
       sessionReview.message || (decisionNow() >= sessionReview.expires() ? 'Review expired' : 'Review changed');
     const effect = 'Saved rules still apply · Open connections may stay active';
@@ -3510,11 +3517,12 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     const remaining = Math.max(0, Math.ceil((sessionReview.expires() - decisionNow()) / 1000));
     if (p && $('promptCountdown')) setCardText($('promptCountdown'), 'Review · ' + remaining + ' s');
     if ($('permissionScope')) setCardText($('permissionScope'), p ? 'Until this process exits' : text);
-    if ($('permissionTarget')) setCardText($('permissionTarget'), p ? p.application_name + ' · Linux PID ' + p.pid : text);
+    if ($('permissionTarget')) setCardText($('permissionTarget'), p ? p.application_name + ' · ' + owner : text);
     if ($('scopePreview')) setCardText($('scopePreview'), p ? processSessionScope(p) : text);
     const details = $('sessionDescription');
     if (details) setCardText(details, p
-      ? [processSessionScope(p) + '.', 'Local ' + p.local_address + ' · ' + p.network_zone + ' · interface ' + p.interface_index + '.',
+      ? [owner + ' · ' + processSessionScope(p) + '.',
+          ...(p.wine_execution ? [p.description, review!.block.permission.description] : []), 'Local ' + p.local_address + ' · ' + p.network_zone + ' · interface ' + p.interface_index + '.',
           'Review expires in ' + remaining + ' s. Applies to matching pending and new requests that would ask. Saved rules take precedence. Existing connections may stay open. Ends on process exit, lost verification, policy or network changes, manual revocation or controller restart.'].join(' ')
       : text);
   } else if (forAWhileOn) {
@@ -3535,7 +3543,7 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     text = 'Allow covers one · ▾ to block one · New attempts may ask again';
   } else if (similar > 1) text = 'One request only · other requests may remain pending';
   else if (!ended && !e.local_peer && durationChoice === 'once' && e.scope_previews.once &&
-           e.process_session === 'unsupported' && windowsName(e.attribution)) {
+           !offered && (e.process_session === 'unsupported' || e.wine_process_session === 'unsupported') && windowsName(e.attribution)) {
     const scope = e.flow.protocol === 'tcp' ? 'Once · this TCP connection' : 'Once · this flow';
     text = scope + ' · Process duration unavailable';
   }

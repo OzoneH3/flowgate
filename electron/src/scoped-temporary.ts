@@ -1,3 +1,4 @@
+import { type WineExecution, parseWineExecution, verifiedWineExecution } from './wine-execution';
 import type { ClientState, RequestEvent, ViewEvent } from './protocol';
 import { parseSessionFields, validateProcessSessionRevocation, type ProcessSession } from './process-session';
 
@@ -33,18 +34,6 @@ export interface ScopedTemporaryChoice {
 export interface ScopedTemporaryConfirmation extends ScopedTemporaryChoice {
   preview_token: string;
 }
-export interface WineExecution {
-  windows_pid: number;
-  creation_time: string;
-  linux_pid: number;
-  linux_start: string;
-  broker_pid: number;
-  broker_start: string;
-  runtime: 'wine' | 'proton';
-  version: string;
-  provider_sha256: string;
-  generation: string;
-}
 export interface ScopedTemporaryPermission extends Omit<ProcessSession, 'lifetime' | 'protocol'> {
   lifetime: 'fixed';
   protocol: 'tcp' | 'udp' | 'both';
@@ -77,8 +66,6 @@ export interface ScopedTemporarySubmission {
 
 const validID = (x: unknown) => typeof x === 'string' && /^[a-f0-9]{32}$/.test(x);
 const token = (x: unknown) => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
-const pid = (x: unknown) => Number.isSafeInteger(x) && Number(x) > 0 && Number(x) <= 0xffffffff;
-const ticks = (x: unknown) => typeof x === 'string' && /^[1-9][0-9]{0,19}$/.test(x);
 const instant = (x: unknown) => typeof x === 'string' && x.length <= 64 && Number.isFinite(Date.parse(x));
 const exact = (v: unknown, keys: string) =>
   !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys;
@@ -121,16 +108,6 @@ export function validateScopedTemporaryChoice(raw: unknown, confirm = false) {
     ...(confirm ? { preview_token: d.preview_token } : {}) };
 }
 
-export function parseWineExecution(raw: unknown): WineExecution | undefined {
-  const w = raw as WineExecution;
-  if (!w || !pid(w.windows_pid) || !ticks(w.creation_time) || !pid(w.linux_pid) || !ticks(w.linux_start) ||
-      !pid(w.broker_pid) || w.broker_pid === w.linux_pid || !ticks(w.broker_start) || !token(w.provider_sha256) ||
-      !ticks(w.generation) || (w.runtime !== 'wine' && w.runtime !== 'proton') ||
-      typeof w.version !== 'string' || w.version.length < 1 || w.version.length > 256) return;
-  return { windows_pid: w.windows_pid, creation_time: w.creation_time, linux_pid: w.linux_pid, linux_start: w.linux_start,
-    broker_pid: w.broker_pid, broker_start: w.broker_start, runtime: w.runtime, version: w.version,
-    provider_sha256: w.provider_sha256, generation: w.generation };
-}
 export function parseScopedTemporaryPermission(raw: unknown, stage: 'preview' | 'committed' | 'active'):
     ScopedTemporaryPermission | undefined {
   const p = raw as ScopedTemporaryPermission;
@@ -187,23 +164,6 @@ export function canRevokeScopedTemporary(c: Control, p: ScopedTemporaryPermissio
   return authorized(c) && !!p.expires_at && Date.parse(p.expires_at) > (c.serverNow ?? Date.now()) &&
     !!c.scopedTemporaryPermissions?.some(row => row.id === p.id && row.event_id === p.event_id &&
       row.expires_at === p.expires_at && row.uid === p.uid);
-}
-// A verified provider identifies the Windows process independently of Linux
-// transport ownership. For TCP the broker can be the sole kernel socket holder.
-export function verifiedWineExecution(e: RequestEvent) {
-  const w = e.wine_execution, a = e.attribution, t = a.runtime_table;
-  const holder = t?.windows_handle_holders[0];
-  return !!w && !!t && !!holder && a.application?.kind === 'wine' && !!a.application.prefix &&
-    a.application.prefix === t.prefix && !a.reported_wine && a.visibility_complete &&
-    a.status === 'corroborated-runtime-table' && t.windows_handle_holders.length === 1 &&
-    !!holder.image && w.windows_pid === holder.pid && w.creation_time === holder.creation_time &&
-    t.table_generation === w.generation && t.runtime === w.version &&
-    t.broker_pid === w.broker_pid && t.broker_start_ticks === w.broker_start &&
-    a.owners.every(o => o.uid === t.uid) &&
-    a.owners.some(o => o.pid === w.broker_pid && o.start_ticks === w.broker_start) &&
-    (e.flow.protocol === 'tcp' ? a.owners.length === 1 :
-      e.flow.protocol === 'udp' && a.owners.length === 2 &&
-      a.owners.some(o => o.pid === w.linux_pid && o.start_ticks === w.linux_start));
 }
 export function scopedTemporaryOffer(c: Control, e: ViewEvent): ScopedTemporaryOffer | undefined {
   const a = e.attribution, app = a.application, f = e.flow, offer = e.scoped_temporary;

@@ -128,3 +128,28 @@ test('End now binds the listed permission and generation, suppresses stale click
   assert(!button(pending).disabled);
   assert.equal(calls.length, 1);
 });
+
+test('verified Windows lifetime is listed and revoked separately from Linux and broker PIDs', async () => {
+  const list = new Element();
+  const windows = { ...session, lifetime: 'windows-process',
+    wine_execution: { windows_pid: 32, creation_time: '134430171102159220',
+      linux_pid: 704, linux_start: '20498', broker_pid: 301 } };
+  const frame = snapshot({ processSessions: [], wine_process_session_capability: 'wine-process-session-v1',
+    wineProcessSessions: [windows] });
+  assert(renderSessions(list, frame));
+  const row = list.firstChild;
+  assert.match(row.firstChild.textContent, /Windows PID 32 .*Until this process exits/);
+  assert.doesNotMatch(row.firstChild.textContent, /301|704/);
+  const fields = row.children[1].children.map(c => c.textContent).join(' ');
+  assert.match(fields, /Linux PID 704 .*Wine broker Linux PID 301 · transport only/);
+  const calls = [];
+  window.flowgate.revokeProcessSession = async request => {
+    calls.push(request);
+    return { phase: 'acknowledged', message: 'Ended' };
+  };
+  row.open = true;
+  await row.children[2].onclick({ detail: 1 });
+  assert.deepEqual(calls, [{ generation: 'g', id: windows.id, wine: true }]);
+  delete frame.control.wine_process_session_capability;
+  assert(!renderSessions(list, frame));
+});

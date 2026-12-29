@@ -140,7 +140,8 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     el('span', `${direction} ${protocol || 'Unknown protocol'}${e.flow.network_scope?.state === 'known' && e.flow.network_scope.zone ? ' · ' + zoneLabel(e.flow.network_scope.zone) : ''}`, 'nl-bar-text'));
   const reported = e.attribution.reported_wine?.application;
   const windows = windowsName(e.attribution);
-  const restriction = e.process_session === 'unsupported' ? e.process_session_reason : undefined;
+  const restriction = o.session ? undefined : e.wine_process_session === 'unsupported' && e.wine_process_session_reason
+    ? e.wine_process_session_reason : e.process_session === 'unsupported' ? e.process_session_reason : undefined;
   const sides = fromTo(e, summary);
   const programCell = () => {
     // The game's own metadata (icon) never renames the verified title.
@@ -337,7 +338,9 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     if (scope) {
       const zone = e.flow.network_scope;
       const pid = e.attribution.owners[0]?.pid;
-      fields.append(el('span', [pid && 'Linux PID ' + pid, direction + ' ' + protocol,
+      const owner = e.wine_process_session === 'process' && e.wine_execution
+        ? 'Windows PID ' + e.wine_execution.windows_pid : pid && 'Linux PID ' + pid;
+      fields.append(el('span', [owner, direction + ' ' + protocol,
         zone?.state === 'known' && zone.zone && zoneLabel(zone.zone)].filter(Boolean).join(' · '), 'process-match'));
     }
     for (const part of ['Address', 'Port']) {

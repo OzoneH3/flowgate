@@ -1,10 +1,14 @@
+import { type WineExecution, parseWineExecution, verifiedWineExecution } from './wine-execution';
 import type { ClientState, ViewEvent } from './protocol';
 
+export const WINE_PROCESS_SESSION_CAPABILITY = 'wine-process-session-v1';
 export const PROCESS_SESSION_CAPABILITY = 'process-session-v1';
 type Control = ClientState['control'];
 type Action = 'allow' | 'block';
 export type SessionMatch = { address: 'current' | 'any'; port: 'current' | 'any' };
 export interface ProcessSessionChoice {
+  // Selects a distinct preview/confirmation operation. Never sent to the daemon.
+  wine?: true;
   generation: string;
   id: string;
   action: Action;
@@ -14,6 +18,7 @@ export interface ProcessSessionConfirmation extends ProcessSessionChoice {
   preview_token: string;
 }
 export interface ProcessSessionRevocation {
+  wine?: true;
   generation: string;
   id: string;
 }
@@ -39,7 +44,8 @@ export interface ProcessSession {
   network_revision: string;
   interface_index: number;
   rule: string;
-  lifetime: 'process';
+  lifetime: 'process' | 'windows-process';
+  wine_execution?: WineExecution;
   description: string;
 }
 export interface ProcessSessionPreview {
@@ -64,22 +70,24 @@ const field = (v: unknown) => v === 'current' || v === 'any';
 const exact = (v: unknown, keys: string) =>
   !!v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join(',') === keys;
 
-export function validateProcessSessionRevocation(raw: unknown): ProcessSessionRevocation {
+export function validateProcessSessionRevocation(raw: unknown, windowsAllowed = false): ProcessSessionRevocation {
   const d = raw as ProcessSessionRevocation;
-  if (!exact(d, 'generation,id') || !text(d.generation) || d.generation.length > 256 || !id(d.id))
+  const wine = windowsAllowed && d?.wine === true;
+  if (!exact(d, wine ? 'generation,id,wine' : 'generation,id') || !text(d.generation) || d.generation.length > 256 || !id(d.id))
     throw Error('Invalid process permission');
-  return { generation: d.generation, id: d.id };
+  return { generation: d.generation, id: d.id, ...(wine && { wine: true }) };
 }
 export function validateProcessSessionChoice(raw: unknown, confirm: true): ProcessSessionConfirmation;
 export function validateProcessSessionChoice(raw: unknown, confirm?: false): ProcessSessionChoice;
 export function validateProcessSessionChoice(raw: unknown, confirm = false) {
   const d = raw as ProcessSessionConfirmation;
-  if (!exact(d, confirm ? 'action,generation,id,preview_token,session_match' : 'action,generation,id,session_match') ||
+  const keys = confirm ? 'action,generation,id,preview_token,session_match' : 'action,generation,id,session_match';
+  if (!exact(d, d?.wine === true ? keys + ',wine' : keys) ||
       !action(d.action) || !exact(d.session_match, 'address,port') || !field(d.session_match.address) ||
       !field(d.session_match.port) || (confirm && !token(d.preview_token)))
     throw Error('Invalid process permission choice');
   const target = validateProcessSessionRevocation({ generation: d.generation, id: d.id });
-  return { ...target, action: d.action, session_match: { ...d.session_match },
+  return { ...target, ...(d.wine && { wine: true as const }), action: d.action, session_match: { ...d.session_match },
     ...(confirm ? { preview_token: d.preview_token } : {}) };
 }
 
@@ -105,44 +113,55 @@ export function parseSessionFields(raw: unknown): Omit<ProcessSession, 'lifetime
     rule: s.rule, description: s.description,
   };
 }
-export function parseProcessSession(raw: unknown): ProcessSession | undefined {
+export function parseProcessSession(raw: unknown, wine = false): ProcessSession | undefined {
   const s = raw as ProcessSession;
-  if (s?.lifetime !== 'process' || (s.protocol !== 'tcp' && s.protocol !== 'udp')) return;
+  if (s?.lifetime !== (wine ? 'windows-process' : 'process') || (s.protocol !== 'tcp' && s.protocol !== 'udp')) return;
   const fields = parseSessionFields(raw);
-  if (fields) return { ...fields, lifetime: s.lifetime, protocol: s.protocol };
+  if (!fields) return;
+  if (wine) {
+    const w = parseWineExecution(s.wine_execution);
+    if (!w || fields.kind !== 'wine' || fields.pid !== w.linux_pid || fields.start !== w.linux_start) return;
+    return { ...fields, lifetime: s.lifetime, protocol: s.protocol, wine_execution: w };
+  }
+  if (s.wine_execution === undefined) return { ...fields, lifetime: s.lifetime, protocol: s.protocol };
 }
 // Undefined means unconfirmed. Never turn a truncated or malformed inventory
 // into an authoritative empty list, or expose an ambiguous revocation target.
-export function parseProcessSessions(raw: unknown): ProcessSession[] | undefined {
+export function parseProcessSessions(raw: unknown, wine = false): ProcessSession[] | undefined {
   if (!Array.isArray(raw) || raw.length > 256) return;
   const sessions: ProcessSession[] = [];
   const ids = new Set<string>();
   for (const item of raw) {
-    const s = parseProcessSession(item);
+    const s = parseProcessSession(item, wine);
     if (!s || ids.has(s.id)) return;
     ids.add(s.id);
     sessions.push(s);
   }
   return sessions;
 }
-export function parseProcessSessionPreview(raw: unknown): ProcessSessionPreview | undefined {
+export function parseProcessSessionPreview(raw: unknown, wine = false): ProcessSessionPreview | undefined {
   const p = raw as ProcessSessionPreview;
   if (!p || !token(p.token) || !text(p.expires_at) || !Number.isFinite(Date.parse(p.expires_at)) ||
       !integer(p.matching, 1, 256)) return;
-  const permission = parseProcessSession(p.permission);
+  const permission = parseProcessSession(p.permission, wine);
   if (permission) return { token: p.token, expires_at: p.expires_at, matching: p.matching, permission };
 }
-const authorized = (c: Control) => c.connected && !!c.generation && !c.readOnly && !c.reconciling &&
-  c.permissions?.can_decide === true && c.process_session_capability === PROCESS_SESSION_CAPABILITY;
+const authorized = (c: Control, wine = false) => c.connected && !!c.generation && !c.readOnly && !c.reconciling &&
+  c.permissions?.can_decide === true && (wine ? c.wine_process_session_capability === WINE_PROCESS_SESSION_CAPABILITY
+    : c.process_session_capability === PROCESS_SESSION_CAPABILITY);
 export function canRevokeProcessSession(c: Control, s: ProcessSession): boolean {
-  return authorized(c) && !!c.processSessions?.some(row => row.id === s.id && row.event_id === s.event_id);
+  const wine = s.lifetime === 'windows-process';
+  const sessions = wine ? c.wineProcessSessions : c.processSessions;
+  return authorized(c, wine) && !!sessions?.some(row => row.id === s.id && row.event_id === s.event_id);
 }
 export function processSessionOffer(c: Control, e: ViewEvent): boolean {
   const a = e.attribution;
-  return authorized(c) && e.process_session === 'process' && id(e.id) && e.state === 'awaiting-decision' &&
+  const wine = e.wine_process_session === 'process';
+  return authorized(c, wine) && id(e.id) && e.state === 'awaiting-decision' &&
     e.remainingMs > 0 && Date.parse(e.deadline) > (c.serverNow ?? Date.now()) &&
     !e.attempt && !e.reviewFailure && !e.local_peer && !a.reported_wine && a.visibility_complete &&
-    !!a.application?.key && !!a.application.revision && a.owners.length === 1;
+    !!a.application?.key && !!a.application.revision &&
+    (wine ? verifiedWineExecution(e) : e.process_session === 'process' && a.owners.length === 1 && !a.runtime_table);
 }
 
 // Do not show a preview that is broader than the selected scope or identifies
@@ -155,8 +174,11 @@ export function matchesProcessSession(s: ProcessSession, d: ProcessSessionChoice
   return !!app && !!owner && s.event_id === e.id && s.action === d.action &&
     s.direction === f.direction && s.protocol === f.protocol && s.application === app.key &&
     s.revision === app.revision && s.executable === app.executable && s.kind === app.kind &&
-    (s.prefix || '') === (app.prefix || '') && s.pid === owner.pid && s.uid === owner.uid &&
-    s.start === owner.start_ticks && s.rule === (e.ask_rule?.id ?? 'default-ask') &&
+    (s.prefix || '') === (app.prefix || '') && s.uid === owner.uid &&
+    (d.wine ? s.lifetime === 'windows-process' && verifiedWineExecution(e) &&
+      JSON.stringify(s.wine_execution) === JSON.stringify(e.wine_execution) && s.interface_index === (f.interface_index ?? 0)
+      : s.lifetime === 'process' && s.pid === owner.pid && s.start === owner.start_ticks) &&
+    s.rule === (e.ask_rule?.id ?? 'default-ask') &&
     f.network_scope?.state === 'known' && s.network_zone === f.network_scope.zone &&
     s.network_revision === f.network_scope.revision &&
     s.local_address === host(f.local) &&

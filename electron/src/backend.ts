@@ -201,7 +201,7 @@ export class Backend {
   private attempts = new Map<string, Attempt>();
   private refreshAttempts = new WeakSet<Attempt>();
   private sessionPreviews = new Map<string, {
-    choice: ProcessSessionChoice; preview: ProcessSessionPreview; authority: string;
+    choice: ProcessSessionChoice; preview: ProcessSessionPreview; authority: string; wineRevision?: number;
   }>();
   private sessionRevocations = new Set<string>();
   private reviewFailures = new Map<string, {
@@ -348,8 +348,10 @@ export class Backend {
         events: events.map((e) => ({
           ...e,
           reviewRevision: this.reviewRevisions.get(e.id),
-          temporaryRevision: this.temporaryRevisions.get(e.id)?.revision,
-          sessionRevision: e.process_session ? this.sessionRevision : undefined,
+          temporaryRevision: this.state.control.scopedTemporaryPermissions && e.scoped_temporary?.identities.length
+            ? this.temporaryRevisions.get(e.id)?.revision : undefined,
+          sessionRevision: e.wine_process_session === 'process' ? this.temporaryRevisions.get(e.id)?.revision :
+            e.process_session ? this.sessionRevision : undefined,
           remainingMs: Math.max(0, Date.parse(e.deadline) - serverNow),
           attempt: this.attempts.get(e.id),
           reviewFailure: this.reviewFailures.get(e.id)?.failure,
@@ -754,6 +756,9 @@ export class Backend {
         block_group_capability: r.block_group_capability,
         process_session_capability: r.process_session_capability,
         processSessions: r.process_sessions,
+        wine_process_session_capability: r.wine_process_session_capability,
+        wineProcessSessions: r.wine_process_sessions,
+        wineProcessSessionEnds: r.wine_process_session_ends,
         scoped_temporary_capability: r.scoped_temporary_capability,
         scopedTemporaryDurations: r.scoped_temporary_durations,
         scopedTemporaryPermissions: r.scoped_temporary_permissions,
@@ -804,6 +809,9 @@ export class Backend {
         message: 'Controller disconnected · enforcement state unknown · ' + (e as Error).message,
         process_session_capability: undefined,
         processSessions: undefined,
+        wine_process_session_capability: undefined,
+        wineProcessSessions: undefined,
+        wineProcessSessionEnds: undefined,
         scoped_temporary_capability: undefined,
         scopedTemporaryDurations: undefined,
         scopedTemporaryPermissions: undefined,
@@ -967,7 +975,10 @@ export class Backend {
     this.reviewGroups = next;
     this.updateTemporaryRevisions(r, now);
     for (const [token, held] of this.sessionPreviews) {
-      if (!r?.process_session_capability || held.authority !== this.reviewAuthority ||
+      const retired = held.choice.wine
+        ? !r?.wine_process_session_capability || held.wineRevision !== this.temporaryRevisions.get(held.choice.id)?.revision
+        : !r?.process_session_capability;
+      if (retired || held.authority !== this.reviewAuthority ||
           !this.reviewRevisions.has(held.choice.id) || Date.parse(held.preview.expires_at) <= now)
         this.sessionPreviews.delete(token);
     }
@@ -1547,15 +1558,19 @@ export class Backend {
   private invalidateTemporary() {
     this.temporaryPreviews.clear();
     this.temporaryRevisions.clear();
+    this.state.control.wineProcessSessions = undefined;
     this.state.control.scopedTemporaryPermissions = undefined;
     this.state.control.scopedTemporaryRefreshing = true;
   }
   private updateTemporaryRevisions(r: Reply | undefined, now: number) {
     const next = new Map<string, { key: string; revision: number }>();
-    if (r?.scoped_temporary_capability && r.scoped_temporary_durations && r.scoped_temporary_permissions) {
+    const fixed = r?.scoped_temporary_capability && r.scoped_temporary_durations && r.scoped_temporary_permissions;
+    const windows = r?.wine_process_session_capability && r.wine_process_sessions;
+    if (r && (fixed || windows)) {
       const authority = JSON.stringify([this.reviewAuthority, this.mutationEpoch, r.peer_uid, r.mode,
+        r.wine_process_session_capability, r.wine_process_sessions?.map(p => p.id).sort(),
         r.scoped_temporary_capability, r.scoped_temporary_durations,
-        r.scoped_temporary_permissions.map(p => p.id).sort(), r.process_sessions?.map(p => p.id).sort()]);
+        r.scoped_temporary_permissions?.map(p => p.id).sort(), r.process_sessions?.map(p => p.id).sort()]);
       const sameAuthority = this.temporaryAuthority === authority;
       this.temporaryAuthority = authority;
       const seen = new Set<string>();
@@ -1565,11 +1580,12 @@ export class Backend {
           continue;
         }
         seen.add(e.id);
-        if (!e.scoped_temporary?.identities.length || e.state !== 'awaiting-decision' ||
+        if (!(fixed && e.scoped_temporary?.identities.length || windows && e.wine_process_session === 'process') ||
+            e.state !== 'awaiting-decision' ||
             !(Date.parse(e.deadline) > now)) continue;
         const a = e.attribution, app = a.application;
         const key = JSON.stringify([e.first_seen, e.deadline, e.flow, e.ask_rule, e.scoped_temporary,
-          e.wine_execution, a.status, a.visibility_complete, a.runtime_table, !!a.reported_wine, !!e.local_peer,
+          e.wine_process_session, e.wine_execution, a.status, a.visibility_complete, a.runtime_table, !!a.reported_wine, !!e.local_peer,
           app?.kind, app?.key, app?.revision, app?.prefix, app?.executable,
           a.owners.map(o => [o.uid, o.pid, o.start_ticks]).sort(), a.sockets]);
         const prior = this.temporaryRevisions.get(e.id);
@@ -1584,7 +1600,7 @@ export class Backend {
   }
   private temporaryTarget(d: ScopedTemporaryChoice) {
     const c = this.view().control, e = c.events.find(item => item.id === d.id);
-    if (!this.stopped && e && offeredTemporaryChoice(c, e, d)) return e;
+    if (!this.stopped && e && c.scopedTemporaryPermissions && offeredTemporaryChoice(c, e, d)) return e;
   }
   async scopedTemporaryPreview(raw: ScopedTemporaryChoice): Promise<ScopedTemporaryPreview> {
     const choice = validateScopedTemporaryChoice(raw);
@@ -1679,23 +1695,30 @@ export class Backend {
   private sessionTarget(d: ProcessSessionChoice) {
     const c = this.view().control;
     const e = c.events.find(x => x.id === d.id);
-    if (!this.stopped && c.generation === d.generation && e && processSessionOffer(c, e)) return e;
+    if (!this.stopped && c.generation === d.generation && e && processSessionOffer(c, e) &&
+        (d.wine ? e.wine_process_session === 'process' && e.sessionRevision && c.wineProcessSessions :
+          e.wine_process_session !== 'process')) return e;
   }
   async processSessionPreview(raw: ProcessSessionChoice): Promise<ProcessSessionPreview> {
     const choice = validateProcessSessionChoice(raw);
-    if (!this.controller || !this.sessionTarget(choice)) throw Error('Process permission unavailable');
+    const target = this.sessionTarget(choice);
+    if (!this.controller || !target) throw Error('Process permission unavailable');
     const authority = this.reviewAuthority;
-    const r = await call(this.controller, { operation: 'process-session-preview', ...choice });
+    const { wine, ...wire } = choice;
+    const wineRevision = wine ? target.sessionRevision : undefined;
+    const r = await call(this.controller, { operation: wine ? 'process-session-wine-preview' : 'process-session-preview', ...wire });
     const preview = r.process_session_preview, e = this.sessionTarget(choice);
     if (r.error) throw Error(r.error);
     if (r.error_code || r.generation !== choice.generation || !e || !preview ||
+        (wine && (r.read_only || wineRevision !== e.sessionRevision)) ||
         authority !== this.reviewAuthority || Date.parse(preview.expires_at) <= this.now() ||
         Date.parse(preview.expires_at) > Date.parse(e.deadline) || !matchesProcessSession(preview.permission, choice, e))
       throw Error('Process permission preview changed or expired');
     // Independent allow/block previews. Later arrivals are in scope by
     // design, so changing queue counts alone do not retire a valid preview.
     if (this.sessionPreviews.size >= 128) this.sessionPreviews.delete(this.sessionPreviews.keys().next().value!);
-    this.sessionPreviews.set(preview.token, { choice, preview, authority });
+    const key = wine ? 'wine:' + preview.token : preview.token;
+    this.sessionPreviews.set(key, { choice, preview, authority, wineRevision });
     return preview;
   }
   private refreshSessions(generation: string, reply?: Reply) {
@@ -1715,8 +1738,10 @@ export class Backend {
   }
   async processSession(raw: ProcessSessionConfirmation): Promise<ProcessSessionSubmission> {
     const d = validateProcessSessionChoice(raw, true);
-    const held = this.sessionPreviews.get(d.preview_token), e = this.sessionTarget(d);
+    const key = d.wine ? 'wine:' + d.preview_token : d.preview_token;
+    const held = this.sessionPreviews.get(key), e = this.sessionTarget(d);
     if (!this.controller || !held || !e || this.atDecisionLimit() || held.authority !== this.reviewAuthority ||
+        held.choice.wine !== d.wine || (d.wine && held.wineRevision !== e.sessionRevision) ||
         held.choice.id !== d.id || held.choice.generation !== d.generation || held.choice.action !== d.action ||
         held.choice.session_match.address !== d.session_match.address || held.choice.session_match.port !== d.session_match.port ||
         Date.parse(held.preview.expires_at) <= this.now() || !matchesProcessSession(held.preview.permission, d, e))
@@ -1738,10 +1763,12 @@ export class Backend {
     const unknown = () => finish({ phase: 'unknown', message: 'Process permission outcome unknown. No automatic retry.' });
     let r: Reply;
     try {
-      r = await call(this.controller, { operation: 'process-session-confirm', ...d });
+      const { wine, ...wire } = d;
+      r = await call(this.controller, { operation: wine ? 'process-session-wine-confirm' : 'process-session-confirm', ...wire });
     } catch {
       return unknown();
     }
+    if (d.wine && (r.read_only || r.generation !== d.generation)) return unknown();
     if (r.error && !r.process_session && !r.settled?.length && r.error_code !== 'snapshot_unavailable')
       return finish({ phase: 'rejected', message: r.error });
     const session = r.process_session, settled = r.settled;
@@ -1757,8 +1784,8 @@ export class Backend {
     }, r);
   }
   async revokeProcessSession(raw: ProcessSessionRevocation): Promise<ProcessSessionSubmission> {
-    const d = validateProcessSessionRevocation(raw), c = this.view().control;
-    const session = c.processSessions?.find(s => s.id === d.id);
+    const { wine, ...d } = validateProcessSessionRevocation(raw, true), c = this.view().control;
+    const session = (wine ? c.wineProcessSessions : c.processSessions)?.find(s => s.id === d.id);
     if (!this.controller || this.stopped || c.generation !== d.generation || !session ||
         !canRevokeProcessSession(c, session) || this.sessionRevocations.has(d.id))
       return { phase: 'rejected', message: 'Process permission no longer available. Review the current permissions.' };

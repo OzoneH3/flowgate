@@ -1,6 +1,6 @@
 import type { Row } from './model';
 import type { ClientState, Process } from './protocol';
-import { processSessionScope, canRevokeProcessSession, PROCESS_SESSION_CAPABILITY, type ProcessSession } from './process-session';
+import { processSessionScope, canRevokeProcessSession, PROCESS_SESSION_CAPABILITY, WINE_PROCESS_SESSION_CAPABILITY, type ProcessSession } from './process-session';
 
 export { processSessionScope } from './process-session';
 
@@ -39,7 +39,9 @@ function entry(s: ProcessSession, generation: string) {
   box.dataset.session = s.id;
   box.dataset.action = s.action;
   const name = s.application_name || s.executable;
-  const label = [s.action === 'allow' ? 'Allow' : 'Block', name, 'Linux PID ' + s.pid,
+  const wine = s.lifetime === 'windows-process';
+  const owner = wine ? 'Windows PID ' + s.wine_execution!.windows_pid : 'Linux PID ' + s.pid;
+  const label = [s.action === 'allow' ? 'Allow' : 'Block', name, owner,
     processSessionScope(s), 'Until this process exits'].join(' · ');
   const summary = node('summary', '', 'lease-line');
   const fields = node('dl', '', 'connection-fields');
@@ -49,6 +51,11 @@ function entry(s: ProcessSession, generation: string) {
   field('Executable', s.executable);
   if (s.prefix) field('Wine prefix', s.prefix);
   field('Process', `Linux PID ${s.pid} · start ${s.start} · UID ${s.uid}`);
+  if (s.wine_execution) {
+    field('Windows process', owner + ' · created ' + s.wine_execution.creation_time);
+    field('Wine broker', 'Linux PID ' + s.wine_execution.broker_pid + ' · transport only');
+    field('Verified scope', s.description);
+  }
   field('Revision', s.revision);
   field('Local address', s.local_address);
   field('Network', `${s.network_zone} · interface ${s.interface_index} · revision ${s.network_revision}`);
@@ -74,7 +81,7 @@ function entry(s: ProcessSession, generation: string) {
     update(latest, false);
     const feedback = document.getElementById('feedback');
     try {
-      const result = await window.flowgate.revokeProcessSession({ generation, id: s.id });
+      const result = await window.flowgate.revokeProcessSession({ generation, id: s.id, ...(wine && { wine: true as const }) });
       retired.set(latest, result.phase === 'acknowledged' ? 'Ended' : 'Checking status…');
       if (feedback) feedback.textContent = result.message;
     } catch {
@@ -93,9 +100,12 @@ export function renderSessions(container: HTMLElement | null, state: ClientState
   if (!container) return false;
   const c = state.control;
   const visible = c.connected && c.generation && !c.readOnly && c.permissions?.can_decide === true &&
-    c.process_session_capability === PROCESS_SESSION_CAPABILITY &&
+    (c.process_session_capability === PROCESS_SESSION_CAPABILITY ||
+      c.wine_process_session_capability === WINE_PROCESS_SESSION_CAPABILITY) &&
     (row === undefined || (state.observation.connected && state.observation.generation === c.generation));
-  const inventory = visible ? c.processSessions : undefined;
+  const native = visible && c.process_session_capability === PROCESS_SESSION_CAPABILITY ? c.processSessions : [];
+  const windows = visible && c.wine_process_session_capability === WINE_PROCESS_SESSION_CAPABILITY ? c.wineProcessSessions : [];
+  const inventory = [...(native || []), ...(windows || [])];
   const previous = lists.get(container) ?? new Map();
   const current = new Map<string, ReturnType<typeof entry>>();
   for (const s of inventory ?? []) {
@@ -108,8 +118,12 @@ export function renderSessions(container: HTMLElement | null, state: ClientState
   }
   for (const [key, item] of previous) if (!current.has(key)) item.box.remove();
   lists.set(container, current);
-  const unavailable = visible && !inventory && row === undefined;
-  if (unavailable && !container.firstChild) container.append(node('span', 'Process permissions unavailable.'));
+  const unavailable = visible && (!native || !windows) && row === undefined;
+  if (unavailable && container.firstElementChild?.tagName !== 'SPAN') {
+    const warning = node('span', 'Process permissions unavailable.');
+    if (container.firstChild) container.prepend(warning);
+    else container.append(warning);
+  }
   if (!unavailable && container.firstElementChild?.tagName === 'SPAN') container.firstElementChild.remove();
   container.hidden = current.size === 0 && !unavailable;
   return !container.hidden;

@@ -8,17 +8,18 @@ import {
 import { parseConnectionZone } from './connection-presentation';
 import { blockGroupOffer, GROUP_BLOCK_CAPABILITY, type BlockGroupChoice, type BlockGroupSubmission } from './block-group';
 import {
-  PROCESS_SESSION_CAPABILITY, parseProcessSession, parseProcessSessions, parseProcessSessionPreview,
+  PROCESS_SESSION_CAPABILITY, WINE_PROCESS_SESSION_CAPABILITY, parseProcessSession, parseProcessSessions, parseProcessSessionPreview,
   type ProcessSession, type ProcessSessionChoice, type ProcessSessionConfirmation, type ProcessSessionPreview,
   type ProcessSessionRevocation, type ProcessSessionSubmission,
 } from './process-session';
 import {
   SCOPED_TEMPORARY_CAPABILITY, parseScopedTemporaryOffer, parseScopedTemporaryDurations,
   parseScopedTemporaryPermissions, parseScopedTemporaryEnds, parseScopedTemporaryPreview,
-  parseScopedTemporaryPermission, parseWineExecution, type ScopedTemporaryChoice,
+  parseScopedTemporaryPermission, type ScopedTemporaryChoice,
   type ScopedTemporaryConfirmation, type ScopedTemporaryOffer, type ScopedTemporaryPermission,
-  type ScopedTemporaryEnd, type ScopedTemporaryPreview, type ScopedTemporarySubmission, type WineExecution,
+  type ScopedTemporaryEnd, type ScopedTemporaryPreview, type ScopedTemporarySubmission,
 } from './scoped-temporary';
+import { parseWineExecution, type WineExecution } from './wine-execution';
 import { parseAttributionReasonCode } from './attribution-reason';
 import { parseRuntimeChecks } from './runtime-checks';
 import { parseQueueHealth } from './queue-health';
@@ -311,6 +312,8 @@ export interface RequestEvent {
   process_session_reason?: string;
   scoped_temporary?: ScopedTemporaryOffer;
   wine_execution?: WineExecution;
+  wine_process_session?: 'process' | 'unsupported';
+  wine_process_session_reason?: string;
   // stored-ask-v1: the stored Ask rule that caused this prompt (absent = default Ask).
   ask_rule?: { id: string; version: number };
   // request-application-rule-v1: retained verified identity for a future rule.
@@ -378,6 +381,9 @@ export interface Permissions {
 export interface Reply {
   process_session_capability?: string;
   process_sessions?: ProcessSession[];
+  wine_process_session_capability?: string;
+  wine_process_sessions?: ProcessSession[];
+  wine_process_session_ends?: ScopedTemporaryEnd[];
   scoped_temporary_capability?: string;
   scoped_temporary_durations?: number[];
   scoped_temporary_permissions?: ScopedTemporaryPermission[];
@@ -512,6 +518,9 @@ export interface ClientState {
     block_group_capability?: string;
     process_session_capability?: string;
     processSessions?: ProcessSession[];
+    wine_process_session_capability?: string;
+    wineProcessSessions?: ProcessSession[];
+    wineProcessSessionEnds?: ScopedTemporaryEnd[];
     scoped_temporary_capability?: string;
     scopedTemporaryDurations?: number[];
     scopedTemporaryPermissions?: ScopedTemporaryPermission[];
@@ -1030,6 +1039,7 @@ export function parseReply(raw: unknown, operation?: string): Reply {
       throw Error('Invalid request snapshot metadata');
     snapshotRevision = r.snapshot_revision;
   }
+  const wine = r.wine_process_session_capability === WINE_PROCESS_SESSION_CAPABILITY;
   const scoped = r.scoped_temporary_capability === SCOPED_TEMPORARY_CAPABILITY;
   const result: Reply = {
     peer_uid: typeof r.peer_uid === 'number' && Number.isInteger(r.peer_uid) &&
@@ -1060,8 +1070,11 @@ export function parseReply(raw: unknown, operation?: string): Reply {
     scoped_temporary_ends: scoped ? parseScopedTemporaryEnds(r.scoped_temporary_ends) : undefined,
     scoped_temporary_preview: parseScopedTemporaryPreview(r.scoped_temporary_preview),
     scoped_temporary_permission: parseScopedTemporaryPermission(r.scoped_temporary_permission, 'committed'),
-    process_session_preview: parseProcessSessionPreview(r.process_session_preview),
-    process_session: parseProcessSession(r.process_session),
+    wine_process_session_capability: wine ? WINE_PROCESS_SESSION_CAPABILITY : undefined,
+    wine_process_sessions: wine ? parseProcessSessions(r.wine_process_sessions, true) : undefined,
+    wine_process_session_ends: parseScopedTemporaryEnds(r.wine_process_session_ends),
+    process_session_preview: parseProcessSessionPreview(r.process_session_preview, operation === 'process-session-wine-preview'),
+    process_session: parseProcessSession(r.process_session, operation === 'process-session-wine-confirm'),
     revoked_session_id: string(r.revoked_session_id) || undefined,
     deleted_rules: r.deleted_rules,
     deleted_rule: r.deleted_rule
@@ -1072,10 +1085,13 @@ export function parseReply(raw: unknown, operation?: string): Reply {
       : undefined,
     events: array(r.events, 256).map(value => {
       const row = event(value);
-      if (scoped) {
-        const raw = object(value);
-        row.scoped_temporary = parseScopedTemporaryOffer(raw.scoped_temporary);
-        row.wine_execution = parseWineExecution(raw.wine_execution);
+      const raw = object(value);
+      if (scoped) row.scoped_temporary = parseScopedTemporaryOffer(raw.scoped_temporary);
+      if (wine || scoped) row.wine_execution = parseWineExecution(raw.wine_execution);
+      if (wine && raw.wine_process_session === 'process') row.wine_process_session = 'process';
+      if (raw.wine_process_session === 'unsupported') {
+        row.wine_process_session = 'unsupported';
+        row.wine_process_session_reason = bounded(raw.wine_process_session_reason);
       }
       return row;
     }),
@@ -1140,6 +1156,10 @@ export function parseReply(raw: unknown, operation?: string): Reply {
   };
   // A malformed acknowledgement cannot prove either a refusal or a successful
   // write. In particular settledList must not silently trim a grant receipt.
+  if (operation === 'process-session-wine-confirm' &&
+      ((r.process_session !== undefined && !result.process_session) ||
+       (r.settled !== undefined && (!Array.isArray(r.settled) || r.settled.length !== result.settled?.length))))
+    throw Error('Invalid Windows permission acknowledgement');
   if (operation === 'scoped-temporary-confirm' &&
       ((r.scoped_temporary_permission !== undefined && !result.scoped_temporary_permission) ||
        (r.settled !== undefined && (!Array.isArray(r.settled) || r.settled.length !== result.settled?.length))))
