@@ -207,6 +207,7 @@ func serve() error {
 	prefixes := fs.String("attach-prefixes", "", "comma-separated already-running workspace prefixes")
 	bins := fs.String("runtime-bins", "/usr/bin", "comma-separated trusted runtime bin directories")
 	helper := fs.String("wine-helper", "build/windows/table-probe.exe", "local PE census helper")
+	wineProviders := fs.String("wine-session-provider", "", "opt in to verified Windows process permissions using explicit wine:sha256 or proton:sha256 server digests, comma separated")
 	policyDB := fs.String("policy-store", "", "optional private workspace SQLite rule store for isolated acceptance")
 	rulepath := fs.String("rules", "", "JSON rule array")
 	decisionPath := fs.String("decision-log", "", "optional absolute decision log path in a private 0700 directory")
@@ -296,6 +297,9 @@ func serve() error {
 		e.Decisions = openDecisionLog(*decisionPath, e.Generation, e.Mode, true)
 		defer func() { e.FinalizePending(); e.Decisions.Close() }()
 	}
+	if *wineProviders != "" && (*helper == "" || *observe == "" && !*discoverWine) {
+		return fmt.Errorf("--wine-session-provider requires --wine-helper and Wine observation")
+	}
 	if *observe != "" || *discoverWine {
 		if *prefixes != "" || os.Getenv("FLOWGATE_WINE_TABLE_RUNNER") != "" {
 			return fmt.Errorf("choose one Wine observation mode")
@@ -309,7 +313,7 @@ func serve() error {
 				return err
 			}
 		}
-		options := identity.WineObserverOptions{ReserveRenewalCapacity: *socketAuth, Helper: *helper, UID: uint32(*wineUID), Scratch: *scratch, Discover: *discoverWine}
+		options := identity.WineObserverOptions{SessionProviders: *wineProviders, ReserveRenewalCapacity: *socketAuth, Helper: *helper, UID: uint32(*wineUID), Scratch: *scratch, Discover: *discoverWine}
 		if !*discoverWine {
 			options.RuntimeBins = strings.Split(*bins, ",")
 			options.Prefixes = strings.Split(*observe, ",")
@@ -321,6 +325,7 @@ func serve() error {
 			return err
 		}
 		defer observers.Close()
+		e.WineProcessSessions = *wineProviders != ""
 		freshSocketResolve = observers.ResolveFresh
 		ordinarySocketObserved = observers.ResolveObserved
 		ordinarySocketAdmission = observers.ResolveObservedAfter

@@ -47,6 +47,7 @@ func serveCommand(args []string) error {
 	fs.Var(&wineBins, "wine-runtime-bin", "repeatable trusted supported Wine/Proton bin directory")
 	fs.Var(&winePrefixes, "wine-prefix", "repeatable explicitly authorized existing Wine prefix")
 	wineHelper := fs.String("wine-helper", "", "reviewed PE owner observer; opt-in, runs as desktop UID")
+	wineProviders := fs.String("wine-session-provider", "", "opt in to verified Windows process permissions using explicit wine:sha256 or proton:sha256 server digests, comma separated")
 	fs.Var(&localZones, "zone-local", "repeatable administrator-defined Local Network prefix")
 	fs.Var(&internetZones, "zone-internet", "repeatable administrator-defined Internet policy prefix, not connectivity proof")
 	socket := fs.String("socket", "", "existing root-owned API directory + new private socket")
@@ -237,11 +238,12 @@ func serveCommand(args []string) error {
 		if err = os.Chown(scratch, int(peer), -1); err != nil {
 			return err
 		}
-		wines, er := identity.NewWineObservers(identity.WineObserverOptions{ReserveRenewalCapacity: false, Discover: len(wineBins) == 0 && len(winePrefixes) == 0, Helper: *wineHelper, RuntimeBins: wineBins, Prefixes: winePrefixes, UID: peer, Scratch: scratch})
+		wines, er := identity.NewWineObservers(identity.WineObserverOptions{SessionProviders: *wineProviders, ReserveRenewalCapacity: false, Discover: len(wineBins) == 0 && len(winePrefixes) == 0, Helper: *wineHelper, RuntimeBins: wineBins, Prefixes: winePrefixes, UID: peer, Scratch: scratch})
 		if er != nil {
 			return er
 		}
 		defer wines.Close()
+		e.WineProcessSessions = *wineProviders != ""
 		packetWines = wines
 		wineResolve = wines.ResolveFresh
 		wineBatch = wines.ResolveShapingTCP
@@ -251,8 +253,8 @@ func serveCommand(args []string) error {
 		e.Resolve, e.TryResolve = resolver.Resolve, resolver.TryResolve
 		observer.Annotate = wines.AnnotateActivity
 		observer.AnalyzeRuntime = wines.AnnotateConnectionAnalysis
-	} else if len(wineBins) > 0 || len(winePrefixes) > 0 {
-		return fmt.Errorf("Wine runtime/prefix selection requires --wine-helper")
+	} else if len(wineBins) > 0 || len(winePrefixes) > 0 || *wineProviders != "" {
+		return fmt.Errorf("Wine runtime, prefix or provider selection requires --wine-helper")
 	}
 	e.ResolveBlockGroup = socketResolvers.Fresh
 	e.TryOpening = identity.QueueOpeningResolver(packetWines)
