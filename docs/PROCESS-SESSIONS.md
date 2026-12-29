@@ -63,6 +63,10 @@ no future permission from this operation. Allow once remains individual.
 
 ## Until this process exits
 
+For an explicitly enabled Wine server observer see the separate
+[Windows lifetime contract](WINE-PROCESS-SESSIONS.md). The Linux
+process capability below retains its original ownership requirements.
+
 Require `process_session_capability` equal to `process-session-v1` and
 `process_session` equal to `process` on a pending event. An `unsupported`
 event has a `process_session_reason`. A valid offer still needs a successful
@@ -147,7 +151,7 @@ conflicting process permission or wait for a timed permission to end.
   process needs its own decision. Re-executing the identical image with
   unchanged evidence in the same live Linux process can retain the
   permission. A separate launch cannot inherit it.
-  In controlled Wine and Proton tests, the Windows image could be
+  In controlled stock Wine and Proton tests, the Windows image could be
   identified even though the game and server shared a UDP descriptor
   or the server alone held a TCP socket. In both cases the daemon
   refused process lifetime. Never substitute the broker's lifetime.

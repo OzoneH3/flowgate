@@ -32,6 +32,7 @@ wire fields. The [terminal client](../internal/tui/client.go) and
 | Review or answer a request | `decision-preview`, `decision-status`, `decide`, `decide-pair` |
 | [Block a reviewed group once](PROCESS-SESSIONS.md#block-a-reviewed-group-once) | `block-group-once` |
 | [Manage a process permission](PROCESS-SESSIONS.md#until-this-process-exits) | `process-session-preview`, `process-session-confirm`, `process-session-revoke` |
+| [Review an opt-in Windows process permission](WINE-PROCESS-SESSIONS.md) | `process-session-wine-preview`, `process-session-wine-confirm`, `process-session-revoke` |
 | Authorize a temporary process decision or specific Wine retries | `request-for-a-while`, `wine-retry-consent` |
 | Look up a write receipt | `mutation-status` |
 | Read [decision history](DECISION-LOG.md) | `decision-log`, `decision-log-get`, `decision-log-outcome` |
