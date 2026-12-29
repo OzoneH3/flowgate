@@ -234,7 +234,7 @@ export function setupUDP(chooseTab: (tab: string) => void, ordinaryCount: () => 
   const manageBtn = button('Manage', () => open('home'), '', 'udpManage');
   const activeBtn = button('Active', () => open('active'), '', 'udpActive');
   const historyBtn = button('History', () => open('history'), '', 'udpHistory');
-  strip.append(node('strong', 'Temporary UDP'), reviewBtn, manageBtn, activeBtn, historyBtn);
+  strip.append(node('strong', 'Temporary UDP · Unidentified traffic'), reviewBtn, manageBtn, activeBtn, historyBtn);
   document.getElementById('pendingRequestActions')!.before(strip);
   // Keep the live question in the Pending table without ever passing it
   // through request grouping, rule editing or the application decision API.

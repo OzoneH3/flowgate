@@ -1965,12 +1965,7 @@ button.connection-status-slot:hover:not(:disabled),button.connection-status-slot
 }
 #temporaryFields label { min-width: 0; display: grid; gap: 2px; }
 #temporaryFields select { min-width: 0; width: 100%; }
-#temporaryFields .temporary-tools {
-  display: flex;
-  flex-wrap: wrap;
-  grid-column: 1 / -1;
-  gap: 4px 16px;
-}
+#temporaryRefresh { grid-column: 1 / -1; justify-self: start; }
 #temporaryDescription { font-size: 13px; overflow-wrap: anywhere; }
 #scopedTemporaryEnds, .fixed-temporary p { white-space: pre-line; overflow-wrap: anywhere; }
 .fixed-temporary {

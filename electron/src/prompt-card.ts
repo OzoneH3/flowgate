@@ -297,7 +297,7 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     fields.hidden = true;
     const zone = e.flow.network_scope;
     const network = zone?.state === 'known' && zone.zone ? zoneLabel(zone.zone) : 'Current network';
-    const legend = el('legend', direction + ' · ' + network);
+    const legend = el('legend', [direction, network, f.remote.address.includes(':') ? 'IPv6' : 'IPv4'].join(' · '));
     legend.id = 'temporaryNetwork';
     fields.append(legend);
     const add = (field: string, label: string, options: string[], title: (value: string) => string) => {
@@ -321,13 +321,13 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
     add('Address', 'Remote address', offer.addresses,
         x => x === 'current' ? f.remote.address : 'Any address');
     add('Port', service, offer.ports, x => x === 'current' ? String(port) : 'Any port');
-    const tools = el('div', '', 'temporary-tools');
-    for (const [id, label] of [['temporaryRefresh', 'Refresh review'], ['temporaryManage', 'Active permissions']]) {
-      const button = el('button', label, 'link-button', id);
-      button.type = 'button';
-      tools.append(button);
-    }
-    fields.append(tools);
+    const manage = el('button', 'Active permissions', 'link-button', 'temporaryManage');
+    manage.type = 'button';
+    manage.hidden = true;
+    meta.insertBefore(manage, jump);
+    const refresh = el('button', 'Refresh review', 'link-button', 'temporaryRefresh');
+    refresh.type = 'button';
+    fields.append(refresh);
     (scope || card).append(fields);
     details.append(el('p', '', '', 'temporaryDescription'));
   }
@@ -504,8 +504,11 @@ export function buildRequestCard(e: ViewEvent, o: CardOptions): HTMLElement[] {
   const summaryLine = el('div', '', 'decision-scope-summary', 'decisionScopeSummary');
   summaryLine.setAttribute('role', 'status');
   if (!reported) {
-    const label = el('label', 'Apply to ', 'decision-duration', 'durationLabel');
+    const label = el('label', '', 'decision-duration', 'durationLabel');
+    const caption = el('span', 'Apply to', '', 'durationCaption');
+    label.append(caption);
     const select = el('select', '', '', 'decisionDuration');
+    select.setAttribute('aria-label', 'Apply to');
     select.append(new Option('Once', 'once'));
     if (o.temporary && o.temporaryDurations?.length) {
       const timed = el('optgroup');

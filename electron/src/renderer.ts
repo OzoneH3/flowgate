@@ -1051,7 +1051,7 @@ if (promptID) {
     }
   });
 } else {
-  root.innerHTML = `<header class="toolbar"><strong class="brand">FLOWGATE</strong><span id="controlStatus" class="toolbar-status"></span><input id="search" type="search" aria-label="Search Activity" placeholder="Search"></header><nav class="tabs" aria-label="Views"><button id="activityTab" aria-selected="true">Activity</button><button id="requestsTab" aria-selected="false">Pending requests <span id="pendingCount">0</span></button><span id="tabsPaneControls" class="pane-controls"></span></nav><main id="activityView"><section id="trafficGraph"></section><section class="activity-main"><div class="filterbar"><select id="activitySource" aria-label="Activity measurement source"><option value="tcp">TCP</option><option value="udp">UDP</option></select><button id="openConnectionAnalysis" type="button" aria-expanded="false" aria-controls="connectionAnalysis">Analyze connections</button><button id="uploadLimits">Upload limits</button><button id="rateMode" aria-pressed="false" title="Switch between rate and total traffic">Rate</button><select id="columnPreset" aria-label="Column preset"><option value="status">Status</option><option value="details">Details</option></select><select id="filter" aria-label="Socket filter"><option value="all">All sockets</option><option value="active">Active TCP / connected UDP</option><option value="listening">Listening TCP / bound UDP</option></select><span class="filterbar-icons"><button id="expand" class="icon-button" title="Expand all" aria-label="Expand all">⊞</button><button id="collapse" class="icon-button" title="Collapse all" aria-label="Collapse all">⊟</button><button id="refreshNow" class="icon-button" title="Refresh now" aria-label="Refresh now">↻</button></span></div>${connectionAnalysisPanel}<div class="table-scroll"><table id="tree" role="treegrid" tabindex="0" aria-label="Application process socket activity"><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table></div><div id="activitySummary" class="summary"></div></section><aside id="activityDetails" hidden><h2>App details<span id="infoPaneControls" class="pane-controls"></span></h2><h3 id="selectedName">FlowGate Activity</h3><div id="selectedExecutable"></div><div class="info-scroll"><h3 id="infoProperties" class="info-section-title">Overview</h3><dl id="info"></dl><div id="appTemporaryRows" class="lease-info" hidden></div><div id="appSessionRows" class="lease-info" hidden></div><section id="infoRules"></section><section class="info-tools"><h3 class="info-section-title">Tools</h3><button id="infoOpenRules">Rule list</button><button id="infoOpenLog">Decision log</button><button id="infoOpenPending">Pending requests</button></section></div></aside></main><main id="requestsView" hidden><section class="request-list"><h2>Pending requests</h2><div id="pendingRequestActions" class="filterbar"></div><p class="hint">Each row groups similar requests. Review the oldest first. A rule can cover more requests. Dismissal grants nothing. Closing FlowGate leaves an independent controller running.</p><div class="table-scroll"><table id="requests"><thead><tr><th>Application</th><th>Direction</th><th>Protocol</th><th>Remote endpoint</th><th>Requests</th><th>State</th></tr></thead><tbody id="requestRows"></tbody></table></div><section id="temporaryDecisions" class="temporary-decisions" hidden><h3 title="Temporary decisions are kept in memory">Temporary decisions</h3><div id="leaseRows"></div><div id="sessionRows" hidden></div><div id="scopedTemporaryRows" hidden></div><details hidden><summary>Recently ended temporary permissions</summary><div id="scopedTemporaryEnds"></div></details></section><section id="permissionResultsView" class="permission-results" hidden><h3 title="Outcomes of submitted decisions">Results</h3><ol id="permissionResultRows"></ol></section></section><aside class="request-sidebar"><h2>Connection permission</h2><div id="requestDetails"></div></aside></main><footer><span id="footerSummary"></span><button id="resultsAttention" class="link-button results-attention" hidden></button><span id="feedback" role="status" aria-live="polite"></span></footer>`;
+  root.innerHTML = `<header class="toolbar"><strong class="brand">FLOWGATE</strong><span id="controlStatus" class="toolbar-status"></span><input id="search" type="search" aria-label="Search Activity" placeholder="Search"></header><nav class="tabs" aria-label="Views"><button id="activityTab" aria-selected="true">Activity</button><button id="requestsTab" aria-selected="false">Pending requests <span id="pendingCount">0</span></button><span id="tabsPaneControls" class="pane-controls"></span></nav><main id="activityView"><section id="trafficGraph"></section><section class="activity-main"><div class="filterbar"><select id="activitySource" aria-label="Activity measurement source"><option value="tcp">TCP</option><option value="udp">UDP</option></select><button id="openConnectionAnalysis" type="button" aria-expanded="false" aria-controls="connectionAnalysis">Analyze connections</button><button id="uploadLimits">Upload limits</button><button id="rateMode" aria-pressed="false" title="Switch between rate and total traffic">Rate</button><select id="columnPreset" aria-label="Column preset"><option value="status">Status</option><option value="details">Details</option></select><select id="filter" aria-label="Socket filter"><option value="all">All sockets</option><option value="active">Active TCP / connected UDP</option><option value="listening">Listening TCP / bound UDP</option></select><span class="filterbar-icons"><button id="expand" class="icon-button" title="Expand all" aria-label="Expand all">⊞</button><button id="collapse" class="icon-button" title="Collapse all" aria-label="Collapse all">⊟</button><button id="refreshNow" class="icon-button" title="Refresh now" aria-label="Refresh now">↻</button></span></div>${connectionAnalysisPanel}<div class="table-scroll"><table id="tree" role="treegrid" tabindex="0" aria-label="Application process socket activity"><thead><tr id="headers"></tr></thead><tbody id="rows"></tbody></table></div><div id="activitySummary" class="summary"></div></section><aside id="activityDetails" hidden><h2>App details<span id="infoPaneControls" class="pane-controls"></span></h2><h3 id="selectedName">FlowGate Activity</h3><div id="selectedExecutable"></div><div class="info-scroll"><h3 id="infoProperties" class="info-section-title">Overview</h3><dl id="info"></dl><div id="appTemporaryRows" class="lease-info" hidden></div><div id="appSessionRows" class="lease-info" hidden></div><section id="infoRules"></section><section class="info-tools"><h3 class="info-section-title">Tools</h3><button id="infoOpenRules">Rule list</button><button id="infoOpenLog">Decision log</button><button id="infoOpenPending">Pending requests</button></section></div></aside></main><main id="requestsView" hidden><section class="request-list"><h2>Pending requests</h2><div id="pendingRequestActions" class="filterbar"></div><p class="hint">Each row groups similar requests. Review the oldest first. A rule can cover more requests. Dismissal grants nothing. Closing FlowGate leaves an independent controller running.</p><div class="table-scroll"><table id="requests"><thead><tr><th>Application</th><th>Direction</th><th>Protocol</th><th>Remote endpoint</th><th>Requests</th><th>State</th></tr></thead><tbody id="requestRows"></tbody></table></div><section id="temporaryDecisions" class="temporary-decisions" hidden><h3 title="Temporary decisions are kept in memory">Temporary decisions for applications and processes</h3><div id="leaseRows"></div><div id="sessionRows" hidden></div><div id="scopedTemporaryRows" hidden></div><details hidden><summary>Recently ended temporary permissions</summary><div id="scopedTemporaryEnds"></div></details></section><section id="permissionResultsView" class="permission-results" hidden><h3 title="Outcomes of submitted decisions">Results</h3><ol id="permissionResultRows"></ol></section></section><aside class="request-sidebar"><h2>Connection permission</h2><div id="requestDetails"></div></aside></main><footer><span id="footerSummary"></span><button id="resultsAttention" class="link-button results-attention" hidden></button><span id="feedback" role="status" aria-live="polite"></span></footer>`;
   // The GUI's own release identity (verified against its bundle manifest).
   void window.flowgate
     .guiBuild()
@@ -3422,8 +3422,8 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
   const timedFields = $('temporaryFields');
   if (timedFields) {
     timedFields.hidden = !timed;
-    const tools = timedFields.querySelector<HTMLElement>('.temporary-tools')!;
-    tools.hidden = (!!pair || temporaryReview.busy || !temporaryMatch.identity) && !cardNote;
+    $('temporaryManage').hidden = !timed;
+    $('temporaryRefresh').hidden = !!pair || temporaryReview.busy || !temporaryMatch.identity;
     for (const field of timedFields.querySelectorAll<HTMLSelectElement>('select'))
       field.disabled = locked || !timedOffer || field.options.length < 2;
     $<HTMLButtonElement>('temporaryRefresh').disabled = locked || !temporaryDraft() || temporaryReview.busy;
@@ -3465,6 +3465,9 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
       setCardText(button, verb + ' · process rule');
     if (unavailable || (durationChoice === 'remember' && !rememberOn)) button.disabled = true;
   }
+  // Daemon previews last at most 30 seconds. Rounding and the clock
+  // offset between list and preview must not suggest an extra second.
+  const reviewSeconds = (expiry: number) => Math.min(30, Math.max(0, Math.ceil((expiry - decisionNow()) / 1000)));
   let text = '', matches = '';
   if (reported) {
     text = wine?.value && wine.value !== 'once' ? 'Allow scope only · Block applies once' : 'Reported identity · this request only';
@@ -3480,14 +3483,17 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
       text = temporarySummary(permission) + ' · Retries included · No saved rule' + limit;
       const warning = $('decisionWarning');
       if (warning) {
-        const fixed = permission.identity_scope === 'application' && permission.wine_execution
-          ? 'Same prefix and verified server only' : 'Saved rules still apply';
+        const fixed = permission.identity_scope === 'application'
+          ? permission.wine_execution ? 'Verified launches in this prefix and server only'
+            : 'Each launch must verify as this application revision'
+          : 'Saved rules still apply';
         setCardText(warning, [fixed, cardNote?.id === e.id && cardNote.text].filter(Boolean).join(' · '));
       }
-      const remaining = Math.max(0, Math.ceil((temporaryReview.expires() - decisionNow()) / 1000));
+      const remaining = reviewSeconds(temporaryReview.expires());
       if ($('promptCountdown')) setCardText($('promptCountdown'), 'Review · ' + remaining + ' s');
       detail = [
         'Up to ' + temporaryDuration(timed, true) + ' from confirmation. Applies to eligible pending requests and future retries that would ask.',
+        'Confirmation requires the requesting process. Each instance must verify independently against this revision and user.',
         'Matching counts are estimates. Saved rules take precedence. Discarded packets cannot be recovered.',
         'Ends on revocation or daemon restart and may end earlier if verification, policy or network changes. Open connections may continue.',
         'Only the same address family, local address, network and interface can match.',
@@ -3495,7 +3501,7 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
       ].join(' ');
     } else text = !temporaryMatch.identity ? 'Choose application scope to include other verified instances and launches'
       : temporaryReview.busy ? 'Checking temporary scope…'
-      : temporaryReview.message || (decisionNow() >= temporaryReview.expires() ? 'Review expired' : 'Review changed') + ' · Refresh review';
+      : temporaryReview.message.replace(/^Error: /, '') || (decisionNow() >= temporaryReview.expires() ? 'Review expired' : 'Review changed') + ' · Refresh review';
     setCardText($('temporaryDescription'), detail || text);
     if ($('permissionScope')) setCardText($('permissionScope'), 'Temporary · ' + temporaryDuration(timed, true));
     if ($('permissionTarget')) setCardText($('permissionTarget'), permission?.application_name || text);
@@ -3514,7 +3520,7 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     const effect = 'Saved rules still apply · Open connections may stay active';
     if ($('decisionWarning') && p)
       setCardText($('decisionWarning'), [effect, cardNote?.id === e.id && cardNote.text].filter(Boolean).join(' · '));
-    const remaining = Math.max(0, Math.ceil((sessionReview.expires() - decisionNow()) / 1000));
+    const remaining = reviewSeconds(sessionReview.expires());
     if (p && $('promptCountdown')) setCardText($('promptCountdown'), 'Review · ' + remaining + ' s');
     if ($('permissionScope')) setCardText($('permissionScope'), p ? 'Until this process exits' : text);
     if ($('permissionTarget')) setCardText($('permissionTarget'), p ? p.application_name + ' · ' + owner : text);
@@ -3548,6 +3554,15 @@ function renderDuration(e: ViewEvent, now: number, count: number | undefined, si
     text = scope + ' · Process duration unavailable';
   }
   if (!text && durationChoice === 'once' && timedOffer) text = 'New attempts may ask again';
+  const caption = $('durationCaption');
+  if (caption && promptID) {
+    // At very short logical heights the countdown in the scrolling card can
+    // be off screen. Keep the same review deadline next to the selector.
+    const expiry = pair ? temporaryReview.expires() : review ? sessionReview.expires() : Infinity;
+    const short = window.innerHeight < 260 && Number.isFinite(expiry);
+    setCardText(caption, short ? 'Review ' + reviewSeconds(expiry) + ' s' : 'Apply to');
+    caption.classList.toggle('review-time', short);
+  }
   const matching = $('requestMatches');
   if (matching) setCardText(matching, matches);
   if (session && !review && !sessionReview.busy && !locked && offered) {

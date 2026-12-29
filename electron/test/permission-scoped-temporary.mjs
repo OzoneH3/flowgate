@@ -644,6 +644,15 @@ async function geometry({ app, page, capture }) {
       const fields = duration.startsWith('temp-')
         ? ['temporaryIdentity', 'temporaryAddress', 'temporaryPort', 'temporaryProtocol'] : [];
       const emergency = innerHeight < 180 || innerWidth <= 310;
+      // The grid itself can fit even when a wrapped IPv6 address spills
+      // below the assigned peer track and covers the next row of controls.
+      const meta = document.querySelector('#requestCard .request-meta').getBoundingClientRect();
+      for (const content of document.querySelectorAll('#requestPeer .peer-address bdi, #requestPeer .service-port')) {
+        const bounds = content.getBoundingClientRect();
+        if (bounds.height && bounds.bottom > meta.top + 1) bad.push('peer overlaps Details');
+      }
+      if (['durationCaption', 'promptCountdown'].every(id =>
+        field(id)?.offsetWidth && /review/i.test(field(id).innerText))) bad.push('duplicate review timer');
       const hit = el => {
         const r = el.getBoundingClientRect();
         return r.height > 0 && r.width > 0 && r.left >= -1 && r.right <= innerWidth + 1 &&

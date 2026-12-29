@@ -374,7 +374,7 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
   /* The focused scrollport must itself fit inside the card. */
   #app #requestCard #requestMore { min-height: min(76px, 100%); max-height: 100%; }
 }
-@container (155px <= height < 200px) {
+@container (155px <= height < 200px) and (width > 440px) {
   #app #requestCard #requestPeer:not(:has(.peer-address bdi + bdi)) { height: 21px; margin-top: 1px; }
 }
 @media (max-height: 179px), (max-width: 310px) {
@@ -449,15 +449,27 @@ footer :is(button, select) { min-width: 0; padding: 2px 4px; font-size: 14px; li
 #popupScope #temporaryFields { margin: 0; }
 #temporaryFields label { min-width: 0; display: grid; gap: 1px; }
 #temporaryFields select { min-width: 0; width: 100%; }
-#temporaryFields .temporary-tools {
-  grid-column: 1 / -1;
-  display: flex;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 2px 6px;
-}
+#temporaryRefresh { grid-column: 1 / -1; justify-self: start; }
 #temporaryFields .link-button { font-size: inherit; padding: 0; }
 #temporaryDescription { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 @media (max-height: 350px) {
   #popupScope #temporaryFields { font-size: 12px; }
+}
+#promptLeaseDuration #durationCaption { width: auto; height: auto; }
+#app #decisionDuration:focus-visible { outline-offset: -2px; outline-width: 2px; }
+@media (min-width: 311px) and (max-height: 259px) {
+  #promptLeaseDuration #durationCaption { flex: 0 0 76px; font-size: 12px; }
+  #app:has(#durationCaption.review-time) #promptCountdown { display: none; }
+  #durationCaption.review-time { color: #ffd77e; font-variant-numeric: tabular-nums; }
+}
+@media (max-width: 440px) {
+  #app #requestCard .request-meta:has(#temporaryManage:not([hidden])) { height: auto; flex-wrap: wrap; }
+  #app #requestCard #requestPeer:has(.peer-address) {
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 0 4px;
+    height: auto;
+  }
+  #requestPeer .service-port { grid-area: 1 / 2; justify-self: end; }
+  #requestPeer .peer-address { grid-area: 2 / 1 / 3 / -1; }
+  #requestPeer .peer-address bdi { font-size: 12px; overflow-wrap: anywhere; white-space: normal; }
 }
