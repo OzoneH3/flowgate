@@ -25,6 +25,7 @@ type held struct {
 	deadline    time.Time
 }
 type Retainer struct {
+	guard      func(string) func() bool
 	admit      func(uint32) bool
 	resolve    func(held) string
 	diagnostic func(queuehealth.Cause)
@@ -112,7 +113,18 @@ func (r *Retainer) Flush(now time.Time, state func(string, string) string, verdi
 				diagnostic(queuehealth.RetainedDeadline)
 			}
 		}
-		if err := send(p.id, s == "allow" && time.Now().Before(p.deadline)); err != nil && first == nil {
+		allow := s == "allow" && time.Now().Before(p.deadline)
+		var guard func() bool
+		if allow && p.binding != nil && r.guard != nil {
+			guard = r.guard(p.event)
+		}
+		var err error
+		if guard != nil {
+			_, err = p.binding.processor.verdict(p.id, allow, func() bool { return time.Now().Before(p.deadline) && guard() })
+		} else {
+			err = send(p.id, allow)
+		}
+		if err != nil && first == nil {
 			first = err
 		}
 		releasedBytes += p.size

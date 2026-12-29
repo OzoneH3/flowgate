@@ -250,6 +250,7 @@ func (e *Engine) resetDecisionsLocked(reason string, zoneRefresh bool) {
 	e.resetScopedDecisionsLocked(reason, zoneRefresh, "")
 }
 func (e *Engine) resetScopedDecisionsLocked(reason string, zoneRefresh bool, changedApp string) {
+	e.clearSessionsLocked()
 	e.queuePolicyEpoch.Add(1)
 	e.settlePendingLocked(reason)
 	e.dropCachedLocked(zoneRefresh, changedApp)
@@ -414,6 +415,8 @@ func (e *Engine) RecordPacketOutcome(v Event, verdict string, submitErr error) {
 			if v.retryUntil.IsZero() {
 				scope = wineProcessScope
 			}
+		} else if v.sessionPin != nil {
+			source, scope = "process_session", sessionScope
 		} else if leaseIDOf(v.Rule) != "" {
 			source, scope = ForAWhileSource, ForAWhileScope
 		} else if strings.HasPrefix(v.Rule, "once:") || target.decided == nil {

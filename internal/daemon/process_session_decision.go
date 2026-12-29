@@ -1,0 +1,283 @@
+package daemon
+
+import (
+	"encoding/json"
+	"slices"
+	"time"
+
+	"flowgate/internal/identity"
+	"flowgate/internal/phasea"
+)
+
+func validSessionMatch(m *SessionMatch) bool {
+	return m != nil && (m.Address == "current" || m.Address == "any") && (m.Port == "current" || m.Port == "any")
+}
+
+func staleSession() error {
+	return mutationError("stale_decision", "Request, policy or process changed. Refresh and review again.")
+}
+
+func (e *Engine) sessionReviewLocked(q Request, uid uint32, admin bool) *sessionReview {
+	r := e.sessionReviews[q.PreviewToken]
+	if r == nil || r.uid != uid || r.admin != admin || r.epoch != e.QueuePolicyEpoch() || r.lease.EventID != q.ID || r.lease.Action != q.Action ||
+		r.match != *q.SessionMatch || !e.Now().Before(r.preview.ExpiresAt) {
+		return nil
+	}
+	return r
+}
+
+// All callers have already selected one reviewed ID under mu and obtained
+// uncached attribution outside it. A match never stands in for a live binding.
+func (e *Engine) sessionTargetLocked(id string, uid uint32, admin bool) (*Event, identity.Attribution, error) {
+	e.refreshZonesLocked()
+	now := e.Now()
+	e.expire(now)
+	for _, v := range e.events {
+		if v.ID != id || !admin && !owned(v.Attribution, uid) {
+			continue
+		}
+		if why := sessionUnavailable(v); why != "" {
+			return nil, identity.Attribution{}, mutationError("process_scope_unavailable", why)
+		}
+		a, ok := e.resolvedEventLocked(v)
+		p, verified := sessionOwner(v.Flow, a)
+		if !ok || !verified || a.Fingerprint != v.Attribution.Fingerprint || v.Flow.NetworkScope != e.Zones.ClassifyFlow(v.Flow) ||
+			p.Cgroup != v.Attribution.Owners[0].Cgroup || !now.Before(v.Deadline) {
+			break
+		}
+		action, rule, matches := e.evaluateLocked(e.rules, v.Flow, a, now)
+		action, rule, _ = e.leaseOverlayLocked(action, rule, v.Flow, a, now)
+		if action != "ask" || rule != v.Rule || !slices.Equal(matches, v.Conflicts) {
+			break
+		}
+		if v.AskRule != nil {
+			r := e.ruleLocked(rule)
+			if r == nil || r.ID != v.AskRule.ID || r.Version != v.AskRule.Version || r.Disabled || r.Action != "ask" {
+				break
+			}
+		} else if rule != "default-ask" {
+			break
+		}
+		return v, a, nil
+	}
+	return nil, identity.Attribution{}, staleSession()
+}
+
+func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPreview, error) {
+	e.lockResolvedWith(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup)
+	defer e.unlockResolved()
+	v, a, err := e.sessionTargetLocked(q.ID, uid, admin)
+	if err != nil {
+		return nil, err
+	}
+	now := e.Now()
+	e.pruneSessionsLocked(now)
+	e.pruneLeasesLocked(now, false)
+	n := 0
+	for _, r := range e.sessionReviews {
+		if r.uid == uid {
+			n++
+		}
+	}
+	if n >= maxSessionsPerUser || len(e.sessionReviews) >= maxProcessLeases {
+		return nil, mutationError("capacity", "Too many active process previews")
+	}
+	pin, err := identity.PinSessionProcess(e.Generation, a.Owners[0])
+	if err != nil {
+		return nil, mutationError("process_scope_unavailable", "The operating system could not verify and pin this process")
+	}
+	l := newSession(v, a.Owners[0], pin, q.Action, *q.SessionMatch, now)
+	l.session.creator = uid
+	if err := e.sessionConflictLocked(l); err != nil {
+		pin.Close()
+		return nil, err
+	}
+	// A matched Ask or secondary match expiring also ends this permission.
+	for _, id := range append(slices.Clone(v.Conflicts), v.Rule) {
+		if rule := e.ruleLocked(id); rule != nil {
+			l.Until = sooner(l.Until, rule.Expires)
+		}
+	}
+	until := sooner(sooner(now.Add(30*time.Second), v.Deadline), l.Until)
+	if !l.session.pending(v, e.Now()) || !e.Now().Before(until) {
+		pin.Close()
+		return nil, staleSession()
+	}
+	token := randomID() + randomID()
+	view := SessionPreview{Token: token, ExpiresAt: until, Permission: l.session.view}
+	for _, candidate := range e.events {
+		if l.session.pending(candidate, now) {
+			view.Matching++
+		}
+	}
+	if e.sessionReviews == nil {
+		e.sessionReviews = map[string]*sessionReview{}
+	}
+	e.sessionReviews[token] = &sessionReview{preview: view, uid: uid, admin: admin, epoch: e.QueuePolicyEpoch(), match: *q.SessionMatch, fingerprint: a.Fingerprint, lease: l}
+	return &view, nil
+}
+
+func (e *Engine) installSession(q Request, uid uint32, admin bool) (*processLease, []string, error) {
+	e.mu.Lock()
+	review := e.sessionReviewLocked(q, uid, admin)
+	e.mu.Unlock()
+	if review == nil {
+		return nil, nil, staleSession()
+	}
+	e.lockResolvedWith(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup)
+	defer e.unlockResolved()
+	v, a, err := e.sessionTargetLocked(q.ID, uid, admin)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := e.Now()
+	e.pruneSessionsLocked(now)
+	e.pruneLeasesLocked(now, false)
+	if e.sessionReviewLocked(q, uid, admin) != review {
+		return nil, nil, staleSession()
+	}
+	l := review.lease
+	s := l.session
+	if a.Fingerprint != review.fingerprint || s.flow != v.Flow || !s.pending(v, now) || !s.matchesOwner(v.Flow, a) {
+		return nil, nil, staleSession()
+	}
+	if err := e.sessionConflictLocked(l); err != nil {
+		return nil, nil, err
+	}
+	count := 0
+	for _, other := range e.sessions {
+		if other.UID == l.UID {
+			count++
+		}
+	}
+	if count >= maxSessionsPerUser || len(e.sessions)+len(e.processLeases) >= maxProcessLeases {
+		return nil, nil, mutationError("capacity", "Process permission capacity reached")
+	}
+	if err := e.revokeSocketGrantsLocked(); err != nil {
+		return nil, nil, err
+	}
+	if err := phasea.Invalidate(); err != nil {
+		return nil, nil, err
+	}
+	if !s.pin.LeaderCurrent() || e.sessionReviewLocked(q, uid, admin) != review || !e.Now().Before(v.Deadline) {
+		return nil, nil, staleSession()
+	}
+	if _, ok := e.resolvedEventLocked(v); !ok {
+		return nil, nil, staleSession()
+	}
+	delete(e.sessionReviews, q.PreviewToken)
+	if e.sessions == nil {
+		e.sessions = map[string]*processLease{}
+	}
+	e.sessions[l.ID] = l
+	e.queuePolicyEpoch.Add(1)
+	e.settleSessionLocked(v, l, uid)
+	var others []string
+	for _, candidate := range e.events {
+		if s.pending(candidate, now) {
+			others = append(others, candidate.ID)
+		}
+	}
+	slices.Sort(others)
+	return l, others, nil
+}
+
+func (e *Engine) settleSessionLocked(v *Event, l *processLease, uid uint32) {
+	v.State = "blocked"
+	if l.Action == "allow" {
+		v.State = "allowed"
+	}
+	v.Rule, v.decided = sessionPrefix+l.ID, nil
+	v.queuePolicyEpoch = e.QueuePolicyEpoch()
+	v.leaseID, v.sessionPin, v.retryUntil = l.ID, l.session.pin, l.Until
+	v.Reason, v.Permission = l.session.view.Description, l.session.view.Description
+	v.Deadline = e.Now().Add(OnceWindow)
+	e.recordFinal(v, l.Action, "user", sessionScope, v.Reason, nil, &uid, "deferred", "")
+	e.markRetainedDecidedLocked(v.ID)
+}
+
+func (e *Engine) settleSessionMember(id string, l *processLease, uid uint32, admin bool) bool {
+	e.lockResolvedWith(e.requestSelection(id, uid, admin, false), e.ResolveBlockGroup)
+	defer e.unlockResolved()
+	v, a, err := e.sessionTargetLocked(id, uid, admin)
+	if err != nil || e.sessions[l.ID] != l || !l.session.pending(v, e.Now()) || !l.session.matchesOwner(v.Flow, a) || !l.session.pin.LeaderCurrent() {
+		return false
+	}
+	if _, ok := e.resolvedEventLocked(v); !ok || !e.Now().Before(v.Deadline) || !l.Until.IsZero() && !e.Now().Before(l.Until) {
+		return false
+	}
+	e.settleSessionLocked(v, l, uid)
+	return true
+}
+
+func (e *Engine) confirmSession(q Request, uid uint32, admin bool) (*ProcessSession, []SettledRequest, error) {
+	until := e.Now().Add(2 * time.Second)
+	l, ids, err := e.installSession(q, uid, admin)
+	if err != nil {
+		return nil, nil, err
+	}
+	state := "blocked"
+	if l.Action == "allow" {
+		state = "allowed"
+	}
+	settled := []SettledRequest{{ID: q.ID, State: state, Rule: sessionPrefix + l.ID}}
+	for _, id := range ids {
+		if !e.Now().Before(until) {
+			break
+		}
+		if e.settleSessionMember(id, l, uid, admin) {
+			settled = append(settled, SettledRequest{ID: id, State: state, Rule: sessionPrefix + l.ID})
+		}
+	}
+	view := l.session.view
+	return &view, settled, nil
+}
+
+func (e *Engine) revokeSession(id string, uid uint32, admin bool) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	l := e.sessions[id]
+	if l == nil || !admin && l.UID != uid {
+		return mutationError("unavailable", "No such active permission")
+	}
+	// Even a failing acceleration backend must not leave the permission live.
+	err := e.revokeSocketGrantsLocked()
+	if dropErr := e.retireSessionLocked(l); dropErr != nil {
+		return dropErr
+	}
+	return err
+}
+
+func validSessionDocument(raw []byte, q Request) bool {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(raw, &keys) != nil || len(q.ID) != 32 {
+		return false
+	}
+	allow := []string{"operation", "version", "generation", "id"}
+	switch q.Operation {
+	case "process-session-preview", "process-session-confirm":
+		if !validSessionMatch(q.SessionMatch) || q.Action != "allow" && q.Action != "block" {
+			return false
+		}
+		var m map[string]json.RawMessage
+		if json.Unmarshal(keys["session_match"], &m) != nil || len(m) != 2 || m["address"] == nil || m["port"] == nil {
+			return false
+		}
+		allow = append(allow, "action", "session_match")
+		if q.Operation == "process-session-confirm" {
+			if len(q.PreviewToken) != 64 {
+				return false
+			}
+			allow = append(allow, "preview_token")
+		}
+	case "process-session-revoke":
+	default:
+		return false
+	}
+	for key := range keys {
+		if !slices.Contains(allow, key) {
+			return false
+		}
+	}
+	return true
+}

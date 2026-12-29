@@ -49,6 +49,7 @@ const maxProcessLeases = 256
 const leaseRulePrefix = "while:"
 
 type processLease struct {
+	session                        *sessionBinding
 	ID, Action, Direction, EventID string
 	Application                    identity.Application
 	UID                            uint32
@@ -179,7 +180,7 @@ func matchingProcessLease(leases map[string]*processLease, f identity.Flow, a id
 // prompts: any configured Allow/Block (and unsafe attribution) wins.
 func (e *Engine) policyLocked(f identity.Flow, a identity.Attribution, now time.Time) (string, string, []string, *processLease) {
 	action, rule, conflicts := e.evaluateLocked(e.rules, f, a, now)
-	action, rule, lease := e.leaseOverlayLocked(action, rule, f, a, now)
+	action, rule, lease := e.applyLeasesLocked(action, rule, conflicts, f, a, now)
 	return action, rule, conflicts, lease
 }
 
@@ -206,13 +207,16 @@ func (e *Engine) newLeaseLocked(v *Event, a identity.Attribution, action string,
 	}
 	e.pruneLeasesLocked(now, false)
 	l := &processLease{ID: randomID(), Action: action, Direction: v.Flow.Direction, EventID: v.ID, Application: *a.Application, UID: p.UID, PID: p.PID, Start: p.Start, BootID: p.BootID, PIDNS: p.PIDNS, MountNS: p.MountNS, Created: now, Until: now.Add(d), Duration: d}
+	if err := e.sessionConflictLocked(l); err != nil {
+		return nil, err
+	}
 	replaced := ""
 	for id, o := range e.processLeases {
 		if o.PID == l.PID && o.Start == l.Start && o.Direction == l.Direction {
 			replaced = id
 		}
 	}
-	if replaced == "" && len(e.processLeases) >= maxProcessLeases {
+	if replaced == "" && len(e.processLeases)+len(e.sessions) >= maxProcessLeases {
 		return nil, mutationError("capacity", "For-a-while lease capacity reached; wait for expiry")
 	}
 	if err := e.revokeSocketGrantsLocked(); err != nil {

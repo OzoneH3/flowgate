@@ -22,7 +22,7 @@ const (
 var Sources = map[string]bool{
 	"rule": true, "attribution": true, "capacity": true, "default_ask": true, "rule_ask": true,
 	"user": true, "timeout": true, "identity_changed": true, "policy_change": true,
-	"rule_edit": true, "shutdown": true, "for_a_while": true,
+	"rule_edit": true, "shutdown": true, "for_a_while": true, "process_session": true,
 }
 
 type Flow struct {

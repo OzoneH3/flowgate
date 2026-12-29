@@ -23,6 +23,7 @@ var apiPublishProfileContext = pprof.WithLabels(context.Background(), pprof.Labe
 // ListSnapshot is presentation state, never permission authority. Publication
 // captures one engine generation; each reader gets its own deeply copied view.
 type ListSnapshot struct {
+	Sessions   []ProcessSession           `json:"process_sessions,omitempty"`
 	Revision   string                     `json:"snapshot_revision"`
 	At         time.Time                  `json:"snapshot_at"`
 	Events     []Event                    `json:"events"`
@@ -34,7 +35,8 @@ type ListSnapshot struct {
 }
 
 type publishedList struct {
-	blockScopes map[string]string // pending ID to opaque scope before caller projection
+	sessionReasons map[string]string
+	blockScopes    map[string]string // pending ID to opaque scope before caller projection
 	// First published revision of each continuously pending request. A waiter
 	// can catch an arrival even if it reconnects after that publication.
 	pending       map[string]uint64
@@ -80,6 +82,7 @@ func (s *listReadState) publish(e *Engine) error {
 	previous := s.published.Load()
 	var pending map[string]uint64
 	var blockScopes map[string]string
+	var sessionReasons map[string]string
 	e.mu.Lock()
 	// This snapshot includes every arrival that has signalled so far.
 	select {
@@ -91,6 +94,7 @@ func (s *listReadState) publish(e *Engine) error {
 	e.expire(now)
 	e.pruneRequestRulesLocked(now)
 	e.pruneLeasesLocked(now, true)
+	e.pruneSessionsLocked(now)
 	// Expiring previews is lifecycle work, not a side effect of list polling.
 	e.pruneDecisionPreviews(now)
 	view := ListSnapshot{Revision: strconv.FormatUint(s.revision+1, 10), At: now, Events: make([]Event, 0, len(e.events)), Zones: e.Zones, Rules: make([]policy.Rule, 0, len(e.rules)), RuleStates: make(map[string]RuleTargetState, len(e.rules)), Leases: make([]ProcessLease, 0, len(e.processLeases))}
@@ -110,6 +114,10 @@ func (s *listReadState) publish(e *Engine) error {
 				since = previous.pending[row.ID]
 			}
 			pending[row.ID] = since
+			if sessionReasons == nil {
+				sessionReasons = map[string]string{}
+			}
+			sessionReasons[row.ID] = sessionUnavailable(event)
 			if scope := e.blockScopeLocked(event, event.Attribution); scope != "" {
 				if blockScopes == nil {
 					blockScopes = make(map[string]string)
@@ -124,6 +132,9 @@ func (s *listReadState) publish(e *Engine) error {
 		if rule.Schema == 5 {
 			view.HasPresets = true
 		}
+	}
+	for _, l := range e.sessions {
+		view.Sessions = append(view.Sessions, l.session.view)
 	}
 	for _, lease := range e.processLeases {
 		view.Leases = append(view.Leases, e.leaseViewLocked(lease, now))
@@ -151,7 +162,7 @@ func (s *listReadState) publish(e *Engine) error {
 		return fmt.Errorf("publish request snapshot: %w", err)
 	}
 	s.revision++
-	s.published.Store(&publishedList{blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
+	s.published.Store(&publishedList{sessionReasons: sessionReasons, blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
 	if previous != nil && previous.next != nil {
 		close(previous.next)
 	}
@@ -190,6 +201,13 @@ func (p *publishedList) read(uid uint32, admin bool, now time.Time) (ListSnapsho
 		events = append(events, eventFor(event, uid, admin))
 	}
 	view.Events = events
+	sessions := make([]ProcessSession, 0, len(view.Sessions))
+	for _, l := range view.Sessions {
+		if admin || l.UID == uid {
+			sessions = append(sessions, l)
+		}
+	}
+	view.Sessions = sessions
 	rules := view.Rules[:0]
 	states := map[string]RuleTargetState{}
 	for _, rule := range view.Rules {

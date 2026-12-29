@@ -76,6 +76,20 @@ func (e *Engine) phaseVetoForPacketLocked(f identity.Flow, a identity.Attributio
 		return "separate runtime consent"
 	}
 	f.NetworkScope = e.Zones.ClassifyFlow(f)
+	// Incomplete visibility can veto an exception, never establish a session Allow.
+	for _, l := range e.sessions {
+		if l.Action != "block" || !l.session.covers(f) {
+			continue
+		}
+		if strict {
+			return "possible process session restriction"
+		}
+		for _, p := range a.Owners {
+			if l.PID == p.PID && l.Start == p.Start && l.UID == p.UID {
+				return "restricted process session holder"
+			}
+		}
+	}
 	for _, r := range policy.FlowCandidates(e.rules, f) {
 		if r.Disabled || (r.Action != "block" && r.Action != "ask") || (!r.Expires.IsZero() && !now.Before(r.Expires)) {
 			continue

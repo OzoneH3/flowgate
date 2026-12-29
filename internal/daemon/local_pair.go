@@ -296,7 +296,7 @@ func (e *Engine) DecidePair(generation string, ids []string, action, scope strin
 				added++
 			}
 		}
-		if len(e.processLeases)+added > maxProcessLeases {
+		if len(e.processLeases)+len(e.sessions)+added > maxProcessLeases {
 			return PairDecision{}, nil, mutationError("capacity", "For-a-while lease capacity reached; wait for expiry")
 		}
 	}

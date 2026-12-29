@@ -209,12 +209,15 @@ func (e *Engine) verifyLiveOwnerLocked(r *retainedRequest, o identity.Process) e
 }
 
 func (e *Engine) leaseCapacityLocked(l *processLease) error {
+	if err := e.sessionConflictLocked(l); err != nil {
+		return err
+	}
 	for _, o := range e.processLeases {
 		if o.PID == l.PID && o.Start == l.Start && o.Direction == l.Direction {
 			return nil // replaces that lease
 		}
 	}
-	if len(e.processLeases) >= maxProcessLeases {
+	if len(e.processLeases)+len(e.sessions) >= maxProcessLeases {
 		return mutationError("capacity", "For-a-while lease capacity reached; wait for expiry")
 	}
 	return nil

@@ -104,7 +104,7 @@ func (p *packetProcessor) finish(j packetJob, v daemon.Event) {
 	until, deadline := eventHorizon(v), j.deadline
 	valid := func() bool {
 		now := time.Now()
-		return p.ctx.Err() == nil && p.policyEpoch != nil && p.policyEpoch() == epoch &&
+		return p.ctx.Err() == nil && p.policyEpoch != nil && p.policyEpoch() == epoch && v.SessionLive() &&
 			now.Before(deadline) && (until.IsZero() || now.Before(until))
 	}
 	allowed, err := p.verdict(j.id, live && (v.State == "allowed" || exception), valid)

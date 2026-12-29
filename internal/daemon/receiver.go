@@ -82,6 +82,14 @@ func (e *Engine) outgoingRightLocked(f identity.Flow, a identity.Attribution, no
 		}
 		return time.Time{}, false
 	}
+	// Reuse only a matching, actually observed outgoing witness. Never
+	// manufacture output-interface evidence by reversing a received packet.
+	if action == "ask" && v != nil && v.State == "allowed" && v.sessionPin != nil && v.Flow.Interface == f.Interface &&
+		v.Attribution.Fingerprint == a.Fingerprint && now.Before(v.Deadline) {
+		if act, id, _, l := e.policyLocked(v.Flow, a, now); act == "allow" && l != nil && l.session != nil && id == v.Rule {
+			return sooner(v.Deadline, l.Until), true
+		}
+	}
 	if action == "ask" && v != nil && v.State == "allowed" && strings.HasPrefix(v.Rule, "once:") &&
 		now.Before(v.Deadline) && v.Attribution.Fingerprint == a.Fingerprint {
 		return v.Deadline, true

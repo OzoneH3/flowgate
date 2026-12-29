@@ -23,21 +23,24 @@ import (
 )
 
 type Event struct {
-	retryUntil       time.Time
-	queuePolicyEpoch uint64
-	ID               string               `json:"id"`
-	Flow             identity.Flow        `json:"flow"`
-	Attribution      identity.Attribution `json:"attribution"`
-	State            string               `json:"state"`
-	Reason           string               `json:"reason"`
-	Rule             string               `json:"rule"`
-	Conflicts        []string             `json:"matching_rules"`
-	FirstSeen        time.Time            `json:"first_seen"`
-	Deadline         time.Time            `json:"deadline"`
-	RememberedFilter *policy.Filter       `json:"remembered_filter,omitempty"`
-	ScopePreviews    map[string]string    `json:"scope_previews,omitempty"`
-	DecisionEffects  *DecisionEffects     `json:"decision_effects,omitempty"`
-	Permission       string               `json:"permission"`
+	ProcessSession       string `json:"process_session,omitempty"`
+	ProcessSessionReason string `json:"process_session_reason,omitempty"`
+	sessionPin           *identity.SessionProcess
+	retryUntil           time.Time
+	queuePolicyEpoch     uint64
+	ID                   string               `json:"id"`
+	Flow                 identity.Flow        `json:"flow"`
+	Attribution          identity.Attribution `json:"attribution"`
+	State                string               `json:"state"`
+	Reason               string               `json:"reason"`
+	Rule                 string               `json:"rule"`
+	Conflicts            []string             `json:"matching_rules"`
+	FirstSeen            time.Time            `json:"first_seen"`
+	Deadline             time.Time            `json:"deadline"`
+	RememberedFilter     *policy.Filter       `json:"remembered_filter,omitempty"`
+	ScopePreviews        map[string]string    `json:"scope_previews,omitempty"`
+	DecisionEffects      *DecisionEffects     `json:"decision_effects,omitempty"`
+	Permission           string               `json:"permission"`
 	// RequestGroup groups destination bursts (same verified application
 	// identity/UID, direction and protocol) for presentation only.
 	// This key never grants any decision authority.
@@ -151,6 +154,8 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	sessions                 map[string]*processLease
+	sessionReviews           map[string]*sessionReview
 	blockGroupKey            string                            // per-daemon secret, never serialized
 	wineRetries              map[wineRetryKey]wineRetryConsent // guarded by mu, memory only
 	queuePolicyEpoch         atomic.Uint64
@@ -413,7 +418,7 @@ func (e *Engine) PrepareUDPBatch(f identity.Flow, token string, count int, censu
 			return Event{}
 		}
 		count--
-		return e.ObserveResolved(f, token, a)
+		return e.observeBatchMember(f, token, &a)
 	}, true
 }
 
@@ -422,6 +427,12 @@ func (e *Engine) PrepareUDPBatch(f identity.Flow, token string, count int, censu
 // are read under e.mu at decision time, so a rule changed during resolution
 // applies to this attempt. Resolve must be safe for concurrent use.
 func (e *Engine) ObserveResolved(f identity.Flow, token string, a identity.Attribution) Event {
+	return e.observeBatchMember(f, token, &a)
+}
+
+// Only PrepareUDPBatch can share this private evidence with another packet.
+func (e *Engine) observeBatchMember(f identity.Flow, token string, observation *identity.Attribution) Event {
+	a := *observation
 	if e.UploadShaping != nil {
 		e.UploadShaping.Offer(f, a)
 	}
@@ -446,6 +457,13 @@ func (e *Engine) ObserveResolved(f identity.Flow, token string, a identity.Attri
 	wait := diagnostics.Begin(diagnostics.PolicyLockWait)
 	e.mu.Lock()
 	wait.End()
+	if len(e.sessions) != 0 && e.sessionNeedsProofLocked(f, a) {
+		e.mu.Unlock()
+		a = e.ResolveBlockGroup(f)
+		*observation = a
+		device, known = observeLoopbackDevice(f)
+		e.mu.Lock()
+	}
 	defer diagnostics.Begin(diagnostics.PolicyLocked).End()
 	e.peerPrefetched = peers
 	defer func() { e.peerPrefetched = nil; e.mu.Unlock() }()
@@ -504,7 +522,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		processEvaluation = newProcessEvaluation(a)
 	}
 	base, rule, conflicts, nonLoopbackDevice := e.evaluateClassifiedLinkTraceLocked(e.rules, f, a, now, link, processEvaluation)
-	action, rule, lease := e.leaseOverlayLocked(base, rule, f, a, now)
+	action, rule, lease := e.applyLeasesLocked(base, rule, conflicts, f, a, now)
 	if ordinaryReply && action == "ask" && rule == "default-ask" && !phaseRefusal(e.events[key], now) {
 		if until, ok := e.outgoingRightLocked(f, a, now); ok {
 			return Event{queuePolicyEpoch: e.queuePolicyEpoch.Load(), ID: randomID(), Flow: f, Attribution: a,
@@ -520,6 +538,12 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	}
 	originalID := ""
 	if old := e.events[key]; old != nil && now.Before(old.Deadline) && old.Attribution.Fingerprint == a.Fingerprint && (a.Application != nil || a.ReportedWine != nil) {
+		// A retransmission may arrive during the per-member settlement pass.
+		// Keep the original retained ID and its one audit trail.
+		if lease != nil && lease.session != nil && lease.session.pending(old, now) && old.Flow == f {
+			e.settleSessionLocked(old, lease, lease.session.creator)
+			return *old
+		}
 		valid := old.Rule == rule && ((old.State == "allowed" && action == "allow") || (old.State == "blocked" && action == "block") || (old.State == "awaiting-decision" && action == "ask"))
 		// Once and For-a-while flow admissions keep their own flow lease while no
 		// configured rule decides the flow.
@@ -685,7 +709,10 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 	if pair != nil {
 		e.admitPairLocked(&v, pair, now)
 	}
-	if lease != nil {
+	if lease != nil && lease.session != nil {
+		v.Reason, v.Permission = lease.session.view.Description, lease.session.view.Description
+		v.leaseID, v.sessionPin, v.retryUntil = lease.ID, lease.session.pin, lease.Until
+	} else if lease != nil {
 		v.Reason = lease.reason()
 		v.leaseID = lease.ID
 		v.Permission = "for a while: this connection or UDP tuple for 30 seconds; new connections of the same process and direction until the lease ends"
@@ -698,7 +725,7 @@ func (e *Engine) observeResolvedWithLinkLocked(f identity.Flow, token string, a 
 		e.window = now
 		e.created = 0
 	}
-	v.historyOnly = action != "ask" && pair == nil && lease == nil
+	v.historyOnly = action != "ask" && pair == nil && (lease == nil || lease.session != nil)
 	if originalID != "" {
 		v.alternateFor = originalID
 		return v
@@ -1088,10 +1115,14 @@ func (e *Engine) retainedState(id, fingerprint string, permit func(*Event, ident
 		return state
 	}
 	flow, deadline := v.Flow, v.Deadline
+	resolve := e.Resolve
+	if v.sessionPin != nil {
+		resolve = e.ResolveBlockGroup
+	}
 	e.mu.Unlock()
 
 	peers := e.resolvePeers(flow)
-	a := e.Resolve(flow)
+	a := resolve(flow)
 
 	e.mu.Lock()
 	e.peerPrefetched = peers

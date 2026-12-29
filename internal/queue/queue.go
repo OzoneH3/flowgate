@@ -176,7 +176,7 @@ func runConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 	order := socketgrant.OrderFrom(ctx)
 	health := e.QueueHealth.Start(number, direction)
 	defer health.End()
-	retained := &Retainer{diagnostic: health.Add}
+	retained := &Retainer{diagnostic: health.Add, guard: e.RetainedSessionGuard}
 	queueErrors := make(chan error, 1)
 	fail := func(err error) {
 		select {
@@ -306,8 +306,11 @@ func runConfigured(ctx context.Context, e *daemon.Engine, direction string, numb
 			if item != nil && item.Held() {
 				defer phasea.Live.Finish(item)
 			}
-			if item != nil && allow && (item.Ordinary() || item.Held()) && item.Issued != 0 && valid == nil {
-				valid = func() bool { return e.QueuePolicyEpoch() == item.ReleaseEpoch && time.Now().Before(item.ReleaseUntil) }
+			if item != nil && allow && (item.Ordinary() || item.Held()) && item.Issued != 0 {
+				prior := valid
+				valid = func() bool {
+					return (prior == nil || prior()) && e.QueuePolicyEpoch() == item.ReleaseEpoch && time.Now().Before(item.ReleaseUntil)
+				}
 			}
 			if item != nil && allow && (item.Reply || item.Ordinary() || item.Held()) && item.Issued == 0 {
 				allow = false

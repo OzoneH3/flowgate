@@ -295,6 +295,7 @@ func (e *Engine) CloseProcessTargets() {
 		h.Close()
 	}
 	e.processHandles = nil
+	e.clearSessionsLocked()
 
 }
 func processScope(d ObservedDraft) string {

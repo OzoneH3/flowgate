@@ -127,7 +127,7 @@ func (e *Engine) blockMember(id, scope string, uid uint32, admin bool) string {
 			return "changed"
 		}
 		action, rule, matches := e.evaluateLocked(e.rules, v.Flow, a, now)
-		action, rule, _ = e.leaseOverlayLocked(action, rule, v.Flow, a, now)
+		action, rule, _ = e.applyLeasesLocked(action, rule, matches, v.Flow, a, now)
 		if action != "ask" || rule != v.Rule || !slices.Equal(matches, v.Conflicts) {
 			return "changed"
 		}
