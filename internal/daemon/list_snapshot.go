@@ -35,6 +35,7 @@ type ListSnapshot struct {
 }
 
 type publishedList struct {
+	wineOffers     map[string]wineOffer
 	sessionReasons map[string]string
 	blockScopes    map[string]string // pending ID to opaque scope before caller projection
 	// First published revision of each continuously pending request. A waiter
@@ -98,6 +99,7 @@ func (s *listReadState) publish(e *Engine) error {
 	// Expiring previews is lifecycle work, not a side effect of list polling.
 	e.pruneDecisionPreviews(now)
 	view := ListSnapshot{Revision: strconv.FormatUint(s.revision+1, 10), At: now, Events: make([]Event, 0, len(e.events)), Zones: e.Zones, Rules: make([]policy.Rule, 0, len(e.rules)), RuleStates: make(map[string]RuleTargetState, len(e.rules)), Leases: make([]ProcessLease, 0, len(e.processLeases))}
+	var wineOffers map[string]wineOffer
 	targets := map[string]identity.PermissionTarget{}
 	for _, event := range e.events {
 		if target := identity.DescribePermissionTarget(event.Attribution); target != nil {
@@ -118,6 +120,14 @@ func (s *listReadState) publish(e *Engine) error {
 				sessionReasons = map[string]string{}
 			}
 			sessionReasons[row.ID] = sessionUnavailable(event)
+			if e.WineProcessSessions {
+				if o, ok := offerWineSession(event); ok {
+					if wineOffers == nil {
+						wineOffers = map[string]wineOffer{}
+					}
+					wineOffers[row.ID] = o
+				}
+			}
 			if scope := e.blockScopeLocked(event, event.Attribution); scope != "" {
 				if blockScopes == nil {
 					blockScopes = make(map[string]string)
@@ -162,7 +172,7 @@ func (s *listReadState) publish(e *Engine) error {
 		return fmt.Errorf("publish request snapshot: %w", err)
 	}
 	s.revision++
-	s.published.Store(&publishedList{sessionReasons: sessionReasons, blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
+	s.published.Store(&publishedList{wineOffers: wineOffers, sessionReasons: sessionReasons, blockScopes: blockScopes, pending: pending, next: make(chan struct{}), socketHints: socketHints, targets: targets, data: data, socketStatus: socketData, socketFailure: socketFailure, hasPresets: view.HasPresets, revision: view.Revision, at: view.At})
 	if previous != nil && previous.next != nil {
 		close(previous.next)
 	}

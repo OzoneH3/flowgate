@@ -20,7 +20,7 @@ func staleSession() error {
 func (e *Engine) sessionReviewLocked(q Request, uid uint32, admin bool) *sessionReview {
 	r := e.sessionReviews[q.PreviewToken]
 	if r == nil || r.uid != uid || r.admin != admin || r.epoch != e.QueuePolicyEpoch() || r.lease.EventID != q.ID || r.lease.Action != q.Action ||
-		r.match != *q.SessionMatch || !e.Now().Before(r.preview.ExpiresAt) {
+		r.lease.session.windows() != (q.Operation == wineConfirm) || r.match != *q.SessionMatch || !e.Now().Before(r.preview.ExpiresAt) {
 		return nil
 	}
 	return r
@@ -28,7 +28,7 @@ func (e *Engine) sessionReviewLocked(q Request, uid uint32, admin bool) *session
 
 // All callers have already selected one reviewed ID under mu and obtained
 // uncached attribution outside it. A match never stands in for a live binding.
-func (e *Engine) sessionTargetLocked(id string, uid uint32, admin bool) (*Event, identity.Attribution, error) {
+func (e *Engine) sessionTargetLocked(id string, uid uint32, admin, windows bool) (*Event, identity.Attribution, error) {
 	e.refreshZonesLocked()
 	now := e.Now()
 	e.expire(now)
@@ -36,13 +36,19 @@ func (e *Engine) sessionTargetLocked(id string, uid uint32, admin bool) (*Event,
 		if v.ID != id || !admin && !owned(v.Attribution, uid) {
 			continue
 		}
-		if why := sessionUnavailable(v); why != "" {
+		if why := sessionUnavailableFor(v, windows); why != "" {
 			return nil, identity.Attribution{}, mutationError("process_scope_unavailable", why)
 		}
 		a, ok := e.resolvedEventLocked(v)
-		p, verified := sessionOwner(v.Flow, a)
+		var verified bool
+		if windows {
+			verified = e.WineProcessSessions && v.Attribution.SameWineExecution(a)
+		} else {
+			p, valid := sessionOwner(v.Flow, a)
+			verified = valid && p.Cgroup == v.Attribution.Owners[0].Cgroup
+		}
 		if !ok || !verified || a.Fingerprint != v.Attribution.Fingerprint || v.Flow.NetworkScope != e.Zones.ClassifyFlow(v.Flow) ||
-			p.Cgroup != v.Attribution.Owners[0].Cgroup || !now.Before(v.Deadline) {
+			!now.Before(v.Deadline) {
 			break
 		}
 		action, rule, matches := e.evaluateLocked(e.rules, v.Flow, a, now)
@@ -64,9 +70,23 @@ func (e *Engine) sessionTargetLocked(id string, uid uint32, admin bool) (*Event,
 }
 
 func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPreview, error) {
-	e.lockResolvedWith(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup)
+	windows := q.Operation == winePreview
+	var watch *identity.SessionProcess
+	if windows && !e.WineProcessSessions {
+		return nil, mutationError("unavailable", "Wine process permissions are not enabled")
+	}
+	e.lockResolvedAfter(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup, func(id string, a identity.Attribution) {
+		if windows && id == q.ID && watch == nil {
+			watch, _ = a.PinWineExecution(e.Generation)
+		}
+	})
+	defer func() {
+		if watch != nil {
+			watch.Close()
+		}
+	}()
 	defer e.unlockResolved()
-	v, a, err := e.sessionTargetLocked(q.ID, uid, admin)
+	v, a, err := e.sessionTargetLocked(q.ID, uid, admin, windows)
 	if err != nil {
 		return nil, err
 	}
@@ -82,11 +102,25 @@ func (e *Engine) previewSession(q Request, uid uint32, admin bool) (*SessionPrev
 	if n >= maxSessionsPerUser || len(e.sessionReviews) >= maxProcessLeases {
 		return nil, mutationError("capacity", "Too many active process previews")
 	}
-	pin, err := identity.PinSessionProcess(e.Generation, a.Owners[0])
+	p := a.Owners[0]
+	var pin *identity.SessionProcess
+	var exec identity.WineExecution
+	if windows {
+		p, exec, _ = windowsOwner(v.Flow, a)
+		if watch == nil || !watch.MatchesWineExecution(a) || !watch.LeaderCurrent() {
+			return nil, staleSession()
+		}
+		pin, watch = watch, nil
+	} else {
+		pin, err = identity.PinSessionProcess(e.Generation, p)
+	}
 	if err != nil {
 		return nil, mutationError("process_scope_unavailable", "The operating system could not verify and pin this process")
 	}
-	l := newSession(v, a.Owners[0], pin, q.Action, *q.SessionMatch, now)
+	l := newSession(v, p, pin, q.Action, *q.SessionMatch, now)
+	if windows {
+		l.session.describeExecution(exec)
+	}
 	l.session.creator = uid
 	if err := e.sessionConflictLocked(l); err != nil {
 		pin.Close()
@@ -139,7 +173,7 @@ func (e *Engine) installSession(q Request, uid uint32, admin bool) (*processLeas
 	}
 	e.lockResolvedWith(e.requestSelection(q.ID, uid, admin, false), e.ResolveBlockGroup)
 	defer e.unlockResolved()
-	v, a, err := e.sessionTargetLocked(q.ID, uid, admin)
+	v, a, err := e.sessionTargetLocked(q.ID, uid, admin, q.Operation == wineConfirm)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -213,7 +247,7 @@ func (e *Engine) settleSessionLocked(v *Event, l *processLease, uid uint32) {
 func (e *Engine) settleSessionMember(id string, l *processLease, uid uint32, admin bool) bool {
 	e.lockResolvedWith(e.requestSelection(id, uid, admin, false), e.ResolveBlockGroup)
 	defer e.unlockResolved()
-	v, a, err := e.sessionTargetLocked(id, uid, admin)
+	v, a, err := e.sessionTargetLocked(id, uid, admin, l.session.windows())
 	if err != nil {
 		// A retransmit can settle this member while its census runs.
 		for _, old := range e.events {
@@ -278,7 +312,7 @@ func validSessionDocument(raw []byte, q Request) bool {
 	}
 	allow := []string{"operation", "version", "generation", "id"}
 	switch q.Operation {
-	case "process-session-preview", "process-session-confirm":
+	case "process-session-preview", "process-session-confirm", winePreview, wineConfirm:
 		if !validSessionMatch(q.SessionMatch) || q.Action != "allow" && q.Action != "block" {
 			return false
 		}
@@ -287,7 +321,7 @@ func validSessionDocument(raw []byte, q Request) bool {
 			return false
 		}
 		allow = append(allow, "action", "session_match")
-		if q.Operation == "process-session-confirm" {
+		if q.Operation == "process-session-confirm" || q.Operation == wineConfirm {
 			if len(q.PreviewToken) != 64 {
 				return false
 			}

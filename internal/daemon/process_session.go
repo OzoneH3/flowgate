@@ -21,29 +21,30 @@ type SessionMatch struct {
 }
 
 type ProcessSession struct {
-	ID              string `json:"id"`
-	EventID         string `json:"event_id"`
-	Action          string `json:"action"`
-	Direction       string `json:"direction"`
-	Protocol        string `json:"protocol"`
-	Application     string `json:"application"`
-	Name            string `json:"application_name"`
-	Executable      string `json:"executable"`
-	Revision        string `json:"revision"`
-	Kind            string `json:"kind"`
-	Prefix          string `json:"prefix,omitempty"`
-	PID             int    `json:"pid"`
-	Start           string `json:"start"`
-	UID             uint32 `json:"uid"`
-	LocalAddress    string `json:"local_address"`
-	RemoteAddress   string `json:"remote_address"`
-	ServicePort     uint16 `json:"service_port"`
-	NetworkZone     string `json:"network_zone"`
-	NetworkRevision string `json:"network_revision"`
-	Interface       uint32 `json:"interface_index"`
-	Rule            string `json:"rule"`
-	Lifetime        string `json:"lifetime"`
-	Description     string `json:"description"`
+	WineExecution   *identity.WineExecution `json:"wine_execution,omitempty"`
+	ID              string                  `json:"id"`
+	EventID         string                  `json:"event_id"`
+	Action          string                  `json:"action"`
+	Direction       string                  `json:"direction"`
+	Protocol        string                  `json:"protocol"`
+	Application     string                  `json:"application"`
+	Name            string                  `json:"application_name"`
+	Executable      string                  `json:"executable"`
+	Revision        string                  `json:"revision"`
+	Kind            string                  `json:"kind"`
+	Prefix          string                  `json:"prefix,omitempty"`
+	PID             int                     `json:"pid"`
+	Start           string                  `json:"start"`
+	UID             uint32                  `json:"uid"`
+	LocalAddress    string                  `json:"local_address"`
+	RemoteAddress   string                  `json:"remote_address"`
+	ServicePort     uint16                  `json:"service_port"`
+	NetworkZone     string                  `json:"network_zone"`
+	NetworkRevision string                  `json:"network_revision"`
+	Interface       uint32                  `json:"interface_index"`
+	Rule            string                  `json:"rule"`
+	Lifetime        string                  `json:"lifetime"`
+	Description     string                  `json:"description"`
 }
 
 type SessionPreview struct {
@@ -102,7 +103,8 @@ func sessionPairing(f identity.Flow, a identity.Attribution) (identity.Process, 
 		(x.Kind == "native" && a.Status == "directly-associated" || x.Kind == "wine" && a.Status == "corroborated")
 }
 
-func sessionUnavailable(v *Event) string {
+func sessionUnavailable(v *Event) string { return sessionUnavailableFor(v, false) }
+func sessionUnavailableFor(v *Event, windows bool) string {
 	f := v.Flow
 	if v.State != "awaiting-decision" || v.LocalPeer != nil || v.DecisionEffects == nil || f.Protocol != "tcp" && f.Protocol != "udp" ||
 		f.Direction != "outgoing" && f.Direction != "incoming" || !f.Local.IsValid() || !f.Remote.IsValid() || f.Local.Port() == 0 || f.Remote.Port() == 0 ||
@@ -112,6 +114,12 @@ func sessionUnavailable(v *Event) string {
 	_, out := f.QueueOutputInterface()
 	if f.Interface == 0 || f.Direction == "outgoing" && !out || f.NetworkScope.State != "known" || f.NetworkScope.Zone == "" || f.NetworkScope.Revision == "" {
 		return "The current network and packet interface must be verified"
+	}
+	if windows {
+		if _, _, ok := windowsOwner(f, v.Attribution); !ok {
+			return v.Attribution.WineSessionFailure()
+		}
+		return ""
 	}
 	if _, ok := sessionOwner(f, v.Attribution); !ok {
 		return "Requires one verified process leader and socket, without broker, report or shared ownership"
@@ -132,6 +140,10 @@ func (s *sessionBinding) matchesOwner(f identity.Flow, a identity.Attribution) b
 	}
 	if _, ok := f.QueueOutputInterface(); f.Direction == "outgoing" && !ok {
 		return false
+	}
+	if s.windows() {
+		p, _, ok := windowsOwner(f, a)
+		return ok && p.Cgroup == s.cgroup && s.pin.MatchesWineExecution(a)
 	}
 	p, ok := sessionPairing(f, a)
 	return ok && p.Cgroup == s.cgroup && s.pin.Matches(p)
@@ -274,10 +286,18 @@ func (e *Engine) pruneSessionPinsLocked(now time.Time, stale map[*identity.Sessi
 // Keep one Ask overlay for both lifetimes. Session grants have no independent
 // tuple right. Their winner and match set must still be identical every time.
 func (e *Engine) applyLeasesLocked(action, rule string, matches []string, f identity.Flow, a identity.Attribution, now time.Time) (string, string, *processLease) {
-	if action == "ask" && len(e.sessions) > 0 && len(a.Owners) == 1 {
+	if action == "ask" && len(e.sessions) > 0 {
+		pid := 0
+		if e.WineProcessSessions && a.Table != nil {
+			if p, _, ok := windowsOwner(f, a); ok {
+				pid = p.PID
+			}
+		} else if len(a.Owners) == 1 {
+			pid = a.Owners[0].PID
+		}
 		for _, l := range e.sessions {
 			s := l.session
-			if l.PID != a.Owners[0].PID || rule != s.view.Rule || !slices.Equal(matches, s.matches) || !s.matchesOwner(f, a) {
+			if l.PID != pid || rule != s.view.Rule || !slices.Equal(matches, s.matches) || !s.matchesOwner(f, a) {
 				continue
 			}
 			if s.ask.ID != "" {

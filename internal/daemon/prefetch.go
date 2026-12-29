@@ -38,6 +38,12 @@ func (e *Engine) lockResolved(selectRequests func() ([]*Event, []identity.Flow))
 }
 
 func (e *Engine) lockResolvedWith(selectRequests func() ([]*Event, []identity.Flow), resolve func(identity.Flow) identity.Attribution) {
+	e.lockResolvedAfter(selectRequests, resolve, nil)
+}
+
+// after runs outside mu. Charge watch registration against the original
+// observation's lifetime, even when the server takes time to respond.
+func (e *Engine) lockResolvedAfter(selectRequests func() ([]*Event, []identity.Flow), resolve func(identity.Flow) identity.Attribution, after func(string, identity.Attribution)) {
 	type job struct {
 		id   string
 		flow identity.Flow
@@ -62,6 +68,9 @@ func (e *Engine) lockResolvedWith(selectRequests func() ([]*Event, []identity.Fl
 	for _, j := range jobs {
 		r := prefetchedAttribution{a: resolve(j.flow), at: e.Now()}
 		if j.id != "" {
+			if after != nil {
+				after(j.id, r.a)
+			}
 			set.events[j.id] = r
 		} else {
 			set.flows[j.flow.Key()] = r

@@ -23,24 +23,27 @@ import (
 )
 
 type Event struct {
-	ProcessSession       string `json:"process_session,omitempty"`
-	ProcessSessionReason string `json:"process_session_reason,omitempty"`
-	sessionPin           *identity.SessionProcess
-	retryUntil           time.Time
-	queuePolicyEpoch     uint64
-	ID                   string               `json:"id"`
-	Flow                 identity.Flow        `json:"flow"`
-	Attribution          identity.Attribution `json:"attribution"`
-	State                string               `json:"state"`
-	Reason               string               `json:"reason"`
-	Rule                 string               `json:"rule"`
-	Conflicts            []string             `json:"matching_rules"`
-	FirstSeen            time.Time            `json:"first_seen"`
-	Deadline             time.Time            `json:"deadline"`
-	RememberedFilter     *policy.Filter       `json:"remembered_filter,omitempty"`
-	ScopePreviews        map[string]string    `json:"scope_previews,omitempty"`
-	DecisionEffects      *DecisionEffects     `json:"decision_effects,omitempty"`
-	Permission           string               `json:"permission"`
+	WineProcessSession       string                  `json:"wine_process_session,omitempty"`
+	WineProcessSessionReason string                  `json:"wine_process_session_reason,omitempty"`
+	WineExecution            *identity.WineExecution `json:"wine_execution,omitempty"`
+	ProcessSession           string                  `json:"process_session,omitempty"`
+	ProcessSessionReason     string                  `json:"process_session_reason,omitempty"`
+	sessionPin               *identity.SessionProcess
+	retryUntil               time.Time
+	queuePolicyEpoch         uint64
+	ID                       string               `json:"id"`
+	Flow                     identity.Flow        `json:"flow"`
+	Attribution              identity.Attribution `json:"attribution"`
+	State                    string               `json:"state"`
+	Reason                   string               `json:"reason"`
+	Rule                     string               `json:"rule"`
+	Conflicts                []string             `json:"matching_rules"`
+	FirstSeen                time.Time            `json:"first_seen"`
+	Deadline                 time.Time            `json:"deadline"`
+	RememberedFilter         *policy.Filter       `json:"remembered_filter,omitempty"`
+	ScopePreviews            map[string]string    `json:"scope_previews,omitempty"`
+	DecisionEffects          *DecisionEffects     `json:"decision_effects,omitempty"`
+	Permission               string               `json:"permission"`
 	// RequestGroup groups destination bursts (same verified application
 	// identity/UID, direction and protocol) for presentation only.
 	// This key never grants any decision authority.
@@ -154,6 +157,7 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	WineProcessSessions      bool // immutable after startup
 	udpSessions              atomic.Pointer[udpSessionScopes]
 	sessionActive            atomic.Bool // scheduling hint only; never authorizes a packet
 	sessions                 map[string]*processLease

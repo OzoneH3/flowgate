@@ -100,11 +100,13 @@ type EnforcementStatus struct {
 	StopsAt time.Time `json:"stops_at"`
 }
 type Response struct {
-	SessionCapability string            `json:"process_session_capability,omitempty"`
-	Sessions          *[]ProcessSession `json:"process_sessions,omitempty"`
-	Session           *ProcessSession   `json:"process_session,omitempty"`
-	SessionPreview    *SessionPreview   `json:"process_session_preview,omitempty"`
-	RevokedSessionID  string            `json:"revoked_session_id,omitempty"`
+	WineSessionCapability string            `json:"wine_process_session_capability,omitempty"`
+	WineSessions          *[]ProcessSession `json:"wine_process_sessions,omitempty"`
+	SessionCapability     string            `json:"process_session_capability,omitempty"`
+	Sessions              *[]ProcessSession `json:"process_sessions,omitempty"`
+	Session               *ProcessSession   `json:"process_session,omitempty"`
+	SessionPreview        *SessionPreview   `json:"process_session_preview,omitempty"`
+	RevokedSessionID      string            `json:"revoked_session_id,omitempty"`
 	// Separate negotiation preserves the 64-capability limit of existing clients.
 	BlockGroupCapability string            `json:"block_group_capability,omitempty"`
 	BlockGroupResult     *BlockGroupResult `json:"block_group_result,omitempty"`
@@ -916,6 +918,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 										e.offerBlockGroups(published, r.Events, cred.Uid, admin)
 										r.SessionCapability = ProcessSessionCapability
 										r.Sessions = &cachedList.Sessions
+										if e.WineProcessSessions {
+											r.presentWineSessions(published)
+										}
 										for i := range r.Events {
 											v := &r.Events[i]
 											if why, ok := published.sessionReasons[v.ID]; ok && v.State == "awaiting-decision" {
@@ -1087,7 +1092,7 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 									r.ScopePreview = endedLeaseSentence(l)
 								}
 							}
-						case "process-session-preview", "process-session-confirm", "process-session-revoke":
+						case "process-session-preview", "process-session-confirm", "process-session-revoke", winePreview, wineConfirm:
 							if readonly || r.ReadOnly || !permissions.CanDecide || e.ResolveBlockGroup == nil || e.Mode == "host-monitor" {
 								r.ErrorCode, r.Error = "unavailable", "Active decision authority required"
 							} else if q.Generation == "" || q.Generation != e.Generation {
@@ -1095,9 +1100,9 @@ func Serve(path string, e *Engine, readonly bool) (net.Listener, error) {
 							} else {
 								var er error
 								switch q.Operation {
-								case "process-session-preview":
+								case "process-session-preview", winePreview:
 									r.SessionPreview, er = e.previewSession(q, cred.Uid, admin)
-								case "process-session-confirm":
+								case "process-session-confirm", wineConfirm:
 									r.Session, r.Settled, er = e.confirmSession(q, cred.Uid, admin)
 								case "process-session-revoke":
 									er = e.revokeSession(q.ID, cred.Uid, admin)
