@@ -74,3 +74,25 @@ func TestUDPUnseenPortSkipsOnlyReuseLookup(t *testing.T) {
 		t.Fatal("reuse requires a fresh port dump")
 	}
 }
+
+func TestUDPObservationWithdrawsOverlappingStore(t *testing.T) {
+	x, r := newReuseFixture()
+	x.nativeAlpha()
+	f := udpFlow("outgoing", "192.0.2.1:34429", "198.51.100.1:3210")
+	other := udpFlow("outgoing", "192.0.2.1:34429", "198.51.100.1:3220")
+	r.RequireObservation = func(g Flow) bool { return g == f }
+	r.Try = func(Flow) (Attribution, bool) {
+		r.Resolve(other)
+		if len(r.entries) != 1 {
+			t.Fatal("missing nested store")
+		}
+		return Attribution{Status: "shared"}, true
+	}
+	if a, ok := r.TryResolve(f); !ok || a.Status != "shared" || len(r.entries) != 0 {
+		t.Fatal("overlapping evidence survived")
+	}
+	delete(x.owners, "c-alpha")
+	if appOf(r.Resolve(other)) != "" {
+		t.Fatal("prior owner inherited")
+	}
+}

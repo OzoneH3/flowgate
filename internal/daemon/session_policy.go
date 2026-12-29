@@ -36,7 +36,7 @@ func (e *Engine) replaceRulesLocked(next []policy.Rule) {
 		s.pin.Close()
 		delete(e.sessions, id)
 	}
-	e.sessionActive.Store(len(e.sessions) != 0)
+	e.publishSessionHintsLocked()
 }
 
 func (e *Engine) sessionCurrentLocked(l *processLease) bool {

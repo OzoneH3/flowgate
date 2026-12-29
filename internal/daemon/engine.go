@@ -154,6 +154,7 @@ type TrafficManager interface {
 	Stop(...string) (udpaccount.Status, error)
 }
 type Engine struct {
+	udpSessions              atomic.Pointer[udpSessionScopes]
 	sessionActive            atomic.Bool // scheduling hint only; never authorizes a packet
 	sessions                 map[string]*processLease
 	sessionReviews           map[string]*sessionReview
@@ -267,13 +268,15 @@ type Engine struct {
 }
 
 func New(timeout time.Duration) *Engine {
-	return &Engine{
+	e := &Engine{
 		Zones: identity.DefaultNetworkZones(), Generation: randomID(), blockGroupKey: randomID(), events: map[string]*Event{},
 		ResolveBlockGroup: identity.Resolve,
-		Resolve:           identity.NewUDPAttributionReuse(identity.Resolve).Resolve, LocalPeer: identity.ResolveLocalPeer,
-		Now: time.Now, Timeout: timeout, Max: 256,
+		LocalPeer:         identity.ResolveLocalPeer,
+		Now:               time.Now, Timeout: timeout, Max: 256,
 		listReads: listReadState{promptWake: make(chan struct{}, 1)},
 	}
+	e.Resolve = e.UDPResolver(identity.Resolve).Resolve
+	return e
 }
 func randomID() string {
 	var b [16]byte

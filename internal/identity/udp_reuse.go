@@ -119,7 +119,11 @@ func (r *UDPAttributionReuse) TryResolve(f Flow) (Attribution, bool) {
 func (r *UDPAttributionReuse) resolveWith(f Flow, resolve func(Flow) (Attribution, bool)) (Attribution, bool) {
 	if f.Protocol == "udp" && r.RequireObservation != nil && r.RequireObservation(f) {
 		r.withdraw(f.Local.Port())
-		return resolve(f)
+		// A different peer on this port can begin a store during the
+		// observation. Do not retain it across a possible contradiction.
+		a, ok := resolve(f)
+		r.withdraw(f.Local.Port())
+		return a, ok
 	}
 	if !reuseEligible(f) {
 		return resolve(f)

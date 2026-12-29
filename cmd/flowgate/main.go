@@ -326,7 +326,7 @@ func serve() error {
 		ordinarySocketAdmission = observers.ResolveObservedAfter
 		freshSocketDiagnostics = observers.RenewalStatus
 		freshSocketGroup = observers.ResolveFrozenRuntime
-		resolver := identity.NewUDPAttributionReuse(observers.Resolve)
+		resolver := e.UDPResolver(observers.Resolve)
 		resolver.Try = observers.TryResolve
 		e.Resolve, e.TryResolve = resolver.Resolve, resolver.TryResolve
 		observer.Annotate = observers.AnnotateActivity
@@ -341,7 +341,7 @@ func serve() error {
 		}
 		defer observers.Close()
 		freshSocketResolve = observers.Resolve
-		e.Resolve = identity.NewUDPAttributionReuse(observers.Resolve).Resolve
+		e.Resolve = e.UDPResolver(observers.Resolve).Resolve
 		b, _ := json.Marshal(observers.Sessions())
 		fmt.Fprintln(os.Stderr, "ATTACHED", string(b))
 	} else if runner := os.Getenv("FLOWGATE_WINE_TABLE_RUNNER"); runner != "" {
@@ -351,7 +351,7 @@ func serve() error {
 		}
 		defer observer.Close()
 		freshSocketResolve = observer.Resolve
-		e.Resolve = identity.NewUDPAttributionReuse(observer.Resolve).Resolve
+		e.Resolve = e.UDPResolver(observer.Resolve).Resolve
 	}
 	go observer.Run(activityCtx)
 	if *rulepath != "" {

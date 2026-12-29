@@ -170,7 +170,7 @@ func (e *Engine) installSession(q Request, uid uint32, admin bool) (*processLeas
 		e.sessions = map[string]*processLease{}
 	}
 	e.sessions[l.ID] = l
-	e.sessionActive.Store(true)
+	e.publishSessionHintsLocked()
 	e.queuePolicyEpoch.Add(1)
 	e.settleSessionLocked(v, l, uid)
 	var others []string

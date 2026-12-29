@@ -195,7 +195,7 @@ func (e *Engine) sessionConflictLocked(l *processLease) error {
 func (e *Engine) retireSessionLocked(l *processLease, reason string) error {
 	log.Printf("process permission %s ended: %s", l.ID, reason)
 	delete(e.sessions, l.ID)
-	e.sessionActive.Store(len(e.sessions) != 0)
+	e.publishSessionHintsLocked()
 	l.session.pin.Close()
 	e.queuePolicyEpoch.Add(1)
 	for key, v := range e.events {
@@ -213,7 +213,7 @@ func (e *Engine) clearSessionsLocked() {
 			l.session.pin.Close()
 		}
 		e.sessions = nil
-		e.sessionActive.Store(false)
+		e.publishSessionHintsLocked()
 		for key, v := range e.events {
 			if v.sessionPin != nil {
 				delete(e.events, key)

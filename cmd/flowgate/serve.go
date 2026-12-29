@@ -246,7 +246,7 @@ func serveCommand(args []string) error {
 		wineResolve = wines.ResolveFresh
 		wineBatch = wines.ResolveShapingTCP
 		socketResolvers = daemon.SocketSessionResolvers{Fresh: wines.ResolveFresh, Observed: wines.ResolveObserved, Group: wines.ResolveFrozenRuntime, Diagnostics: wines.RenewalStatus}
-		resolver := identity.NewUDPAttributionReuse(wines.Resolve)
+		resolver := e.UDPResolver(wines.Resolve)
 		resolver.Try = wines.TryResolve
 		e.Resolve, e.TryResolve = resolver.Resolve, resolver.TryResolve
 		observer.Annotate = wines.AnnotateActivity
